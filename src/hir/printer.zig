@@ -1,0 +1,708 @@
+const std = @import("std");
+const ids = @import("../core/ids.zig");
+const types = @import("types.zig");
+const opcodes = @import("opcodes.zig");
+const module_mod = @import("module.zig");
+
+fn writeSymbol(mod: *const module_mod.Module, sym: ids.SymbolId, w: *std.Io.Writer) !void {
+    if (mod.symbols.resolve(sym)) |name| {
+        try w.writeAll(name);
+    } else {
+        try w.print("sym_{d}", .{sym.raw()});
+    }
+}
+
+fn writeBlockName(mod: *const module_mod.Module, func: *const module_mod.Function, blk_id: ids.BlockId, w: *std.Io.Writer) !void {
+    const idx = blk_id.toIndex() orelse return w.writeAll("bb_invalid");
+    if (idx < func.block_names.items.len and func.block_names.items[idx].isValid()) {
+        try writeSymbol(mod, func.block_names.items[idx], w);
+    } else {
+        try w.print("bb{d}", .{idx});
+    }
+}
+
+fn writeValueName(mod: *const module_mod.Module, func: *const module_mod.Function, val_id: ids.ValueId, w: *std.Io.Writer) !void {
+    const idx = val_id.toIndex() orelse return w.writeAll("%v_invalid");
+    if (idx < func.value_names.items.len and func.value_names.items[idx].isValid()) {
+        try w.writeByte('%');
+        try writeSymbol(mod, func.value_names.items[idx], w);
+    } else {
+        try w.print("%v{d}", .{idx});
+    }
+}
+
+pub fn writeType(pool: *const types.TypePool, ty_id: ids.TypeId, w: *std.Io.Writer) anyerror!void {
+    const data = pool.get(ty_id) orelse return w.writeAll("<invalid_type>");
+    switch (data) {
+        .void => try w.writeAll("void"),
+        .bool => try w.writeAll("bool"),
+        .i8 => try w.writeAll("i8"),
+        .i16 => try w.writeAll("i16"),
+        .i32 => try w.writeAll("i32"),
+        .i64 => try w.writeAll("i64"),
+        .i128 => try w.writeAll("i128"),
+        .isize => try w.writeAll("isize"),
+        .f16 => try w.writeAll("f16"),
+        .bf16 => try w.writeAll("bf16"),
+        .f32 => try w.writeAll("f32"),
+        .f64 => try w.writeAll("f64"),
+        .f128 => try w.writeAll("f128"),
+        .ptr => |as| {
+            if (as == .host) {
+                try w.writeAll("ptr");
+            } else {
+                try w.print("ptr<{s}>", .{@tagName(as)});
+            }
+        },
+        .vec => |v| {
+            try w.print("vec<{d}, ", .{v.lanes});
+            try writeType(pool, v.elem, w);
+            try w.writeByte('>');
+        },
+        .svec => |v| {
+            try w.print("svec<{d}, ", .{v.lanes});
+            try writeType(pool, v.elem, w);
+            try w.writeByte('>');
+        },
+        .array => |a| {
+            try w.print("array<{d}, ", .{a.len});
+            try writeType(pool, a.elem, w);
+            try w.writeByte('>');
+        },
+        .struct_type => |s| {
+            try w.writeAll(if (s.packed_layout) "packed<" else "struct<");
+            const fields = pool.listSlice(s.fields);
+            for (fields, 0..) |f, i| {
+                if (i > 0) try w.writeAll(", ");
+                try writeType(pool, f, w);
+            }
+            try w.writeByte('>');
+        },
+        .fnptr => |f| {
+            try w.writeAll("fnptr<(");
+            const params = pool.listSlice(f.params);
+            for (params, 0..) |p, i| {
+                if (i > 0) try w.writeAll(", ");
+                try writeType(pool, p, w);
+            }
+            try w.writeAll(")->");
+            const results = pool.listSlice(f.results);
+            if (results.len == 0) {
+                try w.writeAll("void");
+            } else if (results.len == 1) {
+                try writeType(pool, results[0], w);
+            } else {
+                try w.writeByte('(');
+                for (results, 0..) |r, i| {
+                    if (i > 0) try w.writeAll(", ");
+                    try writeType(pool, r, w);
+                }
+                try w.writeByte(')');
+            }
+            const cc_name = if (f.cc == .internal) "hir" else @tagName(f.cc);
+            try w.print(", {s}>", .{cc_name});
+        },
+    }
+}
+
+fn writeLiteral(mod: *const module_mod.Module, lit: module_mod.Literal, w: *std.Io.Writer) !void {
+    switch (lit) {
+        .int => |v| try w.print("{d}", .{v}),
+        .boolean => |b| try w.writeAll(if (b) "true" else "false"),
+        .float_f64 => |f| {
+            if (std.math.isNan(f)) {
+                try w.writeAll("nan");
+            } else if (std.math.isPositiveInf(f)) {
+                try w.writeAll("inf");
+            } else if (std.math.isNegativeInf(f)) {
+                try w.writeAll("-inf");
+            } else {
+                // Ensure decimal point or exponent is always present for canonical float literals.
+                var buf: [64]u8 = undefined;
+                const s = try std.fmt.bufPrint(&buf, "{d}", .{f});
+                try w.writeAll(s);
+                if (std.mem.indexOfAny(u8, s, ".eE") == null) {
+                    try w.writeAll(".0");
+                }
+            }
+        },
+        .float_bits => |fb| {
+            try w.writeAll("bits<");
+            try writeType(&mod.types, fb.ty, w);
+            try w.print(">(0x{x})", .{fb.bits});
+        },
+        .null_ptr => try w.writeAll("null"),
+    }
+}
+
+fn writeOperand(mod: *const module_mod.Module, func: *const module_mod.Function, op: module_mod.Operand, w: *std.Io.Writer) !void {
+    switch (op) {
+        .value => |v| try writeValueName(mod, func, v, w),
+        .literal => |l| try writeLiteral(mod, l, w),
+    }
+}
+
+fn writeEdge(mod: *const module_mod.Module, func: *const module_mod.Function, edge: module_mod.Edge, w: *std.Io.Writer) !void {
+    try writeBlockName(mod, func, edge.target, w);
+    const args = edge.args.slice(module_mod.Operand, func.edge_arg_pool.items);
+    if (args.len > 0) {
+        try w.writeByte('(');
+        for (args, 0..) |arg, i| {
+            if (i > 0) try w.writeAll(", ");
+            try writeOperand(mod, func, arg, w);
+        }
+        try w.writeByte(')');
+    }
+}
+
+fn writeSymbolAttrs(attrs: module_mod.SymbolAttrs, is_global: bool, w: *std.Io.Writer) !void {
+    var count: usize = 0;
+    const has_cc = !is_global and attrs.cc != null and attrs.cc.? != .internal;
+    const has_align = is_global and attrs.align_bytes != null;
+    const has_readonly = is_global and attrs.is_readonly;
+    const has_export = attrs.is_export;
+
+    if (!has_cc and !has_align and !has_readonly and !has_export) return;
+
+    try w.writeAll(" [");
+    if (has_cc) {
+        try w.print("cc({s})", .{@tagName(attrs.cc.?)});
+        count += 1;
+    }
+    if (has_align) {
+        if (count > 0) try w.writeAll(", ");
+        try w.print("align({d})", .{attrs.align_bytes.?});
+        count += 1;
+    }
+    if (has_readonly) {
+        if (count > 0) try w.writeAll(", ");
+        try w.writeAll("readonly");
+        count += 1;
+    }
+    if (has_export) {
+        if (count > 0) try w.writeAll(", ");
+        try w.writeAll("export");
+    }
+    try w.writeByte(']');
+}
+
+fn writeMemAttrs(attrs: module_mod.MemAttrs, w: *std.Io.Writer) !void {
+    if (!attrs.is_volatile and attrs.align_bytes == null) return;
+    try w.writeAll(" [");
+    var count: usize = 0;
+    if (attrs.is_volatile) {
+        try w.writeAll("volatile");
+        count += 1;
+    }
+    if (attrs.align_bytes) |al| {
+        if (count > 0) try w.writeAll(", ");
+        try w.print("align({d})", .{al});
+    }
+    try w.writeByte(']');
+}
+
+fn writeGlobalInit(mod: *const module_mod.Module, gi: module_mod.GlobalInit, w: *std.Io.Writer) anyerror!void {
+    switch (gi) {
+        .zero => try w.writeAll("zero"),
+        .scalar => |lit| try writeLiteral(mod, lit, w),
+        .addr_sym => |sym| {
+            try w.writeAll("addr(@");
+            try writeSymbol(mod, sym, w);
+            try w.writeByte(')');
+        },
+        .aggregate => |agg| {
+            try w.writeByte(if (agg.is_struct) '{' else '[');
+            const elems = agg.elements.slice(module_mod.GlobalInit, mod.global_init_pool.items);
+            for (elems, 0..) |elem, i| {
+                if (i > 0) try w.writeAll(", ");
+                try writeGlobalInit(mod, elem, w);
+            }
+            try w.writeByte(if (agg.is_struct) '}' else ']');
+        },
+    }
+}
+
+/// Prints a canonical textual representation of `mod` deterministically.
+pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
+    try w.print("hir {d}.{d}\n", .{ mod.hir_major, mod.hir_minor });
+    try w.writeAll("module @");
+    if (mod.name.isValid()) {
+        try writeSymbol(mod, mod.name, w);
+    } else {
+        try w.writeAll("unnamed");
+    }
+    try w.writeByte('\n');
+
+    if (mod.target_triple) |triple| {
+        try w.print("target \"{s}\"\n", .{triple});
+    }
+
+    if (mod.type_aliases.items.len > 0 or mod.globals.items.len > 0 or mod.functions.items.len > 0) {
+        try w.writeByte('\n');
+    }
+
+    for (mod.type_aliases.items) |alias| {
+        try w.writeAll("type @");
+        try writeSymbol(mod, alias.name, w);
+        try w.writeAll(" = ");
+        try writeType(&mod.types, alias.ty, w);
+        try w.writeByte('\n');
+    }
+
+    for (mod.globals.items) |g| {
+        if (g.is_extern) {
+            try w.writeAll("extern global @");
+        } else {
+            try w.writeAll("global @");
+        }
+        try writeSymbol(mod, g.name, w);
+        try w.writeAll(": ");
+        try writeType(&mod.types, g.ty, w);
+        try writeSymbolAttrs(g.attrs, true, w);
+        if (g.init) |gi| {
+            try w.writeAll(" = ");
+            try writeGlobalInit(mod, gi, w);
+        }
+        try w.writeByte('\n');
+    }
+
+    for (mod.functions.items, 0..) |*func, f_idx| {
+        if (f_idx > 0 and !func.is_declaration) try w.writeByte('\n');
+        if (func.is_declaration) {
+            try w.writeAll("extern func @");
+        } else {
+            try w.writeAll("func @");
+        }
+        try writeSymbol(mod, func.name, w);
+        try w.writeByte('(');
+        for (func.params.items, 0..) |p_val, p_idx| {
+            if (p_idx > 0) try w.writeAll(", ");
+            try writeValueName(mod, func, p_val, w);
+            try w.writeAll(": ");
+            try writeType(&mod.types, func.values.items[p_val.toIndex().?].ty, w);
+        }
+        try w.writeAll(") -> ");
+        if (func.result_types.items.len == 0) {
+            try w.writeAll("void");
+        } else if (func.result_types.items.len == 1) {
+            try writeType(&mod.types, func.result_types.items[0], w);
+        } else {
+            try w.writeByte('(');
+            for (func.result_types.items, 0..) |rt, r_idx| {
+                if (r_idx > 0) try w.writeAll(", ");
+                try writeType(&mod.types, rt, w);
+            }
+            try w.writeByte(')');
+        }
+        var attrs = func.attrs;
+        if (attrs.cc == null and func.cc != .internal) attrs.cc = func.cc;
+        try writeSymbolAttrs(attrs, false, w);
+
+        if (func.is_declaration) {
+            try w.writeByte('\n');
+            continue;
+        }
+
+        try w.writeAll(" {\n");
+        for (func.block_order.items) |blk_id| {
+            const blk = &func.blocks.items[blk_id.toIndex().?];
+            if (!blk.alive) continue;
+            try writeBlockName(mod, func, blk_id, w);
+            if (blk.params.items.len > 0) {
+                try w.writeByte('(');
+                for (blk.params.items, 0..) |bp_val, bp_idx| {
+                    if (bp_idx > 0) try w.writeAll(", ");
+                    try writeValueName(mod, func, bp_val, w);
+                    try w.writeAll(": ");
+                    try writeType(&mod.types, func.values.items[bp_val.toIndex().?].ty, w);
+                }
+                try w.writeByte(')');
+            }
+            try w.writeAll(":\n");
+
+            for (blk.insts.items) |inst_id| {
+                const inst_idx = inst_id.toIndex().?;
+                const inst = func.insts.items[inst_idx];
+                if (!inst.alive) continue;
+
+                try w.writeAll("    ");
+                const results = func.instResults(inst_id).?;
+                if (results.len > 0) {
+                    for (results, 0..) |r_val, r_idx| {
+                        if (r_idx > 0) try w.writeAll(", ");
+                        try writeValueName(mod, func, r_val, w);
+                    }
+                    try w.writeAll(" = ");
+                }
+
+                const op = opcodes.fromId(inst.opcode) orelse return error.UnknownOpcode;
+                const meta = opcodes.info(op);
+                try w.writeAll(meta.mnemonic);
+                if (meta.has_type_param) {
+                    try w.writeByte('.');
+                    try writeType(&mod.types, inst.ty, w);
+                }
+
+                const extra = func.instExtra(inst_id) orelse .none;
+                const ops = func.instRichOperands(inst_id) orelse &.{};
+
+                switch (meta.syntax) {
+                    .const_lit, .unop => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                    },
+                    .binop => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[1], w);
+                    },
+                    .ternop => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[1], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[2], w);
+                    },
+                    .guard => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeSymbol(mod, extra.trap_code, w);
+                    },
+                    .addr => {
+                        try w.writeAll(" @");
+                        try writeSymbol(mod, extra.symbol, w);
+                    },
+                    .stackalloc => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try writeMemAttrs(extra.mem_attrs, w);
+                    },
+                    .fieldaddr => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.print(", {d}", .{extra.field_index});
+                    },
+                    .load => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try writeMemAttrs(extra.mem_attrs, w);
+                    },
+                    .store => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[1], w);
+                        try writeMemAttrs(extra.mem_attrs, w);
+                    },
+                    .call => {
+                        try w.writeAll(" @");
+                        try writeSymbol(mod, extra.symbol, w);
+                        try w.writeByte('(');
+                        for (ops, 0..) |arg, i| {
+                            if (i > 0) try w.writeAll(", ");
+                            try writeOperand(mod, func, arg, w);
+                        }
+                        try w.writeByte(')');
+                    },
+                    .call_indirect => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeByte('(');
+                        for (ops[1..], 0..) |arg, i| {
+                            if (i > 0) try w.writeAll(", ");
+                            try writeOperand(mod, func, arg, w);
+                        }
+                        try w.writeByte(')');
+                    },
+                    .jump => {
+                        try w.writeByte(' ');
+                        try writeEdge(mod, func, extra.jump, w);
+                    },
+                    .branch => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeEdge(mod, func, extra.branch.then_edge, w);
+                        try w.writeAll(", ");
+                        try writeEdge(mod, func, extra.branch.else_edge, w);
+                    },
+                    .switch_term => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeEdge(mod, func, extra.switch_data.default_edge, w);
+                        try w.writeAll(", [");
+                        const cases = extra.switch_data.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
+                        for (cases, 0..) |c, i| {
+                            if (i > 0) try w.writeAll(", ");
+                            try writeLiteral(mod, c.value, w);
+                            try w.writeAll(": ");
+                            try writeEdge(mod, func, c.edge, w);
+                        }
+                        try w.writeByte(']');
+                    },
+                    .ret => {
+                        if (ops.len > 0) {
+                            try w.writeByte(' ');
+                            for (ops, 0..) |rv, i| {
+                                if (i > 0) try w.writeAll(", ");
+                                try writeOperand(mod, func, rv, w);
+                            }
+                        }
+                    },
+                    .trap => {
+                        try w.writeByte(' ');
+                        try writeSymbol(mod, extra.trap_code, w);
+                    },
+                }
+                try w.writeByte('\n');
+            }
+        }
+        try w.writeAll("}\n");
+    }
+}
+
+const context = @import("../core/context.zig");
+const diag = @import("../core/diag.zig");
+const parser = @import("parser.zig");
+
+fn assertRoundTrip(source: []const u8) ![]u8 {
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+
+    var mod1 = try parser.parse(&ctx, source, &diags);
+    defer mod1.deinit();
+    try std.testing.expect(!diags.hasErrors());
+
+    var out1: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    errdefer out1.deinit();
+    try printModule(&mod1, &out1.writer);
+
+    var mod2 = try parser.parse(&ctx, out1.written(), &diags);
+    defer mod2.deinit();
+    try std.testing.expect(!diags.hasErrors());
+
+    var out2: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out2.deinit();
+    try printModule(&mod2, &out2.writer);
+
+    try std.testing.expectEqualStrings(out1.written(), out2.written());
+    return out1.toOwnedSlice();
+}
+
+test "parser and printer canonical round-trip on HIR examples" {
+    const sum_src =
+        \\hir 0.1
+        \\module @example
+        \\
+        \\func @sum(%n: i64) -> i64 {
+        \\entry:
+        \\    jump loop(0, 0)
+        \\loop(%i: i64, %acc: i64):
+        \\    %more = icmp.ult %i, %n
+        \\    branch %more, body, exit(%acc)
+        \\body:
+        \\    %next = add %i, 1
+        \\    %total = add %acc, %i
+        \\    jump loop(%next, %total)
+        \\exit(%result: i64):
+        \\    ret %result
+        \\}
+    ;
+    const printed_sum = try assertRoundTrip(sum_src);
+    defer std.testing.allocator.free(printed_sum);
+    try std.testing.expect(std.mem.indexOf(u8, printed_sum, "    %more = icmp.ult %i, %n\n") != null);
+
+    const globals_src =
+        \\hir 0.1
+        \\module @globals
+        \\target "aarch64-apple-darwin"
+        \\
+        \\type @Pair = struct<i32, i64>
+        \\global @counter: i64 [align(8)] = 0
+        \\global @label: array<3, i8> [readonly] = [65, 66, 0]
+        \\extern func @puts(%s: ptr) -> i32 [cc(c)]
+        \\
+        \\func @main() -> i32 [cc(c), export] {
+        \\entry:
+        \\    %p = addr @label
+        \\    %status = call @puts(%p)
+        \\    ret %status
+        \\}
+    ;
+    const printed_globals = try assertRoundTrip(globals_src);
+    defer std.testing.allocator.free(printed_globals);
+    try std.testing.expect(std.mem.indexOf(u8, printed_globals, "type @Pair = struct<i32, i64>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed_globals, "func @main() -> i32 [cc(c), export]") != null);
+}
+
+test "parser and printer round-trip multi-result, switch, fp, memory, and call.indirect" {
+    const src =
+        \\hir 0.1
+        \\module @features requires [core]
+        \\
+        \\type @Pair = packed<i8, i64>
+        \\
+        \\func @kernel_scalar(%a: i32, %b: i32, %fn: fnptr<(i32)->i32, c>) -> (i32, bool) {
+        \\entry:
+        \\    %sum, %ovf = add.checked.s %a, %b
+        \\    %slot = stackalloc.struct<i32, i64> 1 [align(8)]
+        \\    %faddr = fieldaddr.struct<i32, i64> %slot, 1
+        \\    %wide = sext.i64 %sum
+        \\    store %faddr, %wide [volatile, align(8)]
+        \\    %loaded = load.i64 %faddr [volatile, align(8)]
+        \\    %f0 = const.f32 bits<f32>(0x3f800000)
+        \\    %f1 = const.f32 -inf
+        \\    %f2 = fadd %f0, %f1
+        \\    %ok = fisnan %f2
+        \\    guard %ok, domain_err
+        \\    switch %a, done(%sum, %ovf), [0: call_blk, 1: fail_blk]
+        \\call_blk:
+        \\    %c = call.indirect %fn(%sum)
+        \\    jump done(%c, false)
+        \\fail_blk:
+        \\    trap unreachable
+        \\done(%res: i32, %flag: bool):
+        \\    ret %res, %flag
+        \\}
+    ;
+    const printed = try assertRoundTrip(src);
+    defer std.testing.allocator.free(printed);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "%sum, %ovf = add.checked.s %a, %b") != null);
+    try std.testing.expect(std.mem.indexOf(u8, printed, "bits<f32>(0x3f800000)") != null);
+}
+
+test "parser rejects malformed inputs and enforces limits/capabilities" {
+    const cases = [_]struct {
+        src: []const u8,
+        expected_err: anyerror,
+        expected_code: []const u8,
+    }{
+        .{
+            .src = "hir 0.2\nmodule @m\n",
+            .expected_err = error.UnsupportedVersion,
+            .expected_code = "HIR-E003",
+        },
+        .{
+            .src = "hir 0.1\nmodule @m requires [simd]\n",
+            .expected_err = error.UnsupportedCapability,
+            .expected_code = "HIR-E004",
+        },
+        .{
+            .src = "hir 0.1\nmodule @m\nkernel @k() {\nentry:\n ret\n}\n",
+            .expected_err = error.UnsupportedCapability,
+            .expected_code = "HIR-E004",
+        },
+        .{
+            .src = "hir 0.1\nmodule @m\nfunc @f() -> void {\nentry:\n %x = bogus 1\n ret\n}\n",
+            .expected_err = error.UnknownOpcode,
+            .expected_code = "HIR-E006",
+        },
+        .{
+            .src = "hir 0.1\nmodule @m\nfunc @f() -> void {\nentry:\n %x = add.i32 1, 2\n ret\n}\n",
+            .expected_err = error.UnknownOpcode,
+            .expected_code = "HIR-E006",
+        },
+        .{
+            .src = "hir 0.1\nmodule @m\nfunc @f() -> void {\nentry:\n jump missing\n}\n",
+            .expected_err = error.UndefinedSymbol,
+            .expected_code = "HIR-E008",
+        },
+        .{
+            .src = "hir 0.1\nmodule @m\nfunc @f() -> void {\nentry:\n %r = add %missing, 1\n ret\n}\n",
+            .expected_err = error.UndefinedSymbol,
+            .expected_code = "HIR-E008",
+        },
+        .{
+            .src = "hir 0.1\nmodule @m\nfunc @f() -> void {\nentry:\n ret\nentry:\n ret\n}\n",
+            .expected_err = error.DuplicateSymbol,
+            .expected_code = "HIR-E007",
+        },
+        .{
+            .src = "hir 0.1\nmodule @m\nglobal @g: i32 [align(3)] = 0\n",
+            .expected_err = error.SyntaxError,
+            .expected_code = "HIR-E009",
+        },
+        .{
+            .src = "hir 0.1\nmodule @m\nfunc @f() -> void {\nentry(%x: i32):\n ret\n}\n",
+            .expected_err = error.EntryBlockParamNotAllowed,
+            .expected_code = "HIR-E005",
+        },
+    };
+
+    for (cases) |tc| {
+        var ctx = context.Context.init(std.testing.allocator, .{});
+        defer ctx.deinit() catch unreachable;
+
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+        defer diags.deinit();
+
+        try std.testing.expectError(tc.expected_err, parser.parse(&ctx, tc.src, &diags));
+        try std.testing.expect(diags.hasErrors());
+        try std.testing.expectEqualStrings(tc.expected_code, diags.items.items[0].code);
+        try std.testing.expectEqual(@as(u32, 0), ctx.liveChildren());
+    }
+
+    // Input size limit and nesting depth limit.
+    {
+        var ctx = context.Context.init(std.testing.allocator, .{ .max_input_bytes = 8, .max_nesting_depth = 2 });
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+
+        try std.testing.expectError(error.ResourceLimitExceeded, parser.parse(&ctx, "hir 0.1\nmodule @too_long\n", &diags));
+        try std.testing.expectEqualStrings("HIR-E001", diags.items.items[0].code);
+    }
+    {
+        var ctx = context.Context.init(std.testing.allocator, .{ .max_nesting_depth = 2 });
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+
+        try std.testing.expectError(
+            error.ResourceLimitExceeded,
+            parser.parse(&ctx, "hir 0.1\nmodule @m\ntype @T = array<4, array<4, array<4, i32>>>\n", &diags),
+        );
+        try std.testing.expectEqualStrings("HIR-E010", diags.items.items[0].code);
+    }
+}
+
+fn parserOomScenario(allocator: std.mem.Allocator) !void {
+    const src =
+        \\hir 0.1
+        \\module @oom
+        \\type @Pair = struct<i32, i64>
+        \\global @g: i32 = 42
+        \\func @f(%x: i32) -> i32 {
+        \\entry:
+        \\    %y = const.i32 1
+        \\    %z = add %x, %y
+        \\    jump exit(%z)
+        \\exit(%r: i32):
+        \\    ret %r
+        \\}
+    ;
+    var ctx = context.Context.init(allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(allocator, 16);
+    defer diags.deinit();
+
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    printModule(&mod, &out.writer) catch |err| {
+        return if (err == error.WriteFailed) error.OutOfMemory else err;
+    };
+}
+
+test "parser and printer oom cleanup" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, parserOomScenario, .{});
+}

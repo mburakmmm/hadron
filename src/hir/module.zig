@@ -1,0 +1,830 @@
+const std = @import("std");
+const ids = @import("../core/ids.zig");
+const limits_mod = @import("../core/limits.zig");
+const arena_mod = @import("../core/arena.zig");
+const context = @import("../core/context.zig");
+const diag = @import("../core/diag.zig");
+const types = @import("types.zig");
+
+pub const ModuleError = limits_mod.LimitError || types.TypeError || error{
+    InvalidFunction,
+    InvalidBlock,
+    InvalidValue,
+    EntryBlockParamNotAllowed,
+};
+
+pub const ValueDef = union(enum) {
+    func_param: u32,
+    block_param: struct {
+        block: ids.BlockId,
+        index: u32,
+    },
+    inst_result: struct {
+        inst: ids.InstId,
+        index: u32,
+    },
+};
+
+pub const Value = struct {
+    ty: ids.TypeId,
+    def: ValueDef,
+};
+
+pub const Literal = union(enum) {
+    int: i128,
+    boolean: bool,
+    float_f64: f64,
+    float_bits: struct {
+        ty: ids.TypeId,
+        bits: u64,
+    },
+    null_ptr,
+};
+
+pub const Operand = union(enum) {
+    value: ids.ValueId,
+    literal: Literal,
+};
+
+pub const Edge = struct {
+    target: ids.BlockId,
+    args: ids.IndexSpan = .empty,
+};
+
+pub const SwitchCase = struct {
+    value: Literal,
+    edge: Edge,
+};
+
+pub const MemAttrs = struct {
+    align_bytes: ?u32 = null,
+    is_volatile: bool = false,
+};
+
+pub const SymbolAttrs = struct {
+    cc: ?types.CallingConv = null,
+    is_export: bool = false,
+    is_readonly: bool = false,
+    align_bytes: ?u32 = null,
+};
+
+pub const InstExtra = union(enum) {
+    none,
+    symbol: ids.SymbolId,
+    field_index: u32,
+    trap_code: ids.SymbolId,
+    mem_attrs: MemAttrs,
+    jump: Edge,
+    branch: struct {
+        then_edge: Edge,
+        else_edge: Edge,
+    },
+    switch_data: struct {
+        default_edge: Edge,
+        cases: ids.IndexSpan,
+    },
+};
+
+pub const Inst = struct {
+    opcode: u16,
+    ty: ids.TypeId,
+    block: ids.BlockId,
+    operands: ids.IndexSpan,
+    results: ids.IndexSpan,
+    uses_rich_operands: bool = false,
+    alive: bool = true,
+};
+
+pub const Block = struct {
+    params: std.ArrayList(ids.ValueId) = .empty,
+    insts: std.ArrayList(ids.InstId) = .empty,
+    alive: bool = true,
+
+    pub fn deinit(self: *Block, allocator: std.mem.Allocator) void {
+        self.params.deinit(allocator);
+        self.insts.deinit(allocator);
+    }
+};
+
+pub const TypeAlias = struct {
+    name: ids.SymbolId,
+    ty: ids.TypeId,
+    span: diag.SourceSpan = .{},
+};
+
+pub const GlobalInit = union(enum) {
+    zero,
+    scalar: Literal,
+    addr_sym: ids.SymbolId,
+    aggregate: struct {
+        elements: ids.IndexSpan,
+        is_struct: bool,
+    },
+};
+
+pub const Global = struct {
+    name: ids.SymbolId,
+    ty: ids.TypeId,
+    attrs: SymbolAttrs = .{},
+    is_extern: bool = false,
+    init: ?GlobalInit = null,
+    span: diag.SourceSpan = .{},
+};
+
+/// Function-scoped IR storage supporting dense IDs and non-monotonic edits.
+pub const Function = struct {
+    name: ids.SymbolId,
+    cc: types.CallingConv,
+    is_declaration: bool,
+    attrs: SymbolAttrs = .{},
+    span: diag.SourceSpan = .{},
+    params: std.ArrayList(ids.ValueId) = .empty,
+    result_types: std.ArrayList(ids.TypeId) = .empty,
+    blocks: std.ArrayList(Block) = .empty,
+    block_order: std.ArrayList(ids.BlockId) = .empty,
+    block_names: std.ArrayList(ids.SymbolId) = .empty,
+    insts: std.ArrayList(Inst) = .empty,
+    inst_spans: std.ArrayList(diag.SourceSpan) = .empty,
+    inst_extras: std.ArrayList(InstExtra) = .empty,
+    values: std.ArrayList(Value) = .empty,
+    value_names: std.ArrayList(ids.SymbolId) = .empty,
+    operand_pool: std.ArrayList(ids.ValueId) = .empty,
+    rich_operand_pool: std.ArrayList(Operand) = .empty,
+    result_pool: std.ArrayList(ids.ValueId) = .empty,
+    edge_arg_pool: std.ArrayList(Operand) = .empty,
+    switch_cases: std.ArrayList(SwitchCase) = .empty,
+
+    pub fn init(
+        allocator: std.mem.Allocator,
+        name: ids.SymbolId,
+        param_types: []const ids.TypeId,
+        result_types: []const ids.TypeId,
+        cc: types.CallingConv,
+        is_declaration: bool,
+        type_pool: *const types.TypePool,
+        limits: limits_mod.ResourceLimits,
+    ) ModuleError!Function {
+        if (param_types.len > limits.max_aggregate_fields or result_types.len > limits.max_aggregate_fields) {
+            return error.ResourceLimitExceeded;
+        }
+        if (param_types.len > @as(usize, limits.max_values_per_func)) {
+            return error.ResourceLimitExceeded;
+        }
+        for (param_types) |pt| {
+            if (!type_pool.isValueType(pt)) return error.InvalidType;
+        }
+        for (result_types) |rt| {
+            if (!type_pool.isValueType(rt)) return error.InvalidType;
+        }
+
+        var func: Function = .{
+            .name = name,
+            .cc = cc,
+            .is_declaration = is_declaration,
+        };
+        errdefer func.deinit(allocator);
+
+        try func.result_types.appendSlice(allocator, result_types);
+        try func.params.ensureUnusedCapacity(allocator, param_types.len);
+        try func.values.ensureUnusedCapacity(allocator, param_types.len);
+        try func.value_names.ensureUnusedCapacity(allocator, param_types.len);
+
+        for (param_types, 0..) |pt, idx| {
+            const val_id = try ids.ValueId.fromIndex(func.values.items.len);
+            func.values.appendAssumeCapacity(.{
+                .ty = pt,
+                .def = .{ .func_param = @intCast(idx) },
+            });
+            func.value_names.appendAssumeCapacity(.invalid);
+            func.params.appendAssumeCapacity(val_id);
+        }
+
+        return func;
+    }
+
+    pub fn deinit(self: *Function, allocator: std.mem.Allocator) void {
+        for (self.blocks.items) |*blk| {
+            blk.deinit(allocator);
+        }
+        self.params.deinit(allocator);
+        self.result_types.deinit(allocator);
+        self.blocks.deinit(allocator);
+        self.block_order.deinit(allocator);
+        self.block_names.deinit(allocator);
+        self.insts.deinit(allocator);
+        self.inst_spans.deinit(allocator);
+        self.inst_extras.deinit(allocator);
+        self.values.deinit(allocator);
+        self.value_names.deinit(allocator);
+        self.operand_pool.deinit(allocator);
+        self.rich_operand_pool.deinit(allocator);
+        self.result_pool.deinit(allocator);
+        self.edge_arg_pool.deinit(allocator);
+        self.switch_cases.deinit(allocator);
+    }
+
+    pub fn createBlock(
+        self: *Function,
+        allocator: std.mem.Allocator,
+        limits: limits_mod.ResourceLimits,
+    ) ModuleError!ids.BlockId {
+        return self.createNamedBlock(allocator, .invalid, limits);
+    }
+
+    pub fn createNamedBlock(
+        self: *Function,
+        allocator: std.mem.Allocator,
+        name: ids.SymbolId,
+        limits: limits_mod.ResourceLimits,
+    ) ModuleError!ids.BlockId {
+        try limits_mod.ResourceLimits.checkCount(self.blocks.items.len, limits.max_blocks_per_func);
+        const block_id = try ids.BlockId.fromIndex(self.blocks.items.len);
+
+        try self.blocks.ensureUnusedCapacity(allocator, 1);
+        try self.block_order.ensureUnusedCapacity(allocator, 1);
+        try self.block_names.ensureUnusedCapacity(allocator, 1);
+
+        self.blocks.appendAssumeCapacity(.{});
+        self.block_order.appendAssumeCapacity(block_id);
+        self.block_names.appendAssumeCapacity(name);
+        return block_id;
+    }
+
+    pub fn addBlockParam(
+        self: *Function,
+        allocator: std.mem.Allocator,
+        block_id: ids.BlockId,
+        ty: ids.TypeId,
+        type_pool: *const types.TypePool,
+        limits: limits_mod.ResourceLimits,
+    ) ModuleError!ids.ValueId {
+        return self.addNamedBlockParam(allocator, block_id, .invalid, ty, type_pool, limits);
+    }
+
+    pub fn addNamedBlockParam(
+        self: *Function,
+        allocator: std.mem.Allocator,
+        block_id: ids.BlockId,
+        name: ids.SymbolId,
+        ty: ids.TypeId,
+        type_pool: *const types.TypePool,
+        limits: limits_mod.ResourceLimits,
+    ) ModuleError!ids.ValueId {
+        const block_idx = block_id.toIndex() orelse return error.InvalidBlock;
+        if (block_idx >= self.blocks.items.len or !self.blocks.items[block_idx].alive) {
+            return error.InvalidBlock;
+        }
+        if (block_idx == 0) return error.EntryBlockParamNotAllowed;
+        if (!type_pool.isValueType(ty)) return error.InvalidType;
+
+        try limits_mod.ResourceLimits.checkCount(self.values.items.len, limits.max_values_per_func);
+        const val_id = try ids.ValueId.fromIndex(self.values.items.len);
+
+        try self.values.ensureUnusedCapacity(allocator, 1);
+        try self.value_names.ensureUnusedCapacity(allocator, 1);
+        try self.blocks.items[block_idx].params.ensureUnusedCapacity(allocator, 1);
+
+        const param_index: u32 = @intCast(self.blocks.items[block_idx].params.items.len);
+        self.values.appendAssumeCapacity(.{
+            .ty = ty,
+            .def = .{ .block_param = .{ .block = block_id, .index = param_index } },
+        });
+        self.value_names.appendAssumeCapacity(name);
+        self.blocks.items[block_idx].params.appendAssumeCapacity(val_id);
+        return val_id;
+    }
+
+    pub fn setFuncParamName(self: *Function, param_idx: usize, name: ids.SymbolId) void {
+        const val_id = self.params.items[param_idx];
+        self.value_names.items[val_id.toIndex().?] = name;
+    }
+
+    pub fn appendInst(
+        self: *Function,
+        allocator: std.mem.Allocator,
+        block_id: ids.BlockId,
+        opcode: u16,
+        ty: ids.TypeId,
+        operands: []const ids.ValueId,
+        result_types: []const ids.TypeId,
+        type_pool: *const types.TypePool,
+        limits: limits_mod.ResourceLimits,
+    ) ModuleError!ids.InstId {
+        const block_idx = block_id.toIndex() orelse return error.InvalidBlock;
+        if (block_idx >= self.blocks.items.len or !self.blocks.items[block_idx].alive) {
+            return error.InvalidBlock;
+        }
+        if (type_pool.get(ty) == null) return error.InvalidType;
+
+        for (operands) |op| {
+            const op_idx = op.toIndex() orelse return error.InvalidValue;
+            if (op_idx >= self.values.items.len) return error.InvalidValue;
+        }
+        for (result_types) |rt| {
+            if (!type_pool.isValueType(rt)) return error.InvalidType;
+        }
+
+        try limits_mod.ResourceLimits.checkCount(self.insts.items.len, limits.max_insts_per_func);
+        const inst_id = try ids.InstId.fromIndex(self.insts.items.len);
+
+        const next_val_count = try limits_mod.ResourceLimits.checkedAddU64(
+            @intCast(self.values.items.len),
+            @intCast(result_types.len),
+            @intCast(limits.max_values_per_func),
+        );
+        if (next_val_count > ids.ValueId.invalid_raw) return error.IdOverflow;
+
+        if (self.operand_pool.items.len + operands.len > std.math.maxInt(u32)) return error.IdOverflow;
+        if (self.result_pool.items.len + result_types.len > std.math.maxInt(u32)) return error.IdOverflow;
+
+        try self.insts.ensureUnusedCapacity(allocator, 1);
+        try self.inst_spans.ensureUnusedCapacity(allocator, 1);
+        try self.inst_extras.ensureUnusedCapacity(allocator, 1);
+        try self.blocks.items[block_idx].insts.ensureUnusedCapacity(allocator, 1);
+        try self.operand_pool.ensureUnusedCapacity(allocator, operands.len);
+        try self.result_pool.ensureUnusedCapacity(allocator, result_types.len);
+        try self.values.ensureUnusedCapacity(allocator, result_types.len);
+        try self.value_names.ensureUnusedCapacity(allocator, result_types.len);
+
+        const op_start: u32 = @intCast(self.operand_pool.items.len);
+        self.operand_pool.appendSliceAssumeCapacity(operands);
+
+        const res_start: u32 = @intCast(self.result_pool.items.len);
+        for (result_types, 0..) |rt, idx| {
+            const val_id = ids.ValueId.fromIndex(self.values.items.len) catch unreachable;
+            self.values.appendAssumeCapacity(.{
+                .ty = rt,
+                .def = .{ .inst_result = .{ .inst = inst_id, .index = @intCast(idx) } },
+            });
+            self.value_names.appendAssumeCapacity(.invalid);
+            self.result_pool.appendAssumeCapacity(val_id);
+        }
+
+        self.insts.appendAssumeCapacity(.{
+            .opcode = opcode,
+            .ty = ty,
+            .block = block_id,
+            .operands = .{ .start = op_start, .len = @intCast(operands.len) },
+            .results = .{ .start = res_start, .len = @intCast(result_types.len) },
+            .uses_rich_operands = false,
+            .alive = true,
+        });
+        self.inst_spans.appendAssumeCapacity(.{});
+        self.inst_extras.appendAssumeCapacity(.none);
+        self.blocks.items[block_idx].insts.appendAssumeCapacity(inst_id);
+        return inst_id;
+    }
+
+    pub fn appendRichInst(
+        self: *Function,
+        allocator: std.mem.Allocator,
+        block_id: ids.BlockId,
+        opcode: u16,
+        ty: ids.TypeId,
+        operands: []const Operand,
+        result_types: []const ids.TypeId,
+        result_names: []const ids.SymbolId,
+        extra: InstExtra,
+        span: diag.SourceSpan,
+        allow_forward_refs: bool,
+        type_pool: *const types.TypePool,
+        limits: limits_mod.ResourceLimits,
+    ) ModuleError!ids.InstId {
+        const block_idx = block_id.toIndex() orelse return error.InvalidBlock;
+        if (block_idx >= self.blocks.items.len or !self.blocks.items[block_idx].alive) {
+            return error.InvalidBlock;
+        }
+        if (type_pool.get(ty) == null) return error.InvalidType;
+        if (result_names.len != 0 and result_names.len != result_types.len) return error.InvalidValue;
+
+        for (operands) |op| {
+            switch (op) {
+                .value => |v| {
+                    if (!v.isValid()) {
+                        if (!allow_forward_refs) return error.InvalidValue;
+                    } else {
+                        const op_idx = v.toIndex().?;
+                        if (op_idx >= self.values.items.len) return error.InvalidValue;
+                    }
+                },
+                .literal => {},
+            }
+        }
+        for (result_types) |rt| {
+            if (!type_pool.isValueType(rt)) return error.InvalidType;
+        }
+
+        try limits_mod.ResourceLimits.checkCount(self.insts.items.len, limits.max_insts_per_func);
+        const inst_id = try ids.InstId.fromIndex(self.insts.items.len);
+
+        const next_val_count = try limits_mod.ResourceLimits.checkedAddU64(
+            @intCast(self.values.items.len),
+            @intCast(result_types.len),
+            @intCast(limits.max_values_per_func),
+        );
+        if (next_val_count > ids.ValueId.invalid_raw) return error.IdOverflow;
+
+        if (self.rich_operand_pool.items.len + operands.len > std.math.maxInt(u32)) return error.IdOverflow;
+        if (self.result_pool.items.len + result_types.len > std.math.maxInt(u32)) return error.IdOverflow;
+
+        try self.insts.ensureUnusedCapacity(allocator, 1);
+        try self.inst_spans.ensureUnusedCapacity(allocator, 1);
+        try self.inst_extras.ensureUnusedCapacity(allocator, 1);
+        try self.blocks.items[block_idx].insts.ensureUnusedCapacity(allocator, 1);
+        try self.rich_operand_pool.ensureUnusedCapacity(allocator, operands.len);
+        try self.result_pool.ensureUnusedCapacity(allocator, result_types.len);
+        try self.values.ensureUnusedCapacity(allocator, result_types.len);
+        try self.value_names.ensureUnusedCapacity(allocator, result_types.len);
+
+        const op_start: u32 = @intCast(self.rich_operand_pool.items.len);
+        self.rich_operand_pool.appendSliceAssumeCapacity(operands);
+
+        const res_start: u32 = @intCast(self.result_pool.items.len);
+        for (result_types, 0..) |rt, idx| {
+            const val_id = ids.ValueId.fromIndex(self.values.items.len) catch unreachable;
+            self.values.appendAssumeCapacity(.{
+                .ty = rt,
+                .def = .{ .inst_result = .{ .inst = inst_id, .index = @intCast(idx) } },
+            });
+            const name_id = if (result_names.len > 0) result_names[idx] else .invalid;
+            self.value_names.appendAssumeCapacity(name_id);
+            self.result_pool.appendAssumeCapacity(val_id);
+        }
+
+        self.insts.appendAssumeCapacity(.{
+            .opcode = opcode,
+            .ty = ty,
+            .block = block_id,
+            .operands = .{ .start = op_start, .len = @intCast(operands.len) },
+            .results = .{ .start = res_start, .len = @intCast(result_types.len) },
+            .uses_rich_operands = true,
+            .alive = true,
+        });
+        self.inst_spans.appendAssumeCapacity(span);
+        self.inst_extras.appendAssumeCapacity(extra);
+        self.blocks.items[block_idx].insts.appendAssumeCapacity(inst_id);
+        return inst_id;
+    }
+
+    pub fn appendEdgeArgs(self: *Function, allocator: std.mem.Allocator, args: []const Operand) error{ IdOverflow, OutOfMemory }!ids.IndexSpan {
+        if (args.len == 0) return .empty;
+        if (self.edge_arg_pool.items.len + args.len > std.math.maxInt(u32)) return error.IdOverflow;
+        const start: u32 = @intCast(self.edge_arg_pool.items.len);
+        try self.edge_arg_pool.appendSlice(allocator, args);
+        return .{ .start = start, .len = @intCast(args.len) };
+    }
+
+    pub fn appendSwitchCases(self: *Function, allocator: std.mem.Allocator, cases: []const SwitchCase) error{ IdOverflow, OutOfMemory }!ids.IndexSpan {
+        if (cases.len == 0) return .empty;
+        if (self.switch_cases.items.len + cases.len > std.math.maxInt(u32)) return error.IdOverflow;
+        const start: u32 = @intCast(self.switch_cases.items.len);
+        try self.switch_cases.appendSlice(allocator, cases);
+        return .{ .start = start, .len = @intCast(cases.len) };
+    }
+
+    pub fn instOperands(self: *const Function, inst_id: ids.InstId) ?[]const ids.ValueId {
+        const idx = inst_id.toIndex() orelse return null;
+        if (idx >= self.insts.items.len) return null;
+        const inst = self.insts.items[idx];
+        if (inst.uses_rich_operands) return null;
+        return inst.operands.slice(ids.ValueId, self.operand_pool.items);
+    }
+
+    pub fn instRichOperands(self: *const Function, inst_id: ids.InstId) ?[]const Operand {
+        const idx = inst_id.toIndex() orelse return null;
+        if (idx >= self.insts.items.len) return null;
+        const inst = self.insts.items[idx];
+        if (!inst.uses_rich_operands) return null;
+        return inst.operands.slice(Operand, self.rich_operand_pool.items);
+    }
+
+    pub fn instExtra(self: *const Function, inst_id: ids.InstId) ?InstExtra {
+        const idx = inst_id.toIndex() orelse return null;
+        if (idx >= self.inst_extras.items.len) return null;
+        return self.inst_extras.items[idx];
+    }
+
+    pub fn instResults(self: *const Function, inst_id: ids.InstId) ?[]const ids.ValueId {
+        const idx = inst_id.toIndex() orelse return null;
+        if (idx >= self.insts.items.len) return null;
+        return self.insts.items[idx].results.slice(ids.ValueId, self.result_pool.items);
+    }
+};
+
+/// Top-level HIR module owning immutable symbol/type storage, functions, and revisions.
+pub const Module = struct {
+    ctx: *context.Context,
+    arena: std.heap.ArenaAllocator,
+    symbols: arena_mod.StringInterner = .{},
+    types: types.TypePool,
+    name: ids.SymbolId = .invalid,
+    hir_major: u16 = 0,
+    hir_minor: u16 = 1,
+    target_triple: ?[]const u8 = null,
+    type_aliases: std.ArrayList(TypeAlias) = .empty,
+    globals: std.ArrayList(Global) = .empty,
+    global_init_pool: std.ArrayList(GlobalInit) = .empty,
+    functions: std.ArrayList(Function) = .empty,
+    revision: ids.Revision = .initial,
+    verified_revision: ?ids.Revision = null,
+
+    pub fn init(ctx: *context.Context) ModuleError!Module {
+        var arena = std.heap.ArenaAllocator.init(ctx.allocator);
+        errdefer arena.deinit();
+
+        var type_pool = try types.TypePool.init(ctx.allocator, ctx.limits);
+        errdefer type_pool.deinit();
+
+        ctx.acquireChild();
+        return .{
+            .ctx = ctx,
+            .arena = arena,
+            .types = type_pool,
+        };
+    }
+
+    pub fn deinit(self: *Module) void {
+        for (self.functions.items) |*func| {
+            func.deinit(self.ctx.allocator);
+        }
+        self.functions.deinit(self.ctx.allocator);
+        self.type_aliases.deinit(self.ctx.allocator);
+        self.globals.deinit(self.ctx.allocator);
+        self.global_init_pool.deinit(self.ctx.allocator);
+        self.symbols.deinit(self.ctx.allocator);
+        self.types.deinit();
+        self.arena.deinit();
+        self.ctx.releaseChild();
+    }
+
+    pub fn internSymbol(self: *Module, text: []const u8) arena_mod.StringInterner.InternError!ids.SymbolId {
+        const res = try self.symbols.intern(
+            self.ctx.allocator,
+            self.arena.allocator(),
+            text,
+            self.ctx.limits.max_symbols,
+        );
+        if (res.inserted) {
+            _ = self.bumpRevision();
+        }
+        return res.id;
+    }
+
+    pub fn setHeader(self: *Module, major: u16, minor: u16, name_text: []const u8, target_triple: ?[]const u8) !void {
+        self.hir_major = major;
+        self.hir_minor = minor;
+        self.name = try self.internSymbol(name_text);
+        if (target_triple) |triple| {
+            self.target_triple = try self.arena.allocator().dupe(u8, triple);
+        } else {
+            self.target_triple = null;
+        }
+        _ = self.bumpRevision();
+    }
+
+    pub fn addTypeAlias(self: *Module, name_text: []const u8, ty: ids.TypeId, span: diag.SourceSpan) !void {
+        const sym = try self.internSymbol(name_text);
+        try self.type_aliases.append(self.ctx.allocator, .{
+            .name = sym,
+            .ty = ty,
+            .span = span,
+        });
+        _ = self.bumpRevision();
+    }
+
+    pub fn findTypeAlias(self: *const Module, name_text: []const u8) ?ids.TypeId {
+        const sym = self.symbols.lookup(name_text) orelse return null;
+        for (self.type_aliases.items) |alias| {
+            if (ids.SymbolId.eql(alias.name, sym)) return alias.ty;
+        }
+        return null;
+    }
+
+    pub fn addGlobal(self: *Module, global: Global) !ids.GlobalId {
+        const gid = try ids.GlobalId.fromIndex(self.globals.items.len);
+        try self.globals.append(self.ctx.allocator, global);
+        _ = self.bumpRevision();
+        return gid;
+    }
+
+    pub fn appendGlobalInits(self: *Module, inits: []const GlobalInit) error{ IdOverflow, OutOfMemory }!ids.IndexSpan {
+        if (inits.len == 0) return .empty;
+        if (self.global_init_pool.items.len + inits.len > std.math.maxInt(u32)) return error.IdOverflow;
+        const start: u32 = @intCast(self.global_init_pool.items.len);
+        try self.global_init_pool.appendSlice(self.ctx.allocator, inits);
+        return .{ .start = start, .len = @intCast(inits.len) };
+    }
+
+    pub fn createFunction(
+        self: *Module,
+        name_text: []const u8,
+        param_types: []const ids.TypeId,
+        result_types: []const ids.TypeId,
+        cc: types.CallingConv,
+        is_declaration: bool,
+    ) ModuleError!ids.FuncId {
+        try limits_mod.ResourceLimits.checkCount(self.functions.items.len, self.ctx.limits.max_functions);
+        const func_id = try ids.FuncId.fromIndex(self.functions.items.len);
+
+        try self.functions.ensureUnusedCapacity(self.ctx.allocator, 1);
+
+        const sym_res = try self.symbols.intern(
+            self.ctx.allocator,
+            self.arena.allocator(),
+            name_text,
+            self.ctx.limits.max_symbols,
+        );
+        var func = try Function.init(
+            self.ctx.allocator,
+            sym_res.id,
+            param_types,
+            result_types,
+            cc,
+            is_declaration,
+            &self.types,
+            self.ctx.limits,
+        );
+        errdefer func.deinit(self.ctx.allocator);
+
+        self.functions.appendAssumeCapacity(func);
+        _ = self.bumpRevision();
+        return func_id;
+    }
+
+    pub fn getFunction(self: *Module, id: ids.FuncId) ?*Function {
+        const idx = id.toIndex() orelse return null;
+        if (idx >= self.functions.items.len) return null;
+        return &self.functions.items[idx];
+    }
+
+    pub fn getFunctionConst(self: *const Module, id: ids.FuncId) ?*const Function {
+        const idx = id.toIndex() orelse return null;
+        if (idx >= self.functions.items.len) return null;
+        return &self.functions.items[idx];
+    }
+
+    pub fn bumpRevision(self: *Module) ids.Revision {
+        self.revision = self.revision.next();
+        self.verified_revision = null;
+        return self.revision;
+    }
+
+    pub fn markVerified(self: *Module) void {
+        self.verified_revision = self.revision;
+    }
+
+    pub fn isVerified(self: *const Module) bool {
+        if (self.verified_revision) |verified| {
+            return verified == self.revision;
+        }
+        return false;
+    }
+};
+
+test "module ownership, revisions, blocks, values, and context busy guard" {
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+
+    {
+        var mod = try Module.init(&ctx);
+        defer mod.deinit();
+
+        try std.testing.expectEqual(@as(u32, 1), ctx.liveChildren());
+        try std.testing.expectError(error.Busy, ctx.deinit());
+        try std.testing.expect(!mod.isVerified());
+
+        const fid = try mod.createFunction(
+            "add_one",
+            &.{types.TypePool.i32_id},
+            &.{types.TypePool.i32_id},
+            .internal,
+            false,
+        );
+        const rev_after_fn = mod.revision;
+        try std.testing.expect(rev_after_fn.raw() > 0);
+        mod.markVerified();
+        try std.testing.expect(mod.isVerified());
+
+        const func = mod.getFunction(fid).?;
+        const entry = try func.createBlock(ctx.allocator, ctx.limits);
+        const exit_blk = try func.createBlock(ctx.allocator, ctx.limits);
+
+        try std.testing.expectError(
+            error.EntryBlockParamNotAllowed,
+            func.addBlockParam(ctx.allocator, entry, types.TypePool.i32_id, &mod.types, ctx.limits),
+        );
+
+        const blk_arg = try func.addBlockParam(ctx.allocator, exit_blk, types.TypePool.i32_id, &mod.types, ctx.limits);
+        const inst_id = try func.appendInst(
+            ctx.allocator,
+            entry,
+            1,
+            types.TypePool.i32_id,
+            &.{func.params.items[0]},
+            &.{types.TypePool.i32_id},
+            &mod.types,
+            ctx.limits,
+        );
+
+        try std.testing.expectEqual(@as(usize, 1), func.instOperands(inst_id).?.len);
+        try std.testing.expectEqual(@as(usize, 1), func.instResults(inst_id).?.len);
+        try std.testing.expect(ids.ValueId.eql(blk_arg, func.blocks.items[exit_blk.toIndex().?].params.items[0]));
+
+        _ = mod.bumpRevision();
+        try std.testing.expect(!mod.isVerified());
+        try std.testing.expect(mod.revision.raw() > rev_after_fn.raw());
+    }
+
+    try std.testing.expectEqual(@as(u32, 0), ctx.liveChildren());
+}
+
+test "module resource limits and negative validation" {
+    var ctx = context.Context.init(std.testing.allocator, .{
+        .max_functions = 1,
+        .max_blocks_per_func = 1,
+        .max_insts_per_func = 1,
+        .max_values_per_func = 2,
+    });
+    defer ctx.deinit() catch unreachable;
+
+    var mod = try Module.init(&ctx);
+    defer mod.deinit();
+
+    try std.testing.expectError(
+        error.InvalidType,
+        mod.createFunction("bad", &.{types.TypePool.void_id}, &.{}, .internal, false),
+    );
+
+    const fid = try mod.createFunction("f0", &.{types.TypePool.i32_id}, &.{types.TypePool.i32_id}, .internal, false);
+    try std.testing.expectError(
+        error.ResourceLimitExceeded,
+        mod.createFunction("f1", &.{}, &.{}, .internal, false),
+    );
+
+    const func = mod.getFunction(fid).?;
+    const b0 = try func.createBlock(ctx.allocator, ctx.limits);
+    try std.testing.expectError(error.ResourceLimitExceeded, func.createBlock(ctx.allocator, ctx.limits));
+
+    try std.testing.expectError(
+        error.InvalidValue,
+        func.appendInst(ctx.allocator, b0, 1, types.TypePool.i32_id, &.{.invalid}, &.{}, &mod.types, ctx.limits),
+    );
+    try std.testing.expectError(
+        error.InvalidBlock,
+        func.appendInst(ctx.allocator, .invalid, 1, types.TypePool.i32_id, &.{}, &.{}, &mod.types, ctx.limits),
+    );
+
+    _ = try func.appendInst(
+        ctx.allocator,
+        b0,
+        1,
+        types.TypePool.i32_id,
+        &.{func.params.items[0]},
+        &.{types.TypePool.i32_id},
+        &mod.types,
+        ctx.limits,
+    );
+    try std.testing.expectError(
+        error.ResourceLimitExceeded,
+        func.appendInst(ctx.allocator, b0, 2, types.TypePool.i32_id, &.{}, &.{}, &mod.types, ctx.limits),
+    );
+}
+
+fn moduleOomScenario(allocator: std.mem.Allocator) !void {
+    var ctx = context.Context.init(allocator, .{});
+    defer ctx.deinit() catch unreachable;
+
+    var mod = try Module.init(&ctx);
+    defer mod.deinit();
+
+    const pair_ty = try mod.types.internStruct(&.{ types.TypePool.i32_id, types.TypePool.i64_id }, false);
+    const fid = try mod.createFunction("sum_pair", &.{pair_ty}, &.{types.TypePool.i64_id}, .c, false);
+    const func = mod.getFunction(fid).?;
+    const entry = try func.createBlock(ctx.allocator, ctx.limits);
+    const cont = try func.createBlock(ctx.allocator, ctx.limits);
+    const arg = try func.addBlockParam(ctx.allocator, cont, types.TypePool.i64_id, &mod.types, ctx.limits);
+    _ = try func.appendInst(
+        ctx.allocator,
+        entry,
+        10,
+        types.TypePool.i64_id,
+        &.{func.params.items[0]},
+        &.{types.TypePool.i64_id},
+        &mod.types,
+        ctx.limits,
+    );
+    _ = try func.appendInst(
+        ctx.allocator,
+        cont,
+        11,
+        types.TypePool.void_id,
+        &.{arg},
+        &.{},
+        &mod.types,
+        ctx.limits,
+    );
+}
+
+test "module exhaustive oom cleanup" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, moduleOomScenario, .{});
+}

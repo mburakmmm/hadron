@@ -1,0 +1,30 @@
+hir 0.1
+module @memory_fixture
+
+type @Pair = struct<i8, i64>
+global @counter: i64 [align(8)] = 41
+global @label: array<3, i8> [readonly] = [1, 2, 3]
+
+func @main() -> i64 {
+entry:
+    %pc = addr @counter
+    %cur = load.i64 %pc [align(8)]
+    %next = add %cur, 1
+    store %pc, %next [align(8)]
+    %slot = stackalloc.@Pair 1 [align(8)]
+    %f0 = fieldaddr.@Pair %slot, 0
+    %f1 = fieldaddr.@Pair %slot, 1
+    %pl = addr @label
+    %b0 = load.i8 %pl
+    store %f0, %b0
+    %v100 = const.i64 100
+    store %f1, %v100 [align(8)]
+    %x = load.i8 %f0
+    %xw = sext.i64 %x
+    %y = load.i64 %f1 [align(8)]
+    %c = load.i64 %pc [align(8)]
+    %sum0 = add %xw, %y
+    %sum1 = add %sum0, %c
+    %sub1 = sub %sum1, 1
+    ret %sub1
+}

@@ -1,0 +1,255 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Verify Zig toolchain version
+        run: zig version
+
+      - name: Format check
+        if: runner.os != 'Windows'
+        run: zig build fmt-check
+
+      - name: Build CLI and SDK artifacts
+        run: zig build
+
+      - name: Run unit, CLI, C ABI smoke, and fuzz tests
+        run: zig build test --summary all
+
+      - name: Inspect CLI capability output
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            HADRON="./zig-out/bin/hadron.exe"
+          else
+            HADRON="./zig-out/bin/hadron"
+          fi
+          "$HADRON" version
+          "$HADRON" targets --json
+
+  native-emit-and-run:
+    name: Native Emit & Execute (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-14
+            target: aarch64-apple-darwin
+            cc: cc
+          - name: Linux x86-64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            cc: cc
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            cc: cc
+          - name: Windows x86-64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            cc: zig cc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build Hadron CLI
+        run: zig build -Doptimize=ReleaseSafe
+
+      - name: Emit native object via Hadron and execute with host C linker
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            HADRON="./zig-out/bin/hadron.exe"
+            OBJ="sum.obj"
+            EXE="./ci_native.exe"
+          else
+            HADRON="./zig-out/bin/hadron"
+            OBJ="sum.o"
+            EXE="./ci_native"
+          fi
+
+          cat > sum.hir << 'EOF'
+          hir 0.1
+          module @ci_native
+          func @sum(%n: i64) -> i64 [cc(c), export] {
+          entry:
+              jump loop(0, 0)
+          loop(%i: i64, %acc: i64):
+              %more = icmp.ult %i, %n
+              branch %more, body, exit(%acc)
+          body:
+              %next = add %i, 1
+              %total = add %acc, %i
+              jump loop(%next, %total)
+          exit(%res: i64):
+              ret %res
+          }
+          EOF
+
+          cat > driver.c << 'EOF'
+          #include <stdint.h>
+          #include <stdio.h>
+          extern int64_t sum(int64_t n);
+          int main(void) {
+              int64_t got = sum(100);
+              if (got != 4950) {
+                  fprintf(stderr, "unexpected result: %lld\n", (long long)got);
+                  return 1;
+              }
+              printf("native sum(100) = %lld\n", (long long)got);
+              return 0;
+          }
+          EOF
+
+          "$HADRON" build --emit=obj --target="${{ matrix.target }}" --json -o "$OBJ" sum.hir
+          ${{ matrix.cc }} driver.c "$OBJ" -o "$EXE"
+          "$EXE"
+
+  emit-determinism-matrix:
+    name: Emit 4-Target Matrix (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build Hadron CLI
+        run: zig build -Doptimize=ReleaseFast
+
+      - name: Cross-emit all 4 P0 targets and compute SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > matrix.hir << 'EOF'
+          hir 0.1
+          module @ci_matrix
+          type @Pair = struct<i32, i64>
+          global @ro_c: i64 [readonly] = 17
+          global @rw_c: i64 [export] = 5
+          global @bss_c: i64 [export] = zero
+          extern func @ext_hook(%a: i64, %b: f64) -> i64 [cc(c)]
+          func @kernel(%n: i64, %f: f64) -> i64 [cc(c), export] {
+          entry:
+              %buf = stackalloc.@Pair 2 [align(8)]
+              %f0 = fieldaddr.@Pair %buf, 1
+              store %f0, %n [align(8)]
+              %p1 = ptrindex.@Pair %buf, 1
+              %f1 = fieldaddr.@Pair %p1, 1
+              memcpy %f1, %f0, 8
+              %ld = load.i64 %f1 [align(8)]
+              %h = call @ext_hook(%ld, %f)
+              %prw = addr @rw_c
+              %rv = load.i64 %prw [align(8)]
+              %pbss = addr @bss_c
+              %bv = load.i64 %pbss [align(8)]
+              %s0 = add %h, %rv
+              %s1 = add %s0, %bv
+              ret %s1
+          }
+          EOF
+
+          mkdir -p out_matrix
+          ./zig-out/bin/hadron build --emit=obj --target=aarch64-apple-darwin -o out_matrix/mac.o matrix.hir
+          ./zig-out/bin/hadron build --emit=obj --target=aarch64-unknown-linux-gnu -o out_matrix/arm64_lin.o matrix.hir
+          ./zig-out/bin/hadron build --emit=obj --target=x86_64-unknown-linux-gnu -o out_matrix/x64_lin.o matrix.hir
+          ./zig-out/bin/hadron build --emit=obj --target=x86_64-pc-windows-msvc -o out_matrix/win64.obj matrix.hir
+
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd out_matrix && sha256sum mac.o arm64_lin.o x64_lin.o win64.obj) > sha256.txt
+          else
+            (cd out_matrix && shasum -a 256 mac.o arm64_lin.o x64_lin.o win64.obj) > sha256.txt
+          fi
+          cat sha256.txt
+
+      - name: Upload SHA-256 manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: hashes-${{ matrix.os }}
+          path: sha256.txt
+
+  verify-cross-host-determinism:
+    name: Verify Cross-Host Byte Determinism
+    needs: [emit-determinism-matrix]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: hashes-macos-14
+          path: mac
+      - uses: actions/download-artifact@v4
+        with:
+          name: hashes-ubuntu-latest
+          path: linux
+      - name: Compare ARM64 macOS vs x86-64 Linux SHA-256 manifests
+        run: diff -u mac/sha256.txt linux/sha256.txt
+
+  sdk-c-consumer:
+    name: Standalone C11 SDK Consumer (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build SDK artifacts
+        run: zig build
+
+      - name: Verify zig-out SDK layout and compile standalone C11 consumers
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f zig-out/include/hadron.h
+          test -f zig-out/share/hadron/schemas/hir_opcodes.json
+          test -f zig-out/share/hadron/schemas/capabilities.json
+          cc -std=c11 -Wall -Wextra -Werror -Izig-out/include tests/c_abi_smoke.c zig-out/lib/libhadron.a -lm -o sdk_static
+          ./sdk_static
+          cc -std=c11 -Wall -Wextra -Werror -Izig-out/include tests/c_abi_smoke.c -Lzig-out/lib -lhadron -Wl,-rpath,"$PWD/zig-out/lib" -o sdk_shared
+          ./sdk_shared

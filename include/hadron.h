@@ -1,0 +1,236 @@
+#ifndef HADRON_H
+#define HADRON_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef int32_t hc_status_t;
+
+#define HC_STATUS_OK ((hc_status_t)0)
+#define HC_STATUS_INVALID_ARGUMENT ((hc_status_t)-1)
+#define HC_STATUS_INVALID_INPUT ((hc_status_t)-2)
+#define HC_STATUS_VERIFICATION_FAILED ((hc_status_t)-3)
+#define HC_STATUS_UNSUPPORTED ((hc_status_t)-4)
+#define HC_STATUS_OUT_OF_MEMORY ((hc_status_t)-5)
+#define HC_STATUS_RESOURCE_LIMIT ((hc_status_t)-6)
+#define HC_STATUS_BUSY ((hc_status_t)-7)
+#define HC_STATUS_STALE_HANDLE ((hc_status_t)-8)
+#define HC_STATUS_IO_ERROR ((hc_status_t)-9)
+#define HC_STATUS_INTERNAL_ERROR ((hc_status_t)-10)
+
+#define HC_ABI_VERSION_MAJOR(v) ((uint16_t)(((uint32_t)(v) >> 16) & 0xFFFFu))
+#define HC_ABI_VERSION_MINOR(v) ((uint16_t)((uint32_t)(v) & 0xFFFFu))
+
+typedef struct hc_context hc_context_t;
+typedef struct hc_target hc_target_t;
+typedef struct hc_module hc_module_t;
+typedef struct hc_diagnostics hc_diagnostics_t;
+typedef struct hc_buffer hc_buffer_t;
+typedef struct hc_interp_result hc_interp_result_t;
+
+#define HC_CONTEXT_OPTIONS_VERSION 1u
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t version;
+    uint64_t max_input_bytes;
+    uint64_t max_ir_values;
+    uint32_t max_diagnostics;
+    uint32_t reserved;
+    uint64_t max_interp_steps;
+} hc_context_options_t;
+
+#define HC_SEVERITY_ERROR 0u
+#define HC_SEVERITY_WARNING 1u
+#define HC_SEVERITY_NOTE 2u
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t severity;
+    const char *code;
+    uint64_t code_len;
+    const char *message;
+    uint64_t message_len;
+    uint8_t has_span;
+    uint8_t reserved[3];
+    uint32_t span_start;
+    uint32_t span_end;
+    uint32_t span_line;
+    uint32_t span_col;
+} hc_diagnostic_view_t;
+
+#define HC_TYPE_VOID 0u
+#define HC_TYPE_BOOL 1u
+#define HC_TYPE_I8 2u
+#define HC_TYPE_I16 3u
+#define HC_TYPE_I32 4u
+#define HC_TYPE_I64 5u
+#define HC_TYPE_ISIZE 6u
+#define HC_TYPE_F32 7u
+#define HC_TYPE_F64 8u
+#define HC_TYPE_PTR 9u
+
+#define HC_VAL_BOOL 1u
+#define HC_VAL_I8 2u
+#define HC_VAL_I16 3u
+#define HC_VAL_I32 4u
+#define HC_VAL_I64 5u
+#define HC_VAL_ISIZE 6u
+#define HC_VAL_F32 7u
+#define HC_VAL_F64 8u
+
+typedef struct {
+    uint32_t kind;
+    uint32_t reserved;
+    uint64_t bits;
+} hc_value_t;
+
+#define HC_INTERP_RETURNED 0u
+#define HC_INTERP_TRAPPED 1u
+#define HC_INTERP_MEMORY_VIOLATION 2u
+#define HC_INTERP_RESOURCE_LIMIT 3u
+#define HC_INTERP_UNSUPPORTED 4u
+
+#define HC_OPT_O0 0u
+#define HC_OPT_O1 1u
+#define HC_OPT_O2 2u
+#define HC_OPT_O3 3u
+#define HC_OPT_OS 4u
+#define HC_OPT_OZ 5u
+
+/* ABI version and status names */
+uint32_t hc_get_abi_version(void);
+const char *hc_status_name(hc_status_t status);
+
+/* Context lifecycle (opts may be NULL for defaults; destroy fails with HC_STATUS_BUSY if children live) */
+hc_status_t hc_context_create(const hc_context_options_t *opts, hc_context_t **out);
+hc_status_t hc_context_destroy(hc_context_t *ctx);
+
+#define HC_CAP_INTERPRETER (1u << 0)
+#define HC_CAP_AOT_O0 (1u << 1)
+#define HC_CAP_PIC_BASELINE (1u << 2)
+#define HC_CAP_JIT (1u << 3)
+#define HC_CAP_NFE (1u << 4)
+#define HC_CAP_GPU (1u << 5)
+
+/* Target resolution */
+hc_status_t hc_target_create(hc_context_t *ctx, const uint8_t *triple, uint64_t len, hc_target_t **out);
+hc_status_t hc_target_canonical_triple(const hc_target_t *target, const char **out_ptr, uint64_t *out_len);
+hc_status_t hc_target_pointer_bits(const hc_target_t *target, uint32_t *out_bits);
+hc_status_t hc_target_get_capabilities(const hc_target_t *target, uint32_t *out_flags);
+void hc_target_destroy(hc_target_t *target);
+
+/* Module parsing, builder, verification, printing, and disposal.
+ * When diag != NULL, *diag is set to NULL if no diagnostics were emitted, or to an owned
+ * hc_diagnostics_t handle that the caller must release with hc_diagnostics_destroy(). */
+hc_status_t hc_module_parse(
+    hc_context_t *ctx,
+    const uint8_t *bytes,
+    uint64_t len,
+    hc_module_t **out,
+    hc_diagnostics_t **diag);
+
+hc_status_t hc_module_create(
+    hc_context_t *ctx,
+    const uint8_t *name,
+    uint64_t name_len,
+    hc_module_t **out);
+
+hc_status_t hc_module_add_func(
+    hc_module_t *mod,
+    const uint8_t *name,
+    uint64_t name_len,
+    const uint32_t *param_types,
+    uint64_t param_count,
+    const uint32_t *result_types,
+    uint64_t result_count,
+    uint32_t *out_func_id);
+
+hc_status_t hc_func_add_block(
+    hc_module_t *mod,
+    uint32_t func_id,
+    const uint32_t *param_types,
+    uint64_t param_count,
+    uint32_t *out_block_id);
+
+hc_status_t hc_func_get_param(
+    const hc_module_t *mod,
+    uint32_t func_id,
+    uint32_t param_index,
+    uint32_t *out_value_id);
+
+hc_status_t hc_func_get_block_param(
+    const hc_module_t *mod,
+    uint32_t func_id,
+    uint32_t block_id,
+    uint32_t param_index,
+    uint32_t *out_value_id);
+
+hc_status_t hc_func_append_const_i64(
+    hc_module_t *mod,
+    uint32_t func_id,
+    uint32_t block_id,
+    int64_t value,
+    uint32_t *out_value_id);
+
+hc_status_t hc_func_append_binop(
+    hc_module_t *mod,
+    uint32_t func_id,
+    uint32_t block_id,
+    const uint8_t *mnemonic,
+    uint64_t mnemonic_len,
+    uint32_t lhs_val,
+    uint32_t rhs_val,
+    uint32_t *out_value_id);
+
+hc_status_t hc_func_append_ret(
+    hc_module_t *mod,
+    uint32_t func_id,
+    uint32_t block_id,
+    const uint32_t *values,
+    uint64_t value_count);
+
+hc_status_t hc_module_verify(hc_module_t *mod, hc_diagnostics_t **diag);
+hc_status_t hc_module_print(const hc_module_t *mod, hc_buffer_t **out);
+hc_status_t hc_emit_object(
+    const hc_module_t *mod,
+    const hc_target_t *target,
+    uint32_t opt_level,
+    hc_buffer_t **out,
+    hc_diagnostics_t **diag);
+hc_status_t hc_module_destroy(hc_module_t *mod);
+
+/* Owned byte buffer */
+hc_status_t hc_buffer_view(const hc_buffer_t *buf, const uint8_t **data, uint64_t *len);
+void hc_buffer_destroy(hc_buffer_t *buf);
+
+/* Diagnostics inspection */
+hc_status_t hc_diagnostics_count(const hc_diagnostics_t *diag, uint64_t *out_count);
+hc_status_t hc_diagnostics_get(const hc_diagnostics_t *diag, uint64_t index, hc_diagnostic_view_t *out_view);
+void hc_diagnostics_destroy(hc_diagnostics_t *diag);
+
+/* Reference interpreter execution */
+hc_status_t hc_interp_run(
+    const hc_module_t *mod,
+    const hc_target_t *target,
+    const uint8_t *func_name,
+    uint64_t func_name_len,
+    const hc_value_t *args,
+    uint64_t arg_count,
+    hc_interp_result_t **out_result);
+
+hc_status_t hc_interp_result_kind(const hc_interp_result_t *res, uint32_t *out_kind);
+hc_status_t hc_interp_result_steps(const hc_interp_result_t *res, uint64_t *out_steps);
+hc_status_t hc_interp_result_value_count(const hc_interp_result_t *res, uint64_t *out_count);
+hc_status_t hc_interp_result_value_get(const hc_interp_result_t *res, uint64_t index, hc_value_t *out_val);
+hc_status_t hc_interp_result_message(const hc_interp_result_t *res, const char **out_ptr, uint64_t *out_len);
+void hc_interp_result_destroy(hc_interp_result_t *res);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* HADRON_H */

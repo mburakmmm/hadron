@@ -1,0 +1,263 @@
+const std = @import("std");
+const ids = @import("../../core/ids.zig");
+const types = @import("../../hir/types.zig");
+const target_mod = @import("../../target/target.zig");
+const features_mod = @import("../../target/features.zig");
+const layout_mod = @import("../../target/layout.zig");
+
+pub const Gpr = enum(u4) {
+    rax = 0,
+    rcx = 1,
+    rdx = 2,
+    rbx = 3,
+    rsp = 4,
+    rbp = 5,
+    rsi = 6,
+    rdi = 7,
+    r8 = 8,
+    r9 = 9,
+    r10 = 10,
+    r11 = 11,
+    r12 = 12,
+    r13 = 13,
+    r14 = 14,
+    r15 = 15,
+};
+
+pub const Xmm = enum(u4) {
+    xmm0 = 0,
+    xmm1 = 1,
+    xmm2 = 2,
+    xmm3 = 3,
+    xmm4 = 4,
+    xmm5 = 5,
+    xmm6 = 6,
+    xmm7 = 7,
+    xmm8 = 8,
+    xmm9 = 9,
+    xmm10 = 10,
+    xmm11 = 11,
+    xmm12 = 12,
+    xmm13 = 13,
+    xmm14 = 14,
+    xmm15 = 15,
+};
+
+/// Explicit x86-64 ISA feature flags (shared with `target/features.zig`).
+pub const X86_64Features = features_mod.X86_64Features;
+
+pub const sysv_gpr_arg_regs = [_]Gpr{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 };
+pub const sysv_xmm_arg_regs = [_]Xmm{ .xmm0, .xmm1, .xmm2, .xmm3, .xmm4, .xmm5, .xmm6, .xmm7 };
+pub const sysv_callee_saved_gprs = [_]Gpr{ .rbx, .rbp, .r12, .r13, .r14, .r15 };
+pub const sysv_scratch_gprs = [_]Gpr{ .r10, .r11 };
+pub const sysv_scratch_xmms = [_]Xmm{ .xmm14, .xmm15 };
+
+pub const win64_gpr_arg_regs = [_]Gpr{ .rcx, .rdx, .r8, .r9 };
+pub const win64_xmm_arg_regs = [_]Xmm{ .xmm0, .xmm1, .xmm2, .xmm3 };
+pub const win64_callee_saved_gprs = [_]Gpr{ .rbx, .rbp, .rdi, .rsi, .r12, .r13, .r14, .r15 };
+pub const win64_callee_saved_xmms = [_]Xmm{
+    .xmm6, .xmm7, .xmm8, .xmm9, .xmm10, .xmm11, .xmm12, .xmm13, .xmm14, .xmm15,
+};
+pub const win64_scratch_gprs = [_]Gpr{ .r10, .r11 };
+pub const win64_scratch_xmms = [_]Xmm{ .xmm4, .xmm5 };
+
+pub const ArgLocation = union(enum) {
+    gpr: Gpr,
+    xmm: Xmm,
+    stack: struct {
+        offset: u32,
+        size: u32,
+        @"align": u32,
+    },
+};
+
+pub const AbiError = error{
+    UnsupportedAbiTarget,
+    UnsupportedAbiSignature,
+    LayoutOverflow,
+    OutOfMemory,
+};
+
+pub const CallSignature = struct {
+    allocator: std.mem.Allocator,
+    params: []ArgLocation,
+    results: []ArgLocation,
+    stack_bytes: u32,
+    needs_varargs_al: bool,
+
+    pub fn deinit(self: *CallSignature) void {
+        self.allocator.free(self.params);
+        self.allocator.free(self.results);
+    }
+};
+
+fn isGpScalar(data: types.TypeData) bool {
+    return switch (data) {
+        .bool, .i8, .i16, .i32, .i64, .isize, .ptr, .fnptr => true,
+        else => false,
+    };
+}
+
+fn isFpScalar(data: types.TypeData) bool {
+    return switch (data) {
+        .f32, .f64 => true,
+        else => false,
+    };
+}
+
+fn alignUpU32(val: u32, alignment: u32) u32 {
+    const a = @max(@as(u32, 1), alignment);
+    return (val + (a - 1)) & ~(a - 1);
+}
+
+/// Classifies SysV AMD64 or Win64 parameter and return value locations.
+pub fn classifySignature(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    pool: *const types.TypePool,
+    param_tys: []const ids.TypeId,
+    result_tys: []const ids.TypeId,
+    cc: types.CallingConv,
+) AbiError!CallSignature {
+    if (target.arch != .x86_64 or (target.abi != .sysv and target.abi != .win64)) {
+        return error.UnsupportedAbiTarget;
+    }
+    if (cc == .gpu_kernel) return error.UnsupportedAbiSignature;
+    if (cc == .c and result_tys.len > 1) return error.UnsupportedAbiSignature;
+
+    const params = try allocator.alloc(ArgLocation, param_tys.len);
+    errdefer allocator.free(params);
+    const results = try allocator.alloc(ArgLocation, result_tys.len);
+    errdefer allocator.free(results);
+
+    const is_win64 = (target.abi == .win64);
+    var ngrn: usize = 0;
+    var nsrn: usize = 0;
+    // Win64 reserves 32-byte home/shadow space before stack arguments at [rsp + 32].
+    var stack_off: u32 = if (is_win64) 32 else 0;
+
+    for (param_tys, 0..) |ty_id, i| {
+        const data = pool.get(ty_id) orelse return error.UnsupportedAbiSignature;
+        if (!isGpScalar(data) and !isFpScalar(data)) return error.UnsupportedAbiSignature;
+
+        if (is_win64) {
+            if (i < 4) {
+                params[i] = if (isGpScalar(data))
+                    .{ .gpr = win64_gpr_arg_regs[i] }
+                else
+                    .{ .xmm = win64_xmm_arg_regs[i] };
+            } else {
+                const tl = layout_mod.layoutOf(target, pool, ty_id) catch return error.UnsupportedAbiSignature;
+                stack_off = alignUpU32(stack_off, 8);
+                params[i] = .{ .stack = .{ .offset = stack_off, .size = @intCast(tl.size), .@"align" = 8 } };
+                stack_off += 8;
+            }
+        } else if (isGpScalar(data)) {
+            if (ngrn < sysv_gpr_arg_regs.len) {
+                params[i] = .{ .gpr = sysv_gpr_arg_regs[ngrn] };
+                ngrn += 1;
+            } else {
+                const tl = layout_mod.layoutOf(target, pool, ty_id) catch return error.UnsupportedAbiSignature;
+                stack_off = alignUpU32(stack_off, 8);
+                params[i] = .{ .stack = .{ .offset = stack_off, .size = @intCast(tl.size), .@"align" = 8 } };
+                stack_off += 8;
+            }
+        } else {
+            if (nsrn < sysv_xmm_arg_regs.len) {
+                params[i] = .{ .xmm = sysv_xmm_arg_regs[nsrn] };
+                nsrn += 1;
+            } else {
+                const tl = layout_mod.layoutOf(target, pool, ty_id) catch return error.UnsupportedAbiSignature;
+                stack_off = alignUpU32(stack_off, 8);
+                params[i] = .{ .stack = .{ .offset = stack_off, .size = @intCast(tl.size), .@"align" = 8 } };
+                stack_off += 8;
+            }
+        }
+    }
+
+    const gp_ret_regs = [_]Gpr{ .rax, .rdx };
+    const fp_ret_regs = [_]Xmm{ .xmm0, .xmm1 };
+    var ret_gp: usize = 0;
+    var ret_fp: usize = 0;
+
+    for (result_tys, 0..) |ty_id, i| {
+        const data = pool.get(ty_id) orelse return error.UnsupportedAbiSignature;
+        if (isGpScalar(data)) {
+            if (ret_gp >= gp_ret_regs.len) return error.UnsupportedAbiSignature;
+            results[i] = .{ .gpr = gp_ret_regs[ret_gp] };
+            ret_gp += 1;
+        } else if (isFpScalar(data)) {
+            if (ret_fp >= fp_ret_regs.len) return error.UnsupportedAbiSignature;
+            results[i] = .{ .xmm = fp_ret_regs[ret_fp] };
+            ret_fp += 1;
+        } else {
+            return error.UnsupportedAbiSignature;
+        }
+    }
+
+    return .{
+        .allocator = allocator,
+        .params = params,
+        .results = results,
+        .stack_bytes = alignUpU32(stack_off, 16),
+        .needs_varargs_al = (cc == .c and target.abi == .sysv),
+    };
+}
+
+test "SysV AMD64 argument classification (8 int + 10 fp) and cc(c) multi-result rejection" {
+    var pool = try types.TypePool.init(std.testing.allocator, .{});
+    defer pool.deinit();
+
+    var p_tys: [18]ids.TypeId = undefined;
+    for (0..8) |i| p_tys[i] = types.TypePool.i64_id;
+    for (8..18) |i| p_tys[i] = types.TypePool.f64_id;
+
+    var sig = try classifySignature(std.testing.allocator, target_mod.Target.x86_64_linux, &pool, &p_tys, &.{types.TypePool.i64_id}, .c);
+    defer sig.deinit();
+
+    try std.testing.expectEqual(Gpr.rdi, sig.params[0].gpr);
+    try std.testing.expectEqual(Gpr.r9, sig.params[5].gpr);
+    try std.testing.expectEqual(@as(u32, 0), sig.params[6].stack.offset);
+    try std.testing.expectEqual(@as(u32, 8), sig.params[7].stack.offset);
+    try std.testing.expectEqual(Xmm.xmm0, sig.params[8].xmm);
+    try std.testing.expectEqual(Xmm.xmm7, sig.params[15].xmm);
+    try std.testing.expectEqual(@as(u32, 16), sig.params[16].stack.offset);
+    try std.testing.expectEqual(@as(u32, 24), sig.params[17].stack.offset);
+    try std.testing.expectEqual(@as(u32, 32), sig.stack_bytes);
+    try std.testing.expectEqual(Gpr.rax, sig.results[0].gpr);
+
+    try std.testing.expectError(
+        error.UnsupportedAbiSignature,
+        classifySignature(std.testing.allocator, target_mod.Target.x86_64_linux, &pool, &.{}, &.{ types.TypePool.i64_id, types.TypePool.bool_id }, .c),
+    );
+    var sig_hir = try classifySignature(std.testing.allocator, target_mod.Target.x86_64_linux, &pool, &.{}, &.{ types.TypePool.i64_id, types.TypePool.bool_id }, .internal);
+    defer sig_hir.deinit();
+    try std.testing.expectEqual(Gpr.rax, sig_hir.results[0].gpr);
+    try std.testing.expectEqual(Gpr.rdx, sig_hir.results[1].gpr);
+}
+
+test "Win64 positional argument classification (mixed int/fp, 32-byte shadow space, stack slots)" {
+    var pool = try types.TypePool.init(std.testing.allocator, .{});
+    defer pool.deinit();
+
+    const p_tys = [_]ids.TypeId{
+        types.TypePool.i64_id,
+        types.TypePool.f64_id,
+        types.TypePool.i32_id,
+        types.TypePool.f32_id,
+        types.TypePool.i64_id,
+        types.TypePool.f64_id,
+    };
+    var sig = try classifySignature(std.testing.allocator, target_mod.Target.x86_64_windows, &pool, &p_tys, &.{types.TypePool.i64_id}, .c);
+    defer sig.deinit();
+
+    try std.testing.expectEqual(Gpr.rcx, sig.params[0].gpr);
+    try std.testing.expectEqual(Xmm.xmm1, sig.params[1].xmm);
+    try std.testing.expectEqual(Gpr.r8, sig.params[2].gpr);
+    try std.testing.expectEqual(Xmm.xmm3, sig.params[3].xmm);
+    try std.testing.expectEqual(@as(u32, 32), sig.params[4].stack.offset);
+    try std.testing.expectEqual(@as(u32, 40), sig.params[5].stack.offset);
+    try std.testing.expectEqual(@as(u32, 48), sig.stack_bytes);
+    try std.testing.expect(!sig.needs_varargs_al);
+    try std.testing.expectEqual(Gpr.rax, sig.results[0].gpr);
+}

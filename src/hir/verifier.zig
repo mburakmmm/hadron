@@ -1,0 +1,1954 @@
+const std = @import("std");
+const ids = @import("../core/ids.zig");
+const diag = @import("../core/diag.zig");
+const types = @import("types.zig");
+const opcodes = @import("opcodes.zig");
+const module_mod = @import("module.zig");
+
+pub const VerifyOptions = struct {
+    allow_unreachable_blocks: bool = false,
+};
+
+pub const VerifyError = error{
+    VerificationFailed,
+    OutOfMemory,
+};
+
+const Verifier = struct {
+    mod: *module_mod.Module,
+    diags: *diag.DiagnosticBag,
+    opts: VerifyOptions,
+    globals_by_sym: std.AutoHashMapUnmanaged(u32, usize) = .empty,
+    funcs_by_sym: std.AutoHashMapUnmanaged(u32, usize) = .empty,
+    had_error: bool = false,
+    cur_func_name: ?[]const u8 = null,
+    cur_block_name: ?[]const u8 = null,
+
+    fn alloc(self: *const Verifier) std.mem.Allocator {
+        return self.mod.ctx.allocator;
+    }
+
+    fn deinit(self: *Verifier) void {
+        self.globals_by_sym.deinit(self.alloc());
+        self.funcs_by_sym.deinit(self.alloc());
+    }
+
+    fn report(
+        self: *Verifier,
+        code: []const u8,
+        span: ?diag.SourceSpan,
+        comptime fmt: []const u8,
+        args: anytype,
+    ) error{OutOfMemory}!void {
+        self.had_error = true;
+        try self.diags.add(code, .@"error", span, self.cur_func_name, self.cur_block_name, fmt, args);
+    }
+
+    fn symName(self: *const Verifier, sym: ids.SymbolId) []const u8 {
+        return self.mod.symbols.resolve(sym) orelse "<unnamed>";
+    }
+
+    fn blockName(self: *const Verifier, func: *const module_mod.Function, blk_id: ids.BlockId) []const u8 {
+        if (blk_id.toIndex()) |idx| {
+            if (idx < func.block_names.items.len and func.block_names.items[idx].isValid()) {
+                return self.symName(func.block_names.items[idx]);
+            }
+        }
+        return "<block>";
+    }
+
+    fn intBitWidth(ty_data: types.TypeData) ?u16 {
+        return switch (ty_data) {
+            .i8 => 8,
+            .i16 => 16,
+            .i32 => 32,
+            .i64 => 64,
+            .i128 => 128,
+            else => null,
+        };
+    }
+
+    fn isIntType(ty_data: types.TypeData) bool {
+        return switch (ty_data) {
+            .i8, .i16, .i32, .i64, .i128, .isize => true,
+            else => false,
+        };
+    }
+
+    fn fpRank(ty_data: types.TypeData) ?struct { bits: u16, order: u8 } {
+        return switch (ty_data) {
+            .f16 => .{ .bits = 16, .order = 1 },
+            .bf16 => .{ .bits = 16, .order = 1 },
+            .f32 => .{ .bits = 32, .order = 2 },
+            .f64 => .{ .bits = 64, .order = 3 },
+            .f128 => .{ .bits = 128, .order = 4 },
+            else => null,
+        };
+    }
+
+    fn knownScalarBitSize(ty_data: types.TypeData) ?u16 {
+        return switch (ty_data) {
+            .i8 => 8,
+            .i16, .f16, .bf16 => 16,
+            .i32, .f32 => 32,
+            .i64, .f64 => 64,
+            .i128, .f128 => 128,
+            else => null,
+        };
+    }
+
+    fn isDataPtr(ty_data: types.TypeData) bool {
+        return ty_data == .ptr;
+    }
+
+    fn isAnyPtr(ty_data: types.TypeData) bool {
+        return ty_data == .ptr or ty_data == .fnptr;
+    }
+
+    fn literalFitsType(self: *const Verifier, lit: module_mod.Literal, ty_id: ids.TypeId) bool {
+        const ty_data = self.mod.types.get(ty_id) orelse return false;
+        switch (lit) {
+            .int => |val| {
+                if (ty_data == .isize) {
+                    const min_s: i128 = std.math.minInt(i64);
+                    const max_u: i128 = std.math.maxInt(u64);
+                    return val >= min_s and val <= max_u;
+                }
+                const w = intBitWidth(ty_data) orelse return false;
+                if (val >= 0) {
+                    if (w == 128) return true;
+                    const max_u: u128 = (@as(u128, 1) << @intCast(w)) - 1;
+                    return @as(u128, @intCast(val)) <= max_u;
+                } else {
+                    if (w == 128) return true;
+                    const min_s: i128 = -(@as(i128, 1) << @intCast(w - 1));
+                    return val >= min_s;
+                }
+            },
+            .boolean => return ty_data == .bool,
+            .float_f64 => return fpRank(ty_data) != null,
+            .float_bits => |fb| {
+                if (!ids.TypeId.eql(fb.ty, ty_id)) return false;
+                const fp = fpRank(ty_data) orelse return false;
+                if (fp.bits < 64) {
+                    const max_bits: u64 = (@as(u64, 1) << @intCast(fp.bits)) - 1;
+                    return fb.bits <= max_bits;
+                }
+                return true;
+            },
+            .null_ptr => return isAnyPtr(ty_data),
+        }
+    }
+
+    fn normalizeSwitchCaseBits(self: *const Verifier, lit: module_mod.Literal, ty_id: ids.TypeId) ?u128 {
+        if (!self.literalFitsType(lit, ty_id)) return null;
+        const val = switch (lit) {
+            .int => |v| v,
+            else => return null,
+        };
+        const ty_data = self.mod.types.get(ty_id) orelse return null;
+        const bits: u128 = @bitCast(val);
+        if (ty_data == .isize) {
+            return bits & std.math.maxInt(u64);
+        }
+        const w = intBitWidth(ty_data) orelse return null;
+        if (w == 128) return bits;
+        const mask: u128 = (@as(u128, 1) << @intCast(w)) - 1;
+        return bits & mask;
+    }
+
+    fn verifyGlobalInit(self: *Verifier, gi: module_mod.GlobalInit, ty_id: ids.TypeId, span: diag.SourceSpan) error{OutOfMemory}!void {
+        const ty_data = self.mod.types.get(ty_id) orelse {
+            try self.report("HIR-E020", span, "invalid global type", .{});
+            return;
+        };
+        switch (gi) {
+            .zero => {
+                if (ty_data == .void) {
+                    try self.report("HIR-E020", span, "global cannot have void type", .{});
+                }
+            },
+            .scalar => |lit| {
+                if (!self.literalFitsType(lit, ty_id)) {
+                    try self.report("HIR-E022", span, "global initializer literal does not fit target type", .{});
+                }
+            },
+            .addr_sym => |sym| {
+                if (self.globals_by_sym.contains(sym.raw())) {
+                    if (ty_data != .ptr) {
+                        try self.report("HIR-E021", span, "addr(@{s}) requires data pointer type", .{self.symName(sym)});
+                    }
+                } else if (self.funcs_by_sym.get(sym.raw())) |f_idx| {
+                    const f = &self.mod.functions.items[f_idx];
+                    const expected_fnptr = self.funcPointerType(f) catch return error.OutOfMemory;
+                    if (!ids.TypeId.eql(ty_id, expected_fnptr)) {
+                        try self.report("HIR-E021", span, "addr(@{s}) fnptr signature mismatch", .{self.symName(sym)});
+                    }
+                } else {
+                    try self.report("HIR-E018", span, "undefined symbol '@{s}' in global initializer", .{self.symName(sym)});
+                }
+            },
+            .aggregate => |agg| {
+                const elems = agg.elements.slice(module_mod.GlobalInit, self.mod.global_init_pool.items);
+                if (agg.is_struct) {
+                    if (ty_data != .struct_type) {
+                        try self.report("HIR-E021", span, "struct initializer used for non-struct global", .{});
+                        return;
+                    }
+                    const fields = self.mod.types.listSlice(ty_data.struct_type.fields);
+                    if (elems.len != fields.len) {
+                        try self.report("HIR-E021", span, "struct initializer field count mismatch: expected {d}, found {d}", .{ fields.len, elems.len });
+                        return;
+                    }
+                    for (elems, fields) |elem, f_ty| {
+                        try self.verifyGlobalInit(elem, f_ty, span);
+                    }
+                } else {
+                    switch (ty_data) {
+                        .array => |arr| {
+                            if (elems.len != arr.len) {
+                                try self.report("HIR-E021", span, "array initializer length mismatch: expected {d}, found {d}", .{ arr.len, elems.len });
+                                return;
+                            }
+                            for (elems) |elem| {
+                                try self.verifyGlobalInit(elem, arr.elem, span);
+                            }
+                        },
+                        .vec => |v| {
+                            if (elems.len != v.lanes) {
+                                try self.report("HIR-E021", span, "vector initializer lane count mismatch: expected {d}, found {d}", .{ v.lanes, elems.len });
+                                return;
+                            }
+                            for (elems) |elem| {
+                                try self.verifyGlobalInit(elem, v.elem, span);
+                            }
+                        },
+                        else => try self.report("HIR-E021", span, "bracket initializer used for non-array/vector global", .{}),
+                    }
+                }
+            },
+        }
+    }
+
+    fn funcPointerType(self: *Verifier, func: *const module_mod.Function) types.TypeError!ids.TypeId {
+        var param_tys: std.ArrayList(ids.TypeId) = .empty;
+        defer param_tys.deinit(self.alloc());
+        try param_tys.ensureUnusedCapacity(self.alloc(), func.params.items.len);
+        for (func.params.items) |p_val| {
+            param_tys.appendAssumeCapacity(func.values.items[p_val.toIndex().?].ty);
+        }
+        return self.mod.types.internFnPtr(param_tys.items, func.result_types.items, func.cc);
+    }
+
+    fn verifyModuleGlobals(self: *Verifier) error{OutOfMemory}!void {
+        if (self.mod.hir_major != 0 or self.mod.hir_minor != 1) {
+            try self.report("HIR-E003", null, "unsupported HIR version {d}.{d}", .{ self.mod.hir_major, self.mod.hir_minor });
+        }
+        if (self.mod.functions.items.len > self.mod.ctx.limits.max_functions) {
+            try self.report("HIR-E010", null, "function count exceeds max_functions", .{});
+        }
+
+        for (self.mod.globals.items, 0..) |g, idx| {
+            if (!g.name.isValid()) {
+                try self.report("HIR-E007", g.span, "global has invalid symbol id", .{});
+                continue;
+            }
+            if (self.globals_by_sym.contains(g.name.raw()) or self.funcs_by_sym.contains(g.name.raw())) {
+                try self.report("HIR-E007", g.span, "duplicate module symbol '@{s}'", .{self.symName(g.name)});
+                continue;
+            }
+            try self.globals_by_sym.put(self.alloc(), g.name.raw(), idx);
+        }
+
+        for (self.mod.functions.items, 0..) |*f, idx| {
+            if (!f.name.isValid()) {
+                try self.report("HIR-E007", f.span, "function has invalid symbol id", .{});
+                continue;
+            }
+            if (self.globals_by_sym.contains(f.name.raw()) or self.funcs_by_sym.contains(f.name.raw())) {
+                try self.report("HIR-E007", f.span, "duplicate module symbol '@{s}'", .{self.symName(f.name)});
+                continue;
+            }
+            try self.funcs_by_sym.put(self.alloc(), f.name.raw(), idx);
+        }
+
+        for (self.mod.globals.items) |g| {
+            if (!self.mod.types.isValueType(g.ty)) {
+                try self.report("HIR-E020", g.span, "global '@{s}' must have a non-void value type", .{self.symName(g.name)});
+            }
+            if (g.attrs.align_bytes) |al| {
+                if (al == 0 or !std.math.isPowerOfTwo(al)) {
+                    try self.report("HIR-E009", g.span, "global '@{s}' alignment must be positive power of two", .{self.symName(g.name)});
+                }
+            }
+            if (!g.is_extern) {
+                if (g.init) |gi| {
+                    try self.verifyGlobalInit(gi, g.ty, g.span);
+                } else {
+                    try self.report("HIR-E005", g.span, "defined global '@{s}' missing initializer", .{self.symName(g.name)});
+                }
+            }
+        }
+    }
+
+    fn verifyFunction(self: *Verifier, func: *module_mod.Function) error{OutOfMemory}!void {
+        self.cur_func_name = self.symName(func.name);
+        defer self.cur_func_name = null;
+
+        for (func.params.items) |p_val| {
+            const p_idx = p_val.toIndex() orelse {
+                try self.report("HIR-E020", func.span, "invalid function parameter value id", .{});
+                return;
+            };
+            if (p_idx >= func.values.items.len or !self.mod.types.isValueType(func.values.items[p_idx].ty)) {
+                try self.report("HIR-E020", func.span, "invalid function parameter type", .{});
+            }
+        }
+        for (func.result_types.items) |rt| {
+            if (!self.mod.types.isValueType(rt)) {
+                try self.report("HIR-E020", func.span, "invalid function result type", .{});
+            }
+        }
+
+        if (func.is_declaration) return;
+
+        // Collect alive blocks in logical order.
+        var alive_blocks: std.ArrayList(u32) = .empty;
+        defer alive_blocks.deinit(self.alloc());
+        for (func.block_order.items) |blk_id| {
+            const b_idx = blk_id.toIndex() orelse {
+                try self.report("HIR-E014", func.span, "invalid block id in block_order", .{});
+                return;
+            };
+            if (b_idx >= func.blocks.items.len) {
+                try self.report("HIR-E014", func.span, "out-of-bounds block id in block_order", .{});
+                return;
+            }
+            if (func.blocks.items[b_idx].alive) {
+                try alive_blocks.append(self.alloc(), @intCast(b_idx));
+            }
+        }
+
+        if (alive_blocks.items.len == 0) {
+            try self.report("HIR-E013", func.span, "defined function '@{s}' has no alive blocks", .{self.symName(func.name)});
+            return;
+        }
+
+        const entry_idx = alive_blocks.items[0];
+        if (func.blocks.items[entry_idx].params.items.len != 0) {
+            self.cur_block_name = self.blockName(func, @fromBackingInt(@intCast(entry_idx)));
+            try self.report("HIR-E012", func.span, "entry block cannot have parameters", .{});
+            self.cur_block_name = null;
+        }
+
+        const num_blocks = func.blocks.items.len;
+        const invalid_u32: u32 = std.math.maxInt(u32);
+
+        // Build per-instruction location table (block index + position within block) and validate block structure.
+        const inst_block = try self.alloc().alloc(u32, func.insts.items.len);
+        defer self.alloc().free(inst_block);
+        @memset(inst_block, invalid_u32);
+
+        const inst_pos = try self.alloc().alloc(u32, func.insts.items.len);
+        defer self.alloc().free(inst_pos);
+        @memset(inst_pos, 0);
+
+        const block_succs = try self.alloc().alloc(std.ArrayList(u32), num_blocks);
+        defer {
+            for (block_succs) |*s| s.deinit(self.alloc());
+            self.alloc().free(block_succs);
+        }
+        @memset(block_succs, .empty);
+
+        var cfg_valid = true;
+        for (alive_blocks.items) |b_idx| {
+            const blk = &func.blocks.items[b_idx];
+            const blk_id: ids.BlockId = @fromBackingInt(@intCast(b_idx));
+            self.cur_block_name = self.blockName(func, blk_id);
+            defer self.cur_block_name = null;
+
+            for (blk.params.items) |bp_val| {
+                const bp_idx = bp_val.toIndex() orelse {
+                    try self.report("HIR-E020", func.span, "invalid block parameter value id", .{});
+                    cfg_valid = false;
+                    continue;
+                };
+                if (bp_idx >= func.values.items.len or !self.mod.types.isValueType(func.values.items[bp_idx].ty)) {
+                    try self.report("HIR-E020", func.span, "block parameter must have a valid non-void type", .{});
+                    cfg_valid = false;
+                }
+            }
+
+            var alive_inst_count: usize = 0;
+            var last_alive_inst: ?ids.InstId = null;
+            for (blk.insts.items) |inst_id| {
+                const i_idx = inst_id.toIndex() orelse {
+                    try self.report("HIR-E013", func.span, "invalid instruction id in block", .{});
+                    cfg_valid = false;
+                    continue;
+                };
+                if (i_idx >= func.insts.items.len) {
+                    try self.report("HIR-E013", func.span, "out-of-bounds instruction id in block", .{});
+                    cfg_valid = false;
+                    continue;
+                }
+                const inst = func.insts.items[i_idx];
+                if (!inst.alive) continue;
+
+                const op = opcodes.fromId(inst.opcode) orelse {
+                    const sp = if (i_idx < func.inst_spans.items.len) func.inst_spans.items[i_idx] else func.span;
+                    try self.report("HIR-E006", sp, "unknown opcode id {d}", .{inst.opcode});
+                    cfg_valid = false;
+                    continue;
+                };
+                const meta = opcodes.info(op);
+                if (last_alive_inst != null) {
+                    const prev_idx = last_alive_inst.?.toIndex().?;
+                    if (opcodes.fromId(func.insts.items[prev_idx].opcode)) |prev_op| {
+                        if (opcodes.info(prev_op).is_terminator) {
+                            const sp = if (i_idx < func.inst_spans.items.len) func.inst_spans.items[i_idx] else func.span;
+                            try self.report("HIR-E013", sp, "instruction '{s}' appears after block terminator", .{meta.mnemonic});
+                            cfg_valid = false;
+                        }
+                    }
+                }
+
+                inst_block[i_idx] = b_idx;
+                inst_pos[i_idx] = @intCast(alive_inst_count);
+                alive_inst_count += 1;
+                last_alive_inst = inst_id;
+            }
+
+            if (last_alive_inst) |term_id| {
+                const term_idx = term_id.toIndex().?;
+                const term_op = opcodes.fromId(func.insts.items[term_idx].opcode) orelse {
+                    cfg_valid = false;
+                    continue;
+                };
+                const term_meta = opcodes.info(term_op);
+                const term_span = if (term_idx < func.inst_spans.items.len) func.inst_spans.items[term_idx] else func.span;
+                if (!term_meta.is_terminator) {
+                    try self.report("HIR-E013", term_span, "block '{s}' does not end with a terminator", .{self.blockName(func, blk_id)});
+                    cfg_valid = false;
+                    continue;
+                }
+
+                const extra = func.instExtra(term_id) orelse .none;
+                switch (term_meta.syntax) {
+                    .jump => {
+                        if (extra != .jump) {
+                            try self.report("HIR-E013", term_span, "jump instruction missing edge target", .{});
+                            cfg_valid = false;
+                        } else {
+                            try self.recordEdgeTarget(func, entry_idx, extra.jump.target, term_span, &block_succs[b_idx], &cfg_valid);
+                        }
+                    },
+                    .branch => {
+                        if (extra != .branch) {
+                            try self.report("HIR-E013", term_span, "branch instruction missing edge targets", .{});
+                            cfg_valid = false;
+                        } else {
+                            try self.recordEdgeTarget(func, entry_idx, extra.branch.then_edge.target, term_span, &block_succs[b_idx], &cfg_valid);
+                            try self.recordEdgeTarget(func, entry_idx, extra.branch.else_edge.target, term_span, &block_succs[b_idx], &cfg_valid);
+                        }
+                    },
+                    .switch_term => {
+                        if (extra != .switch_data) {
+                            try self.report("HIR-E013", term_span, "switch instruction missing edge targets", .{});
+                            cfg_valid = false;
+                        } else {
+                            try self.recordEdgeTarget(func, entry_idx, extra.switch_data.default_edge.target, term_span, &block_succs[b_idx], &cfg_valid);
+                            const cases = extra.switch_data.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
+                            for (cases) |c| {
+                                try self.recordEdgeTarget(func, entry_idx, c.edge.target, term_span, &block_succs[b_idx], &cfg_valid);
+                            }
+                        }
+                    },
+                    .ret, .trap => {},
+                    else => {},
+                }
+            } else {
+                try self.report("HIR-E013", func.span, "block '{s}' is empty and missing a terminator", .{self.blockName(func, blk_id)});
+                cfg_valid = false;
+            }
+        }
+
+        if (!cfg_valid) return;
+
+        // Iterative DFS to compute Reverse Postorder (RPO) from entry.
+        const visited = try self.alloc().alloc(bool, num_blocks);
+        defer self.alloc().free(visited);
+        @memset(visited, false);
+
+        var postorder: std.ArrayList(u32) = .empty;
+        defer postorder.deinit(self.alloc());
+
+        const DfsFrame = struct { block: u32, next_succ: usize };
+        var dfs_stack: std.ArrayList(DfsFrame) = .empty;
+        defer dfs_stack.deinit(self.alloc());
+
+        visited[entry_idx] = true;
+        try dfs_stack.append(self.alloc(), .{ .block = entry_idx, .next_succ = 0 });
+
+        while (dfs_stack.items.len > 0) {
+            const top = &dfs_stack.items[dfs_stack.items.len - 1];
+            const succs = block_succs[top.block].items;
+            if (top.next_succ < succs.len) {
+                const s = succs[top.next_succ];
+                top.next_succ += 1;
+                if (!visited[s]) {
+                    visited[s] = true;
+                    try dfs_stack.append(self.alloc(), .{ .block = s, .next_succ = 0 });
+                }
+            } else {
+                try postorder.append(self.alloc(), top.block);
+                _ = dfs_stack.pop();
+            }
+        }
+
+        // Check unreachable blocks.
+        if (!self.opts.allow_unreachable_blocks) {
+            for (alive_blocks.items) |b_idx| {
+                if (!visited[b_idx]) {
+                    const blk_id: ids.BlockId = @fromBackingInt(@intCast(b_idx));
+                    self.cur_block_name = self.blockName(func, blk_id);
+                    try self.report("HIR-E015", func.span, "unreachable block '{s}'", .{self.blockName(func, blk_id)});
+                    self.cur_block_name = null;
+                }
+            }
+        }
+
+        // Reverse postorder list and block->rpo_index map.
+        const rpo = try self.alloc().alloc(u32, postorder.items.len);
+        defer self.alloc().free(rpo);
+        const rpo_index = try self.alloc().alloc(u32, num_blocks);
+        defer self.alloc().free(rpo_index);
+        @memset(rpo_index, invalid_u32);
+
+        for (postorder.items, 0..) |b_idx, i| {
+            const r_idx = postorder.items.len - 1 - i;
+            rpo[r_idx] = b_idx;
+            rpo_index[b_idx] = @intCast(r_idx);
+        }
+
+        // Collect reachable predecessors per reachable RPO block.
+        const rpo_preds = try self.alloc().alloc(std.ArrayList(u32), rpo.len);
+        defer {
+            for (rpo_preds) |*p| p.deinit(self.alloc());
+            self.alloc().free(rpo_preds);
+        }
+        @memset(rpo_preds, .empty);
+
+        for (rpo, 0..) |b_idx, pred_rpo| {
+            for (block_succs[b_idx].items) |succ_b| {
+                const succ_rpo = rpo_index[succ_b];
+                if (succ_rpo != invalid_u32) {
+                    try rpo_preds[succ_rpo].append(self.alloc(), @intCast(pred_rpo));
+                }
+            }
+        }
+
+        // Compute immediate dominators (Cooper-Harvey-Kennedy iterative algorithm).
+        const idom = try self.alloc().alloc(u32, rpo.len);
+        defer self.alloc().free(idom);
+        @memset(idom, invalid_u32);
+        idom[0] = 0;
+
+        var changed = true;
+        while (changed) {
+            changed = false;
+            var r: usize = 1;
+            while (r < rpo.len) : (r += 1) {
+                var new_idom: u32 = invalid_u32;
+                for (rpo_preds[r].items) |p_rpo| {
+                    if (idom[p_rpo] != invalid_u32) {
+                        new_idom = p_rpo;
+                        break;
+                    }
+                }
+                std.debug.assert(new_idom != invalid_u32);
+                for (rpo_preds[r].items) |p_rpo| {
+                    if (p_rpo == new_idom) continue;
+                    if (idom[p_rpo] != invalid_u32) {
+                        new_idom = intersectIdom(idom, p_rpo, new_idom);
+                    }
+                }
+                if (idom[r] != new_idom) {
+                    idom[r] = new_idom;
+                    changed = true;
+                }
+            }
+        }
+
+        // Walk reachable blocks in RPO order: check dominance of all uses, infer/verify instruction and edge types.
+        for (rpo) |b_idx| {
+            const blk = &func.blocks.items[b_idx];
+            const blk_id: ids.BlockId = @fromBackingInt(@intCast(b_idx));
+            self.cur_block_name = self.blockName(func, blk_id);
+            defer self.cur_block_name = null;
+
+            for (blk.insts.items) |inst_id| {
+                const i_idx = inst_id.toIndex().?;
+                const inst = func.insts.items[i_idx];
+                if (!inst.alive) continue;
+
+                const sp = if (i_idx < func.inst_spans.items.len) func.inst_spans.items[i_idx] else func.span;
+                try self.verifyAndTypeInstruction(func, inst_id, b_idx, inst_pos[i_idx], inst_block, inst_pos, rpo_index, idom, sp);
+            }
+        }
+    }
+
+    fn recordEdgeTarget(
+        self: *Verifier,
+        func: *const module_mod.Function,
+        entry_idx: u32,
+        target: ids.BlockId,
+        span: diag.SourceSpan,
+        succs: *std.ArrayList(u32),
+        cfg_valid: *bool,
+    ) error{OutOfMemory}!void {
+        const t_idx = target.toIndex() orelse {
+            try self.report("HIR-E014", span, "edge targets invalid block id", .{});
+            cfg_valid.* = false;
+            return;
+        };
+        if (t_idx >= func.blocks.items.len or !func.blocks.items[t_idx].alive) {
+            try self.report("HIR-E014", span, "edge targets non-existent or dead block", .{});
+            cfg_valid.* = false;
+            return;
+        }
+        if (t_idx == entry_idx) {
+            try self.report("HIR-E012", span, "entry block cannot have incoming edges", .{});
+            cfg_valid.* = false;
+            return;
+        }
+        try succs.append(self.alloc(), @intCast(t_idx));
+    }
+
+    fn intersectIdom(idom: []const u32, b1_in: u32, b2_in: u32) u32 {
+        var f1 = b1_in;
+        var f2 = b2_in;
+        while (f1 != f2) {
+            while (f1 > f2) f1 = idom[f1];
+            while (f2 > f1) f2 = idom[f2];
+        }
+        return f1;
+    }
+
+    fn dominatesRpo(rpo_index: []const u32, idom: []const u32, def_blk: u32, use_blk: u32) bool {
+        if (def_blk == use_blk) return true;
+        const def_rpo = rpo_index[def_blk];
+        var cur_rpo = rpo_index[use_blk];
+        const invalid_u32: u32 = std.math.maxInt(u32);
+        if (def_rpo == invalid_u32 or cur_rpo == invalid_u32) return false;
+        while (cur_rpo != 0 and cur_rpo > def_rpo) {
+            cur_rpo = idom[cur_rpo];
+        }
+        return cur_rpo == def_rpo;
+    }
+
+    fn checkOperandDominance(
+        self: *Verifier,
+        func: *const module_mod.Function,
+        val_id: ids.ValueId,
+        use_blk: u32,
+        use_pos: u32,
+        inst_block: []const u32,
+        inst_pos: []const u32,
+        rpo_index: []const u32,
+        idom: []const u32,
+        span: diag.SourceSpan,
+    ) error{OutOfMemory}!bool {
+        const v_idx = val_id.toIndex() orelse {
+            try self.report("HIR-E016", span, "use of invalid SSA value", .{});
+            return false;
+        };
+        if (v_idx >= func.values.items.len) {
+            try self.report("HIR-E016", span, "use of out-of-bounds SSA value", .{});
+            return false;
+        }
+
+        const def = func.values.items[v_idx].def;
+        switch (def) {
+            .func_param => return true,
+            .block_param => |bp| {
+                const def_blk: u32 = @intCast(bp.block.toIndex().?);
+                if (!dominatesRpo(rpo_index, idom, def_blk, use_blk)) {
+                    try self.report("HIR-E016", span, "block parameter does not dominate its use", .{});
+                    return false;
+                }
+                return true;
+            },
+            .inst_result => |ir| {
+                const def_inst_idx = ir.inst.toIndex() orelse {
+                    try self.report("HIR-E016", span, "value defined by invalid instruction", .{});
+                    return false;
+                };
+                if (def_inst_idx >= inst_block.len or inst_block[def_inst_idx] == std.math.maxInt(u32)) {
+                    try self.report("HIR-E016", span, "value definition is dead or unreachable", .{});
+                    return false;
+                }
+                const def_blk = inst_block[def_inst_idx];
+                if (def_blk == use_blk) {
+                    if (inst_pos[def_inst_idx] >= use_pos) {
+                        try self.report("HIR-E016", span, "SSA value used before its definition in the same block", .{});
+                        return false;
+                    }
+                    return true;
+                }
+                if (!dominatesRpo(rpo_index, idom, def_blk, use_blk)) {
+                    try self.report("HIR-E016", span, "instruction result does not dominate its use", .{});
+                    return false;
+                }
+                return true;
+            },
+        }
+    }
+
+    fn verifyEdge(
+        self: *Verifier,
+        func: *const module_mod.Function,
+        edge: module_mod.Edge,
+        use_blk: u32,
+        use_pos: u32,
+        inst_block: []const u32,
+        inst_pos: []const u32,
+        rpo_index: []const u32,
+        idom: []const u32,
+        span: diag.SourceSpan,
+    ) error{OutOfMemory}!void {
+        const t_idx = edge.target.toIndex().?;
+        const target_blk = &func.blocks.items[t_idx];
+        const args = edge.args.slice(module_mod.Operand, func.edge_arg_pool.items);
+
+        if (args.len != target_blk.params.items.len) {
+            try self.report(
+                "HIR-E017",
+                span,
+                "edge to '{s}' passes {d} arguments, expected {d}",
+                .{ self.blockName(func, edge.target), args.len, target_blk.params.items.len },
+            );
+            return;
+        }
+
+        for (args, target_blk.params.items) |arg, param_val| {
+            const expected_ty = func.values.items[param_val.toIndex().?].ty;
+            switch (arg) {
+                .value => |v| {
+                    if (!try self.checkOperandDominance(func, v, use_blk, use_pos, inst_block, inst_pos, rpo_index, idom, span)) {
+                        continue;
+                    }
+                    const actual_ty = func.values.items[v.toIndex().?].ty;
+                    if (!ids.TypeId.eql(actual_ty, expected_ty)) {
+                        try self.report("HIR-E017", span, "edge argument type mismatch", .{});
+                    }
+                },
+                .literal => |lit| {
+                    if (!self.literalFitsType(lit, expected_ty)) {
+                        try self.report("HIR-E017", span, "edge literal does not fit destination block parameter type", .{});
+                    }
+                },
+            }
+        }
+    }
+
+    fn getInstOperandsUnified(
+        self: *Verifier,
+        func: *const module_mod.Function,
+        inst_id: ids.InstId,
+        scratch_ops: *std.ArrayList(module_mod.Operand),
+    ) error{OutOfMemory}![]const module_mod.Operand {
+        if (func.instRichOperands(inst_id)) |rich| return rich;
+        const val_ops = func.instOperands(inst_id) orelse return &.{};
+        try scratch_ops.ensureUnusedCapacity(self.alloc(), val_ops.len);
+        for (val_ops) |v| {
+            scratch_ops.appendAssumeCapacity(.{ .value = v });
+        }
+        return scratch_ops.items;
+    }
+
+    fn resolveCommonOperandType(
+        self: *Verifier,
+        func: *const module_mod.Function,
+        a: module_mod.Operand,
+        b: module_mod.Operand,
+        span: diag.SourceSpan,
+    ) error{OutOfMemory}!?ids.TypeId {
+        switch (a) {
+            .value => |va| {
+                const ty_a = func.values.items[va.toIndex().?].ty;
+                switch (b) {
+                    .value => |vb| {
+                        const ty_b = func.values.items[vb.toIndex().?].ty;
+                        if (!ids.TypeId.eql(ty_a, ty_b)) {
+                            try self.report("HIR-E021", span, "operand type mismatch", .{});
+                            return null;
+                        }
+                        return ty_a;
+                    },
+                    .literal => |lit_b| {
+                        if (!self.literalFitsType(lit_b, ty_a)) {
+                            try self.report("HIR-E022", span, "literal operand does not fit peer operand type", .{});
+                            return null;
+                        }
+                        return ty_a;
+                    },
+                }
+            },
+            .literal => |lit_a| {
+                switch (b) {
+                    .value => |vb| {
+                        const ty_b = func.values.items[vb.toIndex().?].ty;
+                        if (!self.literalFitsType(lit_a, ty_b)) {
+                            try self.report("HIR-E022", span, "literal operand does not fit peer operand type", .{});
+                            return null;
+                        }
+                        return ty_b;
+                    },
+                    .literal => {
+                        try self.report("HIR-E021", span, "ambiguous untyped literals in binary operation", .{});
+                        return null;
+                    },
+                }
+            },
+        }
+    }
+
+    fn setResultType(func: *module_mod.Function, inst_id: ids.InstId, res_idx: usize, ty: ids.TypeId) void {
+        const results = func.instResults(inst_id) orelse return;
+        if (res_idx < results.len) {
+            func.values.items[results[res_idx].toIndex().?].ty = ty;
+        }
+    }
+
+    fn verifyAndTypeInstruction(
+        self: *Verifier,
+        func: *module_mod.Function,
+        inst_id: ids.InstId,
+        use_blk: u32,
+        use_pos: u32,
+        inst_block: []const u32,
+        inst_pos: []const u32,
+        rpo_index: []const u32,
+        idom: []const u32,
+        span: diag.SourceSpan,
+    ) error{OutOfMemory}!void {
+        const inst = func.insts.items[inst_id.toIndex().?];
+        const op = opcodes.fromId(inst.opcode).?;
+        const meta = opcodes.info(op);
+        const results = func.instResults(inst_id) orelse &.{};
+        const extra = func.instExtra(inst_id) orelse .none;
+
+        switch (meta.result_count) {
+            .zero => if (results.len != 0) {
+                try self.report("HIR-E021", span, "opcode '{s}' must produce 0 results", .{meta.mnemonic});
+                return;
+            },
+            .one => if (results.len != 1) {
+                try self.report("HIR-E021", span, "opcode '{s}' must produce 1 result", .{meta.mnemonic});
+                return;
+            },
+            .two => if (results.len != 2) {
+                try self.report("HIR-E021", span, "opcode '{s}' must produce 2 results", .{meta.mnemonic});
+                return;
+            },
+            .variadic => {},
+        }
+
+        var scratch_ops: std.ArrayList(module_mod.Operand) = .empty;
+        defer scratch_ops.deinit(self.alloc());
+        const ops = try self.getInstOperandsUnified(func, inst_id, &scratch_ops);
+
+        // Verify SSA dominance for all direct value operands first.
+        var all_ops_dominated = true;
+        for (ops) |operand| {
+            if (operand == .value) {
+                if (!try self.checkOperandDominance(func, operand.value, use_blk, use_pos, inst_block, inst_pos, rpo_index, idom, span)) {
+                    all_ops_dominated = false;
+                }
+            }
+        }
+        if (!all_ops_dominated) return;
+
+        switch (op) {
+            .const_op => {
+                if (ops.len != 1 or ops[0] != .literal) {
+                    try self.report("HIR-E021", span, "const requires 1 literal operand", .{});
+                    return;
+                }
+                if (!self.mod.types.isValueType(inst.ty)) {
+                    try self.report("HIR-E020", span, "const requires a non-void scalar type", .{});
+                    return;
+                }
+                if (!self.literalFitsType(ops[0].literal, inst.ty)) {
+                    try self.report("HIR-E022", span, "constant literal does not fit target type", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .add,
+            .sub,
+            .mul,
+            .add_trap_s,
+            .add_trap_u,
+            .sub_trap_s,
+            .sub_trap_u,
+            .mul_trap_s,
+            .mul_trap_u,
+            .add_saturating_s,
+            .add_saturating_u,
+            .sub_saturating_s,
+            .sub_saturating_u,
+            .mul_saturating_s,
+            .mul_saturating_u,
+            .sdiv,
+            .udiv,
+            .srem,
+            .urem,
+            .shl,
+            .lshr,
+            .ashr,
+            .rotl,
+            .rotr,
+            => {
+                if (ops.len != 2) {
+                    try self.report("HIR-E021", span, "'{s}' requires 2 operands", .{meta.mnemonic});
+                    return;
+                }
+                const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
+                if (!isIntType(self.mod.types.get(common_ty).?)) {
+                    try self.report("HIR-E021", span, "'{s}' requires scalar integer operands", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, common_ty);
+            },
+
+            .add_checked_s,
+            .add_checked_u,
+            .sub_checked_s,
+            .sub_checked_u,
+            .mul_checked_s,
+            .mul_checked_u,
+            => {
+                if (ops.len != 2) {
+                    try self.report("HIR-E021", span, "'{s}' requires 2 operands", .{meta.mnemonic});
+                    return;
+                }
+                const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
+                if (!isIntType(self.mod.types.get(common_ty).?)) {
+                    try self.report("HIR-E021", span, "'{s}' requires scalar integer operands", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, common_ty);
+                setResultType(func, inst_id, 1, types.TypePool.bool_id);
+            },
+
+            .neg, .popcnt, .clz, .ctz, .bswap, .bitrev => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 typed SSA operand", .{meta.mnemonic});
+                    return;
+                }
+                const op_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const ty_data = self.mod.types.get(op_ty).?;
+                if (!isIntType(ty_data)) {
+                    try self.report("HIR-E021", span, "'{s}' requires integer operand", .{meta.mnemonic});
+                    return;
+                }
+                if (op == .bswap) {
+                    if (intBitWidth(ty_data)) |w| {
+                        if (w < 16) {
+                            try self.report("HIR-E021", span, "bswap requires integer width >= 16 bits", .{});
+                            return;
+                        }
+                    }
+                }
+                setResultType(func, inst_id, 0, op_ty);
+            },
+
+            .bit_and, .bit_or, .bit_xor => {
+                if (ops.len != 2) {
+                    try self.report("HIR-E021", span, "'{s}' requires 2 operands", .{meta.mnemonic});
+                    return;
+                }
+                const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
+                const ty_data = self.mod.types.get(common_ty).?;
+                if (!isIntType(ty_data) and ty_data != .bool) {
+                    try self.report("HIR-E021", span, "'{s}' requires integer or bool operands", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, common_ty);
+            },
+
+            .bit_not => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "not requires 1 typed SSA operand", .{});
+                    return;
+                }
+                const op_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const ty_data = self.mod.types.get(op_ty).?;
+                if (!isIntType(ty_data) and ty_data != .bool) {
+                    try self.report("HIR-E021", span, "not requires integer or bool operand", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, op_ty);
+            },
+
+            .icmp_eq,
+            .icmp_ne,
+            .icmp_slt,
+            .icmp_sle,
+            .icmp_sgt,
+            .icmp_sge,
+            .icmp_ult,
+            .icmp_ule,
+            .icmp_ugt,
+            .icmp_uge,
+            => {
+                if (ops.len != 2) {
+                    try self.report("HIR-E021", span, "'{s}' requires 2 operands", .{meta.mnemonic});
+                    return;
+                }
+                const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
+                const ty_data = self.mod.types.get(common_ty).?;
+                if (!isIntType(ty_data) and !(ty_data == .bool and (op == .icmp_eq or op == .icmp_ne))) {
+                    try self.report("HIR-E021", span, "'{s}' requires scalar integer operands", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+            },
+
+            .select => {
+                if (ops.len != 3) {
+                    try self.report("HIR-E021", span, "select requires 3 operands", .{});
+                    return;
+                }
+                switch (ops[0]) {
+                    .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, types.TypePool.bool_id)) {
+                        try self.report("HIR-E021", span, "select condition must be bool", .{});
+                        return;
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.bool_id)) {
+                        try self.report("HIR-E021", span, "select condition must be bool", .{});
+                        return;
+                    },
+                }
+                const common_ty = (try self.resolveCommonOperandType(func, ops[1], ops[2], span)) orelse return;
+                setResultType(func, inst_id, 0, common_ty);
+            },
+
+            .guard => {
+                if (ops.len != 1) {
+                    try self.report("HIR-E021", span, "guard requires 1 condition operand", .{});
+                    return;
+                }
+                switch (ops[0]) {
+                    .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, types.TypePool.bool_id)) {
+                        try self.report("HIR-E021", span, "guard condition must be bool", .{});
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.bool_id)) {
+                        try self.report("HIR-E021", span, "guard condition must be bool", .{});
+                    },
+                }
+            },
+
+            .fadd, .fsub, .fmul, .fdiv, .fcopysign, .fmin, .fmax, .fminnum, .fmaxnum => {
+                if (ops.len != 2) {
+                    try self.report("HIR-E021", span, "'{s}' requires 2 operands", .{meta.mnemonic});
+                    return;
+                }
+                const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
+                if (fpRank(self.mod.types.get(common_ty).?) == null) {
+                    try self.report("HIR-E021", span, "'{s}' requires floating-point operands", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, common_ty);
+            },
+
+            .fsqrt, .fneg, .fabs, .ffloor, .fceil, .ftrunc, .froundeven => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 typed FP operand", .{meta.mnemonic});
+                    return;
+                }
+                const op_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (fpRank(self.mod.types.get(op_ty).?) == null) {
+                    try self.report("HIR-E021", span, "'{s}' requires floating-point operand", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, op_ty);
+            },
+
+            .fma => {
+                if (ops.len != 3 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "fma requires 3 matching FP operands", .{});
+                    return;
+                }
+                const t01 = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
+                const t02 = (try self.resolveCommonOperandType(func, ops[0], ops[2], span)) orelse return;
+                if (!ids.TypeId.eql(t01, t02) or fpRank(self.mod.types.get(t01).?) == null) {
+                    try self.report("HIR-E021", span, "fma operands must have identical FP type", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, t01);
+            },
+
+            .fcmp_oeq,
+            .fcmp_one,
+            .fcmp_olt,
+            .fcmp_ole,
+            .fcmp_ogt,
+            .fcmp_oge,
+            .fcmp_ord,
+            .fcmp_ueq,
+            .fcmp_une,
+            .fcmp_ult,
+            .fcmp_ule,
+            .fcmp_ugt,
+            .fcmp_uge,
+            .fcmp_uno,
+            => {
+                if (ops.len != 2) {
+                    try self.report("HIR-E021", span, "'{s}' requires 2 operands", .{meta.mnemonic});
+                    return;
+                }
+                const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
+                if (fpRank(self.mod.types.get(common_ty).?) == null) {
+                    try self.report("HIR-E021", span, "'{s}' requires floating-point operands", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+            },
+
+            .fisnan, .fisinf, .fisfinite, .fsignbit => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 typed FP operand", .{meta.mnemonic});
+                    return;
+                }
+                const op_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (fpRank(self.mod.types.get(op_ty).?) == null) {
+                    try self.report("HIR-E021", span, "'{s}' requires floating-point operand", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+            },
+
+            .trunc, .zext, .sext => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 typed SSA integer operand", .{meta.mnemonic});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const src_w = intBitWidth(self.mod.types.get(src_ty).?) orelse {
+                    try self.report("HIR-E021", span, "'{s}' requires fixed-width integer source", .{meta.mnemonic});
+                    return;
+                };
+                const dst_w = intBitWidth(self.mod.types.get(inst.ty) orelse .void) orelse {
+                    try self.report("HIR-E021", span, "'{s}' requires fixed-width integer destination", .{meta.mnemonic});
+                    return;
+                };
+                if (op == .trunc and dst_w >= src_w) {
+                    try self.report("HIR-E021", span, "trunc destination width must be strictly narrower than source", .{});
+                    return;
+                }
+                if ((op == .zext or op == .sext) and dst_w <= src_w) {
+                    try self.report("HIR-E021", span, "'{s}' destination width must be strictly wider than source", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .booltoint => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "booltoint requires 1 bool SSA operand", .{});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!ids.TypeId.eql(src_ty, types.TypePool.bool_id)) {
+                    try self.report("HIR-E021", span, "booltoint source must be bool", .{});
+                    return;
+                }
+                const dst_data = self.mod.types.get(inst.ty) orelse .void;
+                if (!isIntType(dst_data)) {
+                    try self.report("HIR-E021", span, "booltoint destination must be scalar integer", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .inttobool => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "inttobool requires 1 integer SSA operand", .{});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isIntType(self.mod.types.get(src_ty).?)) {
+                    try self.report("HIR-E021", span, "inttobool source must be scalar integer", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+            },
+
+            .sitofp, .uitofp => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 integer SSA operand", .{meta.mnemonic});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isIntType(self.mod.types.get(src_ty).?)) {
+                    try self.report("HIR-E021", span, "'{s}' source must be scalar integer", .{meta.mnemonic});
+                    return;
+                }
+                if (fpRank(self.mod.types.get(inst.ty) orelse .void) == null) {
+                    try self.report("HIR-E021", span, "'{s}' destination must be floating-point", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 FP SSA operand", .{meta.mnemonic});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (fpRank(self.mod.types.get(src_ty).?) == null) {
+                    try self.report("HIR-E021", span, "'{s}' source must be floating-point", .{meta.mnemonic});
+                    return;
+                }
+                if (!isIntType(self.mod.types.get(inst.ty) orelse .void)) {
+                    try self.report("HIR-E021", span, "'{s}' destination must be scalar integer", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .fpext, .fptrunc, .fpconvert => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 FP SSA operand", .{meta.mnemonic});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const src_fp = fpRank(self.mod.types.get(src_ty).?) orelse {
+                    try self.report("HIR-E021", span, "'{s}' source must be floating-point", .{meta.mnemonic});
+                    return;
+                };
+                const dst_fp = fpRank(self.mod.types.get(inst.ty) orelse .void) orelse {
+                    try self.report("HIR-E021", span, "'{s}' destination must be floating-point", .{meta.mnemonic});
+                    return;
+                };
+                if (op == .fpext and dst_fp.order <= src_fp.order) {
+                    try self.report("HIR-E021", span, "fpext requires strictly wider destination format", .{});
+                    return;
+                }
+                if (op == .fptrunc and dst_fp.order >= src_fp.order) {
+                    try self.report("HIR-E021", span, "fptrunc requires strictly narrower destination format", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .bitcast => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "bitcast requires 1 typed SSA operand", .{});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const src_bits = knownScalarBitSize(self.mod.types.get(src_ty).?) orelse {
+                    try self.report("HIR-E021", span, "bitcast source must be fixed-size scalar numeric type", .{});
+                    return;
+                };
+                const dst_bits = knownScalarBitSize(self.mod.types.get(inst.ty) orelse .void) orelse {
+                    try self.report("HIR-E021", span, "bitcast destination must be fixed-size scalar numeric type", .{});
+                    return;
+                };
+                if (src_bits != dst_bits) {
+                    try self.report("HIR-E021", span, "bitcast requires equal bit widths ({d} vs {d})", .{ src_bits, dst_bits });
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .ptrtoint => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "ptrtoint requires 1 pointer SSA operand", .{});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isDataPtr(self.mod.types.get(src_ty).?)) {
+                    try self.report("HIR-E021", span, "ptrtoint requires data pointer operand", .{});
+                    return;
+                }
+                if (!isIntType(self.mod.types.get(inst.ty) orelse .void)) {
+                    try self.report("HIR-E021", span, "ptrtoint destination must be integer", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .inttoptr => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "inttoptr requires 1 integer SSA operand", .{});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isIntType(self.mod.types.get(src_ty).?)) {
+                    try self.report("HIR-E021", span, "inttoptr requires integer operand", .{});
+                    return;
+                }
+                if (!isDataPtr(self.mod.types.get(inst.ty) orelse .void)) {
+                    try self.report("HIR-E021", span, "inttoptr destination must be data pointer", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .addrspacecast => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "addrspacecast requires 1 pointer SSA operand", .{});
+                    return;
+                }
+                const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isDataPtr(self.mod.types.get(src_ty).?) or !isDataPtr(self.mod.types.get(inst.ty) orelse .void)) {
+                    try self.report("HIR-E021", span, "addrspacecast requires data pointer source and destination", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .addr => {
+                if (extra != .symbol or !extra.symbol.isValid()) {
+                    try self.report("HIR-E018", span, "addr missing symbol reference", .{});
+                    return;
+                }
+                const sym = extra.symbol;
+                if (self.globals_by_sym.contains(sym.raw())) {
+                    setResultType(func, inst_id, 0, types.TypePool.ptr_host_id);
+                } else if (self.funcs_by_sym.get(sym.raw())) |f_idx| {
+                    const target_fn = &self.mod.functions.items[f_idx];
+                    const fnptr_ty = self.funcPointerType(target_fn) catch return error.OutOfMemory;
+                    setResultType(func, inst_id, 0, fnptr_ty);
+                } else {
+                    try self.report("HIR-E018", span, "undefined symbol '@{s}'", .{self.symName(sym)});
+                }
+            },
+
+            .stackalloc => {
+                if (ops.len != 1) {
+                    try self.report("HIR-E021", span, "stackalloc requires 1 count operand", .{});
+                    return;
+                }
+                if (!self.mod.types.isValueType(inst.ty)) {
+                    try self.report("HIR-E020", span, "stackalloc element type cannot be void", .{});
+                    return;
+                }
+                switch (ops[0]) {
+                    .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, types.TypePool.isize_id)) {
+                        try self.report("HIR-E021", span, "stackalloc count must have type isize", .{});
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.isize_id) or (l == .int and l.int < 0)) {
+                        try self.report("HIR-E022", span, "stackalloc count literal must be non-negative isize", .{});
+                    },
+                }
+                setResultType(func, inst_id, 0, types.TypePool.ptr_host_id);
+            },
+
+            .ptradd, .ptrindex => {
+                if (ops.len != 2 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires pointer base and integer offset", .{meta.mnemonic});
+                    return;
+                }
+                const base_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isDataPtr(self.mod.types.get(base_ty).?)) {
+                    try self.report("HIR-E021", span, "'{s}' base operand must be a data pointer", .{meta.mnemonic});
+                    return;
+                }
+                if (op == .ptrindex and !self.mod.types.isValueType(inst.ty)) {
+                    try self.report("HIR-E020", span, "ptrindex requires non-void element type", .{});
+                    return;
+                }
+                switch (ops[1]) {
+                    .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, types.TypePool.isize_id)) {
+                        try self.report("HIR-E021", span, "'{s}' offset must have type isize", .{meta.mnemonic});
+                        return;
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.isize_id)) {
+                        try self.report("HIR-E022", span, "'{s}' offset literal out of isize range", .{meta.mnemonic});
+                        return;
+                    },
+                }
+                setResultType(func, inst_id, 0, base_ty);
+            },
+
+            .fieldaddr => {
+                if (ops.len != 1 or ops[0] != .value or extra != .field_index) {
+                    try self.report("HIR-E021", span, "fieldaddr requires pointer base and field index", .{});
+                    return;
+                }
+                const base_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isDataPtr(self.mod.types.get(base_ty).?)) {
+                    try self.report("HIR-E021", span, "fieldaddr base operand must be a data pointer", .{});
+                    return;
+                }
+                const agg_data = self.mod.types.get(inst.ty) orelse .void;
+                if (agg_data != .struct_type) {
+                    try self.report("HIR-E021", span, "fieldaddr type parameter must be a struct or packed struct", .{});
+                    return;
+                }
+                const fields = self.mod.types.listSlice(agg_data.struct_type.fields);
+                if (extra.field_index >= fields.len) {
+                    try self.report("HIR-E021", span, "fieldaddr field index {d} out of bounds (len {d})", .{ extra.field_index, fields.len });
+                    return;
+                }
+                setResultType(func, inst_id, 0, base_ty);
+            },
+
+            .load => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "load requires 1 data pointer operand", .{});
+                    return;
+                }
+                const ptr_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isDataPtr(self.mod.types.get(ptr_ty).?)) {
+                    try self.report("HIR-E021", span, "load operand must be a data pointer", .{});
+                    return;
+                }
+                if (!self.mod.types.isValueType(inst.ty)) {
+                    try self.report("HIR-E020", span, "load type cannot be void", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .store => {
+                if (ops.len != 2 or ops[0] != .value or ops[1] != .value) {
+                    try self.report("HIR-E021", span, "store requires data pointer and typed SSA value", .{});
+                    return;
+                }
+                const ptr_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isDataPtr(self.mod.types.get(ptr_ty).?)) {
+                    try self.report("HIR-E021", span, "store destination must be a data pointer", .{});
+                }
+            },
+
+            .memcpy, .memmove => {
+                if (ops.len != 3 or ops[0] != .value or ops[1] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires dst ptr, src ptr, and isize length", .{meta.mnemonic});
+                    return;
+                }
+                if (!isDataPtr(self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?) or
+                    !isDataPtr(self.mod.types.get(func.values.items[ops[1].value.toIndex().?].ty).?))
+                {
+                    try self.report("HIR-E021", span, "'{s}' pointers must be data pointers", .{meta.mnemonic});
+                    return;
+                }
+                switch (ops[2]) {
+                    .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, types.TypePool.isize_id)) {
+                        try self.report("HIR-E021", span, "'{s}' length must be isize", .{meta.mnemonic});
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.isize_id) or (l == .int and l.int < 0)) {
+                        try self.report("HIR-E022", span, "'{s}' length literal must be non-negative isize", .{meta.mnemonic});
+                    },
+                }
+            },
+
+            .memset => {
+                if (ops.len != 3 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "memset requires dst ptr, i8 byte, and isize length", .{});
+                    return;
+                }
+                if (!isDataPtr(self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?)) {
+                    try self.report("HIR-E021", span, "memset destination must be a data pointer", .{});
+                    return;
+                }
+                switch (ops[1]) {
+                    .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, types.TypePool.i8_id)) {
+                        try self.report("HIR-E021", span, "memset fill byte must be i8", .{});
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.i8_id)) {
+                        try self.report("HIR-E022", span, "memset fill byte literal out of i8 range", .{});
+                    },
+                }
+                switch (ops[2]) {
+                    .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, types.TypePool.isize_id)) {
+                        try self.report("HIR-E021", span, "memset length must be isize", .{});
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.isize_id) or (l == .int and l.int < 0)) {
+                        try self.report("HIR-E022", span, "memset length literal must be non-negative isize", .{});
+                    },
+                }
+            },
+
+            .ptrcmp_eq, .ptrcmp_ne, .ptrcmp_lt, .ptrcmp_le, .ptrcmp_gt, .ptrcmp_ge => {
+                if (ops.len != 2) {
+                    try self.report("HIR-E021", span, "'{s}' requires 2 pointer operands", .{meta.mnemonic});
+                    return;
+                }
+                const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
+                const ty_data = self.mod.types.get(common_ty).?;
+                if (!isAnyPtr(ty_data)) {
+                    try self.report("HIR-E021", span, "'{s}' requires pointer operands", .{meta.mnemonic});
+                    return;
+                }
+                if (ty_data == .fnptr and op != .ptrcmp_eq and op != .ptrcmp_ne) {
+                    try self.report("HIR-E021", span, "ordered pointer comparison '{s}' is not allowed on function pointers", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+            },
+
+            .call => {
+                if (extra != .symbol or !extra.symbol.isValid()) {
+                    try self.report("HIR-E018", span, "call missing callee symbol", .{});
+                    return;
+                }
+                const f_idx = self.funcs_by_sym.get(extra.symbol.raw()) orelse {
+                    try self.report("HIR-E018", span, "call to undefined function '@{s}'", .{self.symName(extra.symbol)});
+                    return;
+                };
+                const callee = &self.mod.functions.items[f_idx];
+                if (ops.len != callee.params.items.len) {
+                    try self.report("HIR-E021", span, "call to '@{s}' passes {d} arguments, expected {d}", .{ self.symName(extra.symbol), ops.len, callee.params.items.len });
+                    return;
+                }
+                for (ops, callee.params.items) |arg, p_val| {
+                    const expected_ty = callee.values.items[p_val.toIndex().?].ty;
+                    switch (arg) {
+                        .value => |v| {
+                            if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, expected_ty)) {
+                                try self.report("HIR-E021", span, "call argument type mismatch", .{});
+                            }
+                        },
+                        .literal => |lit| {
+                            if (!self.literalFitsType(lit, expected_ty)) {
+                                try self.report("HIR-E022", span, "call literal argument does not fit parameter type", .{});
+                            }
+                        },
+                    }
+                }
+                if (results.len != callee.result_types.items.len) {
+                    try self.report("HIR-E021", span, "call result count mismatch: got {d}, expected {d}", .{ results.len, callee.result_types.items.len });
+                    return;
+                }
+                for (callee.result_types.items, 0..) |rt, r_idx| {
+                    setResultType(func, inst_id, r_idx, rt);
+                }
+            },
+
+            .call_indirect => {
+                if (ops.len < 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "call.indirect requires fnptr callee operand", .{});
+                    return;
+                }
+                const fn_ty_id = func.values.items[ops[0].value.toIndex().?].ty;
+                const fn_ty = self.mod.types.get(fn_ty_id) orelse .void;
+                if (fn_ty != .fnptr) {
+                    try self.report("HIR-E021", span, "call.indirect callee must have fnptr type", .{});
+                    return;
+                }
+                const param_tys = self.mod.types.listSlice(fn_ty.fnptr.params);
+                const result_tys = self.mod.types.listSlice(fn_ty.fnptr.results);
+                const args = ops[1..];
+                if (args.len != param_tys.len) {
+                    try self.report("HIR-E021", span, "call.indirect passes {d} arguments, expected {d}", .{ args.len, param_tys.len });
+                    return;
+                }
+                for (args, param_tys) |arg, expected_ty| {
+                    switch (arg) {
+                        .value => |v| {
+                            if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, expected_ty)) {
+                                try self.report("HIR-E021", span, "call.indirect argument type mismatch", .{});
+                            }
+                        },
+                        .literal => |lit| {
+                            if (!self.literalFitsType(lit, expected_ty)) {
+                                try self.report("HIR-E022", span, "call.indirect literal argument does not fit parameter type", .{});
+                            }
+                        },
+                    }
+                }
+                if (results.len != result_tys.len) {
+                    try self.report("HIR-E021", span, "call.indirect result count mismatch: got {d}, expected {d}", .{ results.len, result_tys.len });
+                    return;
+                }
+                for (result_tys, 0..) |rt, r_idx| {
+                    setResultType(func, inst_id, r_idx, rt);
+                }
+            },
+
+            .jump => {
+                try self.verifyEdge(func, extra.jump, use_blk, use_pos, inst_block, inst_pos, rpo_index, idom, span);
+            },
+
+            .branch => {
+                if (ops.len != 1) {
+                    try self.report("HIR-E021", span, "branch requires 1 bool condition", .{});
+                    return;
+                }
+                switch (ops[0]) {
+                    .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, types.TypePool.bool_id)) {
+                        try self.report("HIR-E021", span, "branch condition must be bool", .{});
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.bool_id)) {
+                        try self.report("HIR-E021", span, "branch condition must be bool", .{});
+                    },
+                }
+                try self.verifyEdge(func, extra.branch.then_edge, use_blk, use_pos, inst_block, inst_pos, rpo_index, idom, span);
+                try self.verifyEdge(func, extra.branch.else_edge, use_blk, use_pos, inst_block, inst_pos, rpo_index, idom, span);
+            },
+
+            .switch_term => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "switch requires 1 typed scalar integer scrutinee", .{});
+                    return;
+                }
+                const scr_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                if (!isIntType(self.mod.types.get(scr_ty).?)) {
+                    try self.report("HIR-E021", span, "switch scrutinee must be a scalar integer", .{});
+                    return;
+                }
+                try self.verifyEdge(func, extra.switch_data.default_edge, use_blk, use_pos, inst_block, inst_pos, rpo_index, idom, span);
+
+                const cases = extra.switch_data.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
+                var seen_cases: std.AutoHashMapUnmanaged(u128, void) = .empty;
+                defer seen_cases.deinit(self.alloc());
+
+                for (cases) |c| {
+                    const norm = self.normalizeSwitchCaseBits(c.value, scr_ty) orelse {
+                        try self.report("HIR-E022", span, "switch case literal does not fit scrutinee type", .{});
+                        continue;
+                    };
+                    if ((try seen_cases.getOrPut(self.alloc(), norm)).found_existing) {
+                        try self.report("HIR-E023", span, "duplicate switch case value after bit-pattern normalization", .{});
+                    }
+                    try self.verifyEdge(func, c.edge, use_blk, use_pos, inst_block, inst_pos, rpo_index, idom, span);
+                }
+            },
+
+            .ret => {
+                if (ops.len != func.result_types.items.len) {
+                    try self.report("HIR-E021", span, "return arity mismatch: got {d}, expected {d}", .{ ops.len, func.result_types.items.len });
+                    return;
+                }
+                for (ops, func.result_types.items) |rv, expected_ty| {
+                    switch (rv) {
+                        .value => |v| {
+                            if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, expected_ty)) {
+                                try self.report("HIR-E021", span, "return value type mismatch", .{});
+                            }
+                        },
+                        .literal => |lit| {
+                            if (!self.literalFitsType(lit, expected_ty)) {
+                                try self.report("HIR-E022", span, "return literal does not fit return type", .{});
+                            }
+                        },
+                    }
+                }
+            },
+
+            .trap => {},
+        }
+    }
+};
+
+/// Verifies structural, CFG, dominance, symbol, and type invariants of `mod`.
+pub fn verify(mod: *module_mod.Module, diags: *diag.DiagnosticBag, opts: VerifyOptions) VerifyError!void {
+    mod.verified_revision = null;
+
+    var verifier: Verifier = .{
+        .mod = mod,
+        .diags = diags,
+        .opts = opts,
+    };
+    defer verifier.deinit();
+
+    try verifier.verifyModuleGlobals();
+    for (mod.functions.items) |*func| {
+        try verifier.verifyFunction(func);
+    }
+
+    if (verifier.had_error) {
+        return error.VerificationFailed;
+    }
+    mod.markVerified();
+}
+
+const context = @import("../core/context.zig");
+const parser = @import("parser.zig");
+
+fn verifySource(src: []const u8, opts: VerifyOptions) !void {
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+
+    try verify(&mod, &diags, opts);
+    try std.testing.expect(mod.isVerified());
+}
+
+fn expectVerifyFail(src: []const u8, expected_code: []const u8, opts: VerifyOptions) !void {
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+
+    try std.testing.expectError(error.VerificationFailed, verify(&mod, &diags, opts));
+    try std.testing.expect(!mod.isVerified());
+    try std.testing.expect(diags.hasErrors());
+    try std.testing.expectEqualStrings(expected_code, diags.items.items[0].code);
+}
+
+test "verifier positive cases including irreducible cfg and allow_unreachable_blocks" {
+    const sum_src =
+        \\hir 0.1
+        \\module @example
+        \\
+        \\func @sum(%n: i64) -> i64 {
+        \\entry:
+        \\    jump loop(0, 0)
+        \\loop(%i: i64, %acc: i64):
+        \\    %more = icmp.ult %i, %n
+        \\    branch %more, body, exit(%acc)
+        \\body:
+        \\    %next = add %i, 1
+        \\    %total = add %acc, %i
+        \\    jump loop(%next, %total)
+        \\exit(%result: i64):
+        \\    ret %result
+        \\}
+    ;
+    try verifySource(sum_src, .{});
+
+    const globals_src =
+        \\hir 0.1
+        \\module @globals
+        \\
+        \\type @Pair = struct<i32, i64>
+        \\global @counter: i64 [align(8)] = 0
+        \\global @label: array<3, i8> [readonly] = [65, 66, 0]
+        \\extern func @puts(%s: ptr) -> i32 [cc(c)]
+        \\
+        \\func @main() -> i32 [cc(c), export] {
+        \\entry:
+        \\    %p = addr @label
+        \\    %status = call @puts(%p)
+        \\    ret %status
+        \\}
+    ;
+    try verifySource(globals_src, .{});
+
+    // Irreducible CFG (two-entry loop L1 <-> L2 entered from entry).
+    const irreducible_src =
+        \\hir 0.1
+        \\module @irred
+        \\
+        \\func @irred(%flag: bool, %x: i32) -> i32 {
+        \\entry:
+        \\    branch %flag, L1(%x), L2(%x)
+        \\L1(%a: i32):
+        \\    %c1 = icmp.eq %a, 0
+        \\    branch %c1, exit(%a), L2(%a)
+        \\L2(%b: i32):
+        \\    %next = add %b, 1
+        \\    %c2 = icmp.eq %next, 10
+        \\    branch %c2, exit(%next), L1(%next)
+        \\exit(%r: i32):
+        \\    ret %r
+        \\}
+    ;
+    try verifySource(irreducible_src, .{});
+
+    // Unreachable block legal only when allow_unreachable_blocks = true.
+    const unreach_src =
+        \\hir 0.1
+        \\module @unreach
+        \\
+        \\func @f() -> i32 {
+        \\entry:
+        \\    ret 0
+        \\dead:
+        \\    ret 1
+        \\}
+    ;
+    try expectVerifyFail(unreach_src, "HIR-E015", .{ .allow_unreachable_blocks = false });
+    try verifySource(unreach_src, .{ .allow_unreachable_blocks = true });
+}
+
+test "verifier negative cases and deterministic error codes" {
+    // Incoming edge to entry block.
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f() -> void {
+        \\entry:
+        \\    jump entry
+        \\}
+    , "HIR-E012", .{});
+
+    // Forward SSA use within same block (dominance violation).
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f(%x: i32) -> i32 {
+        \\entry:
+        \\    %a = add %b, 1
+        \\    %b = add %x, 1
+        \\    ret %a
+        \\}
+    , "HIR-E016", .{});
+
+    // Cross-block dominance violation (sibling branch).
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f(%c: bool, %x: i32) -> i32 {
+        \\entry:
+        \\    branch %c, left, right
+        \\left:
+        \\    %v = add %x, 1
+        \\    jump done
+        \\right:
+        \\    jump done
+        \\done:
+        \\    %r = add %v, 1
+        \\    ret %r
+        \\}
+    , "HIR-E016", .{});
+
+    // Edge argument count mismatch.
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f(%x: i32) -> i32 {
+        \\entry:
+        \\    jump next
+        \\next(%a: i32):
+        \\    ret %a
+        \\}
+    , "HIR-E017", .{});
+
+    // Undefined callee in call.
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f() -> i32 {
+        \\entry:
+        \\    %r = call @missing()
+        \\    ret %r
+        \\}
+    , "HIR-E018", .{});
+
+    // Ambiguous untyped literals in binary operation.
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f() -> i32 {
+        \\entry:
+        \\    %r = add 1, 2
+        \\    ret %r
+        \\}
+    , "HIR-E021", .{});
+
+    // Operand type mismatch.
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f(%a: i32, %b: i64) -> i32 {
+        \\entry:
+        \\    %r = add %a, %b
+        \\    ret %r
+        \\}
+    , "HIR-E021", .{});
+
+    // Ordered comparison on function pointers is disallowed.
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f(%a: fnptr<()->void, c>, %b: fnptr<()->void, c>) -> bool {
+        \\entry:
+        \\    %r = ptrcmp.lt %a, %b
+        \\    ret %r
+        \\}
+    , "HIR-E021", .{});
+
+    // Invalid bitcast (pointer or mismatched size).
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f(%p: ptr) -> i64 {
+        \\entry:
+        \\    %r = bitcast.i64 %p
+        \\    ret %r
+        \\}
+    , "HIR-E021", .{});
+
+    // Integer literal out of range for type.
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f() -> i8 {
+        \\entry:
+        \\    %r = const.i8 256
+        \\    ret %r
+        \\}
+    , "HIR-E022", .{});
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f() -> i8 {
+        \\entry:
+        \\    %r = const.i8 -129
+        \\    ret %r
+        \\}
+    , "HIR-E022", .{});
+
+    // Duplicate switch case after bit-pattern normalization (-1 == 0xff for i8).
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @m
+        \\func @f(%x: i8) -> i8 {
+        \\entry:
+        \\    switch %x, d, [-1: d, 0xff: d]
+        \\d:
+        \\    ret %x
+        \\}
+    , "HIR-E023", .{});
+}
+
+fn verifyOomScenario(allocator: std.mem.Allocator) !void {
+    const src =
+        \\hir 0.1
+        \\module @oom
+        \\func @sum(%n: i64) -> i64 {
+        \\entry:
+        \\    jump loop(0, 0)
+        \\loop(%i: i64, %acc: i64):
+        \\    %more = icmp.ult %i, %n
+        \\    branch %more, body, exit(%acc)
+        \\body:
+        \\    %next = add %i, 1
+        \\    %total = add %acc, %i
+        \\    jump loop(%next, %total)
+        \\exit(%result: i64):
+        \\    ret %result
+        \\}
+    ;
+    var ctx = context.Context.init(allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(allocator, 16);
+    defer diags.deinit();
+
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+
+    try verify(&mod, &diags, .{});
+}
+
+test "verifier oom cleanup" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, verifyOomScenario, .{});
+}

@@ -1,0 +1,20 @@
+hir 0.1
+module @fp_fixture
+
+func @main() -> i32 {
+entry:
+    %qnan = const.f32 bits<f32>(0x7fc01234)
+    %neg = fneg %qnan
+    %abs = fabs %neg
+    %one = const.f32 1.0
+    %arith = fadd %qnan, %one
+    %pz = const.f32 0.0
+    %nz = const.f32 -0.0
+    %minz = fmin %pz, %nz
+    %sb = fsignbit %minz
+    %b = booltoint.i32 %sb
+    %eq_abs = fcmp.une %abs, %arith
+    %ok = booltoint.i32 %eq_abs
+    %res = and %b, %ok
+    ret %res
+}

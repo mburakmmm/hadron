@@ -1,0 +1,1210 @@
+const std = @import("std");
+const ids = @import("../core/ids.zig");
+const context = @import("../core/context.zig");
+const diag = @import("../core/diag.zig");
+const types = @import("types.zig");
+const opcodes = @import("opcodes.zig");
+const module_mod = @import("module.zig");
+const lexer_mod = @import("lexer.zig");
+
+pub const ParseError = module_mod.ModuleError || error{
+    SyntaxError,
+    UnsupportedVersion,
+    UnsupportedCapability,
+    DuplicateSymbol,
+    UndefinedSymbol,
+    UnknownOpcode,
+    OutOfMemory,
+};
+
+const PendingRefKind = enum {
+    rich_operand,
+    edge_arg,
+};
+
+const PendingValueRef = struct {
+    kind: PendingRefKind,
+    pool_index: u32,
+    name: []const u8,
+    span: diag.SourceSpan,
+};
+
+const Parser = struct {
+    ctx: *context.Context,
+    mod: *module_mod.Module,
+    diags: *diag.DiagnosticBag,
+    tokens: []const lexer_mod.Token,
+    pos: usize = 0,
+    depth: u32 = 0,
+    cur_func_name: ?[]const u8 = null,
+    cur_block_name: ?[]const u8 = null,
+
+    fn peek(self: *const Parser) lexer_mod.Token {
+        return self.tokens[self.pos];
+    }
+
+    fn peekAt(self: *const Parser, offset: usize) lexer_mod.Token {
+        const idx = @min(self.pos + offset, self.tokens.len - 1);
+        return self.tokens[idx];
+    }
+
+    fn advance(self: *Parser) lexer_mod.Token {
+        const tok = self.tokens[self.pos];
+        if (self.pos + 1 < self.tokens.len) self.pos += 1;
+        return tok;
+    }
+
+    fn fail(self: *Parser, code: []const u8, err: ParseError, span: ?diag.SourceSpan, comptime fmt: []const u8, args: anytype) ParseError {
+        self.diags.add(code, .@"error", span, self.cur_func_name, self.cur_block_name, fmt, args) catch return error.OutOfMemory;
+        return err;
+    }
+
+    fn enterNesting(self: *Parser, span: diag.SourceSpan) ParseError!void {
+        if (self.depth >= self.ctx.limits.max_nesting_depth) {
+            return self.fail("HIR-E010", error.ResourceLimitExceeded, span, "maximum nesting depth ({d}) exceeded", .{self.ctx.limits.max_nesting_depth});
+        }
+        self.depth += 1;
+    }
+
+    fn leaveNesting(self: *Parser) void {
+        std.debug.assert(self.depth > 0);
+        self.depth -= 1;
+    }
+
+    fn expect(self: *Parser, kind: lexer_mod.TokenKind, what: []const u8) ParseError!lexer_mod.Token {
+        const tok = self.peek();
+        if (tok.kind != kind) {
+            return self.fail("HIR-E005", error.SyntaxError, tok.span, "expected {s}, found '{s}'", .{ what, tok.lexeme });
+        }
+        return self.advance();
+    }
+
+    fn expectKeyword(self: *Parser, kw: []const u8) ParseError!lexer_mod.Token {
+        const tok = self.peek();
+        if (tok.kind != .ident or !std.mem.eql(u8, tok.lexeme, kw)) {
+            return self.fail("HIR-E005", error.SyntaxError, tok.span, "expected '{s}', found '{s}'", .{ kw, tok.lexeme });
+        }
+        return self.advance();
+    }
+
+    fn parseIntLiteral(self: *Parser, tok: lexer_mod.Token) ParseError!i128 {
+        if (tok.kind != .int_lit) {
+            return self.fail("HIR-E005", error.SyntaxError, tok.span, "expected integer literal, found '{s}'", .{tok.lexeme});
+        }
+        return std.fmt.parseInt(i128, tok.lexeme, 0) catch {
+            return self.fail("HIR-E005", error.SyntaxError, tok.span, "integer literal out of range: '{s}'", .{tok.lexeme});
+        };
+    }
+
+    fn parseU32Literal(self: *Parser, tok: lexer_mod.Token) ParseError!u32 {
+        const val = try self.parseIntLiteral(tok);
+        if (val < 0 or val > std.math.maxInt(u32)) {
+            return self.fail("HIR-E005", error.SyntaxError, tok.span, "expected u32 literal, found '{s}'", .{tok.lexeme});
+        }
+        return @intCast(val);
+    }
+
+    fn parseU64Literal(self: *Parser, tok: lexer_mod.Token) ParseError!u64 {
+        const val = try self.parseIntLiteral(tok);
+        if (val < 0 or val > std.math.maxInt(u64)) {
+            return self.fail("HIR-E005", error.SyntaxError, tok.span, "expected u64 literal, found '{s}'", .{tok.lexeme});
+        }
+        return @intCast(val);
+    }
+
+    fn parseHeader(self: *Parser) ParseError!void {
+        _ = try self.expectKeyword("hir");
+        const ver_tok = self.peek();
+        if (ver_tok.kind != .float_lit) {
+            return self.fail("HIR-E003", error.UnsupportedVersion, ver_tok.span, "expected HIR version MAJOR.MINOR, found '{s}'", .{ver_tok.lexeme});
+        }
+        _ = self.advance();
+
+        const dot_idx = std.mem.indexOfScalar(u8, ver_tok.lexeme, '.') orelse {
+            return self.fail("HIR-E003", error.UnsupportedVersion, ver_tok.span, "invalid HIR version '{s}'", .{ver_tok.lexeme});
+        };
+        if (std.mem.indexOfAny(u8, ver_tok.lexeme, "eE+-") != null) {
+            return self.fail("HIR-E003", error.UnsupportedVersion, ver_tok.span, "invalid HIR version '{s}'", .{ver_tok.lexeme});
+        }
+        const major = std.fmt.parseInt(u16, ver_tok.lexeme[0..dot_idx], 10) catch {
+            return self.fail("HIR-E003", error.UnsupportedVersion, ver_tok.span, "invalid HIR major version in '{s}'", .{ver_tok.lexeme});
+        };
+        const minor = std.fmt.parseInt(u16, ver_tok.lexeme[dot_idx + 1 ..], 10) catch {
+            return self.fail("HIR-E003", error.UnsupportedVersion, ver_tok.span, "invalid HIR minor version in '{s}'", .{ver_tok.lexeme});
+        };
+        if (major != 0 or minor != 1) {
+            return self.fail("HIR-E003", error.UnsupportedVersion, ver_tok.span, "unsupported HIR version {d}.{d} (only 0.1 supported)", .{ major, minor });
+        }
+
+        _ = try self.expectKeyword("module");
+        const mod_tok = try self.expect(.global_id, "@module_name");
+
+        if (self.peek().kind == .ident and std.mem.eql(u8, self.peek().lexeme, "requires")) {
+            _ = self.advance();
+            const lb = try self.expect(.l_bracket, "'['");
+            try self.enterNesting(lb.span);
+            defer self.leaveNesting();
+
+            if (self.peek().kind != .r_bracket) {
+                while (true) {
+                    const feat = try self.expect(.ident, "capability name");
+                    if (!std.mem.eql(u8, feat.lexeme, "core")) {
+                        return self.fail("HIR-E004", error.UnsupportedCapability, feat.span, "unsupported required extension '{s}'", .{feat.lexeme});
+                    }
+                    if (self.peek().kind == .comma) {
+                        _ = self.advance();
+                    } else break;
+                }
+            }
+            _ = try self.expect(.r_bracket, "']'");
+        }
+
+        var triple: ?[]const u8 = null;
+        if (self.peek().kind == .ident and std.mem.eql(u8, self.peek().lexeme, "target")) {
+            _ = self.advance();
+            const str_tok = try self.expect(.string_lit, "target triple string");
+            triple = str_tok.lexeme;
+        }
+
+        try self.mod.setHeader(major, minor, mod_tok.lexeme, triple);
+    }
+
+    fn parseType(self: *Parser, allow_void: bool) ParseError!ids.TypeId {
+        const tok = self.peek();
+        if (tok.kind == .global_id) {
+            _ = self.advance();
+            if (self.mod.findTypeAlias(tok.lexeme)) |alias_ty| {
+                return alias_ty;
+            }
+            return self.fail("HIR-E008", error.UndefinedSymbol, tok.span, "undefined type alias '@{s}'", .{tok.lexeme});
+        }
+        if (tok.kind != .ident) {
+            return self.fail("HIR-E005", error.SyntaxError, tok.span, "expected type, found '{s}'", .{tok.lexeme});
+        }
+        _ = self.advance();
+        return self.parseTypeFromHead(tok, allow_void);
+    }
+
+    fn parseTypeFromHead(self: *Parser, head_tok: lexer_mod.Token, allow_void: bool) ParseError!ids.TypeId {
+        const name = head_tok.lexeme;
+        if (std.mem.eql(u8, name, "void")) {
+            if (!allow_void) {
+                return self.fail("HIR-E020", error.VoidNotAllowed, head_tok.span, "'void' is not allowed as a value or storage type", .{});
+            }
+            return types.TypePool.void_id;
+        }
+        if (std.mem.eql(u8, name, "bool")) return types.TypePool.bool_id;
+        if (std.mem.eql(u8, name, "i8")) return types.TypePool.i8_id;
+        if (std.mem.eql(u8, name, "i16")) return types.TypePool.i16_id;
+        if (std.mem.eql(u8, name, "i32")) return types.TypePool.i32_id;
+        if (std.mem.eql(u8, name, "i64")) return types.TypePool.i64_id;
+        if (std.mem.eql(u8, name, "i128")) return types.TypePool.i128_id;
+        if (std.mem.eql(u8, name, "isize")) return types.TypePool.isize_id;
+        if (std.mem.eql(u8, name, "f16")) return types.TypePool.f16_id;
+        if (std.mem.eql(u8, name, "bf16")) return types.TypePool.bf16_id;
+        if (std.mem.eql(u8, name, "f32")) return types.TypePool.f32_id;
+        if (std.mem.eql(u8, name, "f64")) return types.TypePool.f64_id;
+        if (std.mem.eql(u8, name, "f128")) return types.TypePool.f128_id;
+
+        if (std.mem.eql(u8, name, "ptr")) {
+            if (self.peek().kind != .l_angle) return types.TypePool.ptr_host_id;
+            const la = self.advance();
+            try self.enterNesting(la.span);
+            defer self.leaveNesting();
+
+            const as_tok = try self.expect(.ident, "address space");
+            const as: types.AddressSpace = if (std.mem.eql(u8, as_tok.lexeme, "host"))
+                .host
+            else if (std.mem.eql(u8, as_tok.lexeme, "global"))
+                .global
+            else if (std.mem.eql(u8, as_tok.lexeme, "shared"))
+                .shared
+            else if (std.mem.eql(u8, as_tok.lexeme, "constant"))
+                .constant
+            else if (std.mem.eql(u8, as_tok.lexeme, "private"))
+                .private
+            else if (std.mem.eql(u8, as_tok.lexeme, "generic"))
+                .generic
+            else
+                return self.fail("HIR-E005", error.SyntaxError, as_tok.span, "unknown address space '{s}'", .{as_tok.lexeme});
+
+            _ = try self.expect(.r_angle, "'>'");
+            return try self.mod.types.internPtr(as);
+        }
+
+        if (std.mem.eql(u8, name, "vec") or std.mem.eql(u8, name, "svec")) {
+            const is_svec = std.mem.eql(u8, name, "svec");
+            const la = try self.expect(.l_angle, "'<'");
+            try self.enterNesting(la.span);
+            defer self.leaveNesting();
+
+            const lanes_tok = try self.expect(.int_lit, "lane count");
+            const lanes = try self.parseU32Literal(lanes_tok);
+            _ = try self.expect(.comma, "','");
+            const elem = try self.parseType(false);
+            _ = try self.expect(.r_angle, "'>'");
+
+            return (if (is_svec) self.mod.types.internSvec(lanes, elem) else self.mod.types.internVec(lanes, elem)) catch |err| {
+                return self.fail("HIR-E020", err, head_tok.span, "invalid vector type: {s}", .{@errorName(err)});
+            };
+        }
+
+        if (std.mem.eql(u8, name, "array")) {
+            const la = try self.expect(.l_angle, "'<'");
+            try self.enterNesting(la.span);
+            defer self.leaveNesting();
+
+            const len_tok = try self.expect(.int_lit, "array length");
+            const len = try self.parseU64Literal(len_tok);
+            _ = try self.expect(.comma, "','");
+            const elem = try self.parseType(false);
+            _ = try self.expect(.r_angle, "'>'");
+            return try self.mod.types.internArray(len, elem);
+        }
+
+        if (std.mem.eql(u8, name, "struct") or std.mem.eql(u8, name, "packed")) {
+            const is_packed = std.mem.eql(u8, name, "packed");
+            const la = try self.expect(.l_angle, "'<'");
+            try self.enterNesting(la.span);
+            defer self.leaveNesting();
+
+            var fields: std.ArrayList(ids.TypeId) = .empty;
+            defer fields.deinit(self.ctx.allocator);
+
+            if (self.peek().kind != .r_angle) {
+                while (true) {
+                    const field_ty = try self.parseType(false);
+                    try fields.append(self.ctx.allocator, field_ty);
+                    if (self.peek().kind == .comma) {
+                        _ = self.advance();
+                    } else break;
+                }
+            }
+            _ = try self.expect(.r_angle, "'>'");
+            return self.mod.types.internStruct(fields.items, is_packed) catch |err| {
+                return self.fail("HIR-E020", err, head_tok.span, "invalid struct type: {s}", .{@errorName(err)});
+            };
+        }
+
+        if (std.mem.eql(u8, name, "fnptr")) {
+            const la = try self.expect(.l_angle, "'<'");
+            try self.enterNesting(la.span);
+            defer self.leaveNesting();
+
+            _ = try self.expect(.l_paren, "'('");
+            var params: std.ArrayList(ids.TypeId) = .empty;
+            defer params.deinit(self.ctx.allocator);
+            if (self.peek().kind != .r_paren) {
+                while (true) {
+                    const p = try self.parseType(false);
+                    try params.append(self.ctx.allocator, p);
+                    if (self.peek().kind == .comma) {
+                        _ = self.advance();
+                    } else break;
+                }
+            }
+            _ = try self.expect(.r_paren, "')'");
+            _ = try self.expect(.arrow, "'->'");
+
+            var results: std.ArrayList(ids.TypeId) = .empty;
+            defer results.deinit(self.ctx.allocator);
+            try self.parseResultTypes(&results);
+
+            _ = try self.expect(.comma, "','");
+            const cc_tok = try self.expect(.ident, "calling convention");
+            const cc = try self.parseCallingConv(cc_tok);
+            _ = try self.expect(.r_angle, "'>'");
+            return try self.mod.types.internFnPtr(params.items, results.items, cc);
+        }
+
+        return self.fail("HIR-E005", error.SyntaxError, head_tok.span, "unknown type '{s}'", .{name});
+    }
+
+    fn parseCallingConv(self: *Parser, tok: lexer_mod.Token) ParseError!types.CallingConv {
+        if (std.mem.eql(u8, tok.lexeme, "hir") or std.mem.eql(u8, tok.lexeme, "internal")) return .internal;
+        if (std.mem.eql(u8, tok.lexeme, "c")) return .c;
+        if (std.mem.eql(u8, tok.lexeme, "fast")) return .fast;
+        if (std.mem.eql(u8, tok.lexeme, "tail")) return .tail;
+        if (std.mem.eql(u8, tok.lexeme, "gpu_kernel")) {
+            return self.fail("HIR-E004", error.UnsupportedCapability, tok.span, "GPU calling convention is not supported in M01", .{});
+        }
+        return self.fail("HIR-E009", error.SyntaxError, tok.span, "unknown calling convention '{s}'", .{tok.lexeme});
+    }
+
+    fn parseResultTypes(self: *Parser, out: *std.ArrayList(ids.TypeId)) ParseError!void {
+        if (self.peek().kind == .l_paren) {
+            const lp = self.advance();
+            try self.enterNesting(lp.span);
+            defer self.leaveNesting();
+
+            const first = try self.parseType(false);
+            try out.append(self.ctx.allocator, first);
+            _ = try self.expect(.comma, "',' in multi-result signature");
+            while (true) {
+                const ty = try self.parseType(false);
+                try out.append(self.ctx.allocator, ty);
+                if (self.peek().kind == .comma) {
+                    _ = self.advance();
+                } else break;
+            }
+            _ = try self.expect(.r_paren, "')'");
+            return;
+        }
+        const single = try self.parseType(true);
+        if (!ids.TypeId.eql(single, types.TypePool.void_id)) {
+            try out.append(self.ctx.allocator, single);
+        }
+    }
+
+    fn parseSymbolAttrs(self: *Parser, allow_global: bool, allow_func: bool) ParseError!module_mod.SymbolAttrs {
+        var attrs: module_mod.SymbolAttrs = .{};
+        if (self.peek().kind != .l_bracket) return attrs;
+
+        const lb = self.advance();
+        try self.enterNesting(lb.span);
+        defer self.leaveNesting();
+
+        if (self.peek().kind != .r_bracket) {
+            while (true) {
+                const attr_tok = try self.expect(.ident, "attribute name");
+                if (std.mem.eql(u8, attr_tok.lexeme, "cc") and allow_func) {
+                    _ = try self.expect(.l_paren, "'('");
+                    const cc_tok = try self.expect(.ident, "calling convention");
+                    attrs.cc = try self.parseCallingConv(cc_tok);
+                    _ = try self.expect(.r_paren, "')'");
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "export")) {
+                    attrs.is_export = true;
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "readonly") and allow_global) {
+                    attrs.is_readonly = true;
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "align") and allow_global) {
+                    _ = try self.expect(.l_paren, "'('");
+                    const n_tok = try self.expect(.int_lit, "alignment");
+                    const align_val = try self.parseU32Literal(n_tok);
+                    if (align_val == 0 or !std.math.isPowerOfTwo(align_val)) {
+                        return self.fail("HIR-E009", error.SyntaxError, n_tok.span, "alignment must be a positive power of two", .{});
+                    }
+                    attrs.align_bytes = align_val;
+                    _ = try self.expect(.r_paren, "')'");
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "may_unwind") or std.mem.eql(u8, attr_tok.lexeme, "tls")) {
+                    return self.fail("HIR-E004", error.UnsupportedCapability, attr_tok.span, "attribute '{s}' requires an unimplemented extension", .{attr_tok.lexeme});
+                } else {
+                    return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "unknown or misplaced attribute '{s}'", .{attr_tok.lexeme});
+                }
+
+                if (self.peek().kind == .comma) {
+                    _ = self.advance();
+                } else break;
+            }
+        }
+        _ = try self.expect(.r_bracket, "']'");
+        return attrs;
+    }
+
+    fn parseMemAttrs(self: *Parser, allow_volatile: bool) ParseError!module_mod.MemAttrs {
+        var attrs: module_mod.MemAttrs = .{};
+        if (self.peek().kind != .l_bracket) return attrs;
+
+        const lb = self.advance();
+        try self.enterNesting(lb.span);
+        defer self.leaveNesting();
+
+        if (self.peek().kind != .r_bracket) {
+            while (true) {
+                const attr_tok = try self.expect(.ident, "memory attribute");
+                if (std.mem.eql(u8, attr_tok.lexeme, "align")) {
+                    _ = try self.expect(.l_paren, "'('");
+                    const n_tok = try self.expect(.int_lit, "alignment");
+                    const align_val = try self.parseU32Literal(n_tok);
+                    if (align_val == 0 or !std.math.isPowerOfTwo(align_val)) {
+                        return self.fail("HIR-E009", error.SyntaxError, n_tok.span, "alignment must be a positive power of two", .{});
+                    }
+                    attrs.align_bytes = align_val;
+                    _ = try self.expect(.r_paren, "')'");
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "volatile") and allow_volatile) {
+                    attrs.is_volatile = true;
+                } else {
+                    return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "unknown memory attribute '{s}'", .{attr_tok.lexeme});
+                }
+                if (self.peek().kind == .comma) {
+                    _ = self.advance();
+                } else break;
+            }
+        }
+        _ = try self.expect(.r_bracket, "']'");
+        return attrs;
+    }
+
+    fn parseLiteral(self: *Parser) ParseError!module_mod.Literal {
+        const tok = self.peek();
+        switch (tok.kind) {
+            .int_lit => {
+                _ = self.advance();
+                const v = try self.parseIntLiteral(tok);
+                return .{ .int = v };
+            },
+            .float_lit => {
+                _ = self.advance();
+                const f = std.fmt.parseFloat(f64, tok.lexeme) catch {
+                    return self.fail("HIR-E005", error.SyntaxError, tok.span, "invalid float literal '{s}'", .{tok.lexeme});
+                };
+                return .{ .float_f64 = f };
+            },
+            .minus => {
+                _ = self.advance();
+                const next_tok = try self.expect(.ident, "'inf'");
+                if (std.mem.eql(u8, next_tok.lexeme, "inf")) {
+                    return .{ .float_f64 = -std.math.inf(f64) };
+                }
+                return self.fail("HIR-E005", error.SyntaxError, next_tok.span, "unexpected '-{s}'", .{next_tok.lexeme});
+            },
+            .ident => {
+                _ = self.advance();
+                if (std.mem.eql(u8, tok.lexeme, "true")) return .{ .boolean = true };
+                if (std.mem.eql(u8, tok.lexeme, "false")) return .{ .boolean = false };
+                if (std.mem.eql(u8, tok.lexeme, "null")) return .null_ptr;
+                if (std.mem.eql(u8, tok.lexeme, "inf")) return .{ .float_f64 = std.math.inf(f64) };
+                if (std.mem.eql(u8, tok.lexeme, "nan")) return .{ .float_f64 = std.math.nan(f64) };
+                if (std.mem.eql(u8, tok.lexeme, "bits")) {
+                    const la = try self.expect(.l_angle, "'<'");
+                    try self.enterNesting(la.span);
+                    const bits_ty = try self.parseType(false);
+                    _ = try self.expect(.r_angle, "'>'");
+                    self.leaveNesting();
+
+                    const lp = try self.expect(.l_paren, "'('");
+                    try self.enterNesting(lp.span);
+                    const bits_tok = try self.expect(.int_lit, "hex bit pattern");
+                    const bits_val = try self.parseU64Literal(bits_tok);
+                    _ = try self.expect(.r_paren, "')'");
+                    self.leaveNesting();
+                    return .{ .float_bits = .{ .ty = bits_ty, .bits = bits_val } };
+                }
+                return self.fail("HIR-E005", error.SyntaxError, tok.span, "expected literal, found '{s}'", .{tok.lexeme});
+            },
+            else => return self.fail("HIR-E005", error.SyntaxError, tok.span, "expected literal, found '{s}'", .{tok.lexeme}),
+        }
+    }
+
+    fn parseGlobalInit(self: *Parser) ParseError!module_mod.GlobalInit {
+        const tok = self.peek();
+        if (tok.kind == .ident and std.mem.eql(u8, tok.lexeme, "zero")) {
+            _ = self.advance();
+            return .zero;
+        }
+        if (tok.kind == .ident and std.mem.eql(u8, tok.lexeme, "addr")) {
+            _ = self.advance();
+            if (self.peek().kind == .l_paren) {
+                const lp = self.advance();
+                try self.enterNesting(lp.span);
+                const sym_tok = try self.expect(.global_id, "@symbol");
+                _ = try self.expect(.r_paren, "')'");
+                self.leaveNesting();
+                return .{ .addr_sym = try self.mod.internSymbol(sym_tok.lexeme) };
+            }
+            const sym_tok = try self.expect(.global_id, "@symbol");
+            return .{ .addr_sym = try self.mod.internSymbol(sym_tok.lexeme) };
+        }
+        if (tok.kind == .l_bracket or tok.kind == .l_brace) {
+            const is_struct = tok.kind == .l_brace;
+            const close_kind: lexer_mod.TokenKind = if (is_struct) .r_brace else .r_bracket;
+            _ = self.advance();
+            try self.enterNesting(tok.span);
+            defer self.leaveNesting();
+
+            var elems: std.ArrayList(module_mod.GlobalInit) = .empty;
+            defer elems.deinit(self.ctx.allocator);
+
+            if (self.peek().kind != close_kind) {
+                while (true) {
+                    const elem = try self.parseGlobalInit();
+                    try elems.append(self.ctx.allocator, elem);
+                    if (self.peek().kind == .comma) {
+                        _ = self.advance();
+                    } else break;
+                }
+            }
+            _ = try self.expect(close_kind, if (is_struct) "'}'" else "']'");
+            const span = try self.mod.appendGlobalInits(elems.items);
+            return .{ .aggregate = .{ .elements = span, .is_struct = is_struct } };
+        }
+        return .{ .scalar = try self.parseLiteral() };
+    }
+
+    fn checkModuleSymbolFree(self: *Parser, name: []const u8, span: diag.SourceSpan) ParseError!void {
+        if (self.mod.symbols.lookup(name)) |sym| {
+            for (self.mod.globals.items) |g| {
+                if (ids.SymbolId.eql(g.name, sym)) {
+                    return self.fail("HIR-E007", error.DuplicateSymbol, span, "duplicate module symbol '@{s}'", .{name});
+                }
+            }
+            for (self.mod.functions.items) |f| {
+                if (ids.SymbolId.eql(f.name, sym)) {
+                    return self.fail("HIR-E007", error.DuplicateSymbol, span, "duplicate module symbol '@{s}'", .{name});
+                }
+            }
+        }
+    }
+
+    fn parseDecl(self: *Parser) ParseError!void {
+        const kw = self.peek();
+        if (kw.kind != .ident) {
+            return self.fail("HIR-E005", error.SyntaxError, kw.span, "expected top-level declaration, found '{s}'", .{kw.lexeme});
+        }
+
+        if (std.mem.eql(u8, kw.lexeme, "type")) {
+            _ = self.advance();
+            const name_tok = try self.expect(.global_id, "@type_name");
+            if (self.mod.findTypeAlias(name_tok.lexeme) != null) {
+                return self.fail("HIR-E007", error.DuplicateSymbol, name_tok.span, "duplicate type alias '@{s}'", .{name_tok.lexeme});
+            }
+            _ = try self.expect(.equal, "'='");
+            const ty = try self.parseType(false);
+            try self.mod.addTypeAlias(name_tok.lexeme, ty, kw.span);
+            return;
+        }
+
+        if (std.mem.eql(u8, kw.lexeme, "global")) {
+            _ = self.advance();
+            const name_tok = try self.expect(.global_id, "@global_name");
+            try self.checkModuleSymbolFree(name_tok.lexeme, name_tok.span);
+            _ = try self.expect(.colon, "':'");
+            const ty = try self.parseType(false);
+            const attrs = try self.parseSymbolAttrs(true, false);
+            _ = try self.expect(.equal, "'='");
+            const init_val = try self.parseGlobalInit();
+            const sym = try self.mod.internSymbol(name_tok.lexeme);
+            _ = try self.mod.addGlobal(.{
+                .name = sym,
+                .ty = ty,
+                .attrs = attrs,
+                .is_extern = false,
+                .init = init_val,
+                .span = kw.span,
+            });
+            return;
+        }
+
+        if (std.mem.eql(u8, kw.lexeme, "extern")) {
+            _ = self.advance();
+            const sub_tok = try self.expect(.ident, "'func' or 'global'");
+            if (std.mem.eql(u8, sub_tok.lexeme, "global")) {
+                const name_tok = try self.expect(.global_id, "@global_name");
+                try self.checkModuleSymbolFree(name_tok.lexeme, name_tok.span);
+                _ = try self.expect(.colon, "':'");
+                const ty = try self.parseType(false);
+                const attrs = try self.parseSymbolAttrs(true, false);
+                const sym = try self.mod.internSymbol(name_tok.lexeme);
+                _ = try self.mod.addGlobal(.{
+                    .name = sym,
+                    .ty = ty,
+                    .attrs = attrs,
+                    .is_extern = true,
+                    .init = null,
+                    .span = kw.span,
+                });
+                return;
+            }
+            if (std.mem.eql(u8, sub_tok.lexeme, "func")) {
+                try self.parseFuncDecl(true, kw.span);
+                return;
+            }
+            return self.fail("HIR-E005", error.SyntaxError, sub_tok.span, "expected 'func' or 'global' after 'extern'", .{});
+        }
+
+        if (std.mem.eql(u8, kw.lexeme, "func")) {
+            _ = self.advance();
+            try self.parseFuncDecl(false, kw.span);
+            return;
+        }
+
+        if (std.mem.eql(u8, kw.lexeme, "kernel")) {
+            return self.fail("HIR-E004", error.UnsupportedCapability, kw.span, "GPU kernels are an unimplemented extension", .{});
+        }
+
+        return self.fail("HIR-E005", error.SyntaxError, kw.span, "unknown declaration keyword '{s}'", .{kw.lexeme});
+    }
+
+    fn parseFuncDecl(self: *Parser, is_extern: bool, decl_span: diag.SourceSpan) ParseError!void {
+        const name_tok = try self.expect(.global_id, "@func_name");
+        try self.checkModuleSymbolFree(name_tok.lexeme, name_tok.span);
+        self.cur_func_name = name_tok.lexeme;
+        defer self.cur_func_name = null;
+
+        const lp = try self.expect(.l_paren, "'('");
+        try self.enterNesting(lp.span);
+
+        var param_names: std.ArrayList([]const u8) = .empty;
+        defer param_names.deinit(self.ctx.allocator);
+        var param_types: std.ArrayList(ids.TypeId) = .empty;
+        defer param_types.deinit(self.ctx.allocator);
+
+        if (self.peek().kind != .r_paren) {
+            while (true) {
+                if (self.peek().kind == .ellipsis) {
+                    return self.fail("HIR-E004", error.UnsupportedCapability, self.peek().span, "variadic C functions are an unimplemented extension", .{});
+                }
+                const p_name = try self.expect(.local_id, "%param_name");
+                for (param_names.items) |prev| {
+                    if (std.mem.eql(u8, prev, p_name.lexeme)) {
+                        return self.fail("HIR-E007", error.DuplicateSymbol, p_name.span, "duplicate function parameter '%{s}'", .{p_name.lexeme});
+                    }
+                }
+                _ = try self.expect(.colon, "':'");
+                const p_ty = try self.parseType(false);
+                try param_names.append(self.ctx.allocator, p_name.lexeme);
+                try param_types.append(self.ctx.allocator, p_ty);
+                if (self.peek().kind == .comma) {
+                    _ = self.advance();
+                } else break;
+            }
+        }
+        _ = try self.expect(.r_paren, "')'");
+        self.leaveNesting();
+
+        _ = try self.expect(.arrow, "'->'");
+        var result_types: std.ArrayList(ids.TypeId) = .empty;
+        defer result_types.deinit(self.ctx.allocator);
+        try self.parseResultTypes(&result_types);
+
+        const attrs = try self.parseSymbolAttrs(false, true);
+        const cc: types.CallingConv = attrs.cc orelse .internal;
+
+        const func_id = try self.mod.createFunction(
+            name_tok.lexeme,
+            param_types.items,
+            result_types.items,
+            cc,
+            is_extern,
+        );
+        const func = self.mod.getFunction(func_id).?;
+        func.attrs = attrs;
+        func.span = decl_span;
+
+        for (param_names.items, 0..) |p_name, idx| {
+            const sym = try self.mod.internSymbol(p_name);
+            func.setFuncParamName(idx, sym);
+        }
+
+        if (is_extern) return;
+
+        try self.parseFuncBody(func, param_names.items);
+    }
+
+    fn isBlockHeaderStart(self: *const Parser, idx: usize) bool {
+        if (idx >= self.tokens.len or self.tokens[idx].kind != .ident) return false;
+        if (idx + 1 >= self.tokens.len) return false;
+        const next_kind = self.tokens[idx + 1].kind;
+        if (next_kind == .colon) return true;
+        if (next_kind != .l_paren) return false;
+        // Scan matching ')' to check whether ':' immediately follows (distinguishes block(params): from call/ident).
+        var scan = idx + 2;
+        var paren_depth: u32 = 1;
+        while (scan < self.tokens.len and paren_depth > 0) : (scan += 1) {
+            if (self.tokens[scan].kind == .l_paren) paren_depth += 1 else if (self.tokens[scan].kind == .r_paren) paren_depth -= 1;
+        }
+        return scan < self.tokens.len and self.tokens[scan].kind == .colon;
+    }
+
+    fn parseFuncBody(self: *Parser, func: *module_mod.Function, param_names: []const []const u8) ParseError!void {
+        const lbrace = try self.expect(.l_brace, "'{'");
+        try self.enterNesting(lbrace.span);
+        defer self.leaveNesting();
+
+        var block_map: std.StringHashMapUnmanaged(ids.BlockId) = .empty;
+        defer block_map.deinit(self.ctx.allocator);
+
+        var value_map: std.StringHashMapUnmanaged(ids.ValueId) = .empty;
+        defer value_map.deinit(self.ctx.allocator);
+
+        for (param_names, 0..) |p_name, idx| {
+            try value_map.put(self.ctx.allocator, p_name, func.params.items[idx]);
+        }
+
+        // Pre-register all block labels at brace depth 1 so forward jump/branch targets resolve directly.
+        {
+            var scan = self.pos;
+            var brace_depth: u32 = 1;
+            while (scan < self.tokens.len and brace_depth > 0) : (scan += 1) {
+                const tok = self.tokens[scan];
+                if (tok.kind == .l_brace) {
+                    brace_depth += 1;
+                } else if (tok.kind == .r_brace) {
+                    brace_depth -= 1;
+                } else if (brace_depth == 1 and self.isBlockHeaderStart(scan)) {
+                    if (block_map.contains(tok.lexeme)) {
+                        return self.fail("HIR-E007", error.DuplicateSymbol, tok.span, "duplicate block label '{s}'", .{tok.lexeme});
+                    }
+                    const blk_sym = try self.mod.internSymbol(tok.lexeme);
+                    const blk_id = try func.createNamedBlock(self.ctx.allocator, blk_sym, self.ctx.limits);
+                    try block_map.put(self.ctx.allocator, tok.lexeme, blk_id);
+                }
+            }
+        }
+
+        if (func.blocks.items.len == 0) {
+            return self.fail("HIR-E005", error.SyntaxError, self.peek().span, "function body must contain at least one block", .{});
+        }
+
+        var pending_refs: std.ArrayList(PendingValueRef) = .empty;
+        defer pending_refs.deinit(self.ctx.allocator);
+
+        while (self.peek().kind != .r_brace) {
+            if (self.peek().kind == .eof) {
+                return self.fail("HIR-E005", error.SyntaxError, self.peek().span, "unexpected EOF inside function body", .{});
+            }
+            if (!self.isBlockHeaderStart(self.pos)) {
+                return self.fail("HIR-E005", error.SyntaxError, self.peek().span, "expected block label, found '{s}'", .{self.peek().lexeme});
+            }
+
+            const blk_tok = self.advance();
+            const blk_id = block_map.get(blk_tok.lexeme).?;
+            self.cur_block_name = blk_tok.lexeme;
+            defer self.cur_block_name = null;
+
+            if (self.peek().kind == .l_paren) {
+                const lp = self.advance();
+                try self.enterNesting(lp.span);
+                if (self.peek().kind != .r_paren) {
+                    while (true) {
+                        const bp_tok = try self.expect(.local_id, "%block_param");
+                        if (value_map.contains(bp_tok.lexeme)) {
+                            return self.fail("HIR-E007", error.DuplicateSymbol, bp_tok.span, "duplicate SSA value '%{s}'", .{bp_tok.lexeme});
+                        }
+                        _ = try self.expect(.colon, "':'");
+                        const bp_ty = try self.parseType(false);
+                        const bp_sym = try self.mod.internSymbol(bp_tok.lexeme);
+                        const val_id = func.addNamedBlockParam(self.ctx.allocator, blk_id, bp_sym, bp_ty, &self.mod.types, self.ctx.limits) catch |err| {
+                            if (err == error.EntryBlockParamNotAllowed) {
+                                return self.fail("HIR-E005", err, bp_tok.span, "entry block '{s}' cannot have parameters", .{blk_tok.lexeme});
+                            }
+                            return err;
+                        };
+                        try value_map.put(self.ctx.allocator, bp_tok.lexeme, val_id);
+                        if (self.peek().kind == .comma) {
+                            _ = self.advance();
+                        } else break;
+                    }
+                }
+                _ = try self.expect(.r_paren, "')'");
+                self.leaveNesting();
+            }
+            _ = try self.expect(.colon, "':'");
+
+            var saw_terminator = false;
+            while (self.peek().kind != .r_brace and !self.isBlockHeaderStart(self.pos)) {
+                if (saw_terminator) {
+                    return self.fail("HIR-E005", error.SyntaxError, self.peek().span, "unexpected instruction after block terminator", .{});
+                }
+                saw_terminator = try self.parseInstruction(func, blk_id, &block_map, &value_map, &pending_refs);
+            }
+            if (!saw_terminator) {
+                return self.fail("HIR-E005", error.SyntaxError, self.peek().span, "block '{s}' missing terminator", .{blk_tok.lexeme});
+            }
+        }
+        _ = try self.expect(.r_brace, "'}'");
+
+        // Patch forward SSA value references.
+        for (pending_refs.items) |ref| {
+            const val_id = value_map.get(ref.name) orelse {
+                return self.fail("HIR-E008", error.UndefinedSymbol, ref.span, "undefined SSA value '%{s}'", .{ref.name});
+            };
+            switch (ref.kind) {
+                .rich_operand => func.rich_operand_pool.items[ref.pool_index] = .{ .value = val_id },
+                .edge_arg => func.edge_arg_pool.items[ref.pool_index] = .{ .value = val_id },
+            }
+        }
+    }
+
+    fn parseOperand(
+        self: *Parser,
+        value_map: *const std.StringHashMapUnmanaged(ids.ValueId),
+        pending_out: *std.ArrayList(PendingValueRef),
+        pending_kind: PendingRefKind,
+        base_pool_idx: usize,
+        offset_in_slice: usize,
+    ) ParseError!module_mod.Operand {
+        const tok = self.peek();
+        if (tok.kind == .local_id) {
+            _ = self.advance();
+            if (value_map.get(tok.lexeme)) |val_id| {
+                return .{ .value = val_id };
+            }
+            try pending_out.append(self.ctx.allocator, .{
+                .kind = pending_kind,
+                .pool_index = @intCast(base_pool_idx + offset_in_slice),
+                .name = tok.lexeme,
+                .span = tok.span,
+            });
+            return .{ .value = .invalid };
+        }
+        return .{ .literal = try self.parseLiteral() };
+    }
+
+    fn parseEdge(
+        self: *Parser,
+        func: *module_mod.Function,
+        block_map: *const std.StringHashMapUnmanaged(ids.BlockId),
+        value_map: *const std.StringHashMapUnmanaged(ids.ValueId),
+        pending_refs: *std.ArrayList(PendingValueRef),
+    ) ParseError!module_mod.Edge {
+        const blk_tok = try self.expect(.ident, "target block label");
+        const target = block_map.get(blk_tok.lexeme) orelse {
+            return self.fail("HIR-E008", error.UndefinedSymbol, blk_tok.span, "undefined block label '{s}'", .{blk_tok.lexeme});
+        };
+
+        var args: std.ArrayList(module_mod.Operand) = .empty;
+        defer args.deinit(self.ctx.allocator);
+
+        if (self.peek().kind == .l_paren) {
+            const lp = self.advance();
+            try self.enterNesting(lp.span);
+            if (self.peek().kind != .r_paren) {
+                const base_idx = func.edge_arg_pool.items.len;
+                while (true) {
+                    const op = try self.parseOperand(value_map, pending_refs, .edge_arg, base_idx, args.items.len);
+                    try args.append(self.ctx.allocator, op);
+                    if (self.peek().kind == .comma) {
+                        _ = self.advance();
+                    } else break;
+                }
+            }
+            _ = try self.expect(.r_paren, "')'");
+            self.leaveNesting();
+        }
+
+        const span = try func.appendEdgeArgs(self.ctx.allocator, args.items);
+        return .{ .target = target, .args = span };
+    }
+
+    fn parseInstruction(
+        self: *Parser,
+        func: *module_mod.Function,
+        blk_id: ids.BlockId,
+        block_map: *const std.StringHashMapUnmanaged(ids.BlockId),
+        value_map: *std.StringHashMapUnmanaged(ids.ValueId),
+        pending_refs: *std.ArrayList(PendingValueRef),
+    ) ParseError!bool {
+        const start_span = self.peek().span;
+
+        var result_names_raw: std.ArrayList(lexer_mod.Token) = .empty;
+        defer result_names_raw.deinit(self.ctx.allocator);
+
+        if (self.peek().kind == .local_id) {
+            while (true) {
+                const res_tok = try self.expect(.local_id, "%result");
+                if (value_map.contains(res_tok.lexeme)) {
+                    return self.fail("HIR-E007", error.DuplicateSymbol, res_tok.span, "duplicate SSA value '%{s}'", .{res_tok.lexeme});
+                }
+                for (result_names_raw.items) |prev| {
+                    if (std.mem.eql(u8, prev.lexeme, res_tok.lexeme)) {
+                        return self.fail("HIR-E007", error.DuplicateSymbol, res_tok.span, "duplicate SSA result '%{s}'", .{res_tok.lexeme});
+                    }
+                }
+                try result_names_raw.append(self.ctx.allocator, res_tok);
+                if (self.peek().kind == .comma) {
+                    _ = self.advance();
+                } else break;
+            }
+            _ = try self.expect(.equal, "'='");
+        }
+
+        const op_tok = try self.expect(.ident, "instruction opcode");
+        if (std.mem.eql(u8, op_tok.lexeme, "tailcall") or std.mem.eql(u8, op_tok.lexeme, "invoke") or std.mem.eql(u8, op_tok.lexeme, "lifetime.end")) {
+            return self.fail("HIR-E004", error.UnsupportedCapability, op_tok.span, "opcode '{s}' requires an unimplemented extension", .{op_tok.lexeme});
+        }
+
+        // Handle `const.@Alias` where `.` stopped before `@`.
+        var split_op: opcodes.SplitMnemonic = undefined;
+        var explicit_ty: ids.TypeId = types.TypePool.void_id;
+        if (self.peek().kind == .dot and self.peekAt(1).kind == .global_id) {
+            const base_op = opcodes.lookup(op_tok.lexeme) orelse {
+                return self.fail("HIR-E006", error.UnknownOpcode, op_tok.span, "unknown opcode '{s}'", .{op_tok.lexeme});
+            };
+            const meta = opcodes.info(base_op);
+            if (!meta.has_type_param) {
+                return self.fail("HIR-E006", error.UnknownOpcode, op_tok.span, "opcode '{s}' does not accept a type parameter", .{op_tok.lexeme});
+            }
+            _ = self.advance(); // consume '.'
+            explicit_ty = try self.parseType(false);
+            split_op = .{ .op = base_op, .type_suffix = null };
+        } else {
+            split_op = opcodes.resolveMnemonic(op_tok.lexeme) orelse {
+                return self.fail("HIR-E006", error.UnknownOpcode, op_tok.span, "unknown or malformed opcode '{s}'", .{op_tok.lexeme});
+            };
+            if (split_op.type_suffix) |suffix| {
+                const head_tok: lexer_mod.Token = .{ .kind = .ident, .lexeme = suffix, .span = op_tok.span };
+                explicit_ty = try self.parseTypeFromHead(head_tok, false);
+            }
+        }
+
+        const meta = opcodes.info(split_op.op);
+        if (meta.is_terminator and result_names_raw.items.len != 0) {
+            return self.fail("HIR-E005", error.SyntaxError, op_tok.span, "terminator '{s}' cannot produce SSA results", .{meta.mnemonic});
+        }
+
+        switch (meta.result_count) {
+            .zero => if (result_names_raw.items.len != 0) {
+                return self.fail("HIR-E005", error.SyntaxError, op_tok.span, "opcode '{s}' produces zero results", .{meta.mnemonic});
+            },
+            .one => if (result_names_raw.items.len != 1) {
+                return self.fail("HIR-E005", error.SyntaxError, op_tok.span, "opcode '{s}' requires exactly 1 SSA result", .{meta.mnemonic});
+            },
+            .two => if (result_names_raw.items.len != 2) {
+                return self.fail("HIR-E005", error.SyntaxError, op_tok.span, "opcode '{s}' requires exactly 2 SSA results", .{meta.mnemonic});
+            },
+            .variadic => {},
+        }
+
+        var operands: std.ArrayList(module_mod.Operand) = .empty;
+        defer operands.deinit(self.ctx.allocator);
+        var extra: module_mod.InstExtra = .none;
+        const base_op_idx = func.rich_operand_pool.items.len;
+
+        switch (meta.syntax) {
+            .const_lit => {
+                const lit = try self.parseLiteral();
+                try operands.append(self.ctx.allocator, .{ .literal = lit });
+            },
+            .unop => {
+                const a = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, a);
+            },
+            .binop => {
+                const a = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, a);
+                _ = try self.expect(.comma, "','");
+                const b = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 1);
+                try operands.append(self.ctx.allocator, b);
+            },
+            .ternop => {
+                const a = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, a);
+                _ = try self.expect(.comma, "','");
+                const b = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 1);
+                try operands.append(self.ctx.allocator, b);
+                _ = try self.expect(.comma, "','");
+                const c = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 2);
+                try operands.append(self.ctx.allocator, c);
+            },
+            .guard => {
+                const cond = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, cond);
+                _ = try self.expect(.comma, "','");
+                const code_tok = try self.expect(.ident, "trap code");
+                extra = .{ .trap_code = try self.mod.internSymbol(code_tok.lexeme) };
+            },
+            .addr => {
+                const sym_tok = try self.expect(.global_id, "@symbol");
+                extra = .{ .symbol = try self.mod.internSymbol(sym_tok.lexeme) };
+            },
+            .stackalloc => {
+                const count_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, count_op);
+                extra = .{ .mem_attrs = try self.parseMemAttrs(false) };
+            },
+            .fieldaddr => {
+                const base_ptr = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, base_ptr);
+                _ = try self.expect(.comma, "','");
+                const idx_tok = try self.expect(.int_lit, "field index");
+                extra = .{ .field_index = try self.parseU32Literal(idx_tok) };
+            },
+            .load => {
+                const ptr_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, ptr_op);
+                extra = .{ .mem_attrs = try self.parseMemAttrs(true) };
+            },
+            .store => {
+                const ptr_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, ptr_op);
+                _ = try self.expect(.comma, "','");
+                const val_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 1);
+                try operands.append(self.ctx.allocator, val_op);
+                extra = .{ .mem_attrs = try self.parseMemAttrs(true) };
+            },
+            .call => {
+                const callee_tok = try self.expect(.global_id, "@callee");
+                extra = .{ .symbol = try self.mod.internSymbol(callee_tok.lexeme) };
+                const lp = try self.expect(.l_paren, "'('");
+                try self.enterNesting(lp.span);
+                if (self.peek().kind != .r_paren) {
+                    while (true) {
+                        const arg = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, operands.items.len);
+                        try operands.append(self.ctx.allocator, arg);
+                        if (self.peek().kind == .comma) {
+                            _ = self.advance();
+                        } else break;
+                    }
+                }
+                _ = try self.expect(.r_paren, "')'");
+                self.leaveNesting();
+            },
+            .call_indirect => {
+                const callee_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, callee_op);
+                const lp = try self.expect(.l_paren, "'('");
+                try self.enterNesting(lp.span);
+                if (self.peek().kind != .r_paren) {
+                    while (true) {
+                        const arg = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, operands.items.len);
+                        try operands.append(self.ctx.allocator, arg);
+                        if (self.peek().kind == .comma) {
+                            _ = self.advance();
+                        } else break;
+                    }
+                }
+                _ = try self.expect(.r_paren, "')'");
+                self.leaveNesting();
+            },
+            .jump => {
+                const edge = try self.parseEdge(func, block_map, value_map, pending_refs);
+                extra = .{ .jump = edge };
+            },
+            .branch => {
+                const cond = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, cond);
+                _ = try self.expect(.comma, "','");
+                const then_edge = try self.parseEdge(func, block_map, value_map, pending_refs);
+                _ = try self.expect(.comma, "','");
+                const else_edge = try self.parseEdge(func, block_map, value_map, pending_refs);
+                extra = .{ .branch = .{ .then_edge = then_edge, .else_edge = else_edge } };
+            },
+            .switch_term => {
+                const scrutinee = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, scrutinee);
+                _ = try self.expect(.comma, "','");
+                const default_edge = try self.parseEdge(func, block_map, value_map, pending_refs);
+                _ = try self.expect(.comma, "','");
+                const lb = try self.expect(.l_bracket, "'['");
+                try self.enterNesting(lb.span);
+
+                var cases: std.ArrayList(module_mod.SwitchCase) = .empty;
+                defer cases.deinit(self.ctx.allocator);
+
+                if (self.peek().kind != .r_bracket) {
+                    while (true) {
+                        const case_lit = try self.parseLiteral();
+                        _ = try self.expect(.colon, "':'");
+                        const case_edge = try self.parseEdge(func, block_map, value_map, pending_refs);
+                        try cases.append(self.ctx.allocator, .{ .value = case_lit, .edge = case_edge });
+                        if (self.peek().kind == .comma) {
+                            _ = self.advance();
+                        } else break;
+                    }
+                }
+                _ = try self.expect(.r_bracket, "']'");
+                self.leaveNesting();
+                const cases_span = try func.appendSwitchCases(self.ctx.allocator, cases.items);
+                extra = .{ .switch_data = .{ .default_edge = default_edge, .cases = cases_span } };
+            },
+            .ret => {
+                if (self.peek().kind != .r_brace and !self.isBlockHeaderStart(self.pos) and self.peek().kind != .eof) {
+                    // Parse return operands if on an operand start (ident/local_id/literal).
+                    while (true) {
+                        const rv = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, operands.items.len);
+                        try operands.append(self.ctx.allocator, rv);
+                        if (self.peek().kind == .comma) {
+                            _ = self.advance();
+                        } else break;
+                    }
+                }
+            },
+            .trap => {
+                const code_tok = try self.expect(.ident, "trap code");
+                extra = .{ .trap_code = try self.mod.internSymbol(code_tok.lexeme) };
+            },
+        }
+
+        // Placeholder result types (resolved in F04 verifier; parser sets explicit_ty when present, else i64/bool/ptr placeholder?
+        // Wait: preserve explicit_ty if present, and for bool-producing compares/class ops record bool_id, else void/i64?
+        // Actually `Value.ty` must be a valid non-void value type in `Function.appendRichInst`! Let's determine exact known result type where static (e.g. icmp/fcmp/ptrcmp/fis*/fsignbit/inttobool -> bool_id, addr -> ptr_host_id, explicit_ty -> explicit_ty, else i64_id as temporary inferred-type slot until F04 resolves!).
+        var res_types: std.ArrayList(ids.TypeId) = .empty;
+        defer res_types.deinit(self.ctx.allocator);
+        var res_syms: std.ArrayList(ids.SymbolId) = .empty;
+        defer res_syms.deinit(self.ctx.allocator);
+
+        for (result_names_raw.items, 0..) |r_tok, r_idx| {
+            const sym = try self.mod.internSymbol(r_tok.lexeme);
+            try res_syms.append(self.ctx.allocator, sym);
+            const r_ty: ids.TypeId = if (meta.result_count == .two and r_idx == 1)
+                types.TypePool.bool_id
+            else if (meta.family == .int_cmp or meta.family == .fp_cmp or meta.family == .fp_class or
+                split_op.op == .inttobool or
+                meta.op == .ptrcmp_eq or meta.op == .ptrcmp_ne or meta.op == .ptrcmp_lt or
+                meta.op == .ptrcmp_le or meta.op == .ptrcmp_gt or meta.op == .ptrcmp_ge)
+                types.TypePool.bool_id
+            else if (meta.has_type_param and !ids.TypeId.eql(explicit_ty, types.TypePool.void_id))
+                if (meta.op == .stackalloc or meta.op == .fieldaddr) types.TypePool.ptr_host_id else explicit_ty
+            else if (meta.op == .addr)
+                types.TypePool.ptr_host_id
+            else
+                types.TypePool.i64_id;
+            try res_types.append(self.ctx.allocator, r_ty);
+        }
+
+        const inst_id = try func.appendRichInst(
+            self.ctx.allocator,
+            blk_id,
+            @backingInt(split_op.op),
+            explicit_ty,
+            operands.items,
+            res_types.items,
+            res_syms.items,
+            extra,
+            start_span,
+            true,
+            &self.mod.types,
+            self.ctx.limits,
+        );
+        const created_results = func.instResults(inst_id).?;
+        for (result_names_raw.items, created_results) |r_tok, val_id| {
+            try value_map.put(self.ctx.allocator, r_tok.lexeme, val_id);
+        }
+
+        return meta.is_terminator;
+    }
+};
+
+/// Parses textual HIR into a new `Module` owned by `ctx`, recording diagnostics on `diags`.
+pub fn parse(ctx: *context.Context, source: []const u8, diags: *diag.DiagnosticBag) ParseError!module_mod.Module {
+    if (source.len > ctx.limits.max_input_bytes) {
+        diags.addError(
+            "HIR-E001",
+            .{ .start = 0, .end = 0, .line = 1, .col = 1 },
+            "input size {d} exceeds max_input_bytes ({d})",
+            .{ source.len, ctx.limits.max_input_bytes },
+        ) catch return error.OutOfMemory;
+        return error.ResourceLimitExceeded;
+    }
+
+    var tokens: std.ArrayList(lexer_mod.Token) = .empty;
+    defer tokens.deinit(ctx.allocator);
+
+    var lex = lexer_mod.Lexer.init(source);
+    while (true) {
+        const tok = lex.next();
+        if (tok.kind == .invalid) {
+            diags.addError("HIR-E005", tok.span, "invalid token '{s}'", .{tok.lexeme}) catch return error.OutOfMemory;
+            return error.SyntaxError;
+        }
+        try tokens.append(ctx.allocator, tok);
+        if (tok.kind == .eof) break;
+    }
+
+    var mod = try module_mod.Module.init(ctx);
+    errdefer mod.deinit();
+
+    var parser: Parser = .{
+        .ctx = ctx,
+        .mod = &mod,
+        .diags = diags,
+        .tokens = tokens.items,
+    };
+
+    try parser.parseHeader();
+    while (parser.peek().kind != .eof) {
+        try parser.parseDecl();
+    }
+
+    return mod;
+}

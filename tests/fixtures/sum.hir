@@ -1,0 +1,16 @@
+hir 0.1
+module @example
+
+func @sum(%n: i64) -> i64 {
+entry:
+    jump loop(0, 0)
+loop(%i: i64, %acc: i64):
+    %more = icmp.ult %i, %n
+    branch %more, body, exit(%acc)
+body:
+    %next = add %i, 1
+    %total = add %acc, %i
+    jump loop(%next, %total)
+exit(%result: i64):
+    ret %result
+}

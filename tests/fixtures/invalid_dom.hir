@@ -1,0 +1,9 @@
+hir 0.1
+module @invalid_dom
+
+func @bad(%x: i32) -> i32 {
+entry:
+    %a = add %b, 1
+    %b = add %x, 1
+    ret %a
+}
