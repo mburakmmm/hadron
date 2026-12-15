@@ -18,6 +18,7 @@ fn createCApiModule(
         .root_source_file = b.path("src/api/c_api.zig"),
         .target = target,
         .optimize = optimize,
+        .pic = true,
         .imports = &.{
             .{ .name = "hadron", .module = hadron_mod },
         },
