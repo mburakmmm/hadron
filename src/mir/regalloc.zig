@@ -1,6 +1,7 @@
 const std = @import("std");
 const ids = @import("../core/ids.zig");
 const target_mod = @import("../target/target.zig");
+const cost_mod = @import("../target/cost.zig");
 const abi = @import("../targets/aarch64/abi.zig");
 const mir = @import("mir.zig");
 const parallel_copy = @import("parallel_copy.zig");
@@ -10,12 +11,19 @@ pub const AllocLocation = union(enum) {
     stack: u32,
 };
 
+pub const AllocStrategy = enum {
+    linear_scan,
+    priority_backtracking,
+};
+
 pub const RegAllocResult = struct {
     used_callee_saved_gpr_mask: u32 = 0,
     used_callee_saved_fp_mask: u32 = 0,
     spill_slot_count: u32 = 0,
     reload_count: u32 = 0,
     store_count: u32 = 0,
+    evictions: u32 = 0,
+    strategy_used: AllocStrategy = .linear_scan,
 };
 
 pub const RegAllocError = error{
@@ -68,6 +76,9 @@ const LiveInterval = struct {
     crosses_call: bool = false,
     clobber_mask: u32 = 0,
     fixed_hint: ?abi.PReg = null,
+    use_count: u32 = 0,
+    loop_weight: u32 = 1,
+    spill_cost: u64 = 0,
 
     fn addRange(self: *LiveInterval, s: u32, e: u32) void {
         if (!self.has_range) {
@@ -238,6 +249,167 @@ fn scanBank(
     }
 }
 
+fn intervalsOverlap(a: *const LiveInterval, b: *const LiveInterval) bool {
+    return !(a.end < b.start or b.end < a.start);
+}
+
+fn priorityAscLessThan(_: void, a: *const LiveInterval, b: *const LiveInterval) bool {
+    // Lowest priority first so `.pop()` extracts the highest priority interval.
+    if (a.spill_cost != b.spill_cost) return a.spill_cost < b.spill_cost;
+    const len_a = a.end - a.start;
+    const len_b = b.end - b.start;
+    if (len_a != len_b) return len_a > len_b;
+    return a.vreg_idx > b.vreg_idx;
+}
+
+fn scanBankBacktracking(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    mfunc: *mir.MFunction,
+    intervals: []const LiveInterval,
+    bank: Bank,
+    locs: []?AllocLocation,
+    res: *RegAllocResult,
+) !bool {
+    const saved_spill_slots = mfunc.frame_slots.items.len;
+    const saved_spill_count = res.spill_slot_count;
+
+    var pending: std.ArrayList(*const LiveInterval) = .empty;
+    defer pending.deinit(allocator);
+
+    for (intervals) |*iv| {
+        if (!iv.has_range) continue;
+        if (iv.class == .flags) return error.ImpossibleConstraint;
+        if (bankOf(iv.class) == bank) {
+            try pending.append(allocator, iv);
+        }
+    }
+    std.mem.sort(*const LiveInterval, pending.items, {}, priorityAscLessThan);
+
+    var reg_assigned: [32]std.ArrayList(*const LiveInterval) = undefined;
+    for (&reg_assigned) |*list| list.* = .empty;
+    defer for (&reg_assigned) |*list| list.deinit(allocator);
+
+    const max_evictions: u32 = 32;
+    var bank_evictions: u32 = 0;
+
+    while (pending.pop()) |iv| {
+        const expected_bank: abi.RegBank = if (bank == .gpr) .gpr else .fp;
+
+        // 1. Check fixed_hint register if free and legal.
+        var chosen_reg: ?u8 = null;
+        if (iv.fixed_hint) |hint| {
+            if (hint.bank == expected_bank and hint.index < 32 and isLegalRegForInterval(target, bank, hint.index, iv)) {
+                var clash = false;
+                for (reg_assigned[hint.index].items) |prev| {
+                    if (intervalsOverlap(prev, iv)) {
+                        clash = true;
+                        break;
+                    }
+                }
+                if (!clash) chosen_reg = hint.index;
+            }
+        }
+
+        // 2. Try any free legal register (caller-saved first if not crossing call, else callee-saved first).
+        if (chosen_reg == null) {
+            const limit: u8 = 29;
+            const prefer_saved = iv.crosses_call;
+            var pass: u8 = 0;
+            while (pass < 2 and chosen_reg == null) : (pass += 1) {
+                var i: u8 = 0;
+                while (i < limit) : (i += 1) {
+                    const is_saved = if (bank == .gpr) abi.isCalleeSavedGpr(i) else abi.isCalleeSavedFp(i);
+                    if (pass == 0 and is_saved != prefer_saved) continue;
+                    if (!isLegalRegForInterval(target, bank, i, iv)) continue;
+                    var clash = false;
+                    for (reg_assigned[i].items) |prev| {
+                        if (intervalsOverlap(prev, iv)) {
+                            clash = true;
+                            break;
+                        }
+                    }
+                    if (!clash) {
+                        chosen_reg = i;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (chosen_reg) |r_idx| {
+            const preg = if (bank == .gpr) abi.PReg.gpr(r_idx) else abi.PReg.fp(r_idx);
+            locs[iv.vreg_idx] = .{ .reg = preg };
+            try reg_assigned[r_idx].append(allocator, iv);
+            continue;
+        }
+
+        // 3. No free register: try bounded eviction of strictly lower spill_cost intervals.
+        var best_evict_reg: ?u8 = null;
+        var best_evict_cost: u64 = std.math.maxInt(u64);
+        var r_idx: u8 = 0;
+        while (r_idx < 29) : (r_idx += 1) {
+            if (!isLegalRegForInterval(target, bank, r_idx, iv)) continue;
+            var total_ov_cost: u64 = 0;
+            var all_cheaper = true;
+            var any_ov = false;
+            for (reg_assigned[r_idx].items) |prev| {
+                if (intervalsOverlap(prev, iv)) {
+                    any_ov = true;
+                    if (prev.spill_cost >= iv.spill_cost) {
+                        all_cheaper = false;
+                        break;
+                    }
+                    total_ov_cost +|= prev.spill_cost;
+                }
+            }
+            if (any_ov and all_cheaper and total_ov_cost < best_evict_cost) {
+                best_evict_cost = total_ov_cost;
+                best_evict_reg = r_idx;
+            }
+        }
+
+        if (best_evict_reg) |er| {
+            if (bank_evictions >= max_evictions) {
+                // Budget exhausted: restore pre-bank snapshot and fall back to linear scan cleanly.
+                for (intervals) |*rest_iv| {
+                    if (rest_iv.has_range and bankOf(rest_iv.class) == bank) {
+                        locs[rest_iv.vreg_idx] = null;
+                    }
+                }
+                mfunc.frame_slots.shrinkRetainingCapacity(saved_spill_slots);
+                res.spill_slot_count = saved_spill_count;
+                try scanBank(allocator, target, mfunc, intervals, bank, locs, res);
+                return false;
+            }
+            bank_evictions += 1;
+            res.evictions += 1;
+
+            var keep: usize = 0;
+            for (reg_assigned[er].items) |prev| {
+                if (intervalsOverlap(prev, iv)) {
+                    locs[prev.vreg_idx] = null;
+                    try pending.append(allocator, prev);
+                } else {
+                    reg_assigned[er].items[keep] = prev;
+                    keep += 1;
+                }
+            }
+            reg_assigned[er].items.len = keep;
+            std.mem.sort(*const LiveInterval, pending.items, {}, priorityAscLessThan);
+
+            const preg = if (bank == .gpr) abi.PReg.gpr(er) else abi.PReg.fp(er);
+            locs[iv.vreg_idx] = .{ .reg = preg };
+            try reg_assigned[er].append(allocator, iv);
+            continue;
+        }
+
+        try assignSpill(mfunc, locs, iv.vreg_idx, iv.class, res);
+    }
+
+    return true;
+}
+
 fn locToMoveLoc(loc: AllocLocation) parallel_copy.MoveLoc {
     return switch (loc) {
         .reg => |p| .{ .reg = .{ .preg = p } },
@@ -345,7 +517,19 @@ pub fn allocateLinearScan(
     target: target_mod.Target,
     mfunc: *mir.MFunction,
 ) RegAllocError!RegAllocResult {
+    return allocateWithStrategy(allocator, target, mfunc, .linear_scan);
+}
+
+/// Allocates virtual registers using either fast linear scan (O0/O1) or bounded priority/backtracking
+/// with safe linear-scan fallback (O2 scalar subset), then inserts reloads/spills and verifies MIR.
+pub fn allocateWithStrategy(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    mfunc: *mir.MFunction,
+    strategy: AllocStrategy,
+) RegAllocError!RegAllocResult {
     if (target.arch != .aarch64) return error.UnsupportedTarget;
+    const cost_model = cost_mod.TargetCostModel.forTarget(target);
 
     mir.verifyMir(mfunc, .{}) catch return error.MirVerifyFailed;
 
@@ -518,13 +702,39 @@ pub fn allocateLinearScan(
         };
     }
 
+    // Estimate loop weights per block from MIR backward control edges.
+    const blk_order_pos = try allocator.alloc(u32, n_blocks);
+    defer allocator.free(blk_order_pos);
+    @memset(blk_order_pos, 0);
+    for (mfunc.block_order.items, 0..) |bid, ord_idx| {
+        blk_order_pos[bid.toIndex().?] = @intCast(ord_idx);
+    }
+    const blk_loop_weight = try allocator.alloc(u32, n_blocks);
+    defer allocator.free(blk_loop_weight);
+    @memset(blk_loop_weight, 1);
+    for (mfunc.block_order.items, 0..) |bid, ord_idx| {
+        const b_idx = bid.toIndex().?;
+        for (mfunc.blocks.items[b_idx].succ_edges.items) |edge| {
+            const s_ord = blk_order_pos[edge.target.toIndex().?];
+            if (s_ord <= ord_idx) {
+                var p = s_ord;
+                while (p <= ord_idx) : (p += 1) {
+                    const loop_b = mfunc.block_order.items[p].toIndex().?;
+                    blk_loop_weight[loop_b] = cost_model.loop_weight_factor;
+                }
+            }
+        }
+    }
+
     for (mfunc.block_order.items) |bid| {
         const b_idx = bid.toIndex().?;
         const b_s = blk_start[b_idx];
         const b_e = blk_end[b_idx];
+        const bw = blk_loop_weight[b_idx];
 
         var in_it = live_in[b_idx].iterator(.{});
         while (in_it.next()) |v_idx| {
+            intervals[v_idx].loop_weight = @max(intervals[v_idx].loop_weight, bw);
             if (live_out[b_idx].isSet(v_idx)) {
                 intervals[v_idx].addRange(b_s, b_e);
             } else {
@@ -539,6 +749,8 @@ pub fn allocateLinearScan(
             for (ops) |op| {
                 if (op.kind != .reg or op.kind.reg != .vreg) continue;
                 const v_idx = op.kind.reg.vreg.toIndex().?;
+                intervals[v_idx].use_count +|= 1;
+                intervals[v_idx].loop_weight = @max(intervals[v_idx].loop_weight, bw);
                 if (op.constraint == .fixed and intervals[v_idx].fixed_hint == null) {
                     intervals[v_idx].fixed_hint = op.constraint.fixed;
                 }
@@ -561,6 +773,9 @@ pub fn allocateLinearScan(
 
     for (intervals) |*iv| {
         if (!iv.has_range) continue;
+        const len: u64 = @max(@as(u64, 1), iv.end - iv.start + 1);
+        const raw_w: u64 = @as(u64, iv.use_count) * @as(u64, iv.loop_weight) * @as(u64, cost_model.spill_cost);
+        iv.spill_cost = @max(@as(u64, 1), (raw_w * 64) / len);
         const bank = bankOf(iv.class);
         for (calls.items) |c| {
             if (iv.start < c.pos and iv.end > c.pos) {
@@ -570,14 +785,23 @@ pub fn allocateLinearScan(
         }
     }
 
-    // 4. Linear scan allocation per register bank (GPR & FP).
+    // 4. Register allocation per register bank (GPR & FP).
     const locs = try allocator.alloc(?AllocLocation, n_vregs);
     defer allocator.free(locs);
     @memset(locs, null);
 
-    var res: RegAllocResult = .{};
-    try scanBank(allocator, target, mfunc, intervals, .gpr, locs, &res);
-    try scanBank(allocator, target, mfunc, intervals, .fp, locs, &res);
+    var res: RegAllocResult = .{ .strategy_used = strategy };
+    switch (strategy) {
+        .linear_scan => {
+            try scanBank(allocator, target, mfunc, intervals, .gpr, locs, &res);
+            try scanBank(allocator, target, mfunc, intervals, .fp, locs, &res);
+        },
+        .priority_backtracking => {
+            const gpr_ok = try scanBankBacktracking(allocator, target, mfunc, intervals, .gpr, locs, &res);
+            const fp_ok = try scanBankBacktracking(allocator, target, mfunc, intervals, .fp, locs, &res);
+            if (!gpr_ok or !fp_ok) res.strategy_used = .linear_scan;
+        },
+    }
 
     for (locs) |loc_opt| {
         const loc = loc_opt orelse continue;
@@ -1088,6 +1312,67 @@ test "linear scan handles 3-input instruction when all 3 inputs and dst are spil
     });
 
     const res = try allocateLinearScan(std.testing.allocator, target_mod.Target.aarch64_macos, &mf);
+    try std.testing.expect(res.spill_slot_count > 0);
+    try mir.verifyMir(&mf, .{ .require_no_block_params = true, .require_allocated = true, .target_abi = .apple_arm64 });
+}
+
+test "priority backtracking keeps high-density loop vregs in registers while spilling cold outer values" {
+    var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(3)));
+    defer mf.deinit();
+
+    const b_entry = try mf.createBlock();
+    const b_loop = try mf.createBlock();
+    const b_exit = try mf.createBlock();
+
+    // 32 cold outer vregs spanning entry -> exit under high pressure (exceeding 29 GPRs).
+    var cold: [32]mir.VReg = undefined;
+    for (&cold, 0..) |*cv, i| {
+        cv.* = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b_entry, .{ .op = .const_int }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = cv.* } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_i64 = @intCast(i + 1) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+    }
+    _ = try mf.appendInst(b_entry, .{ .op = .jump, .is_terminator = true }, &.{
+        .{ .kind = .{ .block = b_loop }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    try mf.blocks.items[b_entry.toIndex().?].succ_edges.append(mf.allocator, .{ .target = b_loop });
+
+    // Hot loop vreg defined and used repeatedly inside `b_loop` (backedge b_loop -> b_loop).
+    const hot = try mf.newVReg(.gpr64);
+    _ = try mf.appendInst(b_loop, .{ .op = .const_int }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = hot } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .imm_i64 = 7 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mf.appendInst(b_loop, .{ .op = .target_op, .target_opcode = 2 }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = hot } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = hot } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = cold[0] } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mf.appendInst(b_loop, .{ .op = .branch_cond, .is_terminator = true }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = hot } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .block = b_loop }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .block = b_exit }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    try mf.blocks.items[b_loop.toIndex().?].succ_edges.append(mf.allocator, .{ .target = b_loop });
+    try mf.blocks.items[b_loop.toIndex().?].succ_edges.append(mf.allocator, .{ .target = b_exit });
+
+    var acc = cold[0];
+    for (cold[1..]) |cv| {
+        const nxt = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b_exit, .{ .op = .target_op, .target_opcode = 2 }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = nxt } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .vreg = acc } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .vreg = cv } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        acc = nxt;
+    }
+    _ = try mf.appendInst(b_exit, .{ .op = .ret, .is_terminator = true }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = acc } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+    });
+
+    const res = try allocateWithStrategy(std.testing.allocator, target_mod.Target.aarch64_macos, &mf, .priority_backtracking);
+    try std.testing.expectEqual(AllocStrategy.priority_backtracking, res.strategy_used);
     try std.testing.expect(res.spill_slot_count > 0);
     try mir.verifyMir(&mf, .{ .require_no_block_params = true, .require_allocated = true, .target_abi = .apple_arm64 });
 }

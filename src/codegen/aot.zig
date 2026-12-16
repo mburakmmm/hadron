@@ -8,6 +8,7 @@ const layout_mod = @import("../target/layout.zig");
 const features_mod = @import("../target/features.zig");
 const regalloc = @import("../mir/regalloc.zig");
 const selector = @import("../targets/aarch64/selector.zig");
+const aarch64_combines = @import("../targets/aarch64/combines.zig");
 const frame = @import("../targets/aarch64/frame.zig");
 const emit = @import("../targets/aarch64/emit.zig");
 const x64_abi = @import("../targets/x86_64/abi.zig");
@@ -16,6 +17,10 @@ const image = @import("../object/image.zig");
 const macho = @import("../object/macho.zig");
 const elf = @import("../object/elf.zig");
 const coff = @import("../object/coff.zig");
+
+pub const AotOptions = struct {
+    opt_level: u8 = 0,
+};
 
 pub const AotError = error{
     ModuleNotVerified,
@@ -233,6 +238,17 @@ pub fn compileModuleToImageWithFeatures(
     features: features_mod.TargetFeatures,
     mod: *const module_mod.Module,
 ) AotError!image.EncodedImage {
+    return compileModuleToImageWithOptions(allocator, target, features, mod, .{});
+}
+
+/// Compiles a verified HIR `Module` into an `EncodedImage` with explicit features and `AotOptions`.
+pub fn compileModuleToImageWithOptions(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    features: features_mod.TargetFeatures,
+    mod: *const module_mod.Module,
+    opts: AotOptions,
+) AotError!image.EncodedImage {
     if (!mod.isVerified()) return error.ModuleNotVerified;
     const is_supported_arch = target.arch == .aarch64 or
         (target.arch == .x86_64 and (target.abi == .sysv or target.abi == .win64));
@@ -320,7 +336,11 @@ pub fn compileModuleToImageWithFeatures(
             var mf = try selector.selectFunction(allocator, target, features.aarch64, mod, func);
             defer mf.deinit();
 
-            const alloc_res = try regalloc.allocateLinearScan(allocator, target, &mf);
+            if (opts.opt_level >= 1) {
+                _ = try aarch64_combines.run(allocator, &mf);
+            }
+            const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
+            const alloc_res = try regalloc.allocateWithStrategy(allocator, target, &mf, strategy);
             const flayout = try frame.buildFrameLayout(&mf, alloc_res, false);
             var emitted = try emit.emitFunction(allocator, mod, &mf, &flayout);
             defer emitted.deinit();
@@ -412,6 +432,17 @@ pub fn compileModuleToObjectWithFeatures(
     features: features_mod.TargetFeatures,
     mod: *const module_mod.Module,
 ) AotError![]u8 {
+    return compileModuleToObjectWithOptions(allocator, target, features, mod, .{});
+}
+
+/// Compiles a verified HIR `Module` into relocatable object file bytes using explicit `TargetFeatures` and `AotOptions`.
+pub fn compileModuleToObjectWithOptions(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    features: features_mod.TargetFeatures,
+    mod: *const module_mod.Module,
+    opts: AotOptions,
+) AotError![]u8 {
     const supported = switch (target.arch) {
         .aarch64 => target.object_format == .macho or target.object_format == .elf,
         .x86_64 => (target.abi == .sysv and target.object_format == .elf) or (target.abi == .win64 and target.object_format == .coff),
@@ -419,7 +450,7 @@ pub fn compileModuleToObjectWithFeatures(
     if (!supported) {
         return error.UnsupportedTarget;
     }
-    var img = try compileModuleToImageWithFeatures(allocator, target, features, mod);
+    var img = try compileModuleToImageWithOptions(allocator, target, features, mod, opts);
     defer img.deinit();
     return switch (target.object_format) {
         .macho => try macho.writeObject(allocator, &img),

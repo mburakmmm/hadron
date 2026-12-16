@@ -3,7 +3,7 @@
   "compiler_version": "0.1.0-dev",
   "hir_format_version": "0.1",
   "c_abi_version": "0.1",
-  "milestone": "M03",
+  "milestone": "M04",
   "targets": [
     {
       "triple": "aarch64-apple-darwin",
@@ -16,8 +16,8 @@
       "engines": {
         "interpreter": "verified",
         "aot_o0": "supported",
-        "aot_o1": "unsupported",
-        "aot_o2": "unsupported",
+        "aot_o1": "supported",
+        "aot_o2": "partial_scalar_only",
         "jit": "unsupported",
         "nfe": "unsupported",
         "gpu": "unsupported"
@@ -34,8 +34,8 @@
       "engines": {
         "interpreter": "verified",
         "aot_o0": "supported",
-        "aot_o1": "unsupported",
-        "aot_o2": "unsupported",
+        "aot_o1": "supported",
+        "aot_o2": "partial_scalar_only",
         "jit": "unsupported",
         "nfe": "unsupported",
         "gpu": "unsupported"
@@ -52,8 +52,8 @@
       "engines": {
         "interpreter": "verified",
         "aot_o0": "supported",
-        "aot_o1": "unsupported",
-        "aot_o2": "unsupported",
+        "aot_o1": "supported",
+        "aot_o2": "partial_scalar_only",
         "jit": "unsupported",
         "nfe": "unsupported",
         "gpu": "unsupported"
@@ -70,8 +70,8 @@
       "engines": {
         "interpreter": "verified",
         "aot_o0": "supported",
-        "aot_o1": "unsupported",
-        "aot_o2": "unsupported",
+        "aot_o1": "supported",
+        "aot_o2": "partial_scalar_only",
         "jit": "unsupported",
         "nfe": "unsupported",
         "gpu": "unsupported"

@@ -1,0 +1,257 @@
+const std = @import("std");
+const ids = @import("../core/ids.zig");
+const opcodes = @import("../hir/opcodes.zig");
+const module_mod = @import("../hir/module.zig");
+const use_def_mod = @import("use_def.zig");
+const analysis_mod = @import("analysis_manager.zig");
+const budget_mod = @import("budget.zig");
+const effects_mod = @import("effects.zig");
+
+const OpKey = struct {
+    kind: u8, // 0=none, 1=value, 2=int_lit, 3=bool_lit, 4=f64_bits, 5=float_bits, 6=null_ptr
+    a: u64 = 0,
+    b: u64 = 0,
+
+    fn fromOperand(op: module_mod.Operand) ?OpKey {
+        return switch (op) {
+            .value => |v| .{ .kind = 1, .a = v.raw() },
+            .literal => |lit| switch (lit) {
+                .int => |iv| .{ .kind = 2, .a = @truncate(@as(u128, @bitCast(iv))), .b = @truncate(@as(u128, @bitCast(iv)) >> 64) },
+                .boolean => |bv| .{ .kind = 3, .a = @intFromBool(bv) },
+                .float_f64 => |fv| .{ .kind = 4, .a = @bitCast(fv) },
+                .float_bits => |fb| .{ .kind = 5, .a = fb.bits, .b = fb.ty.raw() },
+                .null_ptr => .{ .kind = 6 },
+            },
+        };
+    }
+
+    fn lessThan(x: OpKey, y: OpKey) bool {
+        if (x.kind != y.kind) return x.kind < y.kind;
+        if (x.a != y.a) return x.a < y.a;
+        return x.b < y.b;
+    }
+};
+
+const ExprKey = struct {
+    opcode: u16,
+    ty: u32,
+    extra_tag: u8,
+    extra_val: u32,
+    op_count: u8,
+    ops: [3]OpKey,
+};
+
+fn isCommutativeIntOp(op: opcodes.Opcode) bool {
+    return switch (op) {
+        .add, .mul, .bit_and, .bit_or, .bit_xor, .icmp_eq, .icmp_ne, .ptrcmp_eq, .ptrcmp_ne => true,
+        else => false,
+    };
+}
+
+/// Dominance-scoped Global Value Numbering (GVN) & Local CSE over pure single-result instructions.
+pub fn run(
+    allocator: std.mem.Allocator,
+    am: *analysis_mod.AnalysisManager,
+    mod: *module_mod.Module,
+    func_id: ids.FuncId,
+    budget: *budget_mod.WorkBudget,
+    remarks: ?*budget_mod.RemarkLog,
+) error{ InvalidFunction, OutOfMemory }!bool {
+    const f_idx = func_id.toIndex() orelse return error.InvalidFunction;
+    const func = &mod.functions.items[f_idx];
+    if (func.is_declaration or func.blocks.items.len == 0) return false;
+
+    const cfg = try am.getCfg(mod, func_id);
+    if (cfg.rpo.len == 0) return false;
+
+    const num_blocks = func.blocks.items.len;
+    const dom_children = try allocator.alloc(std.ArrayList(u32), num_blocks);
+    defer {
+        for (dom_children) |*dc| dc.deinit(allocator);
+        allocator.free(dom_children);
+    }
+    @memset(dom_children, .empty);
+    for (cfg.rpo[1..]) |b_idx| {
+        try dom_children[cfg.idom[b_idx]].append(allocator, b_idx);
+    }
+
+    var table = std.AutoHashMap(ExprKey, ids.ValueId).init(allocator);
+    defer table.deinit();
+
+    var trail: std.ArrayList(ExprKey) = .empty;
+    defer trail.deinit(allocator);
+
+    const Frame = struct {
+        block: u32,
+        child_idx: u32,
+        trail_mark: usize,
+        entered: bool,
+    };
+    var stack: std.ArrayList(Frame) = .empty;
+    defer stack.deinit(allocator);
+    try stack.append(allocator, .{ .block = cfg.entry_block, .child_idx = 0, .trail_mark = 0, .entered = false });
+
+    var changed = false;
+    while (stack.items.len > 0) {
+        const top = &stack.items[stack.items.len - 1];
+        if (!top.entered) {
+            top.entered = true;
+            top.trail_mark = trail.items.len;
+
+            const blk = &func.blocks.items[top.block];
+            for (blk.insts.items) |iid| {
+                if (!budget.consumeVisit(1)) break;
+                const i_idx = iid.toIndex().?;
+                const inst = func.insts.items[i_idx];
+                if (!inst.alive) continue;
+                const hop = opcodes.fromId(inst.opcode) orelse continue;
+                if (hop == .const_op) continue;
+
+                const eff = effects_mod.classifyInst(func, iid);
+                if (!eff.isSafeToSpeculate()) continue; // strictly pure, non-alloc, non-trapping, non-memory!
+
+                const results = func.instResults(iid) orelse continue;
+                if (results.len != 1) continue;
+                const res_val = results[0];
+
+                var raw_ops: [3]OpKey = @splat(.{ .kind = 0 });
+                var op_count: u8 = 0;
+                var encodable = true;
+                if (func.instRichOperands(iid)) |rich| {
+                    if (rich.len > 3) continue;
+                    op_count = @intCast(rich.len);
+                    for (rich, 0..) |op, k| {
+                        raw_ops[k] = OpKey.fromOperand(op) orelse {
+                            encodable = false;
+                            break;
+                        };
+                    }
+                } else if (func.instOperands(iid)) |ops| {
+                    if (ops.len > 3) continue;
+                    op_count = @intCast(ops.len);
+                    for (ops, 0..) |v, k| {
+                        raw_ops[k] = .{ .kind = 1, .a = v.raw() };
+                    }
+                } else continue;
+                if (!encodable) continue;
+
+                if (op_count == 2 and isCommutativeIntOp(hop)) {
+                    if (OpKey.lessThan(raw_ops[1], raw_ops[0])) {
+                        const tmp = raw_ops[0];
+                        raw_ops[0] = raw_ops[1];
+                        raw_ops[1] = tmp;
+                    }
+                }
+
+                const extra = func.instExtra(iid) orelse .none;
+                var extra_tag: u8 = 0;
+                var extra_val: u32 = 0;
+                switch (extra) {
+                    .none => {},
+                    .symbol => |sym| {
+                        extra_tag = 1;
+                        extra_val = sym.raw();
+                    },
+                    .field_index => |fi| {
+                        extra_tag = 2;
+                        extra_val = fi;
+                    },
+                    else => continue,
+                }
+
+                const key: ExprKey = .{
+                    .opcode = inst.opcode,
+                    .ty = inst.ty.raw(),
+                    .extra_tag = extra_tag,
+                    .extra_val = extra_val,
+                    .op_count = op_count,
+                    .ops = raw_ops,
+                };
+
+                if (table.get(key)) |leader_val| {
+                    if (budget.consumeRewrite(1)) {
+                        _ = use_def_mod.replaceAllUses(func, res_val, leader_val);
+                        func.insts.items[i_idx].alive = false;
+                        changed = true;
+                        if (remarks) |rl| try rl.record(.{ .pass_id = "O1-GVN", .func = func_id, .kind = .applied, .reason = "eliminated dominated duplicate" });
+                    }
+                } else {
+                    try table.put(key, res_val);
+                    try trail.append(allocator, key);
+                }
+            }
+        }
+
+        const children = dom_children[top.block].items;
+        if (top.child_idx < children.len) {
+            const ch = children[top.child_idx];
+            top.child_idx += 1;
+            try stack.append(allocator, .{ .block = ch, .child_idx = 0, .trail_mark = 0, .entered = false });
+        } else {
+            while (trail.items.len > top.trail_mark) {
+                const k = trail.pop().?;
+                _ = table.remove(k);
+            }
+            _ = stack.pop();
+        }
+    }
+
+    if (changed) _ = mod.bumpRevision();
+    return changed;
+}
+
+test "GVN eliminates dominated commutative CSE while isolating sibling branches and trapping ops" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+
+    const src =
+        \\hir 0.1
+        \\module @gvn_test
+        \\func @f(%a: i64, %b: i64, %cond: bool) -> i64 {
+        \\entry:
+        \\    %ab = add %a, %b
+        \\    %q1 = sdiv %a, %b
+        \\    branch %cond, left, right
+        \\left:
+        \\    %ba = add %b, %a
+        \\    %loc_l = xor %a, 3
+        \\    %t0 = add %ba, %loc_l
+        \\    jump join(%t0)
+        \\right:
+        \\    %loc_r = xor %a, 3
+        \\    %q2 = sdiv %a, %b
+        \\    %t1 = add %loc_r, %q2
+        \\    jump join(%t1)
+        \\join(%v: i64):
+        \\    %out = add %v, %q1
+        \\    ret %out
+        \\}
+    ;
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    var am = analysis_mod.AnalysisManager.init(std.testing.allocator);
+    defer am.deinit();
+    var budget = budget_mod.WorkBudget.forOptLevel(1);
+
+    const changed = try run(std.testing.allocator, &am, &mod, @fromBackingInt(0), &budget, null);
+    try std.testing.expect(changed);
+    try verifier.verify(&mod, &diags, .{});
+
+    const f = &mod.functions.items[0];
+    // `%ba = add %b, %a` in `left` was eliminated by dominated `%ab = add %a, %b`.
+    try std.testing.expect(!f.insts.items[f.blocks.items[1].insts.items[0].toIndex().?].alive);
+    // `%loc_r = xor %a, 3` in `right` was NOT merged with sibling `%loc_l`!
+    try std.testing.expect(f.insts.items[f.blocks.items[2].insts.items[0].toIndex().?].alive);
+    // `%q2 = sdiv %a, %b` (may_trap) was NOT merged!
+    try std.testing.expect(f.insts.items[f.blocks.items[2].insts.items[1].toIndex().?].alive);
+}

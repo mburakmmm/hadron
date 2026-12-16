@@ -86,7 +86,7 @@ const StepControl = union(enum) {
     unsupported: []const u8,
 };
 
-const IntResult = union(enum) {
+pub const IntResult = union(enum) {
     one: u64,
     two: struct { val: u64, flag: bool },
     cmp: bool,
@@ -126,7 +126,7 @@ const ExecContext = struct {
     }
 };
 
-fn execIntBinopTyped(comptime U: type, comptime S: type, op: opcodes.Opcode, a_raw: u64, b_raw: u64) IntResult {
+pub fn execIntBinopTyped(comptime U: type, comptime S: type, op: opcodes.Opcode, a_raw: u64, b_raw: u64) IntResult {
     const a: U = @truncate(a_raw);
     const b: U = @truncate(b_raw);
     const sa: S = @bitCast(a);
@@ -236,7 +236,7 @@ fn execIntBinopTyped(comptime U: type, comptime S: type, op: opcodes.Opcode, a_r
     };
 }
 
-fn execIntUnopTyped(comptime U: type, op: opcodes.Opcode, a_raw: u64) u64 {
+pub fn execIntUnopTyped(comptime U: type, op: opcodes.Opcode, a_raw: u64) u64 {
     const a: U = @truncate(a_raw);
     return switch (op) {
         .neg => 0 -% a,
@@ -250,7 +250,7 @@ fn execIntUnopTyped(comptime U: type, op: opcodes.Opcode, a_raw: u64) u64 {
     };
 }
 
-fn packIntValue(ty_data: types.TypeData, raw: u64, pointer_bits: u16) RuntimeValue {
+pub fn packIntValue(ty_data: types.TypeData, raw: u64, pointer_bits: u16) RuntimeValue {
     return switch (ty_data) {
         .i8 => .{ .i8_val = @truncate(raw) },
         .i16 => .{ .i16_val = @truncate(raw) },
@@ -261,7 +261,7 @@ fn packIntValue(ty_data: types.TypeData, raw: u64, pointer_bits: u16) RuntimeVal
     };
 }
 
-fn unpackIntBits(val: RuntimeValue, pointer_bits: u16) ?struct { ty_data: types.TypeData, raw: u64, bits: u16 } {
+pub fn unpackIntBits(val: RuntimeValue, pointer_bits: u16) ?struct { ty_data: types.TypeData, raw: u64, bits: u16 } {
     return switch (val) {
         .i8_val => |v| .{ .ty_data = .i8, .raw = v, .bits = 8 },
         .i16_val => |v| .{ .ty_data = .i16, .raw = v, .bits = 16 },
@@ -272,14 +272,14 @@ fn unpackIntBits(val: RuntimeValue, pointer_bits: u16) ?struct { ty_data: types.
     };
 }
 
-fn effectiveIntTyData(ty_data: types.TypeData, pointer_bits: u16) types.TypeData {
+pub fn effectiveIntTyData(ty_data: types.TypeData, pointer_bits: u16) types.TypeData {
     if (ty_data == .isize) {
         return if (pointer_bits == 32) .i32 else .i64;
     }
     return ty_data;
 }
 
-fn signExtendToI64(val: RuntimeValue, pointer_bits: u16) i64 {
+pub fn signExtendToI64(val: RuntimeValue, pointer_bits: u16) i64 {
     return switch (val) {
         .i8_val => |v| @as(i8, @bitCast(v)),
         .i16_val => |v| @as(i16, @bitCast(v)),
@@ -290,7 +290,7 @@ fn signExtendToI64(val: RuntimeValue, pointer_bits: u16) i64 {
     };
 }
 
-fn zeroExtendToU64(val: RuntimeValue) u64 {
+pub fn zeroExtendToU64(val: RuntimeValue) u64 {
     return switch (val) {
         .i8_val => |v| v,
         .i16_val => |v| v,
@@ -301,7 +301,7 @@ fn zeroExtendToU64(val: RuntimeValue) u64 {
     };
 }
 
-fn execFpCompare(comptime F: type, op: opcodes.Opcode, a: F, b: F) bool {
+pub fn execFpCompare(comptime F: type, op: opcodes.Opcode, a: F, b: F) bool {
     const any_nan = std.math.isNan(a) or std.math.isNan(b);
     return switch (op) {
         .fcmp_ord => !any_nan,

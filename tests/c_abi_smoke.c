@@ -216,12 +216,22 @@ int main(void) {
     CHECK(out_val.bits == 42u);
     hc_interp_result_destroy(res);
 
-    /* 7. Object emission via C ABI (unverified, unsupported O2/target, valid Mach-O) */
+    /* 7. Object emission via C ABI (unsupported O3, O2/O1/O0 valid Mach-O) */
     hc_buffer_t *obj_buf = NULL;
-    CHECK(hc_emit_object(mod, tgt, HC_OPT_O2, &obj_buf, &diag) == HC_STATUS_UNSUPPORTED);
+    CHECK(hc_emit_object(mod, tgt, 3u, &obj_buf, &diag) == HC_STATUS_UNSUPPORTED);
     CHECK(obj_buf == NULL && diag != NULL);
     hc_diagnostics_destroy(diag);
     diag = NULL;
+
+    CHECK(hc_emit_object(mod, tgt, HC_OPT_O1, &obj_buf, &diag) == HC_STATUS_OK);
+    CHECK(diag == NULL && obj_buf != NULL);
+    hc_buffer_destroy(obj_buf);
+    obj_buf = NULL;
+
+    CHECK(hc_emit_object(mod, tgt, HC_OPT_O2, &obj_buf, &diag) == HC_STATUS_OK);
+    CHECK(diag == NULL && obj_buf != NULL);
+    hc_buffer_destroy(obj_buf);
+    obj_buf = NULL;
 
     /* x86_64-unknown-linux-gnu emits ELF64 (EM_X86_64 = 62) */
     hc_target_t *linux_x64 = NULL;

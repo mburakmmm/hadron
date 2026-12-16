@@ -8,14 +8,14 @@ Authority: `AGENTS.md` governs work; `HIR.md` governs semantics; `ARCHITECTURE.m
 
 | Field | State |
 |---|---|
-| Current milestone | M04 — Optimizer (0.4) |
-| Active task | O02 — Exact folding, SCCP, CFG simplification, DCE, local CSE/GVN and scalar peepholes (O1 pipeline) |
+| Current milestone | M05 — Vector engine, mathematics and concurrency (0.5) |
+| Active task | V01 — Fixed vector types, mask/shuffle/reduction/memory/conversion semantics and reference execution; odd-width split/scalar fallback and lane-boundary tests |
 | Status | TODO |
-| Dependencies | M01–M03 DONE; O01 DONE |
-| Verified implementation | M01–M03 complete; O01 (`src/opt/{effects,cfg,use_def,budget,analysis_manager}.zig`) |
-| Last passing checks | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 84/84 tests: pure/trap/volatile/memory/call `effects`, CSR `CfgAnalysis` w/ O(1) Euler dominance & irreducible cycles, CSR `UseDefAnalysis` + `replaceAllUses`, deterministic `WorkBudget`/`RemarkLog`, revision-keyed `AnalysisManager`) |
+| Dependencies | M01–M04 DONE |
+| Verified implementation | M01–M04 complete: scalar optimizer pipeline `o0`/`o1`/`o2-scalar` (`src/opt/{effects,cfg,use_def,budget,analysis_manager,fold,sccp,cfg_simplify,dce,gvn,known_bits,alias,memory_ssa,mem_opt,call_graph,inliner,loops,egraph,rewrite_validator,pipeline,o1}.zig`), `src/target/cost.zig`, priority/backtracking regalloc (`src/mir/regalloc.zig`), AArch64 combines (`src/targets/aarch64/combines.zig`), `hadron explain` & C ABI `-O2` scalar subset (`schemas/capabilities.json`) |
+| Last passing checks | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 106/106 tests), `zig build bench-native -Doptimize=ReleaseFast` (`sum_loop(1M)` on `aarch64-macos`: `o0` compile `14.25µs` / exec `872µs`, `o1` `38.54µs` / `791µs`, `o2-scalar` `38.13µs` / `776µs` vs Apple clang 21.0.0 `-O0` `3.70ms` / `-O2` `<=1µs` closed-form) |
 | Blockers | None |
-| Next task | O02 — Exact folding, SCCP, CFG simplification, DCE, local CSE/GVN and scalar peepholes; O1 pipeline and differential fixtures |
+| Next task | V01 — Fixed vector types, mask/shuffle/reduction/memory/conversion semantics and reference execution; odd-width split/scalar fallback and lane-boundary tests |
 
 **First session:** inspect working tree and existing files; do not overwrite user work. Check installed stable Zig, RTK and Graphify using local version/help; pin exact Zig version in build/CI, without global installation or unapproved migration. Use AGENTS.md workflow and scoped reads. If code already exists, reconcile task states against actual tests instead of rebuilding it. No work on later milestones until prerequisites pass; approved independent tasks may be selected explicitly. Maintain this table in place; do not append session diaries.
 
@@ -98,11 +98,11 @@ L-series may progress alongside CPU work only if assigned explicitly; L01 and L0
 | ID | Work and acceptance evidence | Status |
 |---|---|---|
 | O01 | Revision-aware analysis manager, use-def, CFG/dominance, effect/trap/nontermination tracking and deterministic work budgets. | DONE |
-| O02 | Exact folding, SCCP, CFG simplification, DCE, local CSE/GVN and scalar peepholes; O1 pipeline, per-pass differential fixtures. | TODO |
-| O03 | Known bits/range/alias and escape analysis; Memory SSA, forwarding/DSE with conservative external/atomic/volatile handling. | TODO |
-| O04 | Costed inlining, call graph/SCC effects, LICM, induction simplification and bounded loop transforms; irreducible CFG safe fallback. | TODO |
-| O05 | Bounded e-graph for proven pure rewrites, deterministic extraction, checked rewrite corpus; optional solver validation, no mandatory solver dependency. | TODO |
-| O06 | Improved interval splitting/backtracking allocation, target costs, machine combines, pass metrics and optimization remarks; scalar O2 subset explicitly labeled. | TODO |
+| O02 | Exact folding, SCCP, CFG simplification, DCE, local CSE/GVN and scalar peepholes; O1 pipeline, per-pass differential fixtures. | DONE |
+| O03 | Known bits/range/alias and escape analysis; Memory SSA, forwarding/DSE with conservative external/atomic/volatile handling. | DONE |
+| O04 | Costed inlining, call graph/SCC effects, LICM, induction simplification and bounded loop transforms; irreducible CFG safe fallback. | DONE |
+| O05 | Bounded e-graph for proven pure rewrites, deterministic extraction, checked rewrite corpus; optional solver validation, no mandatory solver dependency. | DONE |
+| O06 | Improved interval splitting/backtracking allocation, target costs, machine combines, pass metrics and optimization remarks; scalar O2 subset explicitly labeled. | DONE |
 
 **Exit:** O1 complete for enabled scalar subset; no known wrong-code; optimization budgets and analysis invalidation tested. All enabled transforms differential-tested; proof or precondition coverage recorded for rewrite families. Establish comparable Cranelift/QBE/LLVM baselines (§5). O2 not complete until M05.
 
@@ -262,5 +262,10 @@ Use one short row per completed/blocked task, replace stale entries when rerun. 
 
 | O01 | DONE | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 84/84 tests: `src/opt/effects.zig`, `src/opt/cfg.zig` CSR + Euler dominance + Hecht-Ullman irreducibility, `src/opt/use_def.zig` CSR + `replaceAllUses` verifier check, `src/opt/budget.zig` deterministic `WorkBudget`/`RemarkLog`, `src/opt/analysis_manager.zig` revision-keyed cache/invalidation + nontermination detection) | zig 0.17.1 / aarch64-macos |
 | M03.1 | DONE | MSVC `lld-link`/`link.exe` `/OUT:` fix (`src/link/platform_link.zig`), consolidated CI (`macos-suite` + `ubuntu-24.04-arm` vs `ubuntu-latest` cross-host determinism), `zig build bench-native -Doptimize=ReleaseFast` O0 baseline on `aarch64-macos` (`sum_loop(1M)` compile medians: `19,916ns` macOS/`12,667ns` aarch64-linux/`5,042ns` x64-linux/`3,958ns` win64; native exec median `873,000ns`) | zig 0.17.1 / aarch64-macos |
+| O02 | DONE | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 90/90 tests: `src/opt/fold.zig` exact folding + safe scalar peepholes, `src/opt/sccp.zig` Wegman-Zadeck SCCP, `src/opt/cfg_simplify.zig`, `src/opt/dce.zig` effect/trap/nontermination-preserving DCE, `src/opt/gvn.zig` dom-scoped commutative GVN, `src/opt/o1.zig` bounded `O1` pipeline differential-tested vs interpreter across loops/`-0.0`/`NaN`/traps; `-O1` wired in `src/cli/main.zig`, `src/api/c_api.zig`, `tests/c_abi_smoke.c`, `schemas/capabilities.json`; CLI `-O1` `o1_e2e_v3.hir` emitted `372B` Mach-O vs `492B` at `-O0`, natively executed `compute(12)=64`, `-O2` exit `3`) | zig 0.17.1 / aarch64-macos |
+| O03 | DONE | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 95/95 tests: `src/opt/known_bits.zig` `KnownBits`/`IntRange` + `simplifyKnownComparisons` loop-safe, `src/opt/alias.zig` provenance/escape `AliasAnalysis` w/o TBAA, `src/opt/memory_ssa.zig` internal `MemorySSA`/IDF `MemPhi`/`getClobberingAccess`, `src/opt/mem_opt.zig` store-to-load forwarding + dom RLE + conservative DSE preserving `volatile`/traps/escaping aliases, wired into `src/opt/o1.zig` & `src/root.zig` with interpreter differential tests) | zig 0.17.1 / aarch64-macos |
+| O04 | DONE | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 99/99 tests: `src/opt/call_graph.zig` CSR CallGraph + Tarjan SCC bottom-up effect summaries, `src/opt/inliner.zig` bounded costed RPO split-and-clone inliner skipping recursion/`stackalloc`/oversized, `src/opt/loops.zig` natural loop forest + pure/non-trapping LICM + invariant/duplicate affine IV simplify + safe irreducible CFG fallback, wired into `src/opt/o1.zig` & `src/root.zig` with interpreter differential tests) | zig 0.17.1 / aarch64-macos |
+| O05 | DONE | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 101/101 tests: `src/opt/egraph.zig` bounded deterministic `EGraph` union-find/hashcons/rebuild/acyclic cost extraction + pure integer block rewrites verified & differential-tested vs interpreter with trap/FP/memory preservation, `src/opt/rewrite_validator.zig` 28-rule corpus exhaustive w=4/8 + wide w=64 proofs + negative counterexamples, exported in `src/root.zig`) | zig 0.17.1 / aarch64-macos |
+| O06 | DONE | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 106/106 tests: `src/target/cost.zig` `TargetCostModel`, `src/mir/regalloc.zig` priority/backtracking allocation w/ loop weights & linear-scan fallback, `src/targets/aarch64/combines.zig` self-copy + `mul+sub -> msub` fusion, `src/opt/pipeline.zig` (`o0`/`o1`/`o2-scalar`), `src/codegen/aot.zig` `AotOptions`, `hadron explain --json` & `-O2` CLI/C ABI/`capabilities.json` (`partial_scalar_only`) + `-O3` exit `3`, native `compute(12)=64`), `zig build bench-native -Doptimize=ReleaseFast` (`sum_loop(1M)` on `aarch64-macos`: `o0` compile `14,250ns`/exec `872,000ns`, `o1` `38,542ns`/`791,000ns`, `o2-scalar` `38,125ns`/`776,000ns` vs Apple clang 21 `-O0` `3,699,000ns`/`-O2` `<=1,000ns` closed-form); **M04 exit gate passed** | zig 0.17.1 / aarch64-macos |
 
-**Next action:** O02 (M04). Implement exact constant folding (`i8..i64`, `f32`/`f64`, checked/saturating), sparse conditional constant propagation (SCCP), CFG simplification/unreachable cleanup, effect/trap/nontermination-preserving DCE, local CSE/dom-scoped GVN, scalar peepholes, and wire bounded `O1` optimization pipeline (`opt/o1.zig`) differential-tested against interpreter.
+**Next action:** V01 (M05). Implement fixed vector types, mask/shuffle/reduction/memory/conversion HIR semantics and reference interpreter execution with odd-width split/scalar fallback and lane-boundary tests.

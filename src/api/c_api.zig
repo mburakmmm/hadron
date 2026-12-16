@@ -15,6 +15,7 @@ const verifier_mod = hadron.hir.verifier;
 const target_mod = hadron.target.descriptor;
 const features_mod = hadron.target.features;
 const aot_mod = hadron.codegen.aot;
+const opt_pipeline_mod = hadron.opt.pipeline;
 const interp_mod = hadron.interp.engine;
 const value_mod = hadron.interp.value;
 
@@ -867,21 +868,49 @@ export fn hc_emit_object(
         emitSingleDiag(diag_out, max_diags, "AOT-E001", "module must be verified before emitting object code");
         return statusCode(.verification_failed);
     }
-    if (opt_level != 0) {
-        emitSingleDiag(diag_out, max_diags, "AOT-E002", "only optimization level O0 is implemented in M02");
+    const level = opt_pipeline_mod.OptLevel.fromU32(opt_level) orelse {
+        emitSingleDiag(diag_out, max_diags, "AOT-E002", "only optimization levels O0, O1, and O2 (scalar subset) are implemented in M04");
         return statusCode(.unsupported);
-    }
+    };
 
-    const aarch64_feats = if (th.target.os == .macos)
-        features_mod.AArch64Features.appleBaseline()
-    else
-        features_mod.AArch64Features.linuxBaseline();
-    const obj_bytes = aot_mod.compileModuleToObject(
-        c_alloc,
-        th.target,
-        aarch64_feats,
-        &mh.mod,
-    ) catch |err| {
+    const tf: features_mod.TargetFeatures = switch (th.target.arch) {
+        .aarch64 => .{ .aarch64 = if (th.target.os == .macos)
+            features_mod.AArch64Features.appleBaseline()
+        else
+            features_mod.AArch64Features.linuxBaseline() },
+        .x86_64 => features_mod.TargetFeatures.baselineFor(th.target),
+    };
+
+    const obj_bytes: []u8 = blk_emit: {
+        if (level != .o0) {
+            // Optimize on a private module copy so caller's `const hc_module_t *` remains immutable.
+            var printed: std.Io.Writer.Allocating = .init(c_alloc);
+            defer printed.deinit();
+            printer_mod.printModule(&mh.mod, &printed.writer) catch return statusCode(.out_of_memory);
+
+            var tmp_ctx = context_mod.Context.init(c_alloc, mh.ctx_handle.ctx.limits);
+            defer tmp_ctx.deinit() catch {};
+            var tmp_diags = diag_mod.DiagnosticBag.init(c_alloc, max_diags);
+            defer tmp_diags.deinit();
+
+            var opt_mod = parser_mod.parse(&tmp_ctx, printed.written(), &tmp_diags) catch return statusCode(.internal_error);
+            defer opt_mod.deinit();
+            verifier_mod.verify(&opt_mod, &tmp_diags, .{}) catch return statusCode(.verification_failed);
+
+            _ = opt_pipeline_mod.run(c_alloc, &opt_mod, th.target, level, null) catch |err| {
+                const st: Status = switch (err) {
+                    error.OutOfMemory => .out_of_memory,
+                    error.ResourceLimitExceeded, error.IdOverflow => .resource_limit,
+                    else => .internal_error,
+                };
+                emitSingleDiag(diag_out, max_diags, "OPT-E001", @errorName(err));
+                return statusCode(st);
+            };
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(c_alloc, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level) });
+        } else {
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(c_alloc, th.target, tf, &mh.mod, .{ .opt_level = 0 });
+        }
+    } catch |err| {
         const st: Status = switch (err) {
             error.ModuleNotVerified => .verification_failed,
             error.UnsupportedTarget, error.UnsupportedInstruction, error.UnsupportedAbiSignature => .unsupported,
@@ -949,16 +978,23 @@ test "c api lifecycle, builder, parse, verify, and interp" {
     try std.testing.expectEqual(@as(i32, 0), hc_interp_result_value_get(res_h, 0, &out_val));
     try std.testing.expectEqual(@as(u64, 42), out_val.bits);
 
-    // Test hc_emit_object: negative O2 rejection + positive Mach-O emission.
+    // Test hc_emit_object: negative O3 rejection + positive O2/O0 Mach-O emission.
     var tgt_h: ?*TargetHandle = null;
     try std.testing.expectEqual(@as(i32, 0), hc_target_create(ctx, "aarch64-apple-darwin", 20, &tgt_h));
 
     var obj_buf: ?*BufferHandle = null;
-    try std.testing.expectEqual(statusCode(.unsupported), hc_emit_object(mod, tgt_h, 2, &obj_buf, &diag_h));
+    try std.testing.expectEqual(statusCode(.unsupported), hc_emit_object(mod, tgt_h, 3, &obj_buf, &diag_h));
     try std.testing.expect(obj_buf == null);
     try std.testing.expect(diag_h != null);
     hc_diagnostics_destroy(diag_h);
     diag_h = null;
+
+    try std.testing.expectEqual(@as(i32, 0), hc_emit_object(mod, tgt_h, 2, &obj_buf, &diag_h));
+    try std.testing.expect(diag_h == null);
+    try std.testing.expect(obj_buf != null);
+    try std.testing.expectEqual(@as(u32, 0xfeedfacf), std.mem.readInt(u32, obj_buf.?.bytes[0..4], .little));
+    hc_buffer_destroy(obj_buf);
+    obj_buf = null;
 
     try std.testing.expectEqual(@as(i32, 0), hc_emit_object(mod, tgt_h, 0, &obj_buf, &diag_h));
     try std.testing.expect(diag_h == null);

@@ -1,0 +1,467 @@
+const std = @import("std");
+const ids = @import("../core/ids.zig");
+const types = @import("../hir/types.zig");
+const opcodes = @import("../hir/opcodes.zig");
+const module_mod = @import("../hir/module.zig");
+const cfg_mod = @import("cfg.zig");
+const use_def_mod = @import("use_def.zig");
+const budget_mod = @import("budget.zig");
+const call_graph_mod = @import("call_graph.zig");
+
+pub const InlineConfig = struct {
+    max_callee_insts: u32 = 32,
+    max_callee_blocks: u32 = 8,
+    single_site_bonus_insts: u32 = 16,
+    max_caller_growth_insts: u32 = 128,
+    max_inlines_per_module: u32 = 32,
+};
+
+fn cloneOperand(op: module_mod.Operand, val_map: []const ids.ValueId) module_mod.Operand {
+    return switch (op) {
+        .value => |v| blk: {
+            const mapped = val_map[v.toIndex().?];
+            std.debug.assert(mapped.isValid());
+            break :blk .{ .value = mapped };
+        },
+        .literal => |lit| .{ .literal = lit },
+    };
+}
+
+fn cloneEdge(
+    allocator: std.mem.Allocator,
+    caller: *module_mod.Function,
+    callee: *const module_mod.Function,
+    edge: module_mod.Edge,
+    block_map: []const ids.BlockId,
+    val_map: []const ids.ValueId,
+) module_mod.ModuleError!module_mod.Edge {
+    const target_bid = block_map[edge.target.toIndex().?];
+    std.debug.assert(target_bid.isValid());
+
+    const old_args = edge.args.slice(module_mod.Operand, callee.edge_arg_pool.items);
+    if (old_args.len == 0) return .{ .target = target_bid, .args = .empty };
+    if (caller.edge_arg_pool.items.len + old_args.len > std.math.maxInt(u32)) return error.IdOverflow;
+
+    const start: u32 = @intCast(caller.edge_arg_pool.items.len);
+    try caller.edge_arg_pool.ensureUnusedCapacity(allocator, old_args.len);
+    for (old_args) |arg| {
+        caller.edge_arg_pool.appendAssumeCapacity(cloneOperand(arg, val_map));
+    }
+    return .{
+        .target = target_bid,
+        .args = .{ .start = start, .len = @intCast(old_args.len) },
+    };
+}
+
+fn inlineCallSite(
+    allocator: std.mem.Allocator,
+    mod: *module_mod.Module,
+    caller_idx: usize,
+    caller_bid: ids.BlockId,
+    call_pos: usize,
+    call_iid: ids.InstId,
+    callee_idx: usize,
+) module_mod.ModuleError!void {
+    const caller = &mod.functions.items[caller_idx];
+    const callee = &mod.functions.items[callee_idx];
+    const caller_b_idx = caller_bid.toIndex().?;
+
+    var callee_cfg = try cfg_mod.CfgAnalysis.compute(allocator, callee);
+    defer callee_cfg.deinit(allocator);
+
+    // Copy call operands and result IDs/types before mutating caller pools.
+    var call_ops_buf: std.ArrayList(module_mod.Operand) = .empty;
+    defer call_ops_buf.deinit(allocator);
+    if (caller.instRichOperands(call_iid)) |rich| {
+        try call_ops_buf.appendSlice(allocator, rich);
+    } else if (caller.instOperands(call_iid)) |ops| {
+        for (ops) |v| try call_ops_buf.append(allocator, .{ .value = v });
+    }
+
+    var call_res_buf: std.ArrayList(ids.ValueId) = .empty;
+    defer call_res_buf.deinit(allocator);
+    if (caller.instResults(call_iid)) |res| {
+        try call_res_buf.appendSlice(allocator, res);
+    }
+
+    // 1. Create continuation block and move instructions strictly after `call_iid` into it.
+    const cont_blk = try caller.createBlock(allocator, mod.ctx.limits);
+    for (call_res_buf.items) |old_r| {
+        const r_ty = caller.values.items[old_r.toIndex().?].ty;
+        const cp = try caller.addBlockParam(allocator, cont_blk, r_ty, &mod.types, mod.ctx.limits);
+        _ = use_def_mod.replaceAllUses(caller, old_r, cp);
+    }
+
+    const tail_slice = caller.blocks.items[caller_b_idx].insts.items[call_pos + 1 ..];
+    try caller.blocks.items[cont_blk.toIndex().?].insts.ensureUnusedCapacity(allocator, tail_slice.len);
+    for (tail_slice) |tail_iid| {
+        const ti = tail_iid.toIndex().?;
+        if (!caller.insts.items[ti].alive) continue;
+        caller.insts.items[ti].block = cont_blk;
+        caller.blocks.items[cont_blk.toIndex().?].insts.appendAssumeCapacity(tail_iid);
+    }
+    caller.blocks.items[caller_b_idx].insts.shrinkRetainingCapacity(call_pos);
+    caller.insts.items[call_iid.toIndex().?].alive = false;
+
+    // 2. Allocate value & block remapping tables for callee.
+    const val_map = try allocator.alloc(ids.ValueId, callee.values.items.len);
+    defer allocator.free(val_map);
+    @memset(val_map, .invalid);
+
+    const block_map = try allocator.alloc(ids.BlockId, callee.blocks.items.len);
+    defer allocator.free(block_map);
+    @memset(block_map, .invalid);
+
+    // Map callee function parameters to caller arguments (materializing literals in caller_blk if needed).
+    for (callee.params.items, 0..) |cp, pi| {
+        const arg_op = call_ops_buf.items[pi];
+        switch (arg_op) {
+            .value => |v| val_map[cp.toIndex().?] = v,
+            .literal => |lit| {
+                const p_ty = callee.values.items[cp.toIndex().?].ty;
+                const c_inst = try caller.appendRichInst(
+                    allocator,
+                    caller_bid,
+                    opcodes.info(.const_op).id,
+                    p_ty,
+                    &.{.{ .literal = lit }},
+                    &.{p_ty},
+                    &.{},
+                    .none,
+                    caller.inst_spans.items[call_iid.toIndex().?],
+                    false,
+                    &mod.types,
+                    mod.ctx.limits,
+                );
+                val_map[cp.toIndex().?] = caller.instResults(c_inst).?[0];
+            },
+        }
+    }
+
+    // Create cloned blocks and their non-entry block parameters in callee RPO order.
+    for (callee_cfg.rpo) |cb_idx| {
+        const c_blk = &callee.blocks.items[cb_idx];
+        if (!c_blk.alive) continue;
+        const cloned_bid = try caller.createBlock(allocator, mod.ctx.limits);
+        block_map[cb_idx] = cloned_bid;
+        for (c_blk.params.items) |bp| {
+            const bp_ty = callee.values.items[bp.toIndex().?].ty;
+            const cloned_bp = try caller.addBlockParam(allocator, cloned_bid, bp_ty, &mod.types, mod.ctx.limits);
+            val_map[bp.toIndex().?] = cloned_bp;
+        }
+    }
+
+    // Append `jump cloned_entry` terminator to caller_blk.
+    const callee_entry_cloned = block_map[callee_cfg.entry_block];
+    _ = try caller.appendRichInst(
+        allocator,
+        caller_bid,
+        opcodes.info(.jump).id,
+        types.TypePool.void_id,
+        &.{},
+        &.{},
+        &.{},
+        .{ .jump = .{ .target = callee_entry_cloned } },
+        caller.inst_spans.items[call_iid.toIndex().?],
+        false,
+        &mod.types,
+        mod.ctx.limits,
+    );
+
+    // 3. Clone instructions in callee RPO order (every def strictly dominates uses in RPO).
+    var remapped_ops: std.ArrayList(module_mod.Operand) = .empty;
+    defer remapped_ops.deinit(allocator);
+    var res_types: std.ArrayList(ids.TypeId) = .empty;
+    defer res_types.deinit(allocator);
+
+    for (callee_cfg.rpo) |cb_idx| {
+        const c_blk = &callee.blocks.items[cb_idx];
+        if (!c_blk.alive) continue;
+        const dst_bid = block_map[cb_idx];
+
+        for (c_blk.insts.items) |old_iid| {
+            const old_idx = old_iid.toIndex().?;
+            const old_inst = callee.insts.items[old_idx];
+            if (!old_inst.alive) continue;
+            const old_hop = opcodes.fromId(old_inst.opcode) orelse continue;
+
+            remapped_ops.clearRetainingCapacity();
+            if (callee.instRichOperands(old_iid)) |rich| {
+                for (rich) |op| try remapped_ops.append(allocator, cloneOperand(op, val_map));
+            } else if (callee.instOperands(old_iid)) |ops| {
+                for (ops) |v| {
+                    const mapped = val_map[v.toIndex().?];
+                    std.debug.assert(mapped.isValid());
+                    try remapped_ops.append(allocator, .{ .value = mapped });
+                }
+            }
+
+            if (old_hop == .ret) {
+                var ret_edge: module_mod.Edge = .{ .target = cont_blk, .args = .empty };
+                if (remapped_ops.items.len > 0) {
+                    if (caller.edge_arg_pool.items.len + remapped_ops.items.len > std.math.maxInt(u32)) {
+                        return error.IdOverflow;
+                    }
+                    const start: u32 = @intCast(caller.edge_arg_pool.items.len);
+                    try caller.edge_arg_pool.appendSlice(allocator, remapped_ops.items);
+                    ret_edge.args = .{ .start = start, .len = @intCast(remapped_ops.items.len) };
+                }
+                _ = try caller.appendRichInst(
+                    allocator,
+                    dst_bid,
+                    opcodes.info(.jump).id,
+                    types.TypePool.void_id,
+                    &.{},
+                    &.{},
+                    &.{},
+                    .{ .jump = ret_edge },
+                    callee.inst_spans.items[old_idx],
+                    false,
+                    &mod.types,
+                    mod.ctx.limits,
+                );
+                continue;
+            }
+
+            const old_extra = callee.instExtra(old_iid) orelse .none;
+            const new_extra: module_mod.InstExtra = switch (old_extra) {
+                .none => .none,
+                .symbol => |s| .{ .symbol = s },
+                .field_index => |fi| .{ .field_index = fi },
+                .trap_code => |tc| .{ .trap_code = tc },
+                .mem_attrs => |ma| .{ .mem_attrs = ma },
+                .jump => |e| .{ .jump = try cloneEdge(allocator, caller, callee, e, block_map, val_map) },
+                .branch => |br| .{ .branch = .{
+                    .then_edge = try cloneEdge(allocator, caller, callee, br.then_edge, block_map, val_map),
+                    .else_edge = try cloneEdge(allocator, caller, callee, br.else_edge, block_map, val_map),
+                } },
+                .switch_data => |sw| blk_sw: {
+                    const def_e = try cloneEdge(allocator, caller, callee, sw.default_edge, block_map, val_map);
+                    const old_cases = sw.cases.slice(module_mod.SwitchCase, callee.switch_cases.items);
+                    if (caller.switch_cases.items.len + old_cases.len > std.math.maxInt(u32)) {
+                        return error.IdOverflow;
+                    }
+                    const sc_start: u32 = @intCast(caller.switch_cases.items.len);
+                    try caller.switch_cases.ensureUnusedCapacity(allocator, old_cases.len);
+                    for (old_cases) |sc| {
+                        const c_edge = try cloneEdge(allocator, caller, callee, sc.edge, block_map, val_map);
+                        caller.switch_cases.appendAssumeCapacity(.{ .value = sc.value, .edge = c_edge });
+                    }
+                    break :blk_sw .{ .switch_data = .{
+                        .default_edge = def_e,
+                        .cases = .{ .start = sc_start, .len = @intCast(old_cases.len) },
+                    } };
+                },
+            };
+
+            res_types.clearRetainingCapacity();
+            const old_res = callee.instResults(old_iid) orelse &.{};
+            for (old_res) |rv| {
+                try res_types.append(allocator, callee.values.items[rv.toIndex().?].ty);
+            }
+
+            const new_iid = try caller.appendRichInst(
+                allocator,
+                dst_bid,
+                old_inst.opcode,
+                old_inst.ty,
+                remapped_ops.items,
+                res_types.items,
+                &.{},
+                new_extra,
+                callee.inst_spans.items[old_idx],
+                false,
+                &mod.types,
+                mod.ctx.limits,
+            );
+            const new_res = caller.instResults(new_iid) orelse &.{};
+            for (old_res, new_res) |ov, nv| {
+                val_map[ov.toIndex().?] = nv;
+            }
+        }
+    }
+}
+
+/// Performs bottom-up, cost-bounded direct call inlining over `mod`, skipping recursive,
+/// external, `stackalloc`-bearing, and oversized callees cleanly.
+pub fn run(
+    allocator: std.mem.Allocator,
+    mod: *module_mod.Module,
+    cfg_opts: InlineConfig,
+    budget: *budget_mod.WorkBudget,
+    remarks: ?*budget_mod.RemarkLog,
+) module_mod.ModuleError!bool {
+    if (budget.exhausted or mod.functions.items.len <= 1) return false;
+
+    var cg = try call_graph_mod.CallGraph.compute(allocator, mod);
+    defer cg.deinit(allocator);
+
+    var sym_to_func = std.AutoHashMap(u32, usize).init(allocator);
+    defer sym_to_func.deinit();
+    for (mod.functions.items, 0..) |f, fi| {
+        try sym_to_func.put(f.name.raw(), fi);
+    }
+
+    var any_changed = false;
+    var total_inlines: u32 = 0;
+
+    for (cg.scc_order) |caller_u32| {
+        if (budget.exhausted or total_inlines >= cfg_opts.max_inlines_per_module) break;
+        const caller_idx: usize = caller_u32;
+        if (mod.functions.items[caller_idx].is_declaration) continue;
+        const caller_fid: ids.FuncId = @fromBackingInt(caller_u32);
+
+        var caller_growth: u32 = 0;
+        var scan_again = true;
+        while (scan_again and !budget.exhausted and total_inlines < cfg_opts.max_inlines_per_module) {
+            scan_again = false;
+            const caller = &mod.functions.items[caller_idx];
+
+            var bi: usize = 0;
+            outer_blk: while (bi < caller.block_order.items.len) : (bi += 1) {
+                const bid = caller.block_order.items[bi];
+                const b_idx = bid.toIndex().?;
+                const blk = &caller.blocks.items[b_idx];
+                if (!blk.alive) continue;
+
+                var pi: usize = 0;
+                while (pi < blk.insts.items.len) : (pi += 1) {
+                    if (!budget.consumeVisit(1)) break :outer_blk;
+                    const iid = blk.insts.items[pi];
+                    const inst = caller.insts.items[iid.toIndex().?];
+                    if (!inst.alive) continue;
+                    if (opcodes.fromId(inst.opcode) != .call) continue;
+
+                    const extra = caller.instExtra(iid) orelse .none;
+                    if (extra != .symbol) continue;
+                    const callee_idx = sym_to_func.get(extra.symbol.raw()) orelse continue;
+                    if (callee_idx == caller_idx) continue;
+
+                    const callee = &mod.functions.items[callee_idx];
+                    if (callee.is_declaration) continue;
+
+                    const callee_sum = cg.summaries[callee_idx];
+                    if (callee_sum.is_recursive or callee_sum.has_stackalloc or
+                        callee_sum.block_count == 0 or callee_sum.block_count > cfg_opts.max_callee_blocks)
+                    {
+                        if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "recursive, stackalloc, or multi-block limit" });
+                        continue;
+                    }
+
+                    const single_bonus: u32 = if (callee_sum.direct_call_sites == 1 and !callee.attrs.is_export)
+                        cfg_opts.single_site_bonus_insts
+                    else
+                        0;
+                    const limit = cfg_opts.max_callee_insts + single_bonus;
+                    if (callee_sum.inst_count > limit or caller_growth + callee_sum.inst_count > cfg_opts.max_caller_growth_insts) {
+                        if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "inline cost budget exceeded" });
+                        continue;
+                    }
+
+                    if (!budget.consumeGrowth(callee_sum.inst_count) or !budget.consumeRewrite(1)) {
+                        if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .budget_exhausted, .reason = "work budget exhausted" });
+                        break :outer_blk;
+                    }
+
+                    try inlineCallSite(allocator, mod, caller_idx, bid, pi, iid, callee_idx);
+                    caller_growth += callee_sum.inst_count;
+                    total_inlines += 1;
+                    any_changed = true;
+                    _ = mod.bumpRevision();
+                    if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .applied, .reason = "inlined direct call" });
+                    scan_again = true;
+                    break :outer_blk;
+                }
+            }
+        }
+    }
+
+    return any_changed;
+}
+
+test "inliner clones single-block and diamond helpers accurately and skips recursive/oversized callees" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const target_mod = @import("../target/target.zig");
+    const interp = @import("../interp/interp.zig");
+
+    const src =
+        \\hir 0.1
+        \\module @inline_test
+        \\func @helper(%a: i64, %b: i64) -> i64 {
+        \\entry:
+        \\    %c = icmp.sgt %a, %b
+        \\    branch %c, take_a, take_b
+        \\take_a:
+        \\    %sa = add %a, 10
+        \\    ret %sa
+        \\take_b:
+        \\    %sb = mul %b, 2
+        \\    ret %sb
+        \\}
+        \\func @rec(%n: i64) -> i64 {
+        \\entry:
+        \\    %c = icmp.sle %n, 0
+        \\    branch %c, z, nz
+        \\z:
+        \\    ret 0
+        \\nz:
+        \\    %m = sub %n, 1
+        \\    %r = call @rec(%m)
+        \\    %out = add %r, 1
+        \\    ret %out
+        \\}
+        \\func @top(%x: i64) -> i64 {
+        \\entry:
+        \\    %h0 = call @helper(%x, 5)
+        \\    %r0 = call @rec(3)
+        \\    %sum = add %h0, %r0
+        \\    ret %sum
+        \\}
+    ;
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+
+    var mod_base = try parser.parse(&ctx, src, &diags);
+    defer mod_base.deinit();
+    try verifier.verify(&mod_base, &diags, .{});
+
+    var mod_opt = try parser.parse(&ctx, src, &diags);
+    defer mod_opt.deinit();
+    try verifier.verify(&mod_opt, &diags, .{});
+
+    var budget = budget_mod.WorkBudget.forOptLevel(1);
+    var rl = budget_mod.RemarkLog.init(std.testing.allocator, 32);
+    defer rl.deinit();
+
+    const changed = try run(std.testing.allocator, &mod_opt, .{}, &budget, &rl);
+    try std.testing.expect(changed);
+    try verifier.verify(&mod_opt, &diags, .{});
+
+    // `@top` should have inlined `@helper` (no call to @helper remaining) while keeping `call @rec(3)`.
+    const top = &mod_opt.functions.items[2];
+    var call_count: usize = 0;
+    for (top.blocks.items) |blk| {
+        if (!blk.alive) continue;
+        for (blk.insts.items) |iid| {
+            const inst = top.insts.items[iid.toIndex().?];
+            if (inst.alive and opcodes.fromId(inst.opcode) == .call) call_count += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 1), call_count);
+
+    // Differential check vs interpreter on both branches of `@helper`.
+    const tgt = target_mod.Target.aarch64_macos;
+    for ([_]i64{ 2, 9 }) |xv| {
+        var r_b = try interp.runFunction(std.testing.allocator, &mod_base, "top", &.{.{ .i64_val = @bitCast(xv) }}, .{ .target = tgt });
+        defer r_b.deinit();
+        var r_o = try interp.runFunction(std.testing.allocator, &mod_opt, "top", &.{.{ .i64_val = @bitCast(xv) }}, .{ .target = tgt });
+        defer r_o.deinit();
+        try std.testing.expectEqual(r_b.status.returned[0].i64_val, r_o.status.returned[0].i64_val);
+    }
+}

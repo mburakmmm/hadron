@@ -13,6 +13,7 @@ pub const target = struct {
     pub const descriptor = @import("target/target.zig");
     pub const layout = @import("target/layout.zig");
     pub const features = @import("target/features.zig");
+    pub const cost = @import("target/cost.zig");
 };
 
 /// HIR representation, schema, lexer, parser, printer, verifier, and ownership modules.
@@ -39,6 +40,7 @@ pub const targets = struct {
         pub const abi = @import("targets/aarch64/abi.zig");
         pub const encoder = @import("targets/aarch64/encoder.zig");
         pub const selector = @import("targets/aarch64/selector.zig");
+        pub const combines = @import("targets/aarch64/combines.zig");
         pub const frame = @import("targets/aarch64/frame.zig");
         pub const emit = @import("targets/aarch64/emit.zig");
     };
@@ -61,13 +63,29 @@ pub const mir = struct {
     pub const regalloc = @import("mir/regalloc.zig");
 };
 
-/// Optimizer analysis manager, CFG/dominance, use-def, effects, and work budgets.
+/// Optimizer analysis manager, CFG/dominance, use-def, effects, work budgets, and optimization passes.
 pub const opt = struct {
     pub const effects = @import("opt/effects.zig");
     pub const cfg = @import("opt/cfg.zig");
     pub const use_def = @import("opt/use_def.zig");
     pub const budget = @import("opt/budget.zig");
     pub const analysis_manager = @import("opt/analysis_manager.zig");
+    pub const fold = @import("opt/fold.zig");
+    pub const sccp = @import("opt/sccp.zig");
+    pub const cfg_simplify = @import("opt/cfg_simplify.zig");
+    pub const dce = @import("opt/dce.zig");
+    pub const gvn = @import("opt/gvn.zig");
+    pub const known_bits = @import("opt/known_bits.zig");
+    pub const alias = @import("opt/alias.zig");
+    pub const memory_ssa = @import("opt/memory_ssa.zig");
+    pub const mem_opt = @import("opt/mem_opt.zig");
+    pub const call_graph = @import("opt/call_graph.zig");
+    pub const inliner = @import("opt/inliner.zig");
+    pub const loops = @import("opt/loops.zig");
+    pub const egraph = @import("opt/egraph.zig");
+    pub const rewrite_validator = @import("opt/rewrite_validator.zig");
+    pub const pipeline = @import("opt/pipeline.zig");
+    pub const o1 = @import("opt/o1.zig");
 };
 
 /// Object image representation and direct binary object writers.
