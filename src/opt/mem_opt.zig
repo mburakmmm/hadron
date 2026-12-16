@@ -413,7 +413,7 @@ pub fn run(
 
                 // Check whether intermediate instruction blocks overwriting DSE.
                 const eff_mid = effects_mod.classifyInst(func, iid2);
-                if (eff_mid.is_volatile or eff_mid.may_not_terminate) break;
+                if (eff_mid.is_volatile or eff_mid.is_atomic or eff_mid.may_not_terminate) break;
                 if (!instProvenNonTrapping(aa_dse, mod, func, iid2, target)) break;
                 if (aa_dse.instModRef(mod, func, iid2, loc1).reads()) break;
             }

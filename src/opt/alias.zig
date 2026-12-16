@@ -262,7 +262,7 @@ pub const AliasAnalysis = struct {
                         continue;
                     };
                     const eff = effects_mod.classifyInst(func, site.inst);
-                    if (eff.is_volatile) {
+                    if (eff.is_volatile or eff.is_atomic) {
                         info.has_reader = true;
                         info.escaped = true;
                     }
@@ -569,8 +569,8 @@ pub const AliasAnalysis = struct {
         loc: MemoryLocation,
     ) ModRef {
         const eff = effects_mod.classifyInst(func, inst_id);
-        if (!eff.reads_memory and !eff.writes_memory and !eff.is_volatile) return .none;
-        if (eff.is_volatile) return .mod_ref;
+        if (!eff.reads_memory and !eff.writes_memory and !eff.is_volatile and !eff.is_atomic) return .none;
+        if (eff.is_volatile or eff.is_atomic) return .mod_ref;
 
         const inst = func.insts.items[inst_id.toIndex() orelse return .mod_ref];
         const hop = opcodes.fromId(inst.opcode) orelse return .mod_ref;

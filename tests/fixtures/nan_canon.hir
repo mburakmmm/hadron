@@ -1,0 +1,155 @@
+hir 0.1
+module @nan_canon
+requires [simd]
+
+func @f32_div(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %y = bitcast.f32 %b
+    %q = fdiv %x, %y
+    %r = bitcast.i32 %q
+    ret %r
+}
+
+func @f32_add(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %y = bitcast.f32 %b
+    %q = fadd %x, %y
+    %r = bitcast.i32 %q
+    ret %r
+}
+
+func @f32_sqrt(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %q = fsqrt %x
+    %r = bitcast.i32 %q
+    ret %r
+}
+
+func @f32_min(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %y = bitcast.f32 %b
+    %q = fmin %x, %y
+    %r = bitcast.i32 %q
+    ret %r
+}
+
+func @f32_minnum(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %y = bitcast.f32 %b
+    %q = fminnum %x, %y
+    %r = bitcast.i32 %q
+    ret %r
+}
+
+func @f32_floor(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %q = ffloor %x
+    %r = bitcast.i32 %q
+    ret %r
+}
+
+func @f64_mul(%a: i64, %b: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %y = bitcast.f64 %b
+    %q = fmul %x, %y
+    %r = bitcast.i64 %q
+    ret %r
+}
+
+func @f32_ext(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %q = fpext.f64 %x
+    %r = bitcast.i64 %q
+    ret %r
+}
+
+func @f64_trunc(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %q = fptrunc.f32 %x
+    %r = bitcast.i32 %q
+    ret %r
+}
+
+func @f32_chain(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %y = bitcast.f32 %b
+    %m = fmul %x, %y
+    %s = fadd %m, %y
+    %r = bitcast.i32 %s
+    ret %r
+}
+
+func @f32_negsum(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %y = bitcast.f32 %b
+    %s = fadd %x, %y
+    %n = fneg %s
+    %r = bitcast.i32 %n
+    ret %r
+}
+
+func @f32_copy(%a: i32, %c: bool) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %one = const.f32 1.0
+    %v = select %c, %x, %one
+    %r = bitcast.i32 %v
+    ret %r
+}
+
+func @f32_store(%a: i32, %b: i32, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %y = bitcast.f32 %b
+    %q = fsub %x, %y
+    store %o, %q [align(4)]
+    jump done(%q)
+done(%z: f32):
+    %o1 = ptradd %o, 4
+    store %o1, %z [align(4)]
+    ret
+}
+
+func @v4_add(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %p [align(4)]
+    %y = load.vec<4, f32> %q [align(4)]
+    %s = fadd %x, %y
+    store %o, %s [align(4)]
+    ret
+}
+
+func @v2_div(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, f64> %p [align(8)]
+    %y = load.vec<2, f64> %q [align(8)]
+    %s = fdiv %x, %y
+    store %o, %s [align(8)]
+    ret
+}
+
+func @v4_copy(%p: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %p [align(4)]
+    store %o, %x [align(4)]
+    ret
+}
+
+func @v4_red(%p: ptr<host>) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %p [align(4)]
+    %s = reduce.fadd %x
+    %r = bitcast.i32 %s
+    ret %r
+}

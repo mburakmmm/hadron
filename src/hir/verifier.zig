@@ -97,12 +97,86 @@ const Verifier = struct {
         };
     }
 
+    fn knownNumericBitSize(self: *const Verifier, ty_data: types.TypeData) ?u32 {
+        if (knownScalarBitSize(ty_data)) |sb| return sb;
+        if (ty_data == .vec) {
+            const elem_td = self.mod.types.get(ty_data.vec.elem) orelse return null;
+            const eb = knownScalarBitSize(elem_td) orelse return null;
+            const total = @as(u64, ty_data.vec.lanes) * @as(u64, eb);
+            if (total > std.math.maxInt(u32)) return null;
+            return @intCast(total);
+        }
+        return null;
+    }
+
+    fn unwrapVecOrScalar(self: *const Verifier, ty_id: ids.TypeId) ?struct { elem_ty: ids.TypeId, elem_data: types.TypeData, lanes: ?u32 } {
+        const td = self.mod.types.get(ty_id) orelse return null;
+        if (td == .vec) {
+            const ed = self.mod.types.get(td.vec.elem) orelse return null;
+            return .{ .elem_ty = td.vec.elem, .elem_data = ed, .lanes = td.vec.lanes };
+        }
+        return .{ .elem_ty = ty_id, .elem_data = td, .lanes = null };
+    }
+
+    fn internMaybeVec(self: *Verifier, lanes: ?u32, elem_ty: ids.TypeId, span: diag.SourceSpan) error{OutOfMemory}!?ids.TypeId {
+        if (lanes) |n| {
+            return self.mod.types.internVec(n, elem_ty) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => {
+                    try self.report("HIR-E020", span, "invalid vector result type ({s})", .{@errorName(err)});
+                    return null;
+                },
+            };
+        }
+        return elem_ty;
+    }
+
     fn isDataPtr(ty_data: types.TypeData) bool {
         return ty_data == .ptr;
     }
 
     fn isAnyPtr(ty_data: types.TypeData) bool {
         return ty_data == .ptr or ty_data == .fnptr;
+    }
+
+    fn isCpuAtomicPtr(ty_data: types.TypeData) bool {
+        return ty_data == .ptr and (ty_data.ptr == .host or ty_data.ptr == .generic);
+    }
+
+    fn supportedAtomicByteSize(ty_data: types.TypeData) ?u32 {
+        return switch (ty_data) {
+            .i8 => 1,
+            .i16 => 2,
+            .i32 => 4,
+            .i64 => 8,
+            else => null,
+        };
+    }
+
+    fn isValidCasPair(succ: module_mod.AtomicOrder, fail: module_mod.AtomicOrder) bool {
+        return switch (succ) {
+            .relaxed => fail == .relaxed,
+            .acquire => fail == .relaxed or fail == .acquire,
+            .release => fail == .relaxed,
+            .acq_rel => fail == .relaxed or fail == .acquire,
+            .seq_cst => fail == .relaxed or fail == .acquire or fail == .seq_cst,
+        };
+    }
+
+    fn verifyAtomicAlignment(
+        self: *Verifier,
+        attrs: module_mod.AtomicAttrs,
+        elem_size: u32,
+        span: diag.SourceSpan,
+        mnemonic: []const u8,
+    ) error{OutOfMemory}!bool {
+        if (attrs.align_bytes) |al| {
+            if (al == 0 or !std.math.isPowerOfTwo(al) or al < elem_size) {
+                try self.report("HIR-E021", span, "'{s}' alignment {d} must be a power of two >= natural size {d}", .{ mnemonic, al, elem_size });
+                return false;
+            }
+        }
+        return true;
     }
 
     fn literalFitsType(self: *const Verifier, lit: module_mod.Literal, ty_id: ids.TypeId) bool {
@@ -839,6 +913,11 @@ const Verifier = struct {
         const results = func.instResults(inst_id) orelse &.{};
         const extra = func.instExtra(inst_id) orelse .none;
 
+        if (meta.capability == .atomics and !self.mod.requires_atomics) {
+            try self.report("HIR-E004", span, "atomic instruction '{s}' requires module capability 'requires [atomics]'", .{meta.mnemonic});
+            return;
+        }
+
         switch (meta.result_count) {
             .zero => if (results.len != 0) {
                 try self.report("HIR-E021", span, "opcode '{s}' must produce 0 results", .{meta.mnemonic});
@@ -917,8 +996,9 @@ const Verifier = struct {
                     return;
                 }
                 const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
-                if (!isIntType(self.mod.types.get(common_ty).?)) {
-                    try self.report("HIR-E021", span, "'{s}' requires scalar integer operands", .{meta.mnemonic});
+                const uv = self.unwrapVecOrScalar(common_ty) orelse return;
+                if (!isIntType(uv.elem_data)) {
+                    try self.report("HIR-E021", span, "'{s}' requires scalar or vector integer operands", .{meta.mnemonic});
                     return;
                 }
                 setResultType(func, inst_id, 0, common_ty);
@@ -936,12 +1016,14 @@ const Verifier = struct {
                     return;
                 }
                 const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
-                if (!isIntType(self.mod.types.get(common_ty).?)) {
-                    try self.report("HIR-E021", span, "'{s}' requires scalar integer operands", .{meta.mnemonic});
+                const uv = self.unwrapVecOrScalar(common_ty) orelse return;
+                if (!isIntType(uv.elem_data)) {
+                    try self.report("HIR-E021", span, "'{s}' requires scalar or vector integer operands", .{meta.mnemonic});
                     return;
                 }
+                const ovf_ty = (try self.internMaybeVec(uv.lanes, types.TypePool.bool_id, span)) orelse return;
                 setResultType(func, inst_id, 0, common_ty);
-                setResultType(func, inst_id, 1, types.TypePool.bool_id);
+                setResultType(func, inst_id, 1, ovf_ty);
             },
 
             .neg, .popcnt, .clz, .ctz, .bswap, .bitrev => {
@@ -950,13 +1032,13 @@ const Verifier = struct {
                     return;
                 }
                 const op_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                const ty_data = self.mod.types.get(op_ty).?;
-                if (!isIntType(ty_data)) {
-                    try self.report("HIR-E021", span, "'{s}' requires integer operand", .{meta.mnemonic});
+                const uv = self.unwrapVecOrScalar(op_ty) orelse return;
+                if (!isIntType(uv.elem_data)) {
+                    try self.report("HIR-E021", span, "'{s}' requires integer or vector-integer operand", .{meta.mnemonic});
                     return;
                 }
                 if (op == .bswap) {
-                    if (intBitWidth(ty_data)) |w| {
+                    if (intBitWidth(uv.elem_data)) |w| {
                         if (w < 16) {
                             try self.report("HIR-E021", span, "bswap requires integer width >= 16 bits", .{});
                             return;
@@ -972,9 +1054,9 @@ const Verifier = struct {
                     return;
                 }
                 const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
-                const ty_data = self.mod.types.get(common_ty).?;
-                if (!isIntType(ty_data) and ty_data != .bool) {
-                    try self.report("HIR-E021", span, "'{s}' requires integer or bool operands", .{meta.mnemonic});
+                const uv = self.unwrapVecOrScalar(common_ty) orelse return;
+                if (!isIntType(uv.elem_data) and uv.elem_data != .bool) {
+                    try self.report("HIR-E021", span, "'{s}' requires integer or bool operands (scalar or vector)", .{meta.mnemonic});
                     return;
                 }
                 setResultType(func, inst_id, 0, common_ty);
@@ -986,9 +1068,9 @@ const Verifier = struct {
                     return;
                 }
                 const op_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                const ty_data = self.mod.types.get(op_ty).?;
-                if (!isIntType(ty_data) and ty_data != .bool) {
-                    try self.report("HIR-E021", span, "not requires integer or bool operand", .{});
+                const uv = self.unwrapVecOrScalar(op_ty) orelse return;
+                if (!isIntType(uv.elem_data) and uv.elem_data != .bool) {
+                    try self.report("HIR-E021", span, "not requires integer or bool operand (scalar or vector)", .{});
                     return;
                 }
                 setResultType(func, inst_id, 0, op_ty);
@@ -1010,12 +1092,13 @@ const Verifier = struct {
                     return;
                 }
                 const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
-                const ty_data = self.mod.types.get(common_ty).?;
-                if (!isIntType(ty_data) and !(ty_data == .bool and (op == .icmp_eq or op == .icmp_ne))) {
-                    try self.report("HIR-E021", span, "'{s}' requires scalar integer operands", .{meta.mnemonic});
+                const uv = self.unwrapVecOrScalar(common_ty) orelse return;
+                if (!isIntType(uv.elem_data) and !(uv.elem_data == .bool and (op == .icmp_eq or op == .icmp_ne))) {
+                    try self.report("HIR-E021", span, "'{s}' requires scalar or vector integer operands", .{meta.mnemonic});
                     return;
                 }
-                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+                const res_ty = (try self.internMaybeVec(uv.lanes, types.TypePool.bool_id, span)) orelse return;
+                setResultType(func, inst_id, 0, res_ty);
             },
 
             .select => {
@@ -1058,8 +1141,9 @@ const Verifier = struct {
                     return;
                 }
                 const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
-                if (fpRank(self.mod.types.get(common_ty).?) == null) {
-                    try self.report("HIR-E021", span, "'{s}' requires floating-point operands", .{meta.mnemonic});
+                const uv = self.unwrapVecOrScalar(common_ty) orelse return;
+                if (fpRank(uv.elem_data) == null) {
+                    try self.report("HIR-E021", span, "'{s}' requires floating-point operands (scalar or vector)", .{meta.mnemonic});
                     return;
                 }
                 setResultType(func, inst_id, 0, common_ty);
@@ -1071,8 +1155,9 @@ const Verifier = struct {
                     return;
                 }
                 const op_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                if (fpRank(self.mod.types.get(op_ty).?) == null) {
-                    try self.report("HIR-E021", span, "'{s}' requires floating-point operand", .{meta.mnemonic});
+                const uv = self.unwrapVecOrScalar(op_ty) orelse return;
+                if (fpRank(uv.elem_data) == null) {
+                    try self.report("HIR-E021", span, "'{s}' requires floating-point operand (scalar or vector)", .{meta.mnemonic});
                     return;
                 }
                 setResultType(func, inst_id, 0, op_ty);
@@ -1085,8 +1170,9 @@ const Verifier = struct {
                 }
                 const t01 = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
                 const t02 = (try self.resolveCommonOperandType(func, ops[0], ops[2], span)) orelse return;
-                if (!ids.TypeId.eql(t01, t02) or fpRank(self.mod.types.get(t01).?) == null) {
-                    try self.report("HIR-E021", span, "fma operands must have identical FP type", .{});
+                const uv = self.unwrapVecOrScalar(t01) orelse return;
+                if (!ids.TypeId.eql(t01, t02) or fpRank(uv.elem_data) == null) {
+                    try self.report("HIR-E021", span, "fma operands must have identical FP type (scalar or vector)", .{});
                     return;
                 }
                 setResultType(func, inst_id, 0, t01);
@@ -1112,11 +1198,13 @@ const Verifier = struct {
                     return;
                 }
                 const common_ty = (try self.resolveCommonOperandType(func, ops[0], ops[1], span)) orelse return;
-                if (fpRank(self.mod.types.get(common_ty).?) == null) {
-                    try self.report("HIR-E021", span, "'{s}' requires floating-point operands", .{meta.mnemonic});
+                const uv = self.unwrapVecOrScalar(common_ty) orelse return;
+                if (fpRank(uv.elem_data) == null) {
+                    try self.report("HIR-E021", span, "'{s}' requires floating-point operands (scalar or vector)", .{meta.mnemonic});
                     return;
                 }
-                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+                const res_ty = (try self.internMaybeVec(uv.lanes, types.TypePool.bool_id, span)) orelse return;
+                setResultType(func, inst_id, 0, res_ty);
             },
 
             .fisnan, .fisinf, .fisfinite, .fsignbit => {
@@ -1125,11 +1213,13 @@ const Verifier = struct {
                     return;
                 }
                 const op_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                if (fpRank(self.mod.types.get(op_ty).?) == null) {
-                    try self.report("HIR-E021", span, "'{s}' requires floating-point operand", .{meta.mnemonic});
+                const uv = self.unwrapVecOrScalar(op_ty) orelse return;
+                if (fpRank(uv.elem_data) == null) {
+                    try self.report("HIR-E021", span, "'{s}' requires floating-point operand (scalar or vector)", .{meta.mnemonic});
                     return;
                 }
-                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+                const res_ty = (try self.internMaybeVec(uv.lanes, types.TypePool.bool_id, span)) orelse return;
+                setResultType(func, inst_id, 0, res_ty);
             },
 
             .trunc, .zext, .sext => {
@@ -1138,11 +1228,17 @@ const Verifier = struct {
                     return;
                 }
                 const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                const src_w = intBitWidth(self.mod.types.get(src_ty).?) orelse {
+                const uv_src = self.unwrapVecOrScalar(src_ty) orelse return;
+                const uv_dst = self.unwrapVecOrScalar(inst.ty) orelse return;
+                if (uv_src.lanes != uv_dst.lanes) {
+                    try self.report("HIR-E021", span, "'{s}' vector conversion requires matching lane counts", .{meta.mnemonic});
+                    return;
+                }
+                const src_w = intBitWidth(uv_src.elem_data) orelse {
                     try self.report("HIR-E021", span, "'{s}' requires fixed-width integer source", .{meta.mnemonic});
                     return;
                 };
-                const dst_w = intBitWidth(self.mod.types.get(inst.ty) orelse .void) orelse {
+                const dst_w = intBitWidth(uv_dst.elem_data) orelse {
                     try self.report("HIR-E021", span, "'{s}' requires fixed-width integer destination", .{meta.mnemonic});
                     return;
                 };
@@ -1163,13 +1259,18 @@ const Verifier = struct {
                     return;
                 }
                 const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                if (!ids.TypeId.eql(src_ty, types.TypePool.bool_id)) {
-                    try self.report("HIR-E021", span, "booltoint source must be bool", .{});
+                const uv_src = self.unwrapVecOrScalar(src_ty) orelse return;
+                const uv_dst = self.unwrapVecOrScalar(inst.ty) orelse return;
+                if (uv_src.lanes != uv_dst.lanes) {
+                    try self.report("HIR-E021", span, "booltoint requires matching scalar/vector lane counts", .{});
                     return;
                 }
-                const dst_data = self.mod.types.get(inst.ty) orelse .void;
-                if (!isIntType(dst_data)) {
-                    try self.report("HIR-E021", span, "booltoint destination must be scalar integer", .{});
+                if (uv_src.elem_data != .bool) {
+                    try self.report("HIR-E021", span, "booltoint source must be bool (or bool vector)", .{});
+                    return;
+                }
+                if (!isIntType(uv_dst.elem_data)) {
+                    try self.report("HIR-E021", span, "booltoint destination must be integer (or integer vector)", .{});
                     return;
                 }
                 setResultType(func, inst_id, 0, inst.ty);
@@ -1181,11 +1282,13 @@ const Verifier = struct {
                     return;
                 }
                 const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                if (!isIntType(self.mod.types.get(src_ty).?)) {
-                    try self.report("HIR-E021", span, "inttobool source must be scalar integer", .{});
+                const uv_src = self.unwrapVecOrScalar(src_ty) orelse return;
+                if (!isIntType(uv_src.elem_data)) {
+                    try self.report("HIR-E021", span, "inttobool source must be integer (scalar or vector)", .{});
                     return;
                 }
-                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+                const res_ty = (try self.internMaybeVec(uv_src.lanes, types.TypePool.bool_id, span)) orelse return;
+                setResultType(func, inst_id, 0, res_ty);
             },
 
             .sitofp, .uitofp => {
@@ -1194,12 +1297,18 @@ const Verifier = struct {
                     return;
                 }
                 const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                if (!isIntType(self.mod.types.get(src_ty).?)) {
-                    try self.report("HIR-E021", span, "'{s}' source must be scalar integer", .{meta.mnemonic});
+                const uv_src = self.unwrapVecOrScalar(src_ty) orelse return;
+                const uv_dst = self.unwrapVecOrScalar(inst.ty) orelse return;
+                if (uv_src.lanes != uv_dst.lanes) {
+                    try self.report("HIR-E021", span, "'{s}' vector conversion requires matching lane counts", .{meta.mnemonic});
                     return;
                 }
-                if (fpRank(self.mod.types.get(inst.ty) orelse .void) == null) {
-                    try self.report("HIR-E021", span, "'{s}' destination must be floating-point", .{meta.mnemonic});
+                if (!isIntType(uv_src.elem_data)) {
+                    try self.report("HIR-E021", span, "'{s}' source must be integer (scalar or vector)", .{meta.mnemonic});
+                    return;
+                }
+                if (fpRank(uv_dst.elem_data) == null) {
+                    try self.report("HIR-E021", span, "'{s}' destination must be floating-point (scalar or vector)", .{meta.mnemonic});
                     return;
                 }
                 setResultType(func, inst_id, 0, inst.ty);
@@ -1211,12 +1320,18 @@ const Verifier = struct {
                     return;
                 }
                 const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                if (fpRank(self.mod.types.get(src_ty).?) == null) {
-                    try self.report("HIR-E021", span, "'{s}' source must be floating-point", .{meta.mnemonic});
+                const uv_src = self.unwrapVecOrScalar(src_ty) orelse return;
+                const uv_dst = self.unwrapVecOrScalar(inst.ty) orelse return;
+                if (uv_src.lanes != uv_dst.lanes) {
+                    try self.report("HIR-E021", span, "'{s}' vector conversion requires matching lane counts", .{meta.mnemonic});
                     return;
                 }
-                if (!isIntType(self.mod.types.get(inst.ty) orelse .void)) {
-                    try self.report("HIR-E021", span, "'{s}' destination must be scalar integer", .{meta.mnemonic});
+                if (fpRank(uv_src.elem_data) == null) {
+                    try self.report("HIR-E021", span, "'{s}' source must be floating-point (scalar or vector)", .{meta.mnemonic});
+                    return;
+                }
+                if (!isIntType(uv_dst.elem_data)) {
+                    try self.report("HIR-E021", span, "'{s}' destination must be integer (scalar or vector)", .{meta.mnemonic});
                     return;
                 }
                 setResultType(func, inst_id, 0, inst.ty);
@@ -1228,12 +1343,18 @@ const Verifier = struct {
                     return;
                 }
                 const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                const src_fp = fpRank(self.mod.types.get(src_ty).?) orelse {
-                    try self.report("HIR-E021", span, "'{s}' source must be floating-point", .{meta.mnemonic});
+                const uv_src = self.unwrapVecOrScalar(src_ty) orelse return;
+                const uv_dst = self.unwrapVecOrScalar(inst.ty) orelse return;
+                if (uv_src.lanes != uv_dst.lanes) {
+                    try self.report("HIR-E021", span, "'{s}' vector conversion requires matching lane counts", .{meta.mnemonic});
+                    return;
+                }
+                const src_fp = fpRank(uv_src.elem_data) orelse {
+                    try self.report("HIR-E021", span, "'{s}' source must be floating-point (scalar or vector)", .{meta.mnemonic});
                     return;
                 };
-                const dst_fp = fpRank(self.mod.types.get(inst.ty) orelse .void) orelse {
-                    try self.report("HIR-E021", span, "'{s}' destination must be floating-point", .{meta.mnemonic});
+                const dst_fp = fpRank(uv_dst.elem_data) orelse {
+                    try self.report("HIR-E021", span, "'{s}' destination must be floating-point (scalar or vector)", .{meta.mnemonic});
                     return;
                 };
                 if (op == .fpext and dst_fp.order <= src_fp.order) {
@@ -1253,12 +1374,12 @@ const Verifier = struct {
                     return;
                 }
                 const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                const src_bits = knownScalarBitSize(self.mod.types.get(src_ty).?) orelse {
-                    try self.report("HIR-E021", span, "bitcast source must be fixed-size scalar numeric type", .{});
+                const src_bits = self.knownNumericBitSize(self.mod.types.get(src_ty).?) orelse {
+                    try self.report("HIR-E021", span, "bitcast source must be fixed-size numeric scalar or vector", .{});
                     return;
                 };
-                const dst_bits = knownScalarBitSize(self.mod.types.get(inst.ty) orelse .void) orelse {
-                    try self.report("HIR-E021", span, "bitcast destination must be fixed-size scalar numeric type", .{});
+                const dst_bits = self.knownNumericBitSize(self.mod.types.get(inst.ty) orelse .void) orelse {
+                    try self.report("HIR-E021", span, "bitcast destination must be fixed-size numeric scalar or vector", .{});
                     return;
                 };
                 if (src_bits != dst_bits) {
@@ -1416,6 +1537,10 @@ const Verifier = struct {
                     try self.report("HIR-E020", span, "load type cannot be void", .{});
                     return;
                 }
+                if ((self.mod.types.get(inst.ty) orelse .void) == .vec and extra == .mem_attrs and extra.mem_attrs.is_volatile) {
+                    try self.report("HIR-E021", span, "volatile vector load is not core", .{});
+                    return;
+                }
                 setResultType(func, inst_id, 0, inst.ty);
             },
 
@@ -1427,6 +1552,10 @@ const Verifier = struct {
                 const ptr_ty = func.values.items[ops[0].value.toIndex().?].ty;
                 if (!isDataPtr(self.mod.types.get(ptr_ty).?)) {
                     try self.report("HIR-E021", span, "store destination must be a data pointer", .{});
+                }
+                const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                if ((self.mod.types.get(val_ty) orelse .void) == .vec and extra == .mem_attrs and extra.mem_attrs.is_volatile) {
+                    try self.report("HIR-E021", span, "volatile vector store is not core", .{});
                 }
             },
 
@@ -1646,6 +1775,461 @@ const Verifier = struct {
             },
 
             .trap => {},
+
+            .splat => {
+                if (ops.len != 1) {
+                    try self.report("HIR-E021", span, "splat requires 1 scalar operand", .{});
+                    return;
+                }
+                const dst_td = self.mod.types.get(inst.ty) orelse .void;
+                if (dst_td != .vec) {
+                    try self.report("HIR-E020", span, "splat destination type must be a fixed vector", .{});
+                    return;
+                }
+                const elem_ty = dst_td.vec.elem;
+                switch (ops[0]) {
+                    .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, elem_ty)) {
+                        try self.report("HIR-E021", span, "splat operand type must match vector element type", .{});
+                        return;
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, elem_ty)) {
+                        try self.report("HIR-E022", span, "splat literal does not fit vector element type", .{});
+                        return;
+                    },
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .extractlane => {
+                if (ops.len != 2 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "extractlane requires vector and integer lane index", .{});
+                    return;
+                }
+                const v_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const v_td = self.mod.types.get(v_ty) orelse .void;
+                if (v_td != .vec) {
+                    try self.report("HIR-E021", span, "extractlane first operand must be a fixed vector", .{});
+                    return;
+                }
+                switch (ops[1]) {
+                    .value => |iv| if (!isIntType(self.mod.types.get(func.values.items[iv.toIndex().?].ty).?)) {
+                        try self.report("HIR-E021", span, "extractlane index must be scalar integer", .{});
+                        return;
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.isize_id) or (l == .int and l.int < 0)) {
+                        try self.report("HIR-E022", span, "extractlane literal index must be non-negative isize", .{});
+                        return;
+                    },
+                }
+                setResultType(func, inst_id, 0, v_td.vec.elem);
+            },
+
+            .insertlane => {
+                if (ops.len != 3 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "insertlane requires vector, scalar element, and integer lane index", .{});
+                    return;
+                }
+                const v_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const v_td = self.mod.types.get(v_ty) orelse .void;
+                if (v_td != .vec) {
+                    try self.report("HIR-E021", span, "insertlane first operand must be a fixed vector", .{});
+                    return;
+                }
+                switch (ops[1]) {
+                    .value => |ev| if (!ids.TypeId.eql(func.values.items[ev.toIndex().?].ty, v_td.vec.elem)) {
+                        try self.report("HIR-E021", span, "insertlane element type mismatch", .{});
+                        return;
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, v_td.vec.elem)) {
+                        try self.report("HIR-E022", span, "insertlane literal does not fit vector element type", .{});
+                        return;
+                    },
+                }
+                switch (ops[2]) {
+                    .value => |iv| if (!isIntType(self.mod.types.get(func.values.items[iv.toIndex().?].ty).?)) {
+                        try self.report("HIR-E021", span, "insertlane index must be scalar integer", .{});
+                        return;
+                    },
+                    .literal => |l| if (!self.literalFitsType(l, types.TypePool.isize_id) or (l == .int and l.int < 0)) {
+                        try self.report("HIR-E022", span, "insertlane literal index must be non-negative isize", .{});
+                        return;
+                    },
+                }
+                setResultType(func, inst_id, 0, v_ty);
+            },
+
+            .shuffle => {
+                if (ops.len != 2 or ops[0] != .value or ops[1] != .value or extra != .shuffle_mask) {
+                    try self.report("HIR-E021", span, "shuffle requires 2 vector operands and index mask", .{});
+                    return;
+                }
+                const t0 = func.values.items[ops[0].value.toIndex().?].ty;
+                const t1 = func.values.items[ops[1].value.toIndex().?].ty;
+                if (!ids.TypeId.eql(t0, t1)) {
+                    try self.report("HIR-E021", span, "shuffle inputs must have identical vector type", .{});
+                    return;
+                }
+                const td = self.mod.types.get(t0) orelse .void;
+                if (td != .vec) {
+                    try self.report("HIR-E021", span, "shuffle operands must be fixed vectors", .{});
+                    return;
+                }
+                const mask = extra.shuffle_mask.slice(u32, func.shuffle_indices.items);
+                if (mask.len == 0) {
+                    try self.report("HIR-E021", span, "shuffle index mask cannot be empty", .{});
+                    return;
+                }
+                const max_idx: u64 = @as(u64, td.vec.lanes) * 2;
+                for (mask) |lane_i| {
+                    if (@as(u64, lane_i) >= max_idx) {
+                        try self.report("HIR-E021", span, "shuffle index {d} out of bounds for 2*{d} input lanes", .{ lane_i, td.vec.lanes });
+                        return;
+                    }
+                }
+                const res_ty = (try self.internMaybeVec(@intCast(mask.len), td.vec.elem, span)) orelse return;
+                setResultType(func, inst_id, 0, res_ty);
+            },
+
+            .vselect => {
+                if (ops.len != 3 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "vselect requires bool vector mask and 2 matching vector values", .{});
+                    return;
+                }
+                const mask_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const mask_td = self.mod.types.get(mask_ty) orelse .void;
+                if (mask_td != .vec or !ids.TypeId.eql(mask_td.vec.elem, types.TypePool.bool_id)) {
+                    try self.report("HIR-E021", span, "vselect mask must have type vec<N, bool>", .{});
+                    return;
+                }
+                const common_ty = (try self.resolveCommonOperandType(func, ops[1], ops[2], span)) orelse return;
+                const val_td = self.mod.types.get(common_ty) orelse .void;
+                if (val_td != .vec or val_td.vec.lanes != mask_td.vec.lanes) {
+                    try self.report("HIR-E021", span, "vselect value vectors must match mask lane count", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, common_ty);
+            },
+
+            .reduce_add, .reduce_mul, .reduce_min_s, .reduce_min_u, .reduce_max_s, .reduce_max_u => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 vector operand", .{meta.mnemonic});
+                    return;
+                }
+                const v_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const v_td = self.mod.types.get(v_ty) orelse .void;
+                if (v_td != .vec or !isIntType(self.mod.types.get(v_td.vec.elem).?)) {
+                    try self.report("HIR-E021", span, "'{s}' requires integer vector operand", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, v_td.vec.elem);
+            },
+
+            .reduce_and, .reduce_or, .reduce_xor => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 vector operand", .{meta.mnemonic});
+                    return;
+                }
+                const v_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const v_td = self.mod.types.get(v_ty) orelse .void;
+                if (v_td != .vec) {
+                    try self.report("HIR-E021", span, "'{s}' requires vector operand", .{meta.mnemonic});
+                    return;
+                }
+                const elem_td = self.mod.types.get(v_td.vec.elem).?;
+                if (!isIntType(elem_td) and elem_td != .bool) {
+                    try self.report("HIR-E021", span, "'{s}' requires integer or bool vector operand", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, v_td.vec.elem);
+            },
+
+            .reduce_any, .reduce_all => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 bool vector operand", .{meta.mnemonic});
+                    return;
+                }
+                const v_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const v_td = self.mod.types.get(v_ty) orelse .void;
+                if (v_td != .vec or !ids.TypeId.eql(v_td.vec.elem, types.TypePool.bool_id)) {
+                    try self.report("HIR-E021", span, "'{s}' requires vec<N, bool> operand", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, types.TypePool.bool_id);
+            },
+
+            .reduce_fadd, .reduce_fmul, .reduce_fmin, .reduce_fmax => {
+                if (ops.len != 1 or ops[0] != .value) {
+                    try self.report("HIR-E021", span, "'{s}' requires 1 FP vector operand", .{meta.mnemonic});
+                    return;
+                }
+                const v_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const v_td = self.mod.types.get(v_ty) orelse .void;
+                if (v_td != .vec or fpRank(self.mod.types.get(v_td.vec.elem).?) == null) {
+                    try self.report("HIR-E021", span, "'{s}' requires floating-point vector operand", .{meta.mnemonic});
+                    return;
+                }
+                setResultType(func, inst_id, 0, v_td.vec.elem);
+            },
+
+            .vload_masked => {
+                if (ops.len != 3 or ops[0] != .value or ops[1] != .value or ops[2] != .value) {
+                    try self.report("HIR-E021", span, "vload.masked requires pointer, bool mask vector, and passthrough vector", .{});
+                    return;
+                }
+                const dst_td = self.mod.types.get(inst.ty) orelse .void;
+                if (dst_td != .vec) {
+                    try self.report("HIR-E020", span, "vload.masked type parameter must be fixed vector", .{});
+                    return;
+                }
+                if (!isDataPtr(self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?)) {
+                    try self.report("HIR-E021", span, "vload.masked base must be a data pointer", .{});
+                    return;
+                }
+                const mask_td = self.mod.types.get(func.values.items[ops[1].value.toIndex().?].ty) orelse .void;
+                if (mask_td != .vec or !ids.TypeId.eql(mask_td.vec.elem, types.TypePool.bool_id) or mask_td.vec.lanes != dst_td.vec.lanes) {
+                    try self.report("HIR-E021", span, "vload.masked mask must be vec<N, bool> matching result lanes", .{});
+                    return;
+                }
+                if (!ids.TypeId.eql(func.values.items[ops[2].value.toIndex().?].ty, inst.ty)) {
+                    try self.report("HIR-E021", span, "vload.masked passthrough must match result vector type", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .vstore_masked => {
+                if (ops.len != 3 or ops[0] != .value or ops[1] != .value or ops[2] != .value) {
+                    try self.report("HIR-E021", span, "vstore.masked requires pointer, vector value, and bool mask vector", .{});
+                    return;
+                }
+                if (!isDataPtr(self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?)) {
+                    try self.report("HIR-E021", span, "vstore.masked base must be a data pointer", .{});
+                    return;
+                }
+                const val_td = self.mod.types.get(func.values.items[ops[1].value.toIndex().?].ty) orelse .void;
+                const mask_td = self.mod.types.get(func.values.items[ops[2].value.toIndex().?].ty) orelse .void;
+                if (val_td != .vec) {
+                    try self.report("HIR-E021", span, "vstore.masked value must be a fixed vector", .{});
+                    return;
+                }
+                if (mask_td != .vec or !ids.TypeId.eql(mask_td.vec.elem, types.TypePool.bool_id) or mask_td.vec.lanes != val_td.vec.lanes) {
+                    try self.report("HIR-E021", span, "vstore.masked mask must be vec<N, bool> matching value lanes", .{});
+                    return;
+                }
+            },
+
+            .gather => {
+                if (ops.len != 4 or ops[0] != .value or ops[1] != .value or ops[2] != .value or ops[3] != .value) {
+                    try self.report("HIR-E021", span, "gather requires pointer, isize offsets vector, bool mask vector, and passthrough vector", .{});
+                    return;
+                }
+                const dst_td = self.mod.types.get(inst.ty) orelse .void;
+                if (dst_td != .vec) {
+                    try self.report("HIR-E020", span, "gather type parameter must be fixed vector", .{});
+                    return;
+                }
+                if (!isDataPtr(self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?)) {
+                    try self.report("HIR-E021", span, "gather base must be a data pointer", .{});
+                    return;
+                }
+                const off_td = self.mod.types.get(func.values.items[ops[1].value.toIndex().?].ty) orelse .void;
+                if (off_td != .vec or !ids.TypeId.eql(off_td.vec.elem, types.TypePool.isize_id) or off_td.vec.lanes != dst_td.vec.lanes) {
+                    try self.report("HIR-E021", span, "gather offsets must be vec<N, isize> matching result lanes", .{});
+                    return;
+                }
+                const mask_td = self.mod.types.get(func.values.items[ops[2].value.toIndex().?].ty) orelse .void;
+                if (mask_td != .vec or !ids.TypeId.eql(mask_td.vec.elem, types.TypePool.bool_id) or mask_td.vec.lanes != dst_td.vec.lanes) {
+                    try self.report("HIR-E021", span, "gather mask must be vec<N, bool> matching result lanes", .{});
+                    return;
+                }
+                if (!ids.TypeId.eql(func.values.items[ops[3].value.toIndex().?].ty, inst.ty)) {
+                    try self.report("HIR-E021", span, "gather passthrough must match result vector type", .{});
+                    return;
+                }
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .atomic_load => {
+                if (ops.len != 1 or ops[0] != .value or extra != .atomic_attrs) {
+                    try self.report("HIR-E021", span, "atomic.load requires 1 pointer operand and atomic attributes", .{});
+                    return;
+                }
+                const attrs = extra.atomic_attrs;
+                if (attrs.scope != .system) {
+                    try self.report("HIR-E021", span, "unsupported atomic scope '{s}' (only 'system' scope is supported on CPU targets)", .{@tagName(attrs.scope)});
+                    return;
+                }
+                switch (attrs.order) {
+                    .relaxed, .acquire, .seq_cst => {},
+                    .release, .acq_rel => {
+                        try self.report("HIR-E021", span, "atomic.load cannot use '{s}' ordering", .{@tagName(attrs.order)});
+                        return;
+                    },
+                }
+                const ptr_td = self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty) orelse .void;
+                if (!isCpuAtomicPtr(ptr_td)) {
+                    try self.report("HIR-E021", span, "atomic.load base must be ptr<host> or ptr<generic>", .{});
+                    return;
+                }
+                const val_td = self.mod.types.get(inst.ty) orelse .void;
+                const elem_size = supportedAtomicByteSize(val_td) orelse {
+                    try self.report("HIR-E020", span, "unsupported atomic.load type (only i8, i16, i32, i64 are supported in baseline)", .{});
+                    return;
+                };
+                if (!try self.verifyAtomicAlignment(attrs, elem_size, span, meta.mnemonic)) return;
+                setResultType(func, inst_id, 0, inst.ty);
+            },
+
+            .atomic_store => {
+                if (ops.len != 2 or ops[0] != .value or ops[1] != .value or extra != .atomic_attrs) {
+                    try self.report("HIR-E021", span, "atomic.store requires pointer, typed integer value, and atomic attributes", .{});
+                    return;
+                }
+                const attrs = extra.atomic_attrs;
+                if (attrs.scope != .system) {
+                    try self.report("HIR-E021", span, "unsupported atomic scope '{s}' (only 'system' scope is supported on CPU targets)", .{@tagName(attrs.scope)});
+                    return;
+                }
+                switch (attrs.order) {
+                    .relaxed, .release, .seq_cst => {},
+                    .acquire, .acq_rel => {
+                        try self.report("HIR-E021", span, "atomic.store cannot use '{s}' ordering", .{@tagName(attrs.order)});
+                        return;
+                    },
+                }
+                const ptr_td = self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty) orelse .void;
+                if (!isCpuAtomicPtr(ptr_td)) {
+                    try self.report("HIR-E021", span, "atomic.store base must be ptr<host> or ptr<generic>", .{});
+                    return;
+                }
+                const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                const val_td = self.mod.types.get(val_ty) orelse .void;
+                const elem_size = supportedAtomicByteSize(val_td) orelse {
+                    try self.report("HIR-E020", span, "unsupported atomic.store value type (only i8, i16, i32, i64 are supported in baseline)", .{});
+                    return;
+                };
+                if (!try self.verifyAtomicAlignment(attrs, elem_size, span, meta.mnemonic)) return;
+            },
+
+            .atomic_rmw_xchg,
+            .atomic_rmw_add,
+            .atomic_rmw_sub,
+            .atomic_rmw_and,
+            .atomic_rmw_or,
+            .atomic_rmw_xor,
+            .atomic_rmw_min_s,
+            .atomic_rmw_min_u,
+            .atomic_rmw_max_s,
+            .atomic_rmw_max_u,
+            => {
+                if (ops.len != 2 or ops[0] != .value or ops[1] != .value or extra != .atomic_attrs) {
+                    try self.report("HIR-E021", span, "'{s}' requires pointer, typed integer value, and atomic attributes", .{meta.mnemonic});
+                    return;
+                }
+                const attrs = extra.atomic_attrs;
+                if (attrs.scope != .system) {
+                    try self.report("HIR-E021", span, "unsupported atomic scope '{s}' (only 'system' scope is supported on CPU targets)", .{@tagName(attrs.scope)});
+                    return;
+                }
+                const ptr_td = self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty) orelse .void;
+                if (!isCpuAtomicPtr(ptr_td)) {
+                    try self.report("HIR-E021", span, "'{s}' base must be ptr<host> or ptr<generic>", .{meta.mnemonic});
+                    return;
+                }
+                const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                const val_td = self.mod.types.get(val_ty) orelse .void;
+                const elem_size = supportedAtomicByteSize(val_td) orelse {
+                    try self.report("HIR-E020", span, "unsupported atomic RMW width for '{s}' (only i8, i16, i32, i64 are supported in baseline)", .{meta.mnemonic});
+                    return;
+                };
+                if (!try self.verifyAtomicAlignment(attrs, elem_size, span, meta.mnemonic)) return;
+                setResultType(func, inst_id, 0, val_ty);
+            },
+
+            .atomic_cmpxchg, .atomic_cmpxchg_weak => {
+                if (ops.len != 3 or ops[0] != .value or ops[1] != .value or ops[2] != .value or extra != .atomic_attrs) {
+                    try self.report("HIR-E021", span, "'{s}' requires pointer, typed expected, typed desired, and success/failure attributes", .{meta.mnemonic});
+                    return;
+                }
+                const attrs = extra.atomic_attrs;
+                if (attrs.scope != .system) {
+                    try self.report("HIR-E021", span, "unsupported atomic scope '{s}' (only 'system' scope is supported on CPU targets)", .{@tagName(attrs.scope)});
+                    return;
+                }
+                const fail_ord = attrs.failure_order orelse {
+                    try self.report("HIR-E021", span, "'{s}' missing failure ordering", .{meta.mnemonic});
+                    return;
+                };
+                if (!isValidCasPair(attrs.order, fail_ord)) {
+                    try self.report("HIR-E021", span, "'{s}' invalid success({s})/failure({s}) ordering pair", .{
+                        meta.mnemonic,
+                        @tagName(attrs.order),
+                        @tagName(fail_ord),
+                    });
+                    return;
+                }
+                const ptr_td = self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty) orelse .void;
+                if (!isCpuAtomicPtr(ptr_td)) {
+                    try self.report("HIR-E021", span, "'{s}' base must be ptr<host> or ptr<generic>", .{meta.mnemonic});
+                    return;
+                }
+                const exp_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                const des_ty = func.values.items[ops[2].value.toIndex().?].ty;
+                if (!ids.TypeId.eql(exp_ty, des_ty)) {
+                    try self.report("HIR-E021", span, "'{s}' expected and desired operands must have matching type", .{meta.mnemonic});
+                    return;
+                }
+                const val_td = self.mod.types.get(exp_ty) orelse .void;
+                const elem_size = supportedAtomicByteSize(val_td) orelse {
+                    try self.report("HIR-E020", span, "unsupported compare-exchange type for '{s}' (only i8, i16, i32, i64 are supported in baseline)", .{meta.mnemonic});
+                    return;
+                };
+                if (!try self.verifyAtomicAlignment(attrs, elem_size, span, meta.mnemonic)) return;
+                setResultType(func, inst_id, 0, exp_ty);
+                setResultType(func, inst_id, 1, types.TypePool.bool_id);
+            },
+
+            .fence => {
+                if (ops.len != 0 or extra != .atomic_attrs) {
+                    try self.report("HIR-E021", span, "fence takes 0 operands and order attribute", .{});
+                    return;
+                }
+                const attrs = extra.atomic_attrs;
+                if (attrs.scope != .system) {
+                    try self.report("HIR-E021", span, "unsupported fence scope '{s}' (only 'system' scope is supported on CPU targets)", .{@tagName(attrs.scope)});
+                    return;
+                }
+                if (attrs.order == .relaxed) {
+                    try self.report("HIR-E021", span, "fence cannot use 'relaxed' ordering", .{});
+                    return;
+                }
+            },
+
+            .scatter => {
+                if (ops.len != 4 or ops[0] != .value or ops[1] != .value or ops[2] != .value or ops[3] != .value) {
+                    try self.report("HIR-E021", span, "scatter requires pointer, isize offsets vector, value vector, and bool mask vector", .{});
+                    return;
+                }
+                if (!isDataPtr(self.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?)) {
+                    try self.report("HIR-E021", span, "scatter base must be a data pointer", .{});
+                    return;
+                }
+                const val_td = self.mod.types.get(func.values.items[ops[2].value.toIndex().?].ty) orelse .void;
+                if (val_td != .vec) {
+                    try self.report("HIR-E021", span, "scatter value must be a fixed vector", .{});
+                    return;
+                }
+                const off_td = self.mod.types.get(func.values.items[ops[1].value.toIndex().?].ty) orelse .void;
+                if (off_td != .vec or !ids.TypeId.eql(off_td.vec.elem, types.TypePool.isize_id) or off_td.vec.lanes != val_td.vec.lanes) {
+                    try self.report("HIR-E021", span, "scatter offsets must be vec<N, isize> matching value lanes", .{});
+                    return;
+                }
+                const mask_td = self.mod.types.get(func.values.items[ops[3].value.toIndex().?].ty) orelse .void;
+                if (mask_td != .vec or !ids.TypeId.eql(mask_td.vec.elem, types.TypePool.bool_id) or mask_td.vec.lanes != val_td.vec.lanes) {
+                    try self.report("HIR-E021", span, "scatter mask must be vec<N, bool> matching value lanes", .{});
+                    return;
+                }
+            },
         }
     }
 };
@@ -1951,4 +2535,211 @@ fn verifyOomScenario(allocator: std.mem.Allocator) !void {
 
 test "verifier oom cleanup" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, verifyOomScenario, .{});
+}
+
+test "verifier validates fixed vector ops and rejects invalid masks, shuffle indices, lane mismatches, and volatile vectors" {
+    const ok_src =
+        \\hir 0.1
+        \\module @vec_ok requires [simd]
+        \\func @v(%p: ptr<generic>, %a: i32, %b: i32) -> i32 {
+        \\entry:
+        \\    %va = splat.vec<4, i32> %a
+        \\    %vb = splat.vec<4, i32> %b
+        \\    %vc = add %va, %vb
+        \\    %mask = icmp.sgt %vc, %va
+        \\    %vd = vselect %mask, %vc, %vb
+        \\    %shuf = shuffle %vc, %vd, [0, 5, 2]
+        \\    %vld = vload.masked.vec<3, i32> %p, %mask2, %shuf [align(4)]
+        \\    %mask2 = splat.vec<3, bool> true
+        \\    vstore.masked %p, %vld, %mask2 [align(4)]
+        \\    %sum = reduce.add %vld
+        \\    ret %sum
+        \\}
+    ;
+    // Note: %mask2 must be defined before %vld in SSA order!
+    _ = ok_src;
+
+    const ok_ssa_src =
+        \\hir 0.1
+        \\module @vec_ok requires [simd]
+        \\func @v(%p: ptr<generic>, %a: i32, %b: i32) -> i32 {
+        \\entry:
+        \\    %va = splat.vec<4, i32> %a
+        \\    %vb = splat.vec<4, i32> %b
+        \\    %vc = add %va, %vb
+        \\    %mask = icmp.sgt %vc, %va
+        \\    %vd = vselect %mask, %vc, %vb
+        \\    %shuf = shuffle %vc, %vd, [0, 5, 2]
+        \\    %mask3 = splat.vec<3, bool> true
+        \\    %vld = vload.masked.vec<3, i32> %p, %mask3, %shuf [align(4)]
+        \\    vstore.masked %p, %vld, %mask3 [align(4)]
+        \\    %sum = reduce.add %vld
+        \\    ret %sum
+        \\}
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, ok_ssa_src, &diags);
+    defer mod.deinit();
+    try verify(&mod, &diags, .{});
+
+    // Negative: non-bool vector mask in vselect
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad requires [simd]
+        \\func @f(%x: vec<4, i32>) -> vec<4, i32> {
+        \\entry:
+        \\    %r = vselect %x, %x, %x
+        \\    ret %r
+        \\}
+    , "HIR-E021", .{});
+
+    // Negative: shuffle index >= 2*N
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad requires [simd]
+        \\func @f(%x: vec<4, i32>) -> vec<2, i32> {
+        \\entry:
+        \\    %r = shuffle %x, %x, [0, 8]
+        \\    ret %r
+        \\}
+    , "HIR-E021", .{});
+
+    // Negative: volatile vector load forbidden in core/simd
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad requires [simd]
+        \\func @f(%p: ptr<generic>) -> vec<4, i32> {
+        \\entry:
+        \\    %r = load.vec<4, i32> %p [align(4), volatile]
+        \\    ret %r
+        \\}
+    , "HIR-E021", .{});
+}
+
+test "atomic verification rules and negative rejections" {
+    try verifySource(
+        \\hir 0.1
+        \\module @atomics_ok requires [atomics]
+        \\func @a(%p: ptr<host>, %v32: i32, %v8: i8) -> bool {
+        \\entry:
+        \\    %x = atomic.load.i32 %p [order(acquire), align(4)]
+        \\    atomic.store %p, %v32 [order(release), align(4)]
+        \\    %old = atomic.rmw.add %p, %v32 [order(acq_rel), align(4)]
+        \\    %obs, %ok = atomic.cmpxchg %p, %old, %x [success(seq_cst), failure(acquire), align(4)]
+        \\    atomic.store %p, %v8 [order(relaxed), align(1)]
+        \\    fence [order(seq_cst)]
+        \\    ret %ok
+        \\}
+    , .{});
+
+    // Missing requires [atomics]
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @no_cap
+        \\func @f(%p: ptr<host>) -> i64 {
+        \\entry:
+        \\    %x = atomic.load.i64 %p [order(relaxed), align(8)]
+        \\    ret %x
+        \\}
+    , "HIR-E004", .{});
+
+    // Illegal atomic.load ordering (release)
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad_ld requires [atomics]
+        \\func @f(%p: ptr<host>) -> i64 {
+        \\entry:
+        \\    %x = atomic.load.i64 %p [order(release), align(8)]
+        \\    ret %x
+        \\}
+    , "HIR-E021", .{});
+
+    // Illegal atomic.store ordering (acquire)
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad_st requires [atomics]
+        \\func @f(%p: ptr<host>, %v: i64) -> void {
+        \\entry:
+        \\    atomic.store %p, %v [order(acquire), align(8)]
+        \\    ret
+        \\}
+    , "HIR-E021", .{});
+
+    // Illegal relaxed fence
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad_fence requires [atomics]
+        \\func @f() -> void {
+        \\entry:
+        \\    fence [order(relaxed)]
+        \\    ret
+        \\}
+    , "HIR-E021", .{});
+
+    // Illegal CAS failure stronger than success / release failure
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad_cas requires [atomics]
+        \\func @f(%p: ptr<host>, %e: i64, %d: i64) -> bool {
+        \\entry:
+        \\    %o, %ok = atomic.cmpxchg %p, %e, %d [success(acquire), failure(seq_cst), align(8)]
+        \\    ret %ok
+        \\}
+    , "HIR-E021", .{});
+
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad_cas_rel requires [atomics]
+        \\func @f(%p: ptr<host>, %e: i64, %d: i64) -> bool {
+        \\entry:
+        \\    %o, %ok = atomic.cmpxchg %p, %e, %d [success(acq_rel), failure(release), align(8)]
+        \\    ret %ok
+        \\}
+    , "HIR-E021", .{});
+
+    // Unaligned atomic (i64 with align(4))
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad_align requires [atomics]
+        \\func @f(%p: ptr<host>) -> i64 {
+        \\entry:
+        \\    %x = atomic.load.i64 %p [order(relaxed), align(4)]
+        \\    ret %x
+        \\}
+    , "HIR-E021", .{});
+
+    // Unsupported atomic width (i128, f64)
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad_width requires [atomics]
+        \\func @f(%p: ptr<host>) -> i128 {
+        \\entry:
+        \\    %x = atomic.load.i128 %p [order(seq_cst), align(16)]
+        \\    ret %x
+        \\}
+    , "HIR-E020", .{});
+
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad_fp requires [atomics]
+        \\func @f(%p: ptr<host>, %x: f64) -> f64 {
+        \\entry:
+        \\    %old = atomic.rmw.xchg %p, %x [order(seq_cst), align(8)]
+        \\    ret %old
+        \\}
+    , "HIR-E020", .{});
+
+    // Unsupported non-system scope
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @bad_scope requires [atomics]
+        \\func @f(%p: ptr<host>) -> i32 {
+        \\entry:
+        \\    %x = atomic.load.i32 %p [order(acquire), scope(workgroup), align(4)]
+        \\    ret %x
+        \\}
+    , "HIR-E021", .{});
 }

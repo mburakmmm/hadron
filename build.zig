@@ -205,4 +205,34 @@ pub fn build(b: *std.Build) void {
     });
     const bench_native_step = b.step("bench-native", "Run native O0 AOT compile and execution baseline benchmark");
     bench_native_step.dependOn(&b.addRunArtifact(bench_native_exe).step);
+
+    const xcheck_exe = b.addExecutable(.{
+        .name = "xcheck",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/xcheck.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "hadron", .module = hadron_mod },
+            },
+        }),
+    });
+    const xcheck_run = b.addRunArtifact(xcheck_exe);
+    xcheck_run.addPassthruArgs();
+    const xcheck_step = b.step("xcheck", "Write M05 fixture objects for all P0 targets/levels + C drivers for cross-host execution (args: [out-dir])");
+    xcheck_step.dependOn(&xcheck_run.step);
+
+    const bench_vec_exe = b.addExecutable(.{
+        .name = "vec-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("benchmarks/vec_bench.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "hadron", .module = hadron_mod },
+            },
+        }),
+    });
+    const bench_vec_step = b.step("bench-vec", "Run M05 SIMD kernel suite: Hadron O0..Oz vs host LLVM-based cc -O2 (optional reference)");
+    bench_vec_step.dependOn(&b.addRunArtifact(bench_vec_exe).step);
 }

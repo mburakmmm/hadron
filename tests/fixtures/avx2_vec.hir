@@ -1,0 +1,34 @@
+hir 0.1
+module @avx2_vec
+requires [simd]
+
+func @v8f_madd(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, f32> %p [align(4)]
+    %y = load.vec<8, f32> %q [align(4)]
+    %m = fmul %x, %y
+    %d = fdiv %m, %y
+    %s = fadd %d, %x
+    store %o, %s [align(4)]
+    ret
+}
+
+func @v4d_sub(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f64> %p [align(8)]
+    %y = load.vec<4, f64> %q [align(8)]
+    %s = fsub %x, %y
+    %r = fsqrt %s
+    store %o, %r [align(8)]
+    ret
+}
+
+func @v8i_muladd(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(4)]
+    %y = load.vec<8, i32> %q [align(4)]
+    %m = mul %x, %y
+    %s = add %m, %x
+    store %o, %s [align(4)]
+    ret
+}

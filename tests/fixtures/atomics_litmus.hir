@@ -1,0 +1,139 @@
+hir 0.1
+module @v04_atomics requires [atomics]
+
+func @mp_publish(%data: ptr<host>, %flag: ptr<host>, %iter: i64) -> void [cc(c), export] {
+entry:
+    store %data, %iter [align(8)]
+    atomic.store %flag, %iter [order(release), align(8)]
+    ret
+}
+
+func @mp_consume(%flag: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %v = atomic.load.i64 %flag [order(acquire), align(8)]
+    ret %v
+}
+
+func @sb_thread0_seqcst(%x: ptr<host>, %y: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %one = const.i64 1
+    atomic.store %x, %one [order(seq_cst), align(8)]
+    %r = atomic.load.i64 %y [order(seq_cst), align(8)]
+    ret %r
+}
+
+func @sb_thread1_seqcst(%x: ptr<host>, %y: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %one = const.i64 1
+    atomic.store %y, %one [order(seq_cst), align(8)]
+    %r = atomic.load.i64 %x [order(seq_cst), align(8)]
+    ret %r
+}
+
+func @sb_thread0_fence(%x: ptr<host>, %y: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %one = const.i64 1
+    atomic.store %x, %one [order(relaxed), align(8)]
+    fence [order(seq_cst)]
+    %r = atomic.load.i64 %y [order(relaxed), align(8)]
+    ret %r
+}
+
+func @sb_thread1_fence(%x: ptr<host>, %y: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %one = const.i64 1
+    atomic.store %y, %one [order(relaxed), align(8)]
+    fence [order(seq_cst)]
+    %r = atomic.load.i64 %x [order(relaxed), align(8)]
+    ret %r
+}
+
+func @rmw_add_i64(%p: ptr<host>, %d: i64) -> i64 [cc(c), export] {
+entry:
+    %old = atomic.rmw.add %p, %d [order(acq_rel), align(8)]
+    ret %old
+}
+
+func @rmw_sub_i64(%p: ptr<host>, %d: i64) -> i64 [cc(c), export] {
+entry:
+    %old = atomic.rmw.sub %p, %d [order(acq_rel), align(8)]
+    ret %old
+}
+
+func @rmw_xor_i64(%p: ptr<host>, %m: i64) -> i64 [cc(c), export] {
+entry:
+    %old = atomic.rmw.xor %p, %m [order(relaxed), align(8)]
+    ret %old
+}
+
+func @rmw_max_s_i32(%p: ptr<host>, %v: i32) -> i32 [cc(c), export] {
+entry:
+    %old = atomic.rmw.max.s %p, %v [order(acq_rel), align(4)]
+    ret %old
+}
+
+func @rmw_min_u_i16(%p: ptr<host>, %v: i16) -> i16 [cc(c), export] {
+entry:
+    %old = atomic.rmw.min.u %p, %v [order(seq_cst), align(2)]
+    ret %old
+}
+
+func @rmw_xchg_and_or_i32(%p: ptr<host>, %x: i32, %m: i32, %o: i32) -> i32 [cc(c), export] {
+entry:
+    %a0 = atomic.rmw.xchg %p, %x [order(acq_rel), align(4)]
+    %a1 = atomic.rmw.and %p, %m [order(relaxed), align(4)]
+    %a2 = atomic.rmw.or %p, %o [order(release), align(4)]
+    %s = add %a0, %a1
+    %r = add %s, %a2
+    ret %r
+}
+
+func @cas_inc_strong_i32(%p: ptr<host>, %delta: i32) -> i32 [cc(c), export] {
+entry:
+    %cur0 = atomic.load.i32 %p [order(relaxed), align(4)]
+    jump loop(%cur0)
+loop(%cur: i32):
+    %next = add %cur, %delta
+    %obs, %ok = atomic.cmpxchg %p, %cur, %next [success(acq_rel), failure(acquire), align(4)]
+    branch %ok, done(%next), loop(%obs)
+done(%res: i32):
+    ret %res
+}
+
+func @cas_inc_weak_i64(%p: ptr<host>, %delta: i64) -> i64 [cc(c), export] {
+entry:
+    %cur0 = atomic.load.i64 %p [order(relaxed), align(8)]
+    jump loop(%cur0)
+loop(%cur: i64):
+    %next = add %cur, %delta
+    %obs, %ok = atomic.cmpxchg.weak %p, %cur, %next [success(seq_cst), failure(acquire), align(8)]
+    branch %ok, done(%next), loop(%obs)
+done(%res: i64):
+    ret %res
+}
+
+func @cas_inc_i8(%p: ptr<host>) -> i8 [cc(c), export] {
+entry:
+    %one = const.i8 1
+    %cur0 = atomic.load.i8 %p [order(relaxed), align(1)]
+    jump loop(%cur0)
+loop(%cur: i8):
+    %next = add %cur, %one
+    %obs, %ok = atomic.cmpxchg %p, %cur, %next [success(acq_rel), failure(relaxed), align(1)]
+    branch %ok, done(%next), loop(%obs)
+done(%res: i8):
+    ret %res
+}
+
+func @cas_inc_i16(%p: ptr<host>) -> i16 [cc(c), export] {
+entry:
+    %one = const.i16 1
+    %cur0 = atomic.load.i16 %p [order(relaxed), align(2)]
+    jump loop(%cur0)
+loop(%cur: i16):
+    %next = add %cur, %one
+    %obs, %ok = atomic.cmpxchg %p, %cur, %next [success(acq_rel), failure(relaxed), align(2)]
+    branch %ok, done(%next), loop(%obs)
+done(%res: i16):
+    ret %res
+}

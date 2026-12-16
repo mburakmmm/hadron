@@ -8,6 +8,7 @@ pub const RegClass = enum(u8) {
     gpr64,
     fp32,
     fp64,
+    vec128,
     flags,
 };
 

@@ -109,7 +109,7 @@ pub const MemorySSA = struct {
                 const inst = func.insts.items[iid.toIndex().?];
                 if (!inst.alive) continue;
                 const eff = effects_mod.classifyInst(func, iid);
-                if (eff.writes_memory or eff.is_volatile) {
+                if (eff.writes_memory or eff.is_volatile or eff.is_atomic) {
                     if (!has_def[b_idx]) {
                         has_def[b_idx] = true;
                         try def_blocks.append(allocator, b_idx);
@@ -266,9 +266,9 @@ pub const MemorySSA = struct {
                         const inst = f.insts.items[i_idx];
                         if (!inst.alive) continue;
                         const eff = effects_mod.classifyInst(f, iid);
-                        if (!eff.reads_memory and !eff.writes_memory and !eff.is_volatile) continue;
+                        if (!eff.reads_memory and !eff.writes_memory and !eff.is_volatile and !eff.is_atomic) continue;
 
-                        if (eff.writes_memory or eff.is_volatile) {
+                        if (eff.writes_memory or eff.is_volatile or eff.is_atomic) {
                             const hop = opcodes.fromId(inst.opcode);
                             const nid: MemNodeId = @intCast(node_list.items.len);
                             try node_list.append(alloc, .{
@@ -276,7 +276,7 @@ pub const MemorySSA = struct {
                                 .block = bid,
                                 .inst = iid,
                                 .defining_access = c_def.*,
-                                .is_barrier = eff.is_volatile or hop == .call or hop == .call_indirect,
+                                .is_barrier = eff.is_volatile or eff.is_atomic or hop == .call or hop == .call_indirect,
                             });
                             i_map[i_idx] = nid;
                             c_def.* = nid;
@@ -375,7 +375,7 @@ pub const MemorySSA = struct {
                 .def => {
                     const def_iid = n.inst orelse return cur;
                     const eff = effects_mod.classifyInst(func, def_iid);
-                    if (eff.is_volatile) return cur;
+                    if (eff.is_volatile or eff.is_atomic) return cur;
                     const mr = aa.instModRef(mod, func, def_iid, loc);
                     if (mr.writes()) return cur;
                     cur = n.defining_access;

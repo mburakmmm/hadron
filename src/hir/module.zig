@@ -61,6 +61,28 @@ pub const MemAttrs = struct {
     is_volatile: bool = false,
 };
 
+pub const AtomicOrder = enum(u8) {
+    relaxed,
+    acquire,
+    release,
+    acq_rel,
+    seq_cst,
+};
+
+pub const AtomicScope = enum(u8) {
+    system,
+    workgroup,
+    device,
+    subgroup,
+};
+
+pub const AtomicAttrs = struct {
+    order: AtomicOrder = .seq_cst,
+    failure_order: ?AtomicOrder = null,
+    scope: AtomicScope = .system,
+    align_bytes: ?u32 = null,
+};
+
 pub const SymbolAttrs = struct {
     cc: ?types.CallingConv = null,
     is_export: bool = false,
@@ -74,6 +96,8 @@ pub const InstExtra = union(enum) {
     field_index: u32,
     trap_code: ids.SymbolId,
     mem_attrs: MemAttrs,
+    atomic_attrs: AtomicAttrs,
+    shuffle_mask: ids.IndexSpan,
     jump: Edge,
     branch: struct {
         then_edge: Edge,
@@ -153,6 +177,7 @@ pub const Function = struct {
     result_pool: std.ArrayList(ids.ValueId) = .empty,
     edge_arg_pool: std.ArrayList(Operand) = .empty,
     switch_cases: std.ArrayList(SwitchCase) = .empty,
+    shuffle_indices: std.ArrayList(u32) = .empty,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -221,6 +246,7 @@ pub const Function = struct {
         self.result_pool.deinit(allocator);
         self.edge_arg_pool.deinit(allocator);
         self.switch_cases.deinit(allocator);
+        self.shuffle_indices.deinit(allocator);
     }
 
     pub fn createBlock(
@@ -520,6 +546,8 @@ pub const Module = struct {
     name: ids.SymbolId = .invalid,
     hir_major: u16 = 0,
     hir_minor: u16 = 1,
+    requires_simd: bool = false,
+    requires_atomics: bool = false,
     target_triple: ?[]const u8 = null,
     type_aliases: std.ArrayList(TypeAlias) = .empty,
     globals: std.ArrayList(Global) = .empty,

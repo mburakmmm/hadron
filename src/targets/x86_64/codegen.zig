@@ -2,10 +2,13 @@ const std = @import("std");
 const builtin = @import("builtin");
 const ids = @import("../../core/ids.zig");
 const types = @import("../../hir/types.zig");
+const fp_canon = @import("../../target/fp_canon.zig");
 const opcodes = @import("../../hir/opcodes.zig");
 const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
 const layout_mod = @import("../../target/layout.zig");
+const features_mod = @import("../../target/features.zig");
+const math_helpers = @import("../../target/math_helpers.zig");
 const mir = @import("../../mir/mir.zig");
 const parallel_copy = @import("../../mir/parallel_copy.zig");
 const abi = @import("abi.zig");
@@ -39,10 +42,51 @@ fn isGpScalar(data: types.TypeData) bool {
     };
 }
 
+fn isHalfFp(data: types.TypeData) bool {
+    return data == .f16 or data == .bf16;
+}
+
 fn isFpScalar(data: types.TypeData) bool {
     return switch (data) {
         .f32, .f64 => true,
         else => false,
+    };
+}
+
+const VecDesc = struct {
+    elem: types.TypeData,
+    elem_bytes: u32,
+    lanes: u32,
+    total_bytes: u32,
+};
+
+fn vecInfo(pool: *const types.TypePool, ty_id: ids.TypeId) ?VecDesc {
+    const data = pool.get(ty_id) orelse return null;
+    if (data != .vec) return null;
+    const elem_data = pool.get(data.vec.elem) orelse return null;
+    const elem_bytes: u32 = switch (elem_data) {
+        .i8 => 1,
+        .i16 => 2,
+        .i32, .f32 => 4,
+        .i64, .f64 => 8,
+        else => return null,
+    };
+    const total = std.math.mul(u32, elem_bytes, data.vec.lanes) catch return null;
+    if (total != 16 and total != 32) return null;
+    return .{
+        .elem = elem_data,
+        .elem_bytes = elem_bytes,
+        .lanes = data.vec.lanes,
+        .total_bytes = total,
+    };
+}
+
+fn memSizeForBytes(b: u32) encoder.MemSize {
+    return switch (b) {
+        1 => .b8,
+        2 => .b16,
+        4 => .b32,
+        else => .b64,
     };
 }
 
@@ -67,7 +111,7 @@ fn memSizeForType(pool: *const types.TypePool, ty_id: ids.TypeId, target: target
     const data = pool.get(ty_id) orelse return null;
     return switch (data) {
         .bool, .i8 => .b8,
-        .i16 => .b16,
+        .i16, .f16, .bf16 => .b16,
         .i32 => .b32,
         .i64 => .b64,
         .isize, .ptr, .fnptr => if (target.pointer_bits == 64) .b64 else .b32,
@@ -89,7 +133,11 @@ fn literalBits(lit: module_mod.Literal, ty_data: types.TypeData) u64 {
             if (ty_data == .i8) raw &= 0xff else if (ty_data == .i16) raw &= 0xffff;
             break :blk raw;
         },
-        .float_f64 => |f| if (ty_data == .f32) blk: {
+        .float_f64 => |f| if (ty_data == .f16)
+            math_helpers.f64BitsToF16(@bitCast(f))
+        else if (ty_data == .bf16)
+            math_helpers.f64BitsToBf16(@bitCast(f))
+        else if (ty_data == .f32) blk: {
             const f32v: f32 = @floatCast(f);
             break :blk @as(u32, @bitCast(f32v));
         } else @bitCast(f),
@@ -129,6 +177,11 @@ fn loadXmmOperand(
     dst: abi.Xmm,
 ) !void {
     const data = mod.types.get(expected_ty).?;
+    if (data == .vec) {
+        const off = slot_off[op.value.toIndex().?];
+        try xb.movdquLoad(dst, .rbp, -off);
+        return;
+    }
     const fw: encoder.FpWidth = if (data == .f64) .f64 else .f32;
     switch (op) {
         .value => |v| {
@@ -155,8 +208,12 @@ fn storeGprResult(xb: *encoder.X64Buffer, slot_off: []const i32, res_val: ids.Va
 
 fn storeXmmResult(xb: *encoder.X64Buffer, mod: *const module_mod.Module, func: *const module_mod.Function, slot_off: []const i32, res_val: ids.ValueId, src: abi.Xmm) !void {
     const ty_data = mod.types.get(func.values.items[res_val.toIndex().?].ty).?;
-    const fw: encoder.FpWidth = if (ty_data == .f64) .f64 else .f32;
     const off = slot_off[res_val.toIndex().?];
+    if (ty_data == .vec) {
+        try xb.movdquStore(.rbp, -off, src);
+        return;
+    }
+    const fw: encoder.FpWidth = if (ty_data == .f64) .f64 else .f32;
     try xb.storeXmm(fw, .rbp, -off, src);
 }
 
@@ -186,7 +243,16 @@ fn emitEdgeMoves(
         const src_off: u32 = @intCast(slot_off[eo.value.toIndex().?]);
         const bp_ty = func.values.items[bp.toIndex().?].ty;
         const data = mod.types.get(bp_ty).?;
-        if (isFpScalar(data)) {
+        if (data == .vec) {
+            const vd = vecInfo(&mod.types, bp_ty).?;
+            try fp_moves.append(allocator, .{ .dst = .{ .stack = dst_off }, .src = .{ .stack = src_off }, .class = .vec128 });
+            if (vd.total_bytes == 32) {
+                try fp_moves.append(allocator, .{ .dst = .{ .stack = dst_off - 16 }, .src = .{ .stack = src_off - 16 }, .class = .vec128 });
+            }
+        } else if (data == .i128) {
+            try gpr_moves.append(allocator, .{ .dst = .{ .stack = dst_off }, .src = .{ .stack = src_off }, .class = .gpr64 });
+            try gpr_moves.append(allocator, .{ .dst = .{ .stack = dst_off - 8 }, .src = .{ .stack = src_off - 8 }, .class = .gpr64 });
+        } else if (isFpScalar(data)) {
             const rc: mir.RegClass = if (data == .f64) .fp64 else .fp32;
             try fp_moves.append(allocator, .{ .dst = .{ .stack = dst_off }, .src = .{ .stack = src_off }, .class = rc });
         } else {
@@ -222,6 +288,25 @@ fn emitEdgeMoves(
     const fp_seq = try parallel_copy.resolveParallelMoves(allocator, fp_moves.items, .{ .reg = .{ .vreg = @fromBackingInt(@intCast(1)) } });
     defer allocator.free(fp_seq);
     for (fp_seq) |mv| {
+        if (mv.class == .vec128) {
+            switch (mv.dst) {
+                .stack => |ds| switch (mv.src) {
+                    .stack => |ss| {
+                        if (ds == ss) continue;
+                        try xb.movdquLoad(scratch_xmm0, .rbp, -@as(i32, @intCast(ss)));
+                        try xb.movdquStore(.rbp, -@as(i32, @intCast(ds)), scratch_xmm0);
+                    },
+                    .reg => try xb.movdquStore(.rbp, -@as(i32, @intCast(ds)), scratch_xmm1),
+                    .imm => unreachable,
+                },
+                .reg => switch (mv.src) {
+                    .stack => |ss| try xb.movdquLoad(scratch_xmm1, .rbp, -@as(i32, @intCast(ss))),
+                    else => unreachable,
+                },
+                .imm => unreachable,
+            }
+            continue;
+        }
         const fw: encoder.FpWidth = if (mv.class == .fp64) .f64 else .f32;
         switch (mv.dst) {
             .stack => |ds| switch (mv.src) {
@@ -276,6 +361,206 @@ fn icmpToCond(op: opcodes.Opcode) encoder.Cond {
     };
 }
 
+fn copyStackBytes(xb: *encoder.X64Buffer, dst_off: i32, src_off: i32, total_bytes: u32) !void {
+    if (dst_off == src_off) return;
+    var chunk: i32 = 0;
+    while (chunk < @as(i32, @intCast(total_bytes))) : (chunk += 16) {
+        try xb.movdquLoad(.xmm0, .rbp, src_off + chunk);
+        try xb.movdquStore(.rbp, dst_off + chunk, .xmm0);
+    }
+}
+
+fn emitVec128SseBinop(
+    xb: *encoder.X64Buffer,
+    features: abi.X86_64Features,
+    hop: opcodes.Opcode,
+    elem: types.TypeData,
+    dst_off: i32,
+    lhs_off: i32,
+    rhs_off: i32,
+) CodegenError!void {
+    if (hop == .mul and (elem == .i8 or elem == .i64 or (elem == .i32 and !features.sse4_1))) {
+        const elem_bytes: u32 = if (elem == .i8) 1 else if (elem == .i32) 4 else 8;
+        const ms = memSizeForBytes(elem_bytes);
+        const w: encoder.Width = if (elem == .i64) .w64 else .w32;
+        const lanes: i32 = @intCast(16 / elem_bytes);
+        var i: i32 = 0;
+        while (i < lanes) : (i += 1) {
+            const disp_off = i * @as(i32, @intCast(elem_bytes));
+            try xb.loadGpr(ms, .rax, .rbp, lhs_off + disp_off);
+            try xb.loadGpr(ms, .rcx, .rbp, rhs_off + disp_off);
+            try xb.imulGpr(w, .rax, .rcx);
+            try xb.storeGpr(ms, .rbp, dst_off + disp_off, .rax);
+        }
+        return;
+    }
+
+    try xb.movdquLoad(.xmm0, .rbp, lhs_off);
+    try xb.movdquLoad(.xmm1, .rbp, rhs_off);
+    switch (hop) {
+        .add => switch (elem) {
+            .i8 => try xb.paddb(.xmm0, .xmm1),
+            .i16 => try xb.paddw(.xmm0, .xmm1),
+            .i32 => try xb.paddd(.xmm0, .xmm1),
+            .i64 => try xb.paddq(.xmm0, .xmm1),
+            else => return error.UnsupportedInstruction,
+        },
+        .sub => switch (elem) {
+            .i8 => try xb.psubb(.xmm0, .xmm1),
+            .i16 => try xb.psubw(.xmm0, .xmm1),
+            .i32 => try xb.psubd(.xmm0, .xmm1),
+            .i64 => try xb.psubq(.xmm0, .xmm1),
+            else => return error.UnsupportedInstruction,
+        },
+        .mul => switch (elem) {
+            .i16 => try xb.pmullw(.xmm0, .xmm1),
+            .i32 => try xb.pmulld(.xmm0, .xmm1),
+            else => unreachable,
+        },
+        .bit_and => try xb.pand(.xmm0, .xmm1),
+        .bit_or => try xb.por(.xmm0, .xmm1),
+        .bit_xor => try xb.pxor(.xmm0, .xmm1),
+        .fadd => if (elem == .f64) try xb.addpd(.xmm0, .xmm1) else try xb.addps(.xmm0, .xmm1),
+        .fsub => if (elem == .f64) try xb.subpd(.xmm0, .xmm1) else try xb.subps(.xmm0, .xmm1),
+        .fmul => if (elem == .f64) try xb.mulpd(.xmm0, .xmm1) else try xb.mulps(.xmm0, .xmm1),
+        .fdiv => if (elem == .f64) try xb.divpd(.xmm0, .xmm1) else try xb.divps(.xmm0, .xmm1),
+        else => return error.UnsupportedInstruction,
+    }
+    try xb.movdquStore(.rbp, dst_off, .xmm0);
+}
+
+fn emitVec128SseUnop(
+    xb: *encoder.X64Buffer,
+    hop: opcodes.Opcode,
+    elem: types.TypeData,
+    dst_off: i32,
+    src_off: i32,
+) CodegenError!void {
+    try xb.movdquLoad(.xmm1, .rbp, src_off);
+    switch (hop) {
+        .neg => {
+            try xb.pxor(.xmm0, .xmm0);
+            switch (elem) {
+                .i8 => try xb.psubb(.xmm0, .xmm1),
+                .i16 => try xb.psubw(.xmm0, .xmm1),
+                .i32 => try xb.psubd(.xmm0, .xmm1),
+                .i64 => try xb.psubq(.xmm0, .xmm1),
+                else => return error.UnsupportedInstruction,
+            }
+        },
+        .bit_not => {
+            try xb.movImm64(.r10, ~@as(u64, 0));
+            try xb.movGprToXmm(.w64, .xmm0, .r10);
+            try xb.punpcklqdq(.xmm0, .xmm0);
+            try xb.pxor(.xmm0, .xmm1);
+        },
+        .fsqrt => {
+            if (elem == .f64) try xb.sqrtpd(.xmm0, .xmm1) else try xb.sqrtps(.xmm0, .xmm1);
+        },
+        .fneg => {
+            const mask_word: u64 = if (elem == .f64) 0x8000_0000_0000_0000 else 0x8000_0000_8000_0000;
+            try xb.movImm64(.r10, mask_word);
+            try xb.movGprToXmm(.w64, .xmm0, .r10);
+            try xb.punpcklqdq(.xmm0, .xmm0);
+            try xb.pxor(.xmm0, .xmm1);
+        },
+        .fabs => {
+            const mask_word: u64 = if (elem == .f64) 0x7fff_ffff_ffff_ffff else 0x7fff_ffff_7fff_ffff;
+            try xb.movImm64(.r10, mask_word);
+            try xb.movGprToXmm(.w64, .xmm0, .r10);
+            try xb.punpcklqdq(.xmm0, .xmm0);
+            try xb.pand(.xmm0, .xmm1);
+        },
+        else => return error.UnsupportedInstruction,
+    }
+    try xb.movdquStore(.rbp, dst_off, .xmm0);
+}
+
+/// Rewrites every NaN lane of the f32/f64 scalar or vector stored at `[rbp + disp]` to the
+/// canonical positive quiet NaN (HIR §5.2). Clobbers xmm0-xmm2 and r10.
+fn canonicalizeNanSlot(xb: *encoder.X64Buffer, mod: *const module_mod.Module, ty: ids.TypeId, disp: i32) !void {
+    const is64 = (fp_canon.fpFormat(&mod.types, ty) orelse return error.UnsupportedInstruction) == .f64;
+    const fw: encoder.FpWidth = if (is64) .f64 else .f32;
+    const elem_bytes: u32 = if (is64) 8 else 4;
+    const total: u32 = switch (mod.types.get(ty).?) {
+        .vec => |v| std.math.mul(u32, elem_bytes, v.lanes) catch return error.UnsupportedInstruction,
+        else => elem_bytes,
+    };
+    var pos: u32 = 0;
+    if (mod.types.get(ty).? == .vec) {
+        while (pos + 16 <= total) : (pos += 16) {
+            const d = disp + @as(i32, @intCast(pos));
+            try xb.movdquLoad(.xmm0, .rbp, d);
+            try xb.movdqaReg(.xmm1, .xmm0);
+            try xb.cmpUnordPacked(fw, .xmm1, .xmm0); // xmm1 = NaN-lane mask
+            try xb.movImm64(.r10, if (is64) fp_canon.canonical_f64 else (@as(u64, fp_canon.canonical_f32) << 32) | fp_canon.canonical_f32);
+            try xb.movGprToXmm(.w64, .xmm2, .r10);
+            try xb.punpcklqdq(.xmm2, .xmm2);
+            try xb.pand(.xmm2, .xmm1);
+            try xb.pandn(.xmm1, .xmm0);
+            try xb.por(.xmm1, .xmm2);
+            try xb.movdquStore(.rbp, d, .xmm1);
+        }
+    }
+    while (pos < total) : (pos += elem_bytes) {
+        const d = disp + @as(i32, @intCast(pos));
+        try xb.loadXmm(fw, .xmm0, .rbp, d);
+        try xb.ucomis(fw, .xmm0, .xmm0);
+        const j_ordered = try xb.jccRel32LocalPlaceholder(.np);
+        try xb.movImm64(.r10, if (is64) fp_canon.canonical_f64 else fp_canon.canonical_f32);
+        try xb.storeGpr(if (is64) .b64 else .b32, .rbp, d, .r10);
+        xb.patchRel32At(j_ordered, xb.currentOffset());
+    }
+}
+
+fn emitStrictScalarFminMax(xb: *encoder.X64Buffer, fw: encoder.FpWidth, is_max: bool) !void {
+    const w: encoder.Width = if (fw == .f64) .w64 else .w32;
+    const canon_nan: u64 = if (fw == .f64) 0x7ff8_0000_0000_0000 else 0x7fc0_0000;
+
+    try xb.ucomis(fw, .xmm0, .xmm1);
+    const j_nan = try xb.jccRel32LocalPlaceholder(.p);
+    const j_eq = try xb.jccRel32LocalPlaceholder(.e);
+    if (is_max) {
+        const j_keep = try xb.jccRel32LocalPlaceholder(.a);
+        try xb.movFp(fw, .xmm0, .xmm1);
+        const j_done1 = try xb.jmpRel32LocalPlaceholder();
+        xb.patchRel32At(j_keep, xb.currentOffset());
+        const j_done2 = try xb.jmpRel32LocalPlaceholder();
+        xb.patchRel32At(j_eq, xb.currentOffset());
+        try xb.movXmmToGpr(w, .rax, .xmm0);
+        try xb.movXmmToGpr(w, .rcx, .xmm1);
+        try xb.andGpr(w, .rax, .rcx);
+        try xb.movGprToXmm(w, .xmm0, .rax);
+        const j_done3 = try xb.jmpRel32LocalPlaceholder();
+        xb.patchRel32At(j_nan, xb.currentOffset());
+        try xb.movImm64(.r10, canon_nan);
+        try xb.movGprToXmm(w, .xmm0, .r10);
+        const end_off = xb.currentOffset();
+        xb.patchRel32At(j_done1, end_off);
+        xb.patchRel32At(j_done2, end_off);
+        xb.patchRel32At(j_done3, end_off);
+    } else {
+        const j_keep = try xb.jccRel32LocalPlaceholder(.b);
+        try xb.movFp(fw, .xmm0, .xmm1);
+        const j_done1 = try xb.jmpRel32LocalPlaceholder();
+        xb.patchRel32At(j_keep, xb.currentOffset());
+        const j_done2 = try xb.jmpRel32LocalPlaceholder();
+        xb.patchRel32At(j_eq, xb.currentOffset());
+        try xb.movXmmToGpr(w, .rax, .xmm0);
+        try xb.movXmmToGpr(w, .rcx, .xmm1);
+        try xb.orGpr(w, .rax, .rcx);
+        try xb.movGprToXmm(w, .xmm0, .rax);
+        const j_done3 = try xb.jmpRel32LocalPlaceholder();
+        xb.patchRel32At(j_nan, xb.currentOffset());
+        try xb.movImm64(.r10, canon_nan);
+        try xb.movGprToXmm(w, .xmm0, .r10);
+        const end_off = xb.currentOffset();
+        xb.patchRel32At(j_done1, end_off);
+        xb.patchRel32At(j_done2, end_off);
+        xb.patchRel32At(j_done3, end_off);
+    }
+}
+
 /// Compiles one verified HIR function into SysV or Win64 x86-64 baseline machine code.
 pub fn compileFunction(
     allocator: std.mem.Allocator,
@@ -287,18 +572,29 @@ pub fn compileFunction(
     if (!mod.isVerified()) return error.ModuleNotVerified;
     if (target.arch != .x86_64 or (target.abi != .sysv and target.abi != .win64)) return error.UnsupportedTarget;
     if (func.is_declaration) return error.FunctionIsDeclaration;
-    _ = features;
+    if (!features.sse2) return error.UnsupportedTarget;
 
-    // 1. Validate all value types and assign 8-byte home slots under [rbp - off].
+    // 1. Validate all value types and assign aligned home slots under [rbp - off].
     const slot_off = try allocator.alloc(i32, func.values.items.len);
     defer allocator.free(slot_off);
     var frame_cursor: u32 = 0;
 
     for (func.values.items, 0..) |val, v_idx| {
         const data = mod.types.get(val.ty) orelse return error.UnsupportedInstruction;
-        if (!isGpScalar(data) and !isFpScalar(data)) return error.UnsupportedInstruction;
-        frame_cursor += 8;
-        slot_off[v_idx] = @intCast(frame_cursor);
+        if (vecInfo(&mod.types, val.ty)) |vd| {
+            frame_cursor = alignUpU32(frame_cursor, vd.total_bytes);
+            frame_cursor += vd.total_bytes;
+            slot_off[v_idx] = @intCast(frame_cursor);
+        } else if (data == .i128) {
+            frame_cursor = alignUpU32(frame_cursor, 16);
+            frame_cursor += 16;
+            slot_off[v_idx] = @intCast(frame_cursor);
+        } else {
+            if (!isGpScalar(data) and !isFpScalar(data) and !isHalfFp(data)) return error.UnsupportedInstruction;
+            frame_cursor = alignUpU32(frame_cursor, 8);
+            frame_cursor += 8;
+            slot_off[v_idx] = @intCast(frame_cursor);
+        }
     }
 
     // Reserve frame space for `stackalloc` instructions and track max outgoing call stack bytes.
@@ -317,7 +613,6 @@ pub fn compileFunction(
             const inst = func.insts.items[iid.toIndex().?];
             if (!inst.alive) continue;
             const hop = opcodes.fromId(inst.opcode).?;
-            if (hop == .fpconvert) return error.UnsupportedInstruction;
 
             scratch_ops.clearRetainingCapacity();
             const ops: []const module_mod.Operand = if (func.instRichOperands(iid)) |rich|
@@ -371,6 +666,30 @@ pub fn compileFunction(
         }
     }
 
+    const func_uses_ymm: bool = blk_ymm: {
+        for (func.block_order.items) |bid| {
+            const blk = &func.blocks.items[bid.toIndex().?];
+            if (!blk.alive) continue;
+            for (blk.insts.items) |iid| {
+                const inst = func.insts.items[iid.toIndex().?];
+                if (!inst.alive) continue;
+                const hop = opcodes.fromId(inst.opcode).?;
+                const res = func.instResults(iid) orelse &.{};
+                if (res.len > 0) {
+                    if (vecInfo(&mod.types, func.values.items[res[0].toIndex().?].ty)) |vd| {
+                        if (vd.total_bytes == 32) {
+                            const fp = (vd.elem == .f32 or vd.elem == .f64);
+                            if (features.avx2 or (features.avx and fp) or (hop == .fma and features.fma)) {
+                                break :blk_ymm true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        break :blk_ymm false;
+    };
+
     const total_frame = alignUpU32(frame_cursor + max_out_stack, 16);
 
     var xb = encoder.X64Buffer.init(allocator);
@@ -416,12 +735,24 @@ pub fn compileFunction(
                 try xb.storeGpr(.b64, .rbp, -off, .rax);
             },
             .xmm => |xmm| {
-                const fw: encoder.FpWidth = if (data == .f64) .f64 else .f32;
-                try xb.storeXmm(fw, .rbp, -off, xmm);
+                if (data == .vec) {
+                    try xb.movdquStore(.rbp, -off, xmm);
+                } else {
+                    const fw: encoder.FpWidth = if (data == .f64) .f64 else .f32;
+                    try xb.storeXmm(fw, .rbp, -off, xmm);
+                }
             },
             .stack => |st| {
                 const caller_off: i32 = 16 + @as(i32, @intCast(st.offset));
-                if (isFpScalar(data)) {
+                if (data == .vec) {
+                    try xb.movdquLoad(.xmm0, .rbp, caller_off);
+                    try xb.movdquStore(.rbp, -off, .xmm0);
+                } else if (data == .i128) {
+                    try xb.loadGpr(.b64, .rax, .rbp, caller_off);
+                    try xb.storeGpr(.b64, .rbp, -off, .rax);
+                    try xb.loadGpr(.b64, .rax, .rbp, caller_off + 8);
+                    try xb.storeGpr(.b64, .rbp, -off + 8, .rax);
+                } else if (isFpScalar(data)) {
                     const fw: encoder.FpWidth = if (data == .f64) .f64 else .f32;
                     try xb.loadXmm(fw, .xmm0, .rbp, caller_off);
                     try xb.storeXmm(fw, .rbp, -off, .xmm0);
@@ -439,6 +770,15 @@ pub fn compileFunction(
     @memset(block_offsets, 0);
 
     // 4. Lower blocks and instructions.
+    // HIR §5.2: NaN-producing FP results with bit-observing uses are canonicalized in their stack
+    // slot before the next instruction of the block reads them (SSE default NaN is negative and
+    // input NaN payloads propagate).
+    const nan_plan = fp_canon.plan(allocator, mod, func) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.UnsupportedInstruction,
+    };
+    defer allocator.free(nan_plan);
+    var pending_canon: ?ids.ValueId = null;
     for (func.block_order.items, 0..) |hir_blk_id, ord_idx| {
         const b_idx = hir_blk_id.toIndex().?;
         const hir_blk = &func.blocks.items[b_idx];
@@ -462,6 +802,12 @@ pub fn compileFunction(
             const results = func.instResults(inst_id) orelse &.{};
             const extra = func.instExtra(inst_id) orelse .none;
 
+            if (pending_canon) |pv| {
+                try canonicalizeNanSlot(&xb, mod, func.values.items[pv.toIndex().?].ty, -slot_off[pv.toIndex().?]);
+                pending_canon = null;
+            }
+            if (results.len == 1 and nan_plan[results[0].toIndex().?]) pending_canon = results[0];
+
             scratch_ops.clearRetainingCapacity();
             const ops: []const module_mod.Operand = if (func.instRichOperands(inst_id)) |rich|
                 rich
@@ -477,7 +823,20 @@ pub fn compileFunction(
                     const dst_val = results[0];
                     const res_ty = func.values.items[dst_val.toIndex().?].ty;
                     const data = mod.types.get(res_ty).?;
-                    if (isFpScalar(data)) {
+                    if (data == .i128) {
+                        const off = -slot_off[dst_val.toIndex().?];
+                        const u: u128 = @bitCast(ops[0].literal.int);
+                        const lo: u64 = @truncate(u);
+                        const hi: u64 = @truncate(u >> 64);
+                        try xb.movImm64(.rax, lo);
+                        try xb.storeGpr(.b64, .rbp, off, .rax);
+                        try xb.movImm64(.rax, hi);
+                        try xb.storeGpr(.b64, .rbp, off + 8, .rax);
+                    } else if (isHalfFp(data)) {
+                        const bits: u64 = literalBits(ops[0].literal, data) & 0xffff;
+                        try xb.movImm64(.rax, bits);
+                        try storeGprResult(&xb, slot_off, dst_val, 16, .rax);
+                    } else if (isFpScalar(data)) {
                         try loadXmmOperand(&xb, mod, slot_off, ops[0], res_ty, .xmm0);
                         try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
                     } else {
@@ -490,6 +849,74 @@ pub fn compileFunction(
                 .add, .sub, .mul, .bit_and, .bit_or, .bit_xor => {
                     const dst_val = results[0];
                     const res_ty = func.values.items[dst_val.toIndex().?].ty;
+                    if (mod.types.get(res_ty).? == .i128) {
+                        if (hop == .mul) return error.UnsupportedInstruction;
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        const loadHalf = struct {
+                            fn go(xbuf: *encoder.X64Buffer, soff: []const i32, operand: module_mod.Operand, hi: bool, reg: abi.Gpr) !void {
+                                switch (operand) {
+                                    .value => |v| {
+                                        const o = -soff[v.toIndex().?] + @as(i32, if (hi) 8 else 0);
+                                        try xbuf.loadGpr(.b64, reg, .rbp, o);
+                                    },
+                                    .literal => |lit| {
+                                        const u: u128 = @bitCast(lit.int);
+                                        const half: u64 = if (hi) @truncate(u >> 64) else @truncate(u);
+                                        try xbuf.movImm64(reg, half);
+                                    },
+                                }
+                            }
+                        }.go;
+                        if (hop == .add or hop == .sub) {
+                            try loadHalf(&xb, slot_off, ops[0], false, .rax);
+                            try loadHalf(&xb, slot_off, ops[1], false, .rcx);
+                            if (hop == .add) try xb.addGpr(.w64, .rax, .rcx) else try xb.subGpr(.w64, .rax, .rcx);
+                            try xb.storeGpr(.b64, .rbp, dst_off, .rax);
+                            try loadHalf(&xb, slot_off, ops[0], true, .rax);
+                            try loadHalf(&xb, slot_off, ops[1], true, .rcx);
+                            if (hop == .add) try xb.adcGpr(.w64, .rax, .rcx) else try xb.sbbGpr(.w64, .rax, .rcx);
+                            try xb.storeGpr(.b64, .rbp, dst_off + 8, .rax);
+                        } else {
+                            for ([_]bool{ false, true }) |is_hi| {
+                                try loadHalf(&xb, slot_off, ops[0], is_hi, .rax);
+                                try loadHalf(&xb, slot_off, ops[1], is_hi, .rcx);
+                                switch (hop) {
+                                    .bit_and => try xb.andGpr(.w64, .rax, .rcx),
+                                    .bit_or => try xb.orGpr(.w64, .rax, .rcx),
+                                    .bit_xor => try xb.xorGpr(.w64, .rax, .rcx),
+                                    else => unreachable,
+                                }
+                                try xb.storeGpr(.b64, .rbp, dst_off + @as(i32, if (is_hi) 8 else 0), .rax);
+                            }
+                        }
+                        continue;
+                    }
+                    if (vecInfo(&mod.types, res_ty)) |vd| {
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        const lhs_off = -slot_off[ops[0].value.toIndex().?];
+                        const rhs_off = -slot_off[ops[1].value.toIndex().?];
+                        const use_avx2_256 = (vd.total_bytes == 32 and features.avx2 and (hop == .bit_and or hop == .bit_or or hop == .bit_xor or ((hop == .add or hop == .sub) and (vd.elem == .i32 or vd.elem == .i64)) or (hop == .mul and vd.elem == .i32)));
+                        if (use_avx2_256) {
+                            try xb.vmovdquLoad256(.xmm0, .rbp, lhs_off);
+                            try xb.vmovdquLoad256(.xmm1, .rbp, rhs_off);
+                            switch (hop) {
+                                .add => if (vd.elem == .i64) try xb.vpaddq256(.xmm0, .xmm0, .xmm1) else try xb.vpaddd256(.xmm0, .xmm0, .xmm1),
+                                .sub => if (vd.elem == .i64) try xb.vpsubq256(.xmm0, .xmm0, .xmm1) else try xb.vpsubd256(.xmm0, .xmm0, .xmm1),
+                                .mul => try xb.vpmulld256(.xmm0, .xmm0, .xmm1),
+                                .bit_and => try xb.vpand256(.xmm0, .xmm0, .xmm1),
+                                .bit_or => try xb.vpor256(.xmm0, .xmm0, .xmm1),
+                                .bit_xor => try xb.vpxor256(.xmm0, .xmm0, .xmm1),
+                                else => unreachable,
+                            }
+                            try xb.vmovdquStore256(.rbp, dst_off, .xmm0);
+                        } else {
+                            var chunk: i32 = 0;
+                            while (chunk < @as(i32, @intCast(vd.total_bytes))) : (chunk += 16) {
+                                try emitVec128SseBinop(&xb, features, hop, vd.elem, dst_off + chunk, lhs_off + chunk, rhs_off + chunk);
+                            }
+                        }
+                        continue;
+                    }
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const w = widthForBits(bits);
                     try loadGprOperand(&xb, mod, slot_off, ops[0], res_ty, .rax, bits);
@@ -563,6 +990,38 @@ pub fn compileFunction(
                 .neg, .bit_not, .bswap => {
                     const dst_val = results[0];
                     const res_ty = func.values.items[dst_val.toIndex().?].ty;
+                    if (mod.types.get(res_ty).? == .i128) {
+                        if (hop == .bswap) return error.UnsupportedInstruction;
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        const src_off = -slot_off[ops[0].value.toIndex().?];
+                        if (hop == .neg) {
+                            try xb.loadGpr(.b64, .rcx, .rbp, src_off);
+                            try xb.movImm32(.rax, 0);
+                            try xb.subGpr(.w64, .rax, .rcx);
+                            try xb.storeGpr(.b64, .rbp, dst_off, .rax);
+                            try xb.loadGpr(.b64, .rcx, .rbp, src_off + 8);
+                            try xb.movImm32(.rax, 0);
+                            try xb.sbbGpr(.w64, .rax, .rcx);
+                            try xb.storeGpr(.b64, .rbp, dst_off + 8, .rax);
+                        } else {
+                            for ([_]i32{ 0, 8 }) |d| {
+                                try xb.loadGpr(.b64, .rax, .rbp, src_off + d);
+                                try xb.notGpr(.w64, .rax);
+                                try xb.storeGpr(.b64, .rbp, dst_off + d, .rax);
+                            }
+                        }
+                        continue;
+                    }
+                    if (vecInfo(&mod.types, res_ty)) |vd| {
+                        if (hop == .bswap) return error.UnsupportedInstruction;
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        const src_off = -slot_off[ops[0].value.toIndex().?];
+                        var chunk: i32 = 0;
+                        while (chunk < @as(i32, @intCast(vd.total_bytes))) : (chunk += 16) {
+                            try emitVec128SseUnop(&xb, hop, vd.elem, dst_off + chunk, src_off + chunk);
+                        }
+                        continue;
+                    }
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const w = widthForBits(bits);
                     try loadGprOperand(&xb, mod, slot_off, ops[0], res_ty, .rax, bits);
@@ -650,6 +1109,34 @@ pub fn compileFunction(
                         func.values.items[ops[0].value.toIndex().?].ty
                     else
                         func.values.items[ops[1].value.toIndex().?].ty;
+                    if (mod.types.get(cmp_ty).? == .i128) {
+                        if (hop != .icmp_eq and hop != .icmp_ne) return error.UnsupportedInstruction;
+                        const a_off = if (ops[0] == .value) -slot_off[ops[0].value.toIndex().?] else 0;
+                        const b_off = if (ops[1] == .value) -slot_off[ops[1].value.toIndex().?] else 0;
+                        const readHalf = struct {
+                            fn go(xbuf: *encoder.X64Buffer, operand: module_mod.Operand, off_val: i32, hi: bool, reg: abi.Gpr) !void {
+                                switch (operand) {
+                                    .value => try xbuf.loadGpr(.b64, reg, .rbp, off_val + @as(i32, if (hi) 8 else 0)),
+                                    .literal => |lit| {
+                                        const u: u128 = @bitCast(lit.int);
+                                        try xbuf.movImm64(reg, if (hi) @truncate(u >> 64) else @truncate(u));
+                                    },
+                                }
+                            }
+                        }.go;
+                        try readHalf(&xb, ops[0], a_off, false, .rax);
+                        try readHalf(&xb, ops[1], b_off, false, .rcx);
+                        try xb.xorGpr(.w64, .rax, .rcx);
+                        try readHalf(&xb, ops[0], a_off, true, .rdx);
+                        try readHalf(&xb, ops[1], b_off, true, .rcx);
+                        try xb.xorGpr(.w64, .rdx, .rcx);
+                        try xb.orGpr(.w64, .rax, .rdx);
+                        try xb.testGpr(.w64, .rax, .rax);
+                        try xb.setcc(if (hop == .icmp_eq) .e else .ne, .rax);
+                        try xb.movzx8(.rax, .rax);
+                        try storeGprResult(&xb, slot_off, dst_val, 32, .rax);
+                        continue;
+                    }
                     const bits = intBitWidth(&mod.types, cmp_ty, target);
                     const w = widthForBits(bits);
                     const is_signed_cmp = (hop == .icmp_slt or hop == .icmp_sle or hop == .icmp_sgt or hop == .icmp_sge);
@@ -676,7 +1163,29 @@ pub fn compileFunction(
                     const data = mod.types.get(res_ty).?;
                     try loadGprOperand(&xb, mod, slot_off, ops[0], types.TypePool.bool_id, .rcx, 8);
                     try xb.testGpr(.w32, .rcx, .rcx);
-                    if (isFpScalar(data)) {
+                    if (data == .i128) {
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        const copyHalf = struct {
+                            fn go(xbuf: *encoder.X64Buffer, soff: []const i32, operand: module_mod.Operand, d_off: i32) !void {
+                                for ([_]i32{ 0, 8 }) |d| {
+                                    switch (operand) {
+                                        .value => |v| try xbuf.loadGpr(.b64, .rax, .rbp, -soff[v.toIndex().?] + d),
+                                        .literal => |lit| {
+                                            const u: u128 = @bitCast(lit.int);
+                                            try xbuf.movImm64(.rax, if (d == 8) @truncate(u >> 64) else @truncate(u));
+                                        },
+                                    }
+                                    try xbuf.storeGpr(.b64, .rbp, d_off + d, .rax);
+                                }
+                            }
+                        }.go;
+                        const jz_f = try xb.jccRel32LocalPlaceholder(.e);
+                        try copyHalf(&xb, slot_off, ops[1], dst_off);
+                        const jmp_d = try xb.jmpRel32LocalPlaceholder();
+                        xb.patchRel32At(jz_f, xb.currentOffset());
+                        try copyHalf(&xb, slot_off, ops[2], dst_off);
+                        xb.patchRel32At(jmp_d, xb.currentOffset());
+                    } else if (isFpScalar(data)) {
                         const fw: encoder.FpWidth = if (data == .f64) .f64 else .f32;
                         try loadXmmOperand(&xb, mod, slot_off, ops[1], res_ty, .xmm0);
                         try loadXmmOperand(&xb, mod, slot_off, ops[2], res_ty, .xmm1);
@@ -744,6 +1253,29 @@ pub fn compileFunction(
                 .fadd, .fsub, .fmul, .fdiv => {
                     const dst_val = results[0];
                     const res_ty = func.values.items[dst_val.toIndex().?].ty;
+                    if (vecInfo(&mod.types, res_ty)) |vd| {
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        const lhs_off = -slot_off[ops[0].value.toIndex().?];
+                        const rhs_off = -slot_off[ops[1].value.toIndex().?];
+                        if (vd.total_bytes == 32 and features.avx) {
+                            try xb.vmovdquLoad256(.xmm0, .rbp, lhs_off);
+                            try xb.vmovdquLoad256(.xmm1, .rbp, rhs_off);
+                            switch (hop) {
+                                .fadd => if (vd.elem == .f64) try xb.vaddpd256(.xmm0, .xmm0, .xmm1) else try xb.vaddps256(.xmm0, .xmm0, .xmm1),
+                                .fsub => if (vd.elem == .f64) try xb.vsubpd256(.xmm0, .xmm0, .xmm1) else try xb.vsubps256(.xmm0, .xmm0, .xmm1),
+                                .fmul => if (vd.elem == .f64) try xb.vmulpd256(.xmm0, .xmm0, .xmm1) else try xb.vmulps256(.xmm0, .xmm0, .xmm1),
+                                .fdiv => if (vd.elem == .f64) try xb.vdivpd256(.xmm0, .xmm0, .xmm1) else try xb.vdivps256(.xmm0, .xmm0, .xmm1),
+                                else => unreachable,
+                            }
+                            try xb.vmovdquStore256(.rbp, dst_off, .xmm0);
+                        } else {
+                            var chunk: i32 = 0;
+                            while (chunk < @as(i32, @intCast(vd.total_bytes))) : (chunk += 16) {
+                                try emitVec128SseBinop(&xb, features, hop, vd.elem, dst_off + chunk, lhs_off + chunk, rhs_off + chunk);
+                            }
+                        }
+                        continue;
+                    }
                     const fw: encoder.FpWidth = if (mod.types.get(res_ty).? == .f64) .f64 else .f32;
                     try loadXmmOperand(&xb, mod, slot_off, ops[0], res_ty, .xmm0);
                     try loadXmmOperand(&xb, mod, slot_off, ops[1], res_ty, .xmm1);
@@ -757,9 +1289,79 @@ pub fn compileFunction(
                     try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
                 },
 
+                .fmin, .fmax, .fminnum, .fmaxnum => {
+                    const dst_val = results[0];
+                    const res_ty = func.values.items[dst_val.toIndex().?].ty;
+                    const res_td = mod.types.get(res_ty).?;
+                    if (res_td != .f32 and res_td != .f64) return error.UnsupportedInstruction;
+                    const fw: encoder.FpWidth = if (res_td == .f64) .f64 else .f32;
+                    const is_max = (hop == .fmax or hop == .fmaxnum);
+                    try loadXmmOperand(&xb, mod, slot_off, ops[0], res_ty, .xmm0);
+                    try loadXmmOperand(&xb, mod, slot_off, ops[1], res_ty, .xmm1);
+                    if (hop == .fmin or hop == .fmax) {
+                        try emitStrictScalarFminMax(&xb, fw, is_max);
+                    } else {
+                        // Exactly one NaN (quiet or signaling) selects the numeric operand.
+                        try xb.ucomis(fw, .xmm0, .xmm0);
+                        const j_a_nan = try xb.jccRel32LocalPlaceholder(.p);
+                        try xb.ucomis(fw, .xmm1, .xmm1);
+                        const j_b_nan = try xb.jccRel32LocalPlaceholder(.p);
+                        try emitStrictScalarFminMax(&xb, fw, is_max);
+                        const j_done = try xb.jmpRel32LocalPlaceholder();
+                        xb.patchRel32At(j_a_nan, xb.currentOffset());
+                        try xb.movFp(fw, .xmm0, .xmm1); // both NaN: NaN, canonicalized by the NaN plan
+                        const end_off = xb.currentOffset();
+                        xb.patchRel32At(j_b_nan, end_off);
+                        xb.patchRel32At(j_done, end_off);
+                    }
+                    try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                },
+
+                .ffloor, .fceil, .ftrunc, .froundeven => {
+                    const dst_val = results[0];
+                    const res_ty = func.values.items[dst_val.toIndex().?].ty;
+                    const res_td = mod.types.get(res_ty).?;
+                    // Exact integral rounding needs SSE4.1 ROUNDSS/SD; baseline x86-64 is rejected.
+                    if ((res_td != .f32 and res_td != .f64) or !features.sse4_1) return error.UnsupportedInstruction;
+                    const fw: encoder.FpWidth = if (res_td == .f64) .f64 else .f32;
+                    const mode: u8 = switch (hop) {
+                        .froundeven => 0x8,
+                        .ffloor => 0x9,
+                        .fceil => 0xa,
+                        else => 0xb,
+                    };
+                    try loadXmmOperand(&xb, mod, slot_off, ops[0], res_ty, .xmm1);
+                    try xb.roundScalar(fw, .xmm0, .xmm1, mode);
+                    try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                },
+
                 .fsqrt, .fneg, .fabs => {
                     const dst_val = results[0];
                     const res_ty = func.values.items[dst_val.toIndex().?].ty;
+                    const res_td = mod.types.get(res_ty).?;
+                    if (isHalfFp(res_td)) {
+                        if (hop != .fneg and hop != .fabs) return error.UnsupportedInstruction;
+                        try xb.loadGpr(.b16, .rax, .rbp, -slot_off[ops[0].value.toIndex().?]);
+                        try xb.movImm32(.rcx, if (hop == .fneg) 0x8000 else 0x7fff);
+                        if (hop == .fneg) try xb.xorGpr(.w32, .rax, .rcx) else try xb.andGpr(.w32, .rax, .rcx);
+                        try storeGprResult(&xb, slot_off, dst_val, 16, .rax);
+                        continue;
+                    }
+                    if (vecInfo(&mod.types, res_ty)) |vd| {
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        const src_off = -slot_off[ops[0].value.toIndex().?];
+                        if (hop == .fsqrt and vd.total_bytes == 32 and features.avx) {
+                            try xb.vmovdquLoad256(.xmm1, .rbp, src_off);
+                            if (vd.elem == .f64) try xb.vsqrtpd256(.xmm0, .xmm1) else try xb.vsqrtps256(.xmm0, .xmm1);
+                            try xb.vmovdquStore256(.rbp, dst_off, .xmm0);
+                        } else {
+                            var chunk: i32 = 0;
+                            while (chunk < @as(i32, @intCast(vd.total_bytes))) : (chunk += 16) {
+                                try emitVec128SseUnop(&xb, hop, vd.elem, dst_off + chunk, src_off + chunk);
+                            }
+                        }
+                        continue;
+                    }
                     const fw: encoder.FpWidth = if (mod.types.get(res_ty).? == .f64) .f64 else .f32;
                     try loadXmmOperand(&xb, mod, slot_off, ops[0], res_ty, .xmm0);
                     switch (hop) {
@@ -780,6 +1382,40 @@ pub fn compileFunction(
                         else => unreachable,
                     }
                     try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                },
+
+                .fma => {
+                    if (!features.fma) return error.UnsupportedInstruction;
+                    const dst_val = results[0];
+                    const res_ty = func.values.items[dst_val.toIndex().?].ty;
+                    const res_td = mod.types.get(res_ty).?;
+                    if (isFpScalar(res_td)) {
+                        try loadXmmOperand(&xb, mod, slot_off, ops[0], res_ty, .xmm0);
+                        try loadXmmOperand(&xb, mod, slot_off, ops[1], res_ty, .xmm1);
+                        try loadXmmOperand(&xb, mod, slot_off, ops[2], res_ty, .xmm2);
+                        if (res_td == .f64) try xb.vfmadd213pd(false, .xmm0, .xmm1, .xmm2) else try xb.vfmadd213ps(false, .xmm0, .xmm1, .xmm2);
+                        try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                        continue;
+                    }
+                    const vd = vecInfo(&mod.types, res_ty) orelse return error.UnsupportedInstruction;
+                    const dst_off = -slot_off[dst_val.toIndex().?];
+                    const a_off = -slot_off[ops[0].value.toIndex().?];
+                    const b_off = -slot_off[ops[1].value.toIndex().?];
+                    const c_off = -slot_off[ops[2].value.toIndex().?];
+                    const l256 = (vd.total_bytes == 32);
+                    if (l256) {
+                        try xb.vmovdquLoad256(.xmm0, .rbp, a_off);
+                        try xb.vmovdquLoad256(.xmm1, .rbp, b_off);
+                        try xb.vmovdquLoad256(.xmm2, .rbp, c_off);
+                        if (vd.elem == .f64) try xb.vfmadd213pd(true, .xmm0, .xmm1, .xmm2) else try xb.vfmadd213ps(true, .xmm0, .xmm1, .xmm2);
+                        try xb.vmovdquStore256(.rbp, dst_off, .xmm0);
+                    } else {
+                        try xb.movdquLoad(.xmm0, .rbp, a_off);
+                        try xb.movdquLoad(.xmm1, .rbp, b_off);
+                        try xb.movdquLoad(.xmm2, .rbp, c_off);
+                        if (vd.elem == .f64) try xb.vfmadd213pd(false, .xmm0, .xmm1, .xmm2) else try xb.vfmadd213ps(false, .xmm0, .xmm1, .xmm2);
+                        try xb.movdquStore(.rbp, dst_off, .xmm0);
+                    }
                 },
 
                 .fcmp_oeq, .fcmp_one, .fcmp_olt, .fcmp_ole, .fcmp_ogt, .fcmp_oge, .fcmp_ord, .fcmp_ueq, .fcmp_une, .fcmp_ult, .fcmp_ule, .fcmp_ugt, .fcmp_uge, .fcmp_uno => {
@@ -829,7 +1465,7 @@ pub fn compileFunction(
                     try storeGprResult(&xb, slot_off, dst_val, 32, .rax);
                 },
 
-                .trunc, .zext, .sext, .booltoint, .inttobool, .sitofp, .uitofp, .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating, .fpext, .fptrunc, .bitcast, .ptrtoint, .inttoptr, .addrspacecast => {
+                .trunc, .zext, .sext, .booltoint, .inttobool, .sitofp, .uitofp, .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating, .fpext, .fptrunc, .fpconvert, .bitcast, .ptrtoint, .inttoptr, .addrspacecast => {
                     const dst_val = results[0];
                     const dst_ty = func.values.items[dst_val.toIndex().?].ty;
                     const dst_data = mod.types.get(dst_ty).?;
@@ -838,6 +1474,38 @@ pub fn compileFunction(
                     const src_ty = func.values.items[src_val.toIndex().?].ty;
                     const src_data = mod.types.get(src_ty).?;
                     const src_bits = intBitWidth(&mod.types, src_ty, target);
+
+                    if (dst_data == .i128 or src_data == .i128) {
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        const src_off = -slot_off[src_val.toIndex().?];
+                        switch (hop) {
+                            .trunc => {
+                                try xb.loadGpr(.b64, .rax, .rbp, src_off);
+                                try storeGprResult(&xb, slot_off, dst_val, dst_bits, .rax);
+                            },
+                            .zext => {
+                                try loadGprOperand(&xb, mod, slot_off, ops[0], src_ty, .rax, src_bits);
+                                try xb.storeGpr(.b64, .rbp, dst_off, .rax);
+                                try xb.movImm32(.rax, 0);
+                                try xb.storeGpr(.b64, .rbp, dst_off + 8, .rax);
+                            },
+                            .sext => {
+                                try loadGprOperand(&xb, mod, slot_off, ops[0], src_ty, .rax, src_bits);
+                                switch (src_data) {
+                                    .i8 => try xb.movsx8(.w64, .rax, .rax),
+                                    .i16 => try xb.movsx16(.w64, .rax, .rax),
+                                    .i32 => try xb.movsxd(.rax, .rax),
+                                    .i64 => {},
+                                    else => return error.UnsupportedInstruction,
+                                }
+                                try xb.cqo();
+                                try xb.storeGpr(.b64, .rbp, dst_off, .rax);
+                                try xb.storeGpr(.b64, .rbp, dst_off + 8, .rdx);
+                            },
+                            else => return error.UnsupportedInstruction,
+                        }
+                        continue;
+                    }
 
                     switch (hop) {
                         .trunc, .ptrtoint, .inttoptr, .addrspacecast, .booltoint, .zext => {
@@ -862,6 +1530,19 @@ pub fn compileFunction(
                             try storeGprResult(&xb, slot_off, dst_val, dst_bits, .rax);
                         },
                         .sitofp, .uitofp => {
+                            if (vecInfo(&mod.types, dst_ty)) |dst_vd| {
+                                const src_vd = vecInfo(&mod.types, src_ty) orelse return error.UnsupportedInstruction;
+                                if (hop == .sitofp and src_vd.elem == .i32 and dst_vd.elem == .f32 and src_vd.lanes == dst_vd.lanes) {
+                                    var chunk: i32 = 0;
+                                    while (chunk < @as(i32, @intCast(dst_vd.total_bytes))) : (chunk += 16) {
+                                        try xb.movdquLoad(.xmm1, .rbp, -slot_off[src_val.toIndex().?] + chunk);
+                                        try xb.cvtdq2ps(.xmm0, .xmm1);
+                                        try xb.movdquStore(.rbp, -slot_off[dst_val.toIndex().?] + chunk, .xmm0);
+                                    }
+                                    continue;
+                                }
+                                return error.UnsupportedInstruction;
+                            }
                             try loadGprOperand(&xb, mod, slot_off, ops[0], src_ty, .rax, src_bits);
                             if (hop == .sitofp) {
                                 if (src_bits == 8) try xb.movsx8(.w64, .rax, .rax) else if (src_bits == 16) try xb.movsx16(.w64, .rax, .rax) else if (src_bits == 32) try xb.movsxd(.rax, .rax);
@@ -876,18 +1557,61 @@ pub fn compileFunction(
                             try xb.cvttfp2si(.w64, fw, .rax, .xmm0);
                             try storeGprResult(&xb, slot_off, dst_val, dst_bits, .rax);
                         },
-                        .fpext => {
-                            try loadXmmOperand(&xb, mod, slot_off, ops[0], src_ty, .xmm0);
-                            try xb.cvtss2sd(.xmm0, .xmm0);
-                            try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
-                        },
-                        .fptrunc => {
-                            try loadXmmOperand(&xb, mod, slot_off, ops[0], src_ty, .xmm0);
-                            try xb.cvtsd2ss(.xmm0, .xmm0);
-                            try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                        .fpext, .fptrunc, .fpconvert => {
+                            if (src_data == .f32 and dst_data == .f64) {
+                                try loadXmmOperand(&xb, mod, slot_off, ops[0], src_ty, .xmm0);
+                                try xb.cvtss2sd(.xmm0, .xmm0);
+                                try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                            } else if (src_data == .f64 and dst_data == .f32) {
+                                try loadXmmOperand(&xb, mod, slot_off, ops[0], src_ty, .xmm0);
+                                try xb.cvtsd2ss(.xmm0, .xmm0);
+                                try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                            } else if (src_data == .bf16 and (dst_data == .f32 or dst_data == .f64)) {
+                                // bf16 -> f32: shift << 16, canonicalize NaN to 0x7fc00000
+                                try xb.loadGpr(.b16, .rax, .rbp, -slot_off[src_val.toIndex().?]);
+                                try xb.movGpr(.w32, .rcx, .rax);
+                                try xb.movImm32(.rdx, 0x7fff);
+                                try xb.andGpr(.w32, .rcx, .rdx);
+                                try xb.cmpImm32(.w32, .rcx, 0x7f80);
+                                const jbe_not_nan = try xb.jccRel32LocalPlaceholder(.be);
+                                try xb.movImm32(.rax, 0x7fc0_0000);
+                                const jmp_done = try xb.jmpRel32LocalPlaceholder();
+                                xb.patchRel32At(jbe_not_nan, xb.currentOffset());
+                                try xb.movImm32(.rcx, 16);
+                                try xb.shlCl(.w32, .rax);
+                                xb.patchRel32At(jmp_done, xb.currentOffset());
+                                try xb.movGprToXmm(.w32, .xmm0, .rax);
+                                if (dst_data == .f64) try xb.cvtss2sd(.xmm0, .xmm0);
+                                try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                            } else if (src_data == .f32 and dst_data == .bf16) {
+                                // f32 -> bf16 exact RNE, NaN -> 0x7fc0
+                                try loadXmmOperand(&xb, mod, slot_off, ops[0], src_ty, .xmm0);
+                                try xb.ucomis(.f32, .xmm0, .xmm0);
+                                const jp_nan = try xb.jccRel32LocalPlaceholder(.p);
+                                try xb.movXmmToGpr(.w32, .rax, .xmm0);
+                                try xb.movGpr(.w32, .r10, .rax);
+                                try xb.movImm32(.rcx, 16);
+                                try xb.shrCl(.w32, .r10);
+                                try xb.movImm32(.rdx, 1);
+                                try xb.andGpr(.w32, .r10, .rdx);
+                                try xb.addImm32(.w32, .r10, 0x7fff);
+                                try xb.addGpr(.w32, .rax, .r10);
+                                try xb.shrCl(.w32, .rax);
+                                const jmp_done = try xb.jmpRel32LocalPlaceholder();
+                                xb.patchRel32At(jp_nan, xb.currentOffset());
+                                try xb.movImm32(.rax, 0x7fc0);
+                                xb.patchRel32At(jmp_done, xb.currentOffset());
+                                try storeGprResult(&xb, slot_off, dst_val, 16, .rax);
+                            } else {
+                                return error.UnsupportedInstruction;
+                            }
                         },
                         .bitcast => {
-                            if (isFpScalar(src_data) and isGpScalar(dst_data)) {
+                            if (vecInfo(&mod.types, src_ty)) |svd| {
+                                const dvd = vecInfo(&mod.types, dst_ty) orelse return error.UnsupportedInstruction;
+                                if (svd.total_bytes != dvd.total_bytes) return error.UnsupportedInstruction;
+                                try copyStackBytes(&xb, -slot_off[dst_val.toIndex().?], -slot_off[src_val.toIndex().?], svd.total_bytes);
+                            } else if (isFpScalar(src_data) and isGpScalar(dst_data)) {
                                 const fw: encoder.FpWidth = if (src_data == .f64) .f64 else .f32;
                                 try loadXmmOperand(&xb, mod, slot_off, ops[0], src_ty, .xmm0);
                                 try xb.movXmmToGpr(if (fw == .f64) .w64 else .w32, .rax, .xmm0);
@@ -897,6 +1621,9 @@ pub fn compileFunction(
                                 try loadGprOperand(&xb, mod, slot_off, ops[0], src_ty, .rax, src_bits);
                                 try xb.movGprToXmm(if (fw == .f64) .w64 else .w32, .xmm0, .rax);
                                 try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                            } else if ((isHalfFp(src_data) or src_data == .i16) and (isHalfFp(dst_data) or dst_data == .i16)) {
+                                try xb.loadGpr(.b16, .rax, .rbp, -slot_off[src_val.toIndex().?]);
+                                try storeGprResult(&xb, slot_off, dst_val, 16, .rax);
                             } else {
                                 try loadGprOperand(&xb, mod, slot_off, ops[0], src_ty, .rax, src_bits);
                                 try storeGprResult(&xb, slot_off, dst_val, dst_bits, .rax);
@@ -952,7 +1679,25 @@ pub fn compileFunction(
                     const dst_val = results[0];
                     const ty_data = mod.types.get(inst.ty).?;
                     try loadGprOperand(&xb, mod, slot_off, ops[0], types.TypePool.ptr_host_id, .r10, 64);
-                    if (isFpScalar(ty_data)) {
+                    if (ty_data == .i128) {
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        try xb.loadGpr(.b64, .rax, .r10, 0);
+                        try xb.storeGpr(.b64, .rbp, dst_off, .rax);
+                        try xb.loadGpr(.b64, .rax, .r10, 8);
+                        try xb.storeGpr(.b64, .rbp, dst_off + 8, .rax);
+                    } else if (vecInfo(&mod.types, inst.ty)) |vd| {
+                        const dst_off = -slot_off[dst_val.toIndex().?];
+                        if (vd.total_bytes == 32 and features.avx) {
+                            try xb.vmovdquLoad256(.xmm0, .r10, 0);
+                            try xb.vmovdquStore256(.rbp, dst_off, .xmm0);
+                        } else {
+                            var chunk: i32 = 0;
+                            while (chunk < @as(i32, @intCast(vd.total_bytes))) : (chunk += 16) {
+                                try xb.movdquLoad(.xmm0, .r10, chunk);
+                                try xb.movdquStore(.rbp, dst_off + chunk, .xmm0);
+                            }
+                        }
+                    } else if (isFpScalar(ty_data)) {
                         const fw: encoder.FpWidth = if (ty_data == .f64) .f64 else .f32;
                         try xb.loadXmm(fw, .xmm0, .r10, 0);
                         try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
@@ -969,7 +1714,25 @@ pub fn compileFunction(
                     const val_ty = func.values.items[val_id.toIndex().?].ty;
                     const val_data = mod.types.get(val_ty).?;
                     try loadGprOperand(&xb, mod, slot_off, ops[0], types.TypePool.ptr_host_id, .r10, 64);
-                    if (isFpScalar(val_data)) {
+                    if (val_data == .i128) {
+                        const src_off = -slot_off[val_id.toIndex().?];
+                        try xb.loadGpr(.b64, .rax, .rbp, src_off);
+                        try xb.storeGpr(.b64, .r10, 0, .rax);
+                        try xb.loadGpr(.b64, .rax, .rbp, src_off + 8);
+                        try xb.storeGpr(.b64, .r10, 8, .rax);
+                    } else if (vecInfo(&mod.types, val_ty)) |vd| {
+                        const src_off = -slot_off[val_id.toIndex().?];
+                        if (vd.total_bytes == 32 and features.avx) {
+                            try xb.vmovdquLoad256(.xmm0, .rbp, src_off);
+                            try xb.vmovdquStore256(.r10, 0, .xmm0);
+                        } else {
+                            var chunk: i32 = 0;
+                            while (chunk < @as(i32, @intCast(vd.total_bytes))) : (chunk += 16) {
+                                try xb.movdquLoad(.xmm0, .rbp, src_off + chunk);
+                                try xb.movdquStore(.r10, chunk, .xmm0);
+                            }
+                        }
+                    } else if (isFpScalar(val_data)) {
                         const fw: encoder.FpWidth = if (val_data == .f64) .f64 else .f32;
                         try loadXmmOperand(&xb, mod, slot_off, ops[1], val_ty, .xmm0);
                         try xb.storeXmm(fw, .r10, 0, .xmm0);
@@ -1034,7 +1797,12 @@ pub fn compileFunction(
                         if (loc != .stack) continue;
                         const data = mod.types.get(p_ty).?;
                         const sp_off: i32 = @intCast(loc.stack.offset);
-                        if (isFpScalar(data)) {
+                        if (data == .vec) {
+                            try loadXmmOperand(&xb, mod, slot_off, ao, p_ty, call_scratch_xmm);
+                            try xb.movdquStore(.rsp, sp_off, call_scratch_xmm);
+                        } else if (data == .i128) {
+                            return error.UnsupportedAbiSignature;
+                        } else if (isFpScalar(data)) {
                             const fw: encoder.FpWidth = if (data == .f64) .f64 else .f32;
                             try loadXmmOperand(&xb, mod, slot_off, ao, p_ty, call_scratch_xmm);
                             try xb.storeXmm(fw, .rsp, sp_off, call_scratch_xmm);
@@ -1055,6 +1823,9 @@ pub fn compileFunction(
                         _ = data;
                     }
 
+                    if (func_uses_ymm) {
+                        try xb.vzeroupper();
+                    }
                     if (csig.needs_varargs_al) {
                         try xb.movImm32(.rax, 0);
                     }
@@ -1136,6 +1907,9 @@ pub fn compileFunction(
                             .stack => unreachable,
                         }
                     }
+                    if (func_uses_ymm) {
+                        try xb.vzeroupper();
+                    }
                     if (total_frame > 0) {
                         try xb.addImm32(.w64, .rsp, @intCast(total_frame));
                     }
@@ -1144,6 +1918,337 @@ pub fn compileFunction(
                 },
 
                 .trap => try xb.ud2(),
+
+                .splat => {
+                    const dst_val = results[0];
+                    const res_ty = func.values.items[dst_val.toIndex().?].ty;
+                    const vd = vecInfo(&mod.types, res_ty) orelse return error.UnsupportedInstruction;
+                    const elem_ty = mod.types.get(res_ty).?.vec.elem;
+                    const dst_off = -slot_off[dst_val.toIndex().?];
+                    const is_fp = (vd.elem == .f32 or vd.elem == .f64);
+                    if (vd.total_bytes == 32 and (features.avx2 or (features.avx and is_fp)) and (vd.elem_bytes == 4 or vd.elem_bytes == 8)) {
+                        if (is_fp) {
+                            try loadXmmOperand(&xb, mod, slot_off, ops[0], elem_ty, .xmm1);
+                            if (vd.elem_bytes == 8) try xb.vbroadcastsd256(.xmm0, .xmm1) else try xb.vbroadcastss256(.xmm0, .xmm1);
+                        } else {
+                            try loadGprOperand(&xb, mod, slot_off, ops[0], elem_ty, .rax, @intCast(vd.elem_bytes * 8));
+                            try xb.movGprToXmm(if (vd.elem_bytes == 8) .w64 else .w32, .xmm1, .rax);
+                            if (vd.elem_bytes == 8) try xb.vpbroadcastq256(.xmm0, .xmm1) else try xb.vpbroadcastd256(.xmm0, .xmm1);
+                        }
+                        try xb.vmovdquStore256(.rbp, dst_off, .xmm0);
+                    } else {
+                        if (is_fp) {
+                            try loadXmmOperand(&xb, mod, slot_off, ops[0], elem_ty, .xmm0);
+                            try xb.movXmmToGpr(if (vd.elem_bytes == 8) .w64 else .w32, .rax, .xmm0);
+                        } else {
+                            try loadGprOperand(&xb, mod, slot_off, ops[0], elem_ty, .rax, @intCast(vd.elem_bytes * 8));
+                        }
+                        const ms = memSizeForBytes(vd.elem_bytes);
+                        var lane: i32 = 0;
+                        while (lane < @as(i32, @intCast(vd.lanes))) : (lane += 1) {
+                            try xb.storeGpr(ms, .rbp, dst_off + lane * @as(i32, @intCast(vd.elem_bytes)), .rax);
+                        }
+                    }
+                },
+
+                .extractlane => {
+                    const dst_val = results[0];
+                    const vec_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    const vd = vecInfo(&mod.types, vec_ty) orelse return error.UnsupportedInstruction;
+                    const src_off = -slot_off[ops[0].value.toIndex().?];
+                    const is_fp = (vd.elem == .f32 or vd.elem == .f64);
+
+                    if (ops[1] == .literal) {
+                        const idx = ops[1].literal.int;
+                        if (idx < 0 or idx >= vd.lanes) {
+                            try xb.ud2();
+                            continue;
+                        }
+                        const byte_disp = src_off + @as(i32, @intCast(idx)) * @as(i32, @intCast(vd.elem_bytes));
+                        if (is_fp) {
+                            const fw: encoder.FpWidth = if (vd.elem == .f64) .f64 else .f32;
+                            try xb.loadXmm(fw, .xmm0, .rbp, byte_disp);
+                            try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                        } else {
+                            try xb.loadGpr(memSizeForBytes(vd.elem_bytes), .rax, .rbp, byte_disp);
+                            try storeGprResult(&xb, slot_off, dst_val, @intCast(vd.elem_bytes * 8), .rax);
+                        }
+                    } else {
+                        const idx_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                        const idx_bits = intBitWidth(&mod.types, idx_ty, target);
+                        try loadGprOperand(&xb, mod, slot_off, ops[1], idx_ty, .rcx, idx_bits);
+                        try xb.cmpImm32(widthForBits(idx_bits), .rcx, @intCast(vd.lanes));
+                        const j_ok = try xb.jccRel32LocalPlaceholder(.b);
+                        try xb.ud2();
+                        xb.patchRel32At(j_ok, xb.currentOffset());
+                        if (idx_bits < 64) {
+                            // Clear upper bits in rcx when index was 8/16/32 bits (`mov ecx, ecx` via movGpr w32).
+                            try xb.movGpr(.w32, .rcx, .rcx);
+                        }
+                        try xb.movImm64(.rdx, vd.elem_bytes);
+                        try xb.imulGpr(.w64, .rcx, .rdx);
+                        try xb.leaDisp(.r10, .rbp, src_off);
+                        try xb.addGpr(.w64, .r10, .rcx);
+                        if (is_fp) {
+                            const fw: encoder.FpWidth = if (vd.elem == .f64) .f64 else .f32;
+                            try xb.loadXmm(fw, .xmm0, .r10, 0);
+                            try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                        } else {
+                            try xb.loadGpr(memSizeForBytes(vd.elem_bytes), .rax, .r10, 0);
+                            try storeGprResult(&xb, slot_off, dst_val, @intCast(vd.elem_bytes * 8), .rax);
+                        }
+                    }
+                },
+
+                .insertlane => {
+                    const dst_val = results[0];
+                    const vec_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    const vd = vecInfo(&mod.types, vec_ty) orelse return error.UnsupportedInstruction;
+                    const elem_ty = mod.types.get(vec_ty).?.vec.elem;
+                    const dst_off = -slot_off[dst_val.toIndex().?];
+                    const src_off = -slot_off[ops[0].value.toIndex().?];
+                    const is_fp = (vd.elem == .f32 or vd.elem == .f64);
+
+                    if (ops[2] == .literal) {
+                        const idx = ops[2].literal.int;
+                        if (idx < 0 or idx >= vd.lanes) {
+                            try xb.ud2();
+                            continue;
+                        }
+                        try copyStackBytes(&xb, dst_off, src_off, vd.total_bytes);
+                        const byte_disp = dst_off + @as(i32, @intCast(idx)) * @as(i32, @intCast(vd.elem_bytes));
+                        if (is_fp) {
+                            const fw: encoder.FpWidth = if (vd.elem == .f64) .f64 else .f32;
+                            try loadXmmOperand(&xb, mod, slot_off, ops[1], elem_ty, .xmm0);
+                            try xb.storeXmm(fw, .rbp, byte_disp, .xmm0);
+                        } else {
+                            try loadGprOperand(&xb, mod, slot_off, ops[1], elem_ty, .rax, @intCast(vd.elem_bytes * 8));
+                            try xb.storeGpr(memSizeForBytes(vd.elem_bytes), .rbp, byte_disp, .rax);
+                        }
+                    } else {
+                        const idx_ty = func.values.items[ops[2].value.toIndex().?].ty;
+                        const idx_bits = intBitWidth(&mod.types, idx_ty, target);
+                        try copyStackBytes(&xb, dst_off, src_off, vd.total_bytes);
+                        try loadGprOperand(&xb, mod, slot_off, ops[2], idx_ty, .rcx, idx_bits);
+                        try xb.cmpImm32(widthForBits(idx_bits), .rcx, @intCast(vd.lanes));
+                        const j_ok = try xb.jccRel32LocalPlaceholder(.b);
+                        try xb.ud2();
+                        xb.patchRel32At(j_ok, xb.currentOffset());
+                        if (idx_bits < 64) {
+                            try xb.movGpr(.w32, .rcx, .rcx);
+                        }
+                        try xb.movImm64(.rdx, vd.elem_bytes);
+                        try xb.imulGpr(.w64, .rcx, .rdx);
+                        try xb.leaDisp(.r10, .rbp, dst_off);
+                        try xb.addGpr(.w64, .r10, .rcx);
+                        if (is_fp) {
+                            const fw: encoder.FpWidth = if (vd.elem == .f64) .f64 else .f32;
+                            try loadXmmOperand(&xb, mod, slot_off, ops[1], elem_ty, .xmm0);
+                            try xb.storeXmm(fw, .r10, 0, .xmm0);
+                        } else {
+                            try loadGprOperand(&xb, mod, slot_off, ops[1], elem_ty, .rax, @intCast(vd.elem_bytes * 8));
+                            try xb.storeGpr(memSizeForBytes(vd.elem_bytes), .r10, 0, .rax);
+                        }
+                    }
+                },
+
+                .shuffle => {
+                    const dst_val = results[0];
+                    const res_ty = func.values.items[dst_val.toIndex().?].ty;
+                    const dst_vd = vecInfo(&mod.types, res_ty) orelse return error.UnsupportedInstruction;
+                    const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    const src_vd = vecInfo(&mod.types, src_ty) orelse return error.UnsupportedInstruction;
+                    const dst_off = -slot_off[dst_val.toIndex().?];
+                    const a_off = -slot_off[ops[0].value.toIndex().?];
+                    const b_off = -slot_off[ops[1].value.toIndex().?];
+                    const mask = extra.shuffle_mask.slice(u32, func.shuffle_indices.items);
+                    const ms = memSizeForBytes(dst_vd.elem_bytes);
+                    for (mask, 0..) |m_idx, i| {
+                        const s_off = if (m_idx < src_vd.lanes) a_off else b_off;
+                        const s_lane: i32 = @intCast(if (m_idx < src_vd.lanes) m_idx else m_idx - src_vd.lanes);
+                        const eb: i32 = @intCast(dst_vd.elem_bytes);
+                        try xb.loadGpr(ms, .rax, .rbp, s_off + s_lane * eb);
+                        try xb.storeGpr(ms, .rbp, dst_off + @as(i32, @intCast(i)) * eb, .rax);
+                    }
+                },
+
+                .reduce_add => {
+                    const dst_val = results[0];
+                    const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    const vd = vecInfo(&mod.types, src_ty) orelse return error.UnsupportedInstruction;
+                    const src_off = -slot_off[ops[0].value.toIndex().?];
+                    const ms = memSizeForBytes(vd.elem_bytes);
+                    const w: encoder.Width = if (vd.elem_bytes == 8) .w64 else .w32;
+                    try xb.loadGpr(ms, .rax, .rbp, src_off);
+                    var lane: i32 = 1;
+                    while (lane < @as(i32, @intCast(vd.lanes))) : (lane += 1) {
+                        try xb.loadGpr(ms, .rcx, .rbp, src_off + lane * @as(i32, @intCast(vd.elem_bytes)));
+                        try xb.addGpr(w, .rax, .rcx);
+                    }
+                    try storeGprResult(&xb, slot_off, dst_val, @intCast(vd.elem_bytes * 8), .rax);
+                },
+
+                .reduce_fadd, .reduce_fmul, .reduce_fmin, .reduce_fmax => {
+                    const dst_val = results[0];
+                    const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    const vd = vecInfo(&mod.types, src_ty) orelse return error.UnsupportedInstruction;
+                    if (vd.elem != .f32 and vd.elem != .f64) return error.UnsupportedInstruction;
+                    const fw: encoder.FpWidth = if (vd.elem == .f64) .f64 else .f32;
+                    const src_off = -slot_off[ops[0].value.toIndex().?];
+                    try xb.loadXmm(fw, .xmm0, .rbp, src_off);
+                    var lane: i32 = 1;
+                    while (lane < @as(i32, @intCast(vd.lanes))) : (lane += 1) {
+                        try xb.loadXmm(fw, .xmm1, .rbp, src_off + lane * @as(i32, @intCast(vd.elem_bytes)));
+                        switch (hop) {
+                            .reduce_fadd => try xb.addFp(fw, .xmm0, .xmm1),
+                            .reduce_fmul => try xb.mulFp(fw, .xmm0, .xmm1),
+                            .reduce_fmin => try emitStrictScalarFminMax(&xb, fw, false),
+                            .reduce_fmax => try emitStrictScalarFminMax(&xb, fw, true),
+                            else => unreachable,
+                        }
+                    }
+                    try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
+                },
+
+                .fence => {
+                    if (extra != .atomic_attrs) return error.UnsupportedInstruction;
+                    const decision = features_mod.legalizeAtomicOp(target, hop, .void, extra.atomic_attrs.scope);
+                    if (decision.action == .unsupported) return error.UnsupportedInstruction;
+                    if (extra.atomic_attrs.order == .seq_cst) {
+                        try xb.mfence();
+                    }
+                },
+
+                .atomic_load => {
+                    if (extra != .atomic_attrs) return error.UnsupportedInstruction;
+                    const ty_data = mod.types.get(inst.ty) orelse .void;
+                    const decision = features_mod.legalizeAtomicOp(target, hop, ty_data, extra.atomic_attrs.scope);
+                    if (decision.action == .unsupported) return error.UnsupportedInstruction;
+                    const dst_val = results[0];
+                    const bits = intBitWidth(&mod.types, inst.ty, target);
+                    const sz = memSizeForBytes(bits / 8);
+                    try loadGprOperand(&xb, mod, slot_off, ops[0], types.TypePool.ptr_host_id, .rcx, 64);
+                    try xb.loadGpr(sz, .rax, .rcx, 0);
+                    try storeGprResult(&xb, slot_off, dst_val, bits, .rax);
+                },
+
+                .atomic_store => {
+                    if (extra != .atomic_attrs) return error.UnsupportedInstruction;
+                    const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                    const ty_data = mod.types.get(val_ty) orelse .void;
+                    const decision = features_mod.legalizeAtomicOp(target, hop, ty_data, extra.atomic_attrs.scope);
+                    if (decision.action == .unsupported) return error.UnsupportedInstruction;
+                    const bits = intBitWidth(&mod.types, val_ty, target);
+                    const sz = memSizeForBytes(bits / 8);
+                    try loadGprOperand(&xb, mod, slot_off, ops[0], types.TypePool.ptr_host_id, .rcx, 64);
+                    try loadGprOperand(&xb, mod, slot_off, ops[1], val_ty, .rdx, bits);
+                    if (extra.atomic_attrs.order == .seq_cst) {
+                        try xb.xchgMemReg(sz, .rcx, .rdx);
+                    } else {
+                        try xb.storeGpr(sz, .rcx, 0, .rdx);
+                    }
+                },
+
+                .atomic_rmw_xchg,
+                .atomic_rmw_add,
+                .atomic_rmw_sub,
+                .atomic_rmw_and,
+                .atomic_rmw_or,
+                .atomic_rmw_xor,
+                .atomic_rmw_min_s,
+                .atomic_rmw_min_u,
+                .atomic_rmw_max_s,
+                .atomic_rmw_max_u,
+                => {
+                    if (extra != .atomic_attrs) return error.UnsupportedInstruction;
+                    const dst_val = results[0];
+                    const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                    const ty_data = mod.types.get(val_ty) orelse .void;
+                    const decision = features_mod.legalizeAtomicOp(target, hop, ty_data, extra.atomic_attrs.scope);
+                    if (decision.action == .unsupported) return error.UnsupportedInstruction;
+                    const bits = intBitWidth(&mod.types, val_ty, target);
+                    const sz = memSizeForBytes(bits / 8);
+                    const w = widthForBits(bits);
+                    try loadGprOperand(&xb, mod, slot_off, ops[0], types.TypePool.ptr_host_id, .rcx, 64);
+                    try loadGprOperand(&xb, mod, slot_off, ops[1], val_ty, .rdx, bits);
+
+                    if (hop == .atomic_rmw_xchg) {
+                        try xb.xchgMemReg(sz, .rcx, .rdx);
+                        try storeGprResult(&xb, slot_off, dst_val, bits, .rdx);
+                    } else if (hop == .atomic_rmw_add) {
+                        try xb.lockXaddMemReg(sz, .rcx, .rdx);
+                        try storeGprResult(&xb, slot_off, dst_val, bits, .rdx);
+                    } else if (hop == .atomic_rmw_sub) {
+                        try xb.negGpr(w, .rdx);
+                        try xb.lockXaddMemReg(sz, .rcx, .rdx);
+                        try storeGprResult(&xb, slot_off, dst_val, bits, .rdx);
+                    } else {
+                        // General CAS loop: rcx=ptr, rdx=rhs, rax=old, r8=new
+                        try xb.loadGpr(sz, .rax, .rcx, 0);
+                        const loop_off = xb.currentOffset();
+                        try xb.movGpr(.w64, .r8, .rax);
+                        switch (hop) {
+                            .atomic_rmw_and => try xb.andGpr(w, .r8, .rdx),
+                            .atomic_rmw_or => try xb.orGpr(w, .r8, .rdx),
+                            .atomic_rmw_xor => try xb.xorGpr(w, .r8, .rdx),
+                            .atomic_rmw_min_s, .atomic_rmw_max_s => {
+                                if (bits == 8) {
+                                    try xb.movsx8(.w32, .r9, .rax);
+                                    try xb.movsx8(.w32, .r10, .rdx);
+                                } else if (bits == 16) {
+                                    try xb.movsx16(.w32, .r9, .rax);
+                                    try xb.movsx16(.w32, .r10, .rdx);
+                                } else {
+                                    try xb.movGpr(w, .r9, .rax);
+                                    try xb.movGpr(w, .r10, .rdx);
+                                }
+                                try xb.cmpGpr(w, .r9, .r10);
+                                const cond: encoder.Cond = if (hop == .atomic_rmw_min_s) .g else .l;
+                                try xb.cmovcc(w, cond, .r8, .rdx);
+                            },
+                            .atomic_rmw_min_u, .atomic_rmw_max_u => {
+                                if (bits == 8) {
+                                    try xb.movzx8(.r9, .rax);
+                                    try xb.movzx8(.r10, .rdx);
+                                } else if (bits == 16) {
+                                    try xb.movzx16(.r9, .rax);
+                                    try xb.movzx16(.r10, .rdx);
+                                } else {
+                                    try xb.movGpr(.w32, .r9, .rax);
+                                    try xb.movGpr(.w32, .r10, .rdx);
+                                }
+                                try xb.cmpGpr(w, .r9, .r10);
+                                const cond: encoder.Cond = if (hop == .atomic_rmw_min_u) .a else .b;
+                                try xb.cmovcc(w, cond, .r8, .rdx);
+                            },
+                            else => unreachable,
+                        }
+                        try xb.lockCmpxchgMemReg(sz, .rcx, .r8);
+                        const j_retry = try xb.jccRel32LocalPlaceholder(.ne);
+                        xb.patchRel32At(j_retry, loop_off);
+                        try storeGprResult(&xb, slot_off, dst_val, bits, .rax);
+                    }
+                },
+
+                .atomic_cmpxchg, .atomic_cmpxchg_weak => {
+                    if (extra != .atomic_attrs) return error.UnsupportedInstruction;
+                    const obs_val = results[0];
+                    const ok_val = results[1];
+                    const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                    const ty_data = mod.types.get(val_ty) orelse .void;
+                    const decision = features_mod.legalizeAtomicOp(target, hop, ty_data, extra.atomic_attrs.scope);
+                    if (decision.action == .unsupported) return error.UnsupportedInstruction;
+                    const bits = intBitWidth(&mod.types, val_ty, target);
+                    const sz = memSizeForBytes(bits / 8);
+                    try loadGprOperand(&xb, mod, slot_off, ops[0], types.TypePool.ptr_host_id, .rcx, 64);
+                    try loadGprOperand(&xb, mod, slot_off, ops[1], val_ty, .rax, bits);
+                    try loadGprOperand(&xb, mod, slot_off, ops[2], val_ty, .rdx, bits);
+                    try xb.lockCmpxchgMemReg(sz, .rcx, .rdx);
+                    try xb.setcc(.e, .r8);
+                    try xb.movzx8(.r8, .r8);
+                    try storeGprResult(&xb, slot_off, obs_val, bits, .rax);
+                    try storeGprResult(&xb, slot_off, ok_val, 8, .r8);
+                },
 
                 else => return error.UnsupportedInstruction,
             }

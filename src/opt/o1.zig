@@ -19,6 +19,10 @@ const loops_mod = @import("loops.zig");
 pub const O1Options = struct {
     max_rounds: u32 = 2,
     verify_after: bool = true,
+    /// `WorkBudget.forOptLevel` tier for this run (O1 = 1; O2 policies may raise it).
+    budget_level: u32 = 1,
+    enable_inline: bool = true,
+    inline_config: inliner_mod.InlineConfig = .{},
 };
 
 pub const O1Stats = struct {
@@ -46,10 +50,10 @@ pub fn runO1(
 
     var am = analysis_mod.AnalysisManager.init(allocator);
     defer am.deinit();
-    var budget = budget_mod.WorkBudget.forOptLevel(1);
+    var budget = budget_mod.WorkBudget.forOptLevel(opts.budget_level);
     var stats: O1Stats = .{};
 
-    if (try inliner_mod.run(allocator, mod, .{}, &budget, remarks)) {
+    if (opts.enable_inline and try inliner_mod.run(allocator, mod, opts.inline_config, &budget, remarks)) {
         stats.any_changed = true;
     }
 

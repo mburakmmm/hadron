@@ -3,23 +3,36 @@ const ids = @import("../core/ids.zig");
 const types = @import("../hir/types.zig");
 const module_mod = @import("../hir/module.zig");
 const target_mod = @import("../target/target.zig");
+const math_helpers = @import("../target/math_helpers.zig");
 const memory = @import("memory.zig");
 
-pub const canonical_f32_nan: u32 = 0x7fc0_0000;
-pub const canonical_f64_nan: u64 = 0x7ff8_0000_0000_0000;
+pub const canonical_f16_nan: u16 = math_helpers.canonical_f16_nan;
+pub const canonical_bf16_nan: u16 = math_helpers.canonical_bf16_nan;
+pub const canonical_f32_nan: u32 = math_helpers.canonical_f32_nan;
+pub const canonical_f64_nan: u64 = math_helpers.canonical_f64_nan;
 
-/// Signless scalar and pointer runtime value holding exact bit representations.
+/// Fixed-width vector runtime value backed by lane scalars.
+pub const VecVal = struct {
+    elem_ty: ids.TypeId,
+    lanes: []const RuntimeValue,
+};
+
+/// Signless scalar, pointer, and fixed-vector runtime value holding exact bit representations.
 pub const RuntimeValue = union(enum) {
     bool_val: bool,
     i8_val: u8,
     i16_val: u16,
     i32_val: u32,
     i64_val: u64,
+    i128_val: u128,
     isize_val: u64,
+    f16_bits: u16,
+    bf16_bits: u16,
     f32_bits: u32,
     f64_bits: u64,
     ptr_val: memory.PointerVal,
     fnptr_val: memory.FnPtrVal,
+    vec_val: VecVal,
 
     pub fn eqlBits(a: RuntimeValue, b: RuntimeValue) bool {
         const Tag = std.meta.Tag(RuntimeValue);
@@ -30,11 +43,22 @@ pub const RuntimeValue = union(enum) {
             .i16_val => |v| v == b.i16_val,
             .i32_val => |v| v == b.i32_val,
             .i64_val => |v| v == b.i64_val,
+            .i128_val => |v| v == b.i128_val,
             .isize_val => |v| v == b.isize_val,
+            .f16_bits => |v| v == b.f16_bits,
+            .bf16_bits => |v| v == b.bf16_bits,
             .f32_bits => |v| v == b.f32_bits,
             .f64_bits => |v| v == b.f64_bits,
             .ptr_val => |v| memory.PointerVal.eqlBits(v, b.ptr_val),
             .fnptr_val => |v| v.func_idx == b.fnptr_val.func_idx,
+            .vec_val => |va| blk: {
+                const vb = b.vec_val;
+                if (!ids.TypeId.eql(va.elem_ty, vb.elem_ty) or va.lanes.len != vb.lanes.len) break :blk false;
+                for (va.lanes, vb.lanes) |la, lb| {
+                    if (!RuntimeValue.eqlBits(la, lb)) break :blk false;
+                }
+                break :blk true;
+            },
         };
     }
 
@@ -46,11 +70,23 @@ pub const RuntimeValue = union(enum) {
             .i16_val => ty_data == .i16,
             .i32_val => ty_data == .i32,
             .i64_val => ty_data == .i64,
+            .i128_val => ty_data == .i128,
             .isize_val => ty_data == .isize,
+            .f16_bits => ty_data == .f16,
+            .bf16_bits => ty_data == .bf16,
             .f32_bits => ty_data == .f32,
             .f64_bits => ty_data == .f64,
             .ptr_val => ty_data == .ptr,
             .fnptr_val => ty_data == .fnptr,
+            .vec_val => |vv| blk: {
+                if (ty_data != .vec) break :blk false;
+                const v = ty_data.vec;
+                if (vv.lanes.len != v.lanes or !ids.TypeId.eql(vv.elem_ty, v.elem)) break :blk false;
+                for (vv.lanes) |lane| {
+                    if (!lane.matchesType(v.elem, pool)) break :blk false;
+                }
+                break :blk true;
+            },
         };
     }
 };
@@ -94,12 +130,15 @@ pub fn fromLiteralForTarget(
                 .i16 => .{ .i16_val = @truncate(raw_bits) },
                 .i32 => .{ .i32_val = @truncate(raw_bits) },
                 .i64 => .{ .i64_val = @truncate(raw_bits) },
+                .i128 => .{ .i128_val = raw_bits },
                 .isize => .{ .isize_val = maskForBits(@truncate(raw_bits), pointer_bits) },
                 else => error.UnsupportedType,
             };
         },
         .float_f64 => |f| {
             return switch (ty_data) {
+                .f16 => .{ .f16_bits = math_helpers.f64BitsToF16(@bitCast(f)) },
+                .bf16 => .{ .bf16_bits = math_helpers.f64BitsToBf16(@bitCast(f)) },
                 .f32 => .{ .f32_bits = canonicalizeF32(@floatCast(f)) },
                 .f64 => .{ .f64_bits = canonicalizeF64(f) },
                 else => error.UnsupportedType,
@@ -107,6 +146,8 @@ pub fn fromLiteralForTarget(
         },
         .float_bits => |fb| {
             return switch (ty_data) {
+                .f16 => .{ .f16_bits = @truncate(fb.bits) },
+                .bf16 => .{ .bf16_bits = @truncate(fb.bits) },
                 .f32 => .{ .f32_bits = @truncate(fb.bits) },
                 .f64 => .{ .f64_bits = fb.bits },
                 else => error.UnsupportedType,
@@ -151,6 +192,10 @@ pub fn encodeScalarBytes(
             std.mem.writeInt(u64, out_buf[0..8], v, endian);
             return 8;
         },
+        .i128_val => |v| {
+            std.mem.writeInt(u128, out_buf[0..16], v, endian);
+            return 16;
+        },
         .isize_val => |v| {
             const pbytes = target.pointerBytes();
             if (pbytes == 4) {
@@ -159,6 +204,14 @@ pub fn encodeScalarBytes(
                 std.mem.writeInt(u64, out_buf[0..8], v, endian);
             }
             return pbytes;
+        },
+        .f16_bits => |v| {
+            std.mem.writeInt(u16, out_buf[0..2], v, endian);
+            return 2;
+        },
+        .bf16_bits => |v| {
+            std.mem.writeInt(u16, out_buf[0..2], v, endian);
+            return 2;
         },
         .f32_bits => |v| {
             std.mem.writeInt(u32, out_buf[0..4], v, endian);
@@ -189,6 +242,7 @@ pub fn encodeScalarBytes(
             out_tag.* = .{ .len = @intCast(pbytes), .kind = .{ .fn_ptr = fp } };
             return pbytes;
         },
+        .vec_val => return error.UnsupportedType,
     }
 }
 
@@ -215,6 +269,7 @@ pub fn decodeScalarBytes(
         .i16 => .{ .ok = .{ .i16_val = std.mem.readInt(u16, data[0..2], endian) } },
         .i32 => .{ .ok = .{ .i32_val = std.mem.readInt(u32, data[0..4], endian) } },
         .i64 => .{ .ok = .{ .i64_val = std.mem.readInt(u64, data[0..8], endian) } },
+        .i128 => .{ .ok = .{ .i128_val = std.mem.readInt(u128, data[0..16], endian) } },
         .isize => blk: {
             const v: u64 = if (target.pointerBytes() == 4)
                 std.mem.readInt(u32, data[0..4], endian)
@@ -222,8 +277,11 @@ pub fn decodeScalarBytes(
                 std.mem.readInt(u64, data[0..8], endian);
             break :blk .{ .ok = .{ .isize_val = v } };
         },
+        .f16 => .{ .ok = .{ .f16_bits = std.mem.readInt(u16, data[0..2], endian) } },
+        .bf16 => .{ .ok = .{ .bf16_bits = std.mem.readInt(u16, data[0..2], endian) } },
         .f32 => .{ .ok = .{ .f32_bits = std.mem.readInt(u32, data[0..4], endian) } },
         .f64 => .{ .ok = .{ .f64_bits = std.mem.readInt(u64, data[0..8], endian) } },
+        .f128 => .{ .unsupported = "f128 binary128 precision is reserved and unsupported" },
         .ptr => blk: {
             if (tag) |t| {
                 if (t.kind == .data_ptr) break :blk .{ .ok = .{ .ptr_val = t.kind.data_ptr } };

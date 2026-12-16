@@ -1,11 +1,13 @@
 const std = @import("std");
 const ids = @import("../../core/ids.zig");
 const types = @import("../../hir/types.zig");
+const fp_canon = @import("../../target/fp_canon.zig");
 const opcodes = @import("../../hir/opcodes.zig");
 const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
 const layout_mod = @import("../../target/layout.zig");
 const features_mod = @import("../../target/features.zig");
+const math_helpers = @import("../../target/math_helpers.zig");
 const mir = @import("../../mir/mir.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
@@ -126,6 +128,13 @@ pub const AArch64Op = enum(u16) {
     fcvtzu_sat64,
     fcvt_s2d,
     fcvt_d2s,
+    fcvt_h2s_gpr,
+    fcvt_h2d_gpr,
+    fcvt_s2h_gpr,
+    fcvt_d2h_gpr,
+    bf16_to_f32_gpr,
+    f32_to_bf16_gpr,
+    f64_to_bf16_gpr,
     fmov_gpr_to_fp32,
     fmov_gpr_to_fp64,
     fmov_fp_to_gpr32,
@@ -186,6 +195,63 @@ pub const AArch64Op = enum(u16) {
     memcpy_call,
     memmove_call,
     memset_call,
+    ldr128,
+    str128,
+    vadd,
+    vsub,
+    vmul,
+    vneg,
+    vand,
+    vorr,
+    veor,
+    vnot,
+    vfadd32,
+    vfadd64,
+    vfsub32,
+    vfsub64,
+    vfmul32,
+    vfmul64,
+    vfdiv32,
+    vfdiv64,
+    vfsqrt32,
+    vfsqrt64,
+    /// HIR §5.2: def = canonical-NaN(use); scalar f32/f64 and 128-bit f32x4/f64x2.
+    fcanon32,
+    fcanon64,
+    vfcanon32,
+    vfcanon64,
+    vfneg32,
+    vfneg64,
+    vfabs32,
+    vfabs64,
+    vfmla32,
+    vfmla64,
+    vfmin32,
+    vfmin64,
+    vfmax32,
+    vfmax64,
+    vdup_gpr,
+    vdup_fp,
+    vins_gpr,
+    vins_fp,
+    vins_dyn_gpr,
+    vins_dyn_fp,
+    vextract_gpr,
+    vextract_fp,
+    vextract_dyn_gpr,
+    vextract_dyn_fp,
+    vshuffle128,
+    vreduce_add,
+    vreduce_fstrict,
+    vscvtf32,
+    vucvtf32,
+    vscvtf64,
+    vucvtf64,
+    fence,
+    atomic_load,
+    atomic_store,
+    atomic_rmw,
+    atomic_cmpxchg,
 };
 
 pub const SelectError = error{
@@ -200,15 +266,146 @@ pub const SelectError = error{
     OutOfMemory,
 };
 
+fn vecSizeForElemData(data: types.TypeData) ?encoder.VecSize {
+    return switch (data) {
+        .i8 => .b16,
+        .i16 => .h8,
+        .i32, .f32 => .s4,
+        .i64, .f64 => .d2,
+        else => null,
+    };
+}
+
 fn regClassForType(pool: *const types.TypePool, ty_id: ids.TypeId) ?mir.RegClass {
     const data = pool.get(ty_id) orelse return null;
     return switch (data) {
-        .bool, .i8, .i16, .i32 => .gpr32,
+        .bool, .i8, .i16, .i32, .f16, .bf16 => .gpr32,
         .i64, .isize, .ptr, .fnptr => .gpr64,
         .f32 => .fp32,
         .f64 => .fp64,
+        .vec => |v| blk: {
+            const elem_data = pool.get(v.elem) orelse break :blk null;
+            const elem_bits: u32 = switch (elem_data) {
+                .i8 => 8,
+                .i16 => 16,
+                .i32, .f32 => 32,
+                .i64, .f64 => 64,
+                else => break :blk null,
+            };
+            if (elem_bits * v.lanes == 128) break :blk .vec128;
+            break :blk null;
+        },
         else => null,
     };
+}
+
+const I128Pair = struct {
+    lo: mir.VReg,
+    hi: mir.VReg,
+};
+
+fn splitU128(val: i128) struct { lo: u64, hi: u64 } {
+    const u: u128 = @bitCast(val);
+    return .{
+        .lo = @truncate(u),
+        .hi = @truncate(u >> 64),
+    };
+}
+
+fn materializeI128Operand(
+    mfunc: *mir.MFunction,
+    blk_id: mir.MBlockId,
+    operand: module_mod.Operand,
+    i128_pairs: []const ?I128Pair,
+) !I128Pair {
+    switch (operand) {
+        .value => |v| return i128_pairs[v.toIndex().?].?,
+        .literal => |lit| {
+            const parts = splitU128(lit.int);
+            const lo = try mfunc.newVReg(.gpr64);
+            const hi = try mfunc.newVReg(.gpr64);
+            _ = try mfunc.appendInst(blk_id, .{ .op = .const_int }, &.{
+                .{ .kind = .{ .reg = .{ .vreg = lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                .{ .kind = .{ .imm_i64 = @bitCast(parts.lo) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            });
+            _ = try mfunc.appendInst(blk_id, .{ .op = .const_int }, &.{
+                .{ .kind = .{ .reg = .{ .vreg = hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                .{ .kind = .{ .imm_i64 = @bitCast(parts.hi) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            });
+            return .{ .lo = lo, .hi = hi };
+        },
+    }
+}
+
+fn emitAdd128Expanded(mfunc: *mir.MFunction, blk_id: mir.MBlockId, dst: I128Pair, a: I128Pair, b: I128Pair) !void {
+    const tmp_lo = try mfunc.newVReg(.gpr64);
+    _ = try mfunc.appendInst(blk_id, targetInst(.add64, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = tmp_lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = a.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = b.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    const carry32 = try mfunc.newVReg(.gpr32);
+    var mi_c = targetInst(.cmp_set64, false);
+    mi_c.clobbers_flags = true;
+    _ = try mfunc.appendInst(blk_id, mi_c, &.{
+        .{ .kind = .{ .reg = .{ .vreg = carry32 } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+        .{ .kind = .{ .reg = .{ .vreg = tmp_lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = a.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .imm_u64 = @backingInt(encoder.Cond.cc) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+    });
+    const carry64 = try mfunc.newVReg(.gpr64);
+    _ = try mfunc.appendInst(blk_id, targetInst(.uxtw64, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = carry64 } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = carry32 } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+    });
+    const tmp_hi = try mfunc.newVReg(.gpr64);
+    _ = try mfunc.appendInst(blk_id, targetInst(.add64, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = tmp_hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = a.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = b.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mfunc.appendInst(blk_id, .{ .op = .copy }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = dst.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = tmp_lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mfunc.appendInst(blk_id, targetInst(.add64, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = dst.hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = tmp_hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = carry64 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+}
+
+fn emitSub128Expanded(mfunc: *mir.MFunction, blk_id: mir.MBlockId, dst: I128Pair, a: I128Pair, b: I128Pair) !void {
+    const borrow32 = try mfunc.newVReg(.gpr32);
+    var mi_b = targetInst(.cmp_set64, false);
+    mi_b.clobbers_flags = true;
+    _ = try mfunc.appendInst(blk_id, mi_b, &.{
+        .{ .kind = .{ .reg = .{ .vreg = borrow32 } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+        .{ .kind = .{ .reg = .{ .vreg = a.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = b.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .imm_u64 = @backingInt(encoder.Cond.cc) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+    });
+    const borrow64 = try mfunc.newVReg(.gpr64);
+    _ = try mfunc.appendInst(blk_id, targetInst(.uxtw64, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = borrow64 } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = borrow32 } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+    });
+    const tmp_hi = try mfunc.newVReg(.gpr64);
+    _ = try mfunc.appendInst(blk_id, targetInst(.sub64, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = tmp_hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = a.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = b.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mfunc.appendInst(blk_id, targetInst(.sub64, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = dst.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = a.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = b.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mfunc.appendInst(blk_id, targetInst(.sub64, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = dst.hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = tmp_hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .vreg = borrow64 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
 }
 
 fn is64BitClass(class: mir.RegClass) bool {
@@ -331,6 +528,17 @@ fn materializeLiteral(
             });
         },
         .float_f64 => |f| {
+            if (ty_data == .f16 or ty_data == .bf16) {
+                const bits: u16 = if (ty_data == .f16)
+                    math_helpers.f64BitsToF16(@bitCast(f))
+                else
+                    math_helpers.f64BitsToBf16(@bitCast(f));
+                _ = try mfunc.appendInst(blk_id, .{ .op = .const_int }, &.{
+                    .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                    .{ .kind = .{ .imm_i64 = bits }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                });
+                return dst;
+            }
             const bits: u64 = if (ty_data == .f32) blk: {
                 const f32v: f32 = @floatCast(f);
                 const u32b: u32 = if (std.math.isNan(f32v)) 0x7fc0_0000 else @bitCast(f32v);
@@ -344,6 +552,13 @@ fn materializeLiteral(
             });
         },
         .float_bits => |fb| {
+            if (ty_data == .f16 or ty_data == .bf16) {
+                _ = try mfunc.appendInst(blk_id, .{ .op = .const_int }, &.{
+                    .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                    .{ .kind = .{ .imm_i64 = @intCast(fb.bits & 0xffff) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                });
+                return dst;
+            }
             _ = try mfunc.appendInst(blk_id, .{ .op = .const_fp }, &.{
                 .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = class } },
                 .{ .kind = .{ .imm_u64 = fb.bits }, .role = .use, .constraint = .{ .any_in_class = class } },
@@ -367,6 +582,95 @@ fn materializeOperand(
     };
 }
 
+fn emitAArch64FpConvert(
+    mfunc: *mir.MFunction,
+    blk_id: mir.MBlockId,
+    dst: mir.VReg,
+    dst_data: types.TypeData,
+    src: mir.VReg,
+    src_data: types.TypeData,
+) !void {
+    if (std.meta.activeTag(src_data) == std.meta.activeTag(dst_data)) {
+        const rc = mfunc.vregs.items[dst.toIndex().?];
+        _ = try mfunc.appendInst(blk_id, .{ .op = .copy }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = rc } },
+            .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = rc } },
+        });
+        return;
+    }
+
+    const appendConv = struct {
+        fn go(mf: *mir.MFunction, blk: mir.MBlockId, aop: AArch64Op, d: mir.VReg, d_rc: mir.RegClass, s: mir.VReg, s_rc: mir.RegClass, clobbers: bool) !void {
+            var mi = targetInst(aop, false);
+            mi.clobbers_flags = clobbers;
+            _ = try mf.appendInst(blk, mi, &.{
+                .{ .kind = .{ .reg = .{ .vreg = d } }, .role = .def, .constraint = .{ .any_in_class = d_rc } },
+                .{ .kind = .{ .reg = .{ .vreg = s } }, .role = .use, .constraint = .{ .any_in_class = s_rc } },
+            });
+        }
+    }.go;
+
+    switch (src_data) {
+        .f16 => switch (dst_data) {
+            .f32 => try appendConv(mfunc, blk_id, .fcvt_h2s_gpr, dst, .fp32, src, .gpr32, true),
+            .f64 => try appendConv(mfunc, blk_id, .fcvt_h2d_gpr, dst, .fp64, src, .gpr32, true),
+            .bf16 => {
+                const tmp32 = try mfunc.newVReg(.fp32);
+                try appendConv(mfunc, blk_id, .fcvt_h2s_gpr, tmp32, .fp32, src, .gpr32, true);
+                try appendConv(mfunc, blk_id, .f32_to_bf16_gpr, dst, .gpr32, tmp32, .fp32, true);
+            },
+            else => return error.UnsupportedInstruction,
+        },
+        .bf16 => switch (dst_data) {
+            .f32 => try appendConv(mfunc, blk_id, .bf16_to_f32_gpr, dst, .fp32, src, .gpr32, true),
+            .f64 => {
+                const tmp32 = try mfunc.newVReg(.fp32);
+                try appendConv(mfunc, blk_id, .bf16_to_f32_gpr, tmp32, .fp32, src, .gpr32, true);
+                try appendConv(mfunc, blk_id, .fcvt_s2d, dst, .fp64, tmp32, .fp32, false);
+            },
+            .f16 => {
+                const tmp32 = try mfunc.newVReg(.fp32);
+                try appendConv(mfunc, blk_id, .bf16_to_f32_gpr, tmp32, .fp32, src, .gpr32, true);
+                try appendConv(mfunc, blk_id, .fcvt_s2h_gpr, dst, .gpr32, tmp32, .fp32, true);
+            },
+            else => return error.UnsupportedInstruction,
+        },
+        .f32 => switch (dst_data) {
+            .f16 => try appendConv(mfunc, blk_id, .fcvt_s2h_gpr, dst, .gpr32, src, .fp32, true),
+            .bf16 => try appendConv(mfunc, blk_id, .f32_to_bf16_gpr, dst, .gpr32, src, .fp32, true),
+            .f64 => try appendConv(mfunc, blk_id, .fcvt_s2d, dst, .fp64, src, .fp32, false),
+            else => return error.UnsupportedInstruction,
+        },
+        .f64 => switch (dst_data) {
+            .f16 => try appendConv(mfunc, blk_id, .fcvt_d2h_gpr, dst, .gpr32, src, .fp64, true),
+            .bf16 => try appendConv(mfunc, blk_id, .f64_to_bf16_gpr, dst, .gpr32, src, .fp64, true),
+            .f32 => try appendConv(mfunc, blk_id, .fcvt_d2s, dst, .fp32, src, .fp64, false),
+            else => return error.UnsupportedInstruction,
+        },
+        else => return error.UnsupportedInstruction,
+    }
+}
+
+fn appendEdgeArgVRegs(
+    allocator: std.mem.Allocator,
+    mfunc: *mir.MFunction,
+    cur_mblk: mir.MBlockId,
+    eo: module_mod.Operand,
+    p_ty: ids.TypeId,
+    val_to_vreg: []const mir.VReg,
+    i128_pairs: []const ?I128Pair,
+    pool: *const types.TypePool,
+    out: *std.ArrayList(mir.VReg),
+) !void {
+    if (pool.get(p_ty).? == .i128) {
+        const p = try materializeI128Operand(mfunc, cur_mblk, eo, i128_pairs);
+        try out.append(allocator, p.lo);
+        try out.append(allocator, p.hi);
+    } else {
+        try out.append(allocator, try materializeOperand(mfunc, cur_mblk, eo, p_ty, val_to_vreg, pool));
+    }
+}
+
 pub fn selectFunction(
     allocator: std.mem.Allocator,
     target: target_mod.Target,
@@ -381,10 +685,14 @@ pub fn selectFunction(
     var mfunc = mir.MFunction.init(allocator, func.name);
     errdefer mfunc.deinit();
 
-    // Map all HIR values to typed MIR virtual registers.
+    // Map all HIR values to typed MIR virtual registers (or GPR pairs for i128).
     const val_to_vreg = try allocator.alloc(mir.VReg, func.values.items.len);
     defer allocator.free(val_to_vreg);
     @memset(val_to_vreg, mir.VReg.invalid);
+
+    const i128_pairs = try allocator.alloc(?I128Pair, func.values.items.len);
+    defer allocator.free(i128_pairs);
+    @memset(i128_pairs, null);
 
     const block_map = try allocator.alloc(mir.MBlockId, func.blocks.items.len);
     defer allocator.free(block_map);
@@ -398,16 +706,29 @@ pub fn selectFunction(
 
         for (func.blocks.items[b_idx].params.items) |bp_val| {
             const p_ty = func.values.items[bp_val.toIndex().?].ty;
-            const rc = regClassForType(&mod.types, p_ty) orelse return error.UnsupportedInstruction;
-            const vr = try mfunc.addBlockParam(mblk, rc);
-            val_to_vreg[bp_val.toIndex().?] = vr;
+            if (mod.types.get(p_ty).? == .i128) {
+                const lo = try mfunc.addBlockParam(mblk, .gpr64);
+                const hi = try mfunc.addBlockParam(mblk, .gpr64);
+                i128_pairs[bp_val.toIndex().?] = .{ .lo = lo, .hi = hi };
+            } else {
+                const rc = regClassForType(&mod.types, p_ty) orelse return error.UnsupportedInstruction;
+                const vr = try mfunc.addBlockParam(mblk, rc);
+                val_to_vreg[bp_val.toIndex().?] = vr;
+            }
         }
     }
 
     for (func.values.items, 0..) |val, v_idx| {
-        if (val_to_vreg[v_idx].isValid()) continue;
-        const rc = regClassForType(&mod.types, val.ty) orelse return error.UnsupportedInstruction;
-        val_to_vreg[v_idx] = try mfunc.newVReg(rc);
+        if (val_to_vreg[v_idx].isValid() or i128_pairs[v_idx] != null) continue;
+        if (mod.types.get(val.ty).? == .i128) {
+            i128_pairs[v_idx] = .{
+                .lo = try mfunc.newVReg(.gpr64),
+                .hi = try mfunc.newVReg(.gpr64),
+            };
+        } else {
+            const rc = regClassForType(&mod.types, val.ty) orelse return error.UnsupportedInstruction;
+            val_to_vreg[v_idx] = try mfunc.newVReg(rc);
+        }
     }
 
     // Classify function ABI signature and materialize entry parameters.
@@ -459,6 +780,16 @@ pub fn selectFunction(
     var scratch_ops: std.ArrayList(module_mod.Operand) = .empty;
     defer scratch_ops.deinit(allocator);
 
+    // HIR §5.2: NaN-producing FP results with bit-observing uses are computed into a raw vreg and
+    // canonicalized into the value's vreg before the next instruction of the block.
+    const nan_plan = fp_canon.plan(allocator, mod, func) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.UnsupportedInstruction,
+    };
+    defer allocator.free(nan_plan);
+    const PendingCanon = struct { value: usize, raw: mir.VReg, dst: mir.VReg, op: AArch64Op, class: mir.RegClass };
+    var pending_canon: ?PendingCanon = null;
+
     for (func.block_order.items) |hir_blk_id| {
         const b_idx = hir_blk_id.toIndex().?;
         const hir_blk = &func.blocks.items[b_idx];
@@ -473,6 +804,32 @@ pub fn selectFunction(
             const results = func.instResults(inst_id) orelse &.{};
             const extra = func.instExtra(inst_id) orelse .none;
 
+            if (pending_canon) |pc| {
+                _ = try mfunc.appendInst(cur_mblk, targetInst(pc.op, false), &.{
+                    .{ .kind = .{ .reg = .{ .vreg = pc.dst } }, .role = .def, .constraint = .{ .any_in_class = pc.class } },
+                    .{ .kind = .{ .reg = .{ .vreg = pc.raw } }, .role = .use, .constraint = .{ .any_in_class = pc.class } },
+                });
+                val_to_vreg[pc.value] = pc.dst;
+                pending_canon = null;
+            }
+            if (results.len == 1 and nan_plan[results[0].toIndex().?]) {
+                const ri = results[0].toIndex().?;
+                const dst = val_to_vreg[ri];
+                const class = mfunc.vregs.items[dst.toIndex().?];
+                const res_ty = func.values.items[ri].ty;
+                const is64 = fp_canon.fpFormat(&mod.types, res_ty).? == .f64;
+                const cop: ?AArch64Op = switch (class) {
+                    .fp32, .fp64 => if (is64) .fcanon64 else .fcanon32,
+                    .vec128 => if (is64) .vfcanon64 else .vfcanon32,
+                    else => null,
+                };
+                if (cop) |op| {
+                    const raw = try mfunc.newVReg(class);
+                    val_to_vreg[ri] = raw;
+                    pending_canon = .{ .value = ri, .raw = raw, .dst = dst, .op = op, .class = class };
+                }
+            }
+
             scratch_ops.clearRetainingCapacity();
             const ops: []const module_mod.Operand = if (func.instRichOperands(inst_id)) |rich|
                 rich
@@ -485,18 +842,71 @@ pub fn selectFunction(
 
             const primary_ty: ids.TypeId = if (results.len > 0)
                 func.values.items[results[0].toIndex().?].ty
+            else if (hir_op == .atomic_store and ops.len >= 2 and ops[1] == .value)
+                func.values.items[ops[1].value.toIndex().?].ty
             else if (ops.len > 0 and ops[0] == .value)
                 func.values.items[ops[0].value.toIndex().?].ty
             else
                 inst.ty;
             const primary_ty_data = mod.types.get(primary_ty) orelse .void;
-            const decision = features_mod.legalizeScalarOp(target, features, hir_op, primary_ty_data);
-            if (decision.action == .unsupported) return error.UnsupportedInstruction;
+            const is_atomic_op = (opcodes.info(hir_op).family == .atomic);
+            const is_vec_op = (primary_ty_data == .vec or switch (hir_op) {
+                .splat,
+                .extractlane,
+                .insertlane,
+                .shuffle,
+                .vselect,
+                .reduce_add,
+                .reduce_mul,
+                .reduce_and,
+                .reduce_or,
+                .reduce_xor,
+                .reduce_min_s,
+                .reduce_min_u,
+                .reduce_max_s,
+                .reduce_max_u,
+                .reduce_any,
+                .reduce_all,
+                .reduce_fadd,
+                .reduce_fmul,
+                .reduce_fmin,
+                .reduce_fmax,
+                .vload_masked,
+                .vstore_masked,
+                .gather,
+                .scatter,
+                => true,
+                else => false,
+            });
+            if (is_atomic_op) {
+                const scope: module_mod.AtomicScope = if (extra == .atomic_attrs) extra.atomic_attrs.scope else .system;
+                const decision = features_mod.legalizeAtomicOp(target, hir_op, primary_ty_data, scope);
+                if (decision.action == .unsupported) return error.UnsupportedInstruction;
+            } else if (is_vec_op) {
+                if (!features.fp or !features.neon) return error.UnsupportedInstruction;
+            } else {
+                const decision = features_mod.legalizeScalarOp(target, features, hir_op, primary_ty_data);
+                if (decision.action == .unsupported) return error.UnsupportedInstruction;
+            }
 
             switch (hir_op) {
                 .const_op => {
-                    const dst = val_to_vreg[results[0].toIndex().?];
-                    const res_ty = func.values.items[results[0].toIndex().?].ty;
+                    const res_idx = results[0].toIndex().?;
+                    const res_ty = func.values.items[res_idx].ty;
+                    if (mod.types.get(res_ty).? == .i128) {
+                        const dst_p = i128_pairs[res_idx].?;
+                        const parts = splitU128(ops[0].literal.int);
+                        _ = try mfunc.appendInst(cur_mblk, .{ .op = .const_int }, &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .imm_i64 = @bitCast(parts.lo) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        _ = try mfunc.appendInst(cur_mblk, .{ .op = .const_int }, &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst_p.hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .imm_i64 = @bitCast(parts.hi) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        continue;
+                    }
+                    const dst = val_to_vreg[res_idx];
                     const tmp = try materializeLiteral(&mfunc, cur_mblk, ops[0].literal, res_ty, &mod.types);
                     const rc = mfunc.vregs.items[dst.toIndex().?];
                     _ = try mfunc.appendInst(cur_mblk, .{ .op = .copy }, &.{
@@ -506,9 +916,61 @@ pub fn selectFunction(
                 },
 
                 .add, .sub, .mul, .sdiv, .udiv, .bit_and, .bit_or, .bit_xor, .shl, .lshr, .ashr, .rotr => {
-                    const dst = val_to_vreg[results[0].toIndex().?];
-                    const res_ty = func.values.items[results[0].toIndex().?].ty;
+                    const res_idx = results[0].toIndex().?;
+                    const res_ty = func.values.items[res_idx].ty;
+                    if (mod.types.get(res_ty).? == .i128) {
+                        const dst_p = i128_pairs[res_idx].?;
+                        const a_p = try materializeI128Operand(&mfunc, cur_mblk, ops[0], i128_pairs);
+                        const b_p = try materializeI128Operand(&mfunc, cur_mblk, ops[1], i128_pairs);
+                        switch (hir_op) {
+                            .add => try emitAdd128Expanded(&mfunc, cur_mblk, dst_p, a_p, b_p),
+                            .sub => try emitSub128Expanded(&mfunc, cur_mblk, dst_p, a_p, b_p),
+                            .bit_and, .bit_or, .bit_xor => {
+                                const aop: AArch64Op = switch (hir_op) {
+                                    .bit_and => .and64,
+                                    .bit_or => .orr64,
+                                    .bit_xor => .eor64,
+                                    else => unreachable,
+                                };
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = a_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = b_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                });
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst_p.hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = a_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = b_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                });
+                            },
+                            else => return error.UnsupportedInstruction,
+                        }
+                        continue;
+                    }
+                    const dst = val_to_vreg[res_idx];
                     const rc = mfunc.vregs.items[dst.toIndex().?];
+                    if (rc == .vec128) {
+                        const v_td = mod.types.get(res_ty).?.vec;
+                        const vec_sz = vecSizeForElemData(mod.types.get(v_td.elem).?) orelse return error.UnsupportedInstruction;
+                        const lhs = val_to_vreg[ops[0].value.toIndex().?];
+                        const rhs = val_to_vreg[ops[1].value.toIndex().?];
+                        const aop: AArch64Op = switch (hir_op) {
+                            .add => .vadd,
+                            .sub => .vsub,
+                            .mul => .vmul,
+                            .bit_and => .vand,
+                            .bit_or => .vorr,
+                            .bit_xor => .veor,
+                            else => return error.UnsupportedInstruction,
+                        };
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = lhs } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = rhs } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        });
+                        continue;
+                    }
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const is64 = is64BitClass(rc);
                     const raw_lhs = try materializeOperand(&mfunc, cur_mblk, ops[0], res_ty, val_to_vreg, &mod.types);
@@ -824,9 +1286,48 @@ pub fn selectFunction(
                 },
 
                 .neg, .bit_not, .clz, .ctz, .popcnt, .bswap, .bitrev => {
-                    const dst = val_to_vreg[results[0].toIndex().?];
-                    const res_ty = func.values.items[results[0].toIndex().?].ty;
+                    const res_idx = results[0].toIndex().?;
+                    const res_ty = func.values.items[res_idx].ty;
+                    if (mod.types.get(res_ty).? == .i128) {
+                        const dst_p = i128_pairs[res_idx].?;
+                        const src_p = i128_pairs[ops[0].value.toIndex().?].?;
+                        switch (hir_op) {
+                            .neg => {
+                                const z_p = try materializeI128Operand(&mfunc, cur_mblk, .{ .literal = .{ .int = 0 } }, i128_pairs);
+                                try emitSub128Expanded(&mfunc, cur_mblk, dst_p, z_p, src_p);
+                            },
+                            .bit_not => {
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(.mvn64, false), &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = src_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                });
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(.mvn64, false), &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst_p.hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = src_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                });
+                            },
+                            else => return error.UnsupportedInstruction,
+                        }
+                        continue;
+                    }
+                    const dst = val_to_vreg[res_idx];
                     const rc = mfunc.vregs.items[dst.toIndex().?];
+                    if (rc == .vec128) {
+                        const v_td = mod.types.get(res_ty).?.vec;
+                        const vec_sz = vecSizeForElemData(mod.types.get(v_td.elem).?) orelse return error.UnsupportedInstruction;
+                        const src = val_to_vreg[ops[0].value.toIndex().?];
+                        const aop: AArch64Op = switch (hir_op) {
+                            .neg => .vneg,
+                            .bit_not => .vnot,
+                            else => return error.UnsupportedInstruction,
+                        };
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        });
+                        continue;
+                    }
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const is64 = is64BitClass(rc);
                     const src = val_to_vreg[ops[0].value.toIndex().?];
@@ -946,6 +1447,90 @@ pub fn selectFunction(
                         func.values.items[ops[0].value.toIndex().?].ty
                     else
                         func.values.items[ops[1].value.toIndex().?].ty;
+                    if (mod.types.get(cmp_ty).? == .i128) {
+                        const a_p = try materializeI128Operand(&mfunc, cur_mblk, ops[0], i128_pairs);
+                        const b_p = try materializeI128Operand(&mfunc, cur_mblk, ops[1], i128_pairs);
+                        if (hir_op == .icmp_eq or hir_op == .icmp_ne) {
+                            const d_lo = try mfunc.newVReg(.gpr64);
+                            const d_hi = try mfunc.newVReg(.gpr64);
+                            const comb = try mfunc.newVReg(.gpr64);
+                            const z64 = try materializeLiteral(&mfunc, cur_mblk, .{ .int = 0 }, types.TypePool.i64_id, &mod.types);
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.eor64, false), &.{
+                                .{ .kind = .{ .reg = .{ .vreg = d_lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = a_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = b_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            });
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.eor64, false), &.{
+                                .{ .kind = .{ .reg = .{ .vreg = d_hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = a_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = b_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            });
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.orr64, false), &.{
+                                .{ .kind = .{ .reg = .{ .vreg = comb } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = d_lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = d_hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            });
+                            var mi = targetInst(.cmp_set64, false);
+                            mi.clobbers_flags = true;
+                            _ = try mfunc.appendInst(cur_mblk, mi, &.{
+                                .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = comb } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = z64 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .imm_u64 = @backingInt(icmpToCond(hir_op)) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                        } else {
+                            const hi_cond: encoder.Cond = switch (hir_op) {
+                                .icmp_slt, .icmp_sle => .lt,
+                                .icmp_sgt, .icmp_sge => .gt,
+                                .icmp_ult, .icmp_ule => .cc,
+                                .icmp_ugt, .icmp_uge => .hi,
+                                else => unreachable,
+                            };
+                            const lo_cond: encoder.Cond = switch (hir_op) {
+                                .icmp_slt, .icmp_ult => .cc,
+                                .icmp_sle, .icmp_ule => .ls,
+                                .icmp_sgt, .icmp_ugt => .hi,
+                                .icmp_sge, .icmp_uge => .cs,
+                                else => unreachable,
+                            };
+                            const eq_hi = try mfunc.newVReg(.gpr32);
+                            const res_hi = try mfunc.newVReg(.gpr32);
+                            const res_lo = try mfunc.newVReg(.gpr32);
+                            var mi_eq = targetInst(.cmp_set64, false);
+                            mi_eq.clobbers_flags = true;
+                            _ = try mfunc.appendInst(cur_mblk, mi_eq, &.{
+                                .{ .kind = .{ .reg = .{ .vreg = eq_hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = a_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = b_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .imm_u64 = @backingInt(encoder.Cond.eq) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                            var mi_hi = targetInst(.cmp_set64, false);
+                            mi_hi.clobbers_flags = true;
+                            _ = try mfunc.appendInst(cur_mblk, mi_hi, &.{
+                                .{ .kind = .{ .reg = .{ .vreg = res_hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = a_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = b_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .imm_u64 = @backingInt(hi_cond) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                            var mi_lo = targetInst(.cmp_set64, false);
+                            mi_lo.clobbers_flags = true;
+                            _ = try mfunc.appendInst(cur_mblk, mi_lo, &.{
+                                .{ .kind = .{ .reg = .{ .vreg = res_lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = a_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .reg = .{ .vreg = b_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                .{ .kind = .{ .imm_u64 = @backingInt(lo_cond) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                            var mi_sel = targetInst(.csel32, false);
+                            mi_sel.clobbers_flags = true;
+                            _ = try mfunc.appendInst(cur_mblk, mi_sel, &.{
+                                .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = eq_hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = res_lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = res_hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                        }
+                        continue;
+                    }
                     const cmp_rc = regClassForType(&mod.types, cmp_ty) orelse return error.UnsupportedInstruction;
                     const cmp_bits = intBitWidth(&mod.types, cmp_ty, target);
                     const is_signed_cmp = (hir_op == .icmp_slt or hir_op == .icmp_sle or hir_op == .icmp_sgt or hir_op == .icmp_sge);
@@ -973,10 +1558,33 @@ pub fn selectFunction(
                 },
 
                 .select => {
-                    const dst = val_to_vreg[results[0].toIndex().?];
-                    const res_ty = func.values.items[results[0].toIndex().?].ty;
-                    const rc = mfunc.vregs.items[dst.toIndex().?];
+                    const res_idx = results[0].toIndex().?;
+                    const res_ty = func.values.items[res_idx].ty;
                     const cond_v = try materializeOperand(&mfunc, cur_mblk, ops[0], types.TypePool.bool_id, val_to_vreg, &mod.types);
+                    if (mod.types.get(res_ty).? == .i128) {
+                        const dst_p = i128_pairs[res_idx].?;
+                        const t_p = try materializeI128Operand(&mfunc, cur_mblk, ops[1], i128_pairs);
+                        const f_p = try materializeI128Operand(&mfunc, cur_mblk, ops[2], i128_pairs);
+                        var mi_lo = targetInst(.csel64, false);
+                        mi_lo.clobbers_flags = true;
+                        _ = try mfunc.appendInst(cur_mblk, mi_lo, &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = cond_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            .{ .kind = .{ .reg = .{ .vreg = t_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = f_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        var mi_hi = targetInst(.csel64, false);
+                        mi_hi.clobbers_flags = true;
+                        _ = try mfunc.appendInst(cur_mblk, mi_hi, &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst_p.hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = cond_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            .{ .kind = .{ .reg = .{ .vreg = t_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = f_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        continue;
+                    }
+                    const dst = val_to_vreg[res_idx];
+                    const rc = mfunc.vregs.items[dst.toIndex().?];
                     const t_v = try materializeOperand(&mfunc, cur_mblk, ops[1], res_ty, val_to_vreg, &mod.types);
                     const f_v = try materializeOperand(&mfunc, cur_mblk, ops[2], res_ty, val_to_vreg, &mod.types);
                     const aop: AArch64Op = switch (rc) {
@@ -1000,6 +1608,27 @@ pub fn selectFunction(
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const res_ty = func.values.items[results[0].toIndex().?].ty;
                     const rc = mfunc.vregs.items[dst.toIndex().?];
+                    if (rc == .vec128) {
+                        const elem_td = mod.types.get(mod.types.get(res_ty).?.vec.elem).?;
+                        const is64_elem = (elem_td == .f64);
+                        const lhs = val_to_vreg[ops[0].value.toIndex().?];
+                        const rhs = val_to_vreg[ops[1].value.toIndex().?];
+                        const aop: AArch64Op = switch (hir_op) {
+                            .fadd => if (is64_elem) .vfadd64 else .vfadd32,
+                            .fsub => if (is64_elem) .vfsub64 else .vfsub32,
+                            .fmul => if (is64_elem) .vfmul64 else .vfmul32,
+                            .fdiv => if (is64_elem) .vfdiv64 else .vfdiv32,
+                            .fmin => if (is64_elem) .vfmin64 else .vfmin32,
+                            .fmax => if (is64_elem) .vfmax64 else .vfmax32,
+                            else => return error.UnsupportedInstruction,
+                        };
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = lhs } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = rhs } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                        });
+                        continue;
+                    }
                     const is64 = (rc == .fp64);
                     const lhs = try materializeOperand(&mfunc, cur_mblk, ops[0], res_ty, val_to_vreg, &mod.types);
                     const rhs = try materializeOperand(&mfunc, cur_mblk, ops[1], res_ty, val_to_vreg, &mod.types);
@@ -1025,6 +1654,44 @@ pub fn selectFunction(
                 .fsqrt, .fneg, .fabs, .ffloor, .fceil, .ftrunc, .froundeven => {
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const rc = mfunc.vregs.items[dst.toIndex().?];
+                    const res_ty = func.values.items[results[0].toIndex().?].ty;
+                    const res_td = mod.types.get(res_ty).?;
+                    if (res_td == .f16 or res_td == .bf16) {
+                        const src = val_to_vreg[ops[0].value.toIndex().?];
+                        if (hir_op == .fneg) {
+                            const mask = try materializeLiteral(&mfunc, cur_mblk, .{ .int = 0x8000 }, types.TypePool.i32_id, &mod.types);
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.eor32, false), &.{
+                                .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = mask } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                            continue;
+                        } else if (hir_op == .fabs) {
+                            const mask = try materializeLiteral(&mfunc, cur_mblk, .{ .int = 0x7fff }, types.TypePool.i32_id, &mod.types);
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.and32, false), &.{
+                                .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = mask } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                            continue;
+                        }
+                        return error.UnsupportedInstruction;
+                    }
+                    if (rc == .vec128) {
+                        const is64_elem = (mod.types.get(mod.types.get(res_ty).?.vec.elem).? == .f64);
+                        const src = val_to_vreg[ops[0].value.toIndex().?];
+                        const aop: AArch64Op = switch (hir_op) {
+                            .fsqrt => if (is64_elem) .vfsqrt64 else .vfsqrt32,
+                            .fneg => if (is64_elem) .vfneg64 else .vfneg32,
+                            .fabs => if (is64_elem) .vfabs64 else .vfabs32,
+                            else => return error.UnsupportedInstruction,
+                        };
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                        });
+                        continue;
+                    }
                     const is64 = (rc == .fp64);
                     const src = val_to_vreg[ops[0].value.toIndex().?];
                     const aop: AArch64Op = switch (hir_op) {
@@ -1046,6 +1713,19 @@ pub fn selectFunction(
                 .fisnan, .fisinf, .fisfinite, .fsignbit => {
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const src = val_to_vreg[ops[0].value.toIndex().?];
+                    const src_td = mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?;
+                    if (src_td == .f16 or src_td == .bf16) {
+                        if (hir_op == .fsignbit) {
+                            const sh = try materializeLiteral(&mfunc, cur_mblk, .{ .int = 15 }, types.TypePool.i32_id, &mod.types);
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.lsr32, false), &.{
+                                .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .reg = .{ .vreg = sh } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                            continue;
+                        }
+                        return error.UnsupportedInstruction;
+                    }
                     const src_rc = mfunc.vregs.items[src.toIndex().?];
                     const is64 = (src_rc == .fp64);
                     const aop: AArch64Op = switch (hir_op) {
@@ -1070,7 +1750,10 @@ pub fn selectFunction(
                     const a = val_to_vreg[ops[0].value.toIndex().?];
                     const b = try materializeOperand(&mfunc, cur_mblk, ops[1], res_ty, val_to_vreg, &mod.types);
                     const c = try materializeOperand(&mfunc, cur_mblk, ops[2], res_ty, val_to_vreg, &mod.types);
-                    const aop: AArch64Op = if (rc == .fp64) .fmadd64 else .fmadd32;
+                    const aop: AArch64Op = if (rc == .vec128) blk: {
+                        const elem_td = mod.types.get(mod.types.get(res_ty).?.vec.elem).?;
+                        break :blk if (elem_td == .f64) .vfmla64 else .vfmla32;
+                    } else if (rc == .fp64) .fmadd64 else .fmadd32;
                     _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
                         .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = rc } },
                         .{ .kind = .{ .reg = .{ .vreg = a } }, .role = .use, .constraint = .{ .any_in_class = rc } },
@@ -1118,20 +1801,106 @@ pub fn selectFunction(
                     });
                 },
 
-                .trunc, .zext, .sext, .booltoint, .inttobool, .sitofp, .uitofp, .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating, .fpext, .fptrunc, .bitcast, .ptrtoint, .inttoptr, .addrspacecast => {
-                    const dst = val_to_vreg[results[0].toIndex().?];
-                    const dst_ty = func.values.items[results[0].toIndex().?].ty;
+                .trunc, .zext, .sext, .booltoint, .inttobool, .sitofp, .uitofp, .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating, .fpext, .fptrunc, .fpconvert, .bitcast, .ptrtoint, .inttoptr, .addrspacecast => {
+                    const dst_idx = results[0].toIndex().?;
+                    const src_idx = ops[0].value.toIndex().?;
+                    const dst_ty = func.values.items[dst_idx].ty;
                     const dst_data = mod.types.get(dst_ty).?;
+                    const src_ty = func.values.items[src_idx].ty;
+                    const src_data = mod.types.get(src_ty).?;
+
+                    if (dst_data == .i128 or src_data == .i128) {
+                        switch (hir_op) {
+                            .trunc => {
+                                const src_p = i128_pairs[src_idx].?;
+                                const dst = val_to_vreg[dst_idx];
+                                const dst_bits = intBitWidth(&mod.types, dst_ty, target);
+                                const dst_rc = mfunc.vregs.items[dst.toIndex().?];
+                                if (dst_bits == 8 or dst_bits == 16) {
+                                    const mask_op: AArch64Op = if (dst_bits == 8) .uxtb32 else .uxth32;
+                                    _ = try mfunc.appendInst(cur_mblk, targetInst(mask_op, false), &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                    });
+                                } else {
+                                    _ = try mfunc.appendInst(cur_mblk, .{ .op = .copy }, &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src_p.lo } }, .role = .use, .constraint = .{ .any_in_class = dst_rc } },
+                                    });
+                                }
+                            },
+                            .zext => {
+                                const dst_p = i128_pairs[dst_idx].?;
+                                const src = val_to_vreg[src_idx];
+                                switch (src_data) {
+                                    .i8 => _ = try mfunc.appendInst(cur_mblk, targetInst(.uxtb32, false), &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                    }),
+                                    .i16 => _ = try mfunc.appendInst(cur_mblk, targetInst(.uxth32, false), &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                    }),
+                                    .i32 => _ = try mfunc.appendInst(cur_mblk, targetInst(.uxtw64, false), &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                    }),
+                                    .i64 => _ = try mfunc.appendInst(cur_mblk, .{ .op = .copy }, &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                    }),
+                                    else => return error.UnsupportedInstruction,
+                                }
+                                _ = try mfunc.appendInst(cur_mblk, .{ .op = .const_int }, &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst_p.hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .imm_i64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                });
+                            },
+                            .sext => {
+                                const dst_p = i128_pairs[dst_idx].?;
+                                const src = val_to_vreg[src_idx];
+                                switch (src_data) {
+                                    .i8 => _ = try mfunc.appendInst(cur_mblk, targetInst(.sxtb64, false), &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                    }),
+                                    .i16 => _ = try mfunc.appendInst(cur_mblk, targetInst(.sxth64, false), &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                    }),
+                                    .i32 => _ = try mfunc.appendInst(cur_mblk, targetInst(.sxtw64, false), &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                    }),
+                                    .i64 => _ = try mfunc.appendInst(cur_mblk, .{ .op = .copy }, &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                    }),
+                                    else => return error.UnsupportedInstruction,
+                                }
+                                const sh63 = try materializeLiteral(&mfunc, cur_mblk, .{ .int = 63 }, types.TypePool.i64_id, &mod.types);
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(.asr64, true), &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst_p.hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = sh63 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                                    .{ .kind = .{ .imm_u64 = 64 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                });
+                            },
+                            else => return error.UnsupportedInstruction,
+                        }
+                        continue;
+                    }
+
+                    const dst = val_to_vreg[dst_idx];
                     const dst_bits = intBitWidth(&mod.types, dst_ty, target);
                     const dst_rc = mfunc.vregs.items[dst.toIndex().?];
-                    const src = val_to_vreg[ops[0].value.toIndex().?];
-                    const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                    const src_data = mod.types.get(src_ty).?;
+                    const src = val_to_vreg[src_idx];
                     const src_bits = intBitWidth(&mod.types, src_ty, target);
                     const src_rc = mfunc.vregs.items[src.toIndex().?];
 
                     switch (hir_op) {
                         .trunc, .ptrtoint, .inttoptr, .addrspacecast, .booltoint => {
+                            if (dst_rc == .vec128 or src_rc == .vec128) return error.UnsupportedInstruction;
                             if (hir_op == .trunc and (dst_bits == 8 or dst_bits == 16)) {
                                 const mask_op: AArch64Op = if (dst_bits == 8) .uxtb32 else .uxth32;
                                 _ = try mfunc.appendInst(cur_mblk, targetInst(mask_op, false), &.{
@@ -1156,6 +1925,7 @@ pub fn selectFunction(
                             }
                         },
                         .inttobool => {
+                            if (dst_rc == .vec128 or src_rc == .vec128) return error.UnsupportedInstruction;
                             const zero = try materializeLiteral(&mfunc, cur_mblk, .{ .int = 0 }, src_ty, &mod.types);
                             const aop: AArch64Op = if (is64BitClass(src_rc)) .cmp_set64 else .cmp_set32;
                             var mi = targetInst(aop, false);
@@ -1168,6 +1938,7 @@ pub fn selectFunction(
                             });
                         },
                         .zext => {
+                            if (dst_rc == .vec128 or src_rc == .vec128) return error.UnsupportedInstruction;
                             const aop: AArch64Op = switch (src_data) {
                                 .i8 => .uxtb32,
                                 .i16 => .uxth32,
@@ -1180,6 +1951,7 @@ pub fn selectFunction(
                             });
                         },
                         .sext => {
+                            if (dst_rc == .vec128 or src_rc == .vec128) return error.UnsupportedInstruction;
                             const aop: AArch64Op = switch (src_data) {
                                 .i8 => if (dst_rc == .gpr64) .sxtb64 else .sxtb32,
                                 .i16 => if (dst_rc == .gpr64) .sxth64 else .sxth32,
@@ -1200,6 +1972,22 @@ pub fn selectFunction(
                         },
                         .sitofp, .uitofp => {
                             const is_signed = (hir_op == .sitofp);
+                            if (dst_rc == .vec128 or src_rc == .vec128) {
+                                if (dst_rc != .vec128 or src_rc != .vec128) return error.UnsupportedInstruction;
+                                const s_elem = mod.types.get(src_data.vec.elem).?;
+                                const d_elem = mod.types.get(dst_data.vec.elem).?;
+                                const aop: AArch64Op = if (s_elem == .i32 and d_elem == .f32)
+                                    (if (is_signed) .vscvtf32 else .vucvtf32)
+                                else if (s_elem == .i64 and d_elem == .f64)
+                                    (if (is_signed) .vscvtf64 else .vucvtf64)
+                                else
+                                    return error.UnsupportedInstruction;
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                                });
+                                continue;
+                            }
                             const conv_src = if (is_signed) try emitSignExtendForOp(&mfunc, cur_mblk, src, src_bits, src_rc) else src;
                             const aop: AArch64Op = if (dst_rc == .fp64)
                                 (if (is_signed) .scvtf64 else .ucvtf64)
@@ -1211,6 +1999,7 @@ pub fn selectFunction(
                             });
                         },
                         .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating => {
+                            if (dst_rc == .vec128 or src_rc == .vec128) return error.UnsupportedInstruction;
                             const is_signed = (hir_op == .fptosi or hir_op == .fptosi_saturating);
                             const is_sat = (hir_op == .fptosi_saturating or hir_op == .fptoui_saturating);
                             const aop: AArch64Op = if (is_sat)
@@ -1226,17 +2015,9 @@ pub fn selectFunction(
                                 .{ .kind = .{ .imm_u64 = @as(u64, if (src_rc == .fp64) 64 else 32) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
                             });
                         },
-                        .fpext => {
-                            _ = try mfunc.appendInst(cur_mblk, targetInst(.fcvt_s2d, false), &.{
-                                .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .fp64 } },
-                                .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .fp32 } },
-                            });
-                        },
-                        .fptrunc => {
-                            _ = try mfunc.appendInst(cur_mblk, targetInst(.fcvt_d2s, false), &.{
-                                .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .fp32 } },
-                                .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .fp64 } },
-                            });
+                        .fpext, .fptrunc, .fpconvert => {
+                            if (dst_rc == .vec128 or src_rc == .vec128) return error.UnsupportedInstruction;
+                            try emitAArch64FpConvert(&mfunc, cur_mblk, dst, dst_data, src, src_data);
                         },
                         .bitcast => {
                             if (src_rc == dst_rc) {
@@ -1258,7 +2039,6 @@ pub fn selectFunction(
                                     .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = src_rc } },
                                 });
                             }
-                            _ = dst_data;
                         },
                         else => unreachable,
                     }
@@ -1330,17 +2110,38 @@ pub fn selectFunction(
                 },
 
                 .load => {
-                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const res_idx = results[0].toIndex().?;
                     const ptr_v = val_to_vreg[ops[0].value.toIndex().?];
-                    const dst_rc = mfunc.vregs.items[dst.toIndex().?];
                     const load_data = mod.types.get(inst.ty).?;
+                    if (load_data == .i128) {
+                        const dst_p = i128_pairs[res_idx].?;
+                        const off8 = try materializeLiteral(&mfunc, cur_mblk, .{ .int = 8 }, types.TypePool.isize_id, &mod.types);
+                        const ptr_hi = try mfunc.newVReg(.gpr64);
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.add64, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = ptr_hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = ptr_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = off8 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.ldr64, true), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst_p.lo } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = ptr_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.ldr64, true), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst_p.hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = ptr_hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        continue;
+                    }
+                    const dst = val_to_vreg[res_idx];
+                    const dst_rc = mfunc.vregs.items[dst.toIndex().?];
                     const aop: AArch64Op = switch (load_data) {
                         .bool, .i8 => .ldr8,
-                        .i16 => .ldr16,
+                        .i16, .f16, .bf16 => .ldr16,
                         .i32 => .ldr32,
                         .i64, .isize, .ptr, .fnptr => .ldr64,
                         .f32 => .ldrf32,
                         .f64 => .ldrf64,
+                        .vec => if (dst_rc == .vec128) .ldr128 else return error.UnsupportedInstruction,
                         else => return error.UnsupportedInstruction,
                     };
                     _ = try mfunc.appendInst(cur_mblk, targetInst(aop, true), &.{
@@ -1351,16 +2152,37 @@ pub fn selectFunction(
 
                 .store => {
                     const ptr_v = val_to_vreg[ops[0].value.toIndex().?];
-                    const val_v = val_to_vreg[ops[1].value.toIndex().?];
-                    const val_ty = mod.types.get(func.values.items[ops[1].value.toIndex().?].ty).?;
+                    const val_idx = ops[1].value.toIndex().?;
+                    const val_ty = mod.types.get(func.values.items[val_idx].ty).?;
+                    if (val_ty == .i128) {
+                        const val_p = i128_pairs[val_idx].?;
+                        const off8 = try materializeLiteral(&mfunc, cur_mblk, .{ .int = 8 }, types.TypePool.isize_id, &mod.types);
+                        const ptr_hi = try mfunc.newVReg(.gpr64);
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.add64, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = ptr_hi } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = ptr_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = off8 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.str64, true), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = ptr_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = val_p.lo } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.str64, true), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = ptr_hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .reg = .{ .vreg = val_p.hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        continue;
+                    }
+                    const val_v = val_to_vreg[val_idx];
                     const val_rc = mfunc.vregs.items[val_v.toIndex().?];
                     const aop: AArch64Op = switch (val_ty) {
                         .bool, .i8 => .str8,
-                        .i16 => .str16,
+                        .i16, .f16, .bf16 => .str16,
                         .i32 => .str32,
                         .i64, .isize, .ptr, .fnptr => .str64,
                         .f32 => .strf32,
                         .f64 => .strf64,
+                        .vec => if (val_rc == .vec128) .str128 else return error.UnsupportedInstruction,
                         else => return error.UnsupportedInstruction,
                     };
                     _ = try mfunc.appendInst(cur_mblk, targetInst(aop, true), &.{
@@ -1471,7 +2293,7 @@ pub fn selectFunction(
                     defer edge_vregs.deinit(allocator);
                     for (edge_ops, dst_hir_blk.params.items) |eo, bp| {
                         const p_ty = func.values.items[bp.toIndex().?].ty;
-                        try edge_vregs.append(allocator, try materializeOperand(&mfunc, cur_mblk, eo, p_ty, val_to_vreg, &mod.types));
+                        try appendEdgeArgVRegs(allocator, &mfunc, cur_mblk, eo, p_ty, val_to_vreg, i128_pairs, &mod.types, &edge_vregs);
                     }
 
                     _ = try mfunc.appendInst(cur_mblk, .{ .op = .jump, .is_terminator = true }, &.{
@@ -1494,14 +2316,14 @@ pub fn selectFunction(
                     defer then_vregs.deinit(allocator);
                     for (then_edge.args.slice(module_mod.Operand, func.edge_arg_pool.items), then_hir.params.items) |eo, bp| {
                         const p_ty = func.values.items[bp.toIndex().?].ty;
-                        try then_vregs.append(allocator, try materializeOperand(&mfunc, cur_mblk, eo, p_ty, val_to_vreg, &mod.types));
+                        try appendEdgeArgVRegs(allocator, &mfunc, cur_mblk, eo, p_ty, val_to_vreg, i128_pairs, &mod.types, &then_vregs);
                     }
 
                     var else_vregs: std.ArrayList(mir.VReg) = .empty;
                     defer else_vregs.deinit(allocator);
                     for (else_edge.args.slice(module_mod.Operand, func.edge_arg_pool.items), else_hir.params.items) |eo, bp| {
                         const p_ty = func.values.items[bp.toIndex().?].ty;
-                        try else_vregs.append(allocator, try materializeOperand(&mfunc, cur_mblk, eo, p_ty, val_to_vreg, &mod.types));
+                        try appendEdgeArgVRegs(allocator, &mfunc, cur_mblk, eo, p_ty, val_to_vreg, i128_pairs, &mod.types, &else_vregs);
                     }
 
                     _ = try mfunc.appendInst(cur_mblk, .{ .op = .branch_cond, .is_terminator = true }, &.{
@@ -1568,7 +2390,7 @@ pub fn selectFunction(
                     defer def_vregs.deinit(allocator);
                     for (def_edge.args.slice(module_mod.Operand, func.edge_arg_pool.items), def_hir.params.items) |eo, bp| {
                         const p_ty = func.values.items[bp.toIndex().?].ty;
-                        try def_vregs.append(allocator, try materializeOperand(&mfunc, cur_mblk, eo, p_ty, val_to_vreg, &mod.types));
+                        try appendEdgeArgVRegs(allocator, &mfunc, cur_mblk, eo, p_ty, val_to_vreg, i128_pairs, &mod.types, &def_vregs);
                     }
 
                     if (cases.len == 0) {
@@ -1596,7 +2418,7 @@ pub fn selectFunction(
                             defer case_vregs.deinit(allocator);
                             for (c.edge.args.slice(module_mod.Operand, func.edge_arg_pool.items), case_hir.params.items) |eo, bp| {
                                 const p_ty = func.values.items[bp.toIndex().?].ty;
-                                try case_vregs.append(allocator, try materializeOperand(&mfunc, chain_blk, eo, p_ty, val_to_vreg, &mod.types));
+                                try appendEdgeArgVRegs(allocator, &mfunc, chain_blk, eo, p_ty, val_to_vreg, i128_pairs, &mod.types, &case_vregs);
                             }
 
                             const is_last = (ci + 1 == cases.len);
@@ -1617,6 +2439,306 @@ pub fn selectFunction(
                 .trap => {
                     _ = try mfunc.appendInst(cur_mblk, .{ .op = .trap, .is_terminator = true, .has_side_effects = true }, &.{
                         .{ .kind = .{ .symbol = extra.trap_code }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                    });
+                },
+
+                .splat => {
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const res_ty = func.values.items[results[0].toIndex().?].ty;
+                    if (mfunc.vregs.items[dst.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+                    const v_td = mod.types.get(res_ty).?.vec;
+                    const elem_data = mod.types.get(v_td.elem).?;
+                    const vec_sz = vecSizeForElemData(elem_data) orelse return error.UnsupportedInstruction;
+                    const elem_v = try materializeOperand(&mfunc, cur_mblk, ops[0], v_td.elem, val_to_vreg, &mod.types);
+                    const elem_rc = mfunc.vregs.items[elem_v.toIndex().?];
+                    const aop: AArch64Op = if (elem_rc == .fp32 or elem_rc == .fp64) .vdup_fp else .vdup_gpr;
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .reg = .{ .vreg = elem_v } }, .role = .use, .constraint = .{ .any_in_class = elem_rc } },
+                        .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                    });
+                },
+
+                .extractlane => {
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const dst_rc = mfunc.vregs.items[dst.toIndex().?];
+                    const vec_v = val_to_vreg[ops[0].value.toIndex().?];
+                    const vec_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    if (mfunc.vregs.items[vec_v.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+                    const v_td = mod.types.get(vec_ty).?.vec;
+                    const elem_data = mod.types.get(v_td.elem).?;
+                    const vec_sz = vecSizeForElemData(elem_data) orelse return error.UnsupportedInstruction;
+                    const is_fp_elem = (elem_data == .f32 or elem_data == .f64);
+
+                    if (ops[1] == .literal) {
+                        const idx = ops[1].literal.int;
+                        if (idx < 0 or idx >= v_td.lanes) {
+                            _ = try mfunc.appendInst(cur_mblk, .{ .op = .trap, .has_side_effects = true }, &.{
+                                .{ .kind = .{ .symbol = ids.SymbolId.invalid }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                            continue;
+                        }
+                        const aop: AArch64Op = if (is_fp_elem) .vextract_fp else .vextract_gpr;
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                            .{ .kind = .{ .reg = .{ .vreg = vec_v } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            .{ .kind = .{ .imm_u64 = @intCast(idx) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        });
+                    } else {
+                        const idx_v = val_to_vreg[ops[1].value.toIndex().?];
+                        const idx_rc = mfunc.vregs.items[idx_v.toIndex().?];
+                        const aop: AArch64Op = if (is_fp_elem) .vextract_dyn_fp else .vextract_dyn_gpr;
+                        var mi = targetInst(aop, true);
+                        mi.clobbers_flags = true;
+                        _ = try mfunc.appendInst(cur_mblk, mi, &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                            .{ .kind = .{ .reg = .{ .vreg = vec_v } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = idx_v } }, .role = .use, .constraint = .{ .any_in_class = idx_rc } },
+                            .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            .{ .kind = .{ .imm_u64 = v_td.lanes }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        });
+                    }
+                },
+
+                .insertlane => {
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const vec_v = val_to_vreg[ops[0].value.toIndex().?];
+                    const vec_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    if (mfunc.vregs.items[dst.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+                    const v_td = mod.types.get(vec_ty).?.vec;
+                    const elem_data = mod.types.get(v_td.elem).?;
+                    const vec_sz = vecSizeForElemData(elem_data) orelse return error.UnsupportedInstruction;
+                    const is_fp_elem = (elem_data == .f32 or elem_data == .f64);
+                    const elem_v = try materializeOperand(&mfunc, cur_mblk, ops[1], v_td.elem, val_to_vreg, &mod.types);
+                    const elem_rc = mfunc.vregs.items[elem_v.toIndex().?];
+
+                    if (ops[2] == .literal) {
+                        const idx = ops[2].literal.int;
+                        if (idx < 0 or idx >= v_td.lanes) {
+                            _ = try mfunc.appendInst(cur_mblk, .{ .op = .trap, .has_side_effects = true }, &.{
+                                .{ .kind = .{ .symbol = ids.SymbolId.invalid }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                            continue;
+                        }
+                        const aop: AArch64Op = if (is_fp_elem) .vins_fp else .vins_gpr;
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = vec_v } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = elem_v } }, .role = .use, .constraint = .{ .any_in_class = elem_rc } },
+                            .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            .{ .kind = .{ .imm_u64 = @intCast(idx) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        });
+                    } else {
+                        const idx_v = val_to_vreg[ops[2].value.toIndex().?];
+                        const idx_rc = mfunc.vregs.items[idx_v.toIndex().?];
+                        const aop: AArch64Op = if (is_fp_elem) .vins_dyn_fp else .vins_dyn_gpr;
+                        var mi = targetInst(aop, true);
+                        mi.clobbers_flags = true;
+                        _ = try mfunc.appendInst(cur_mblk, mi, &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = vec_v } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                            .{ .kind = .{ .reg = .{ .vreg = elem_v } }, .role = .use, .constraint = .{ .any_in_class = elem_rc } },
+                            .{ .kind = .{ .reg = .{ .vreg = idx_v } }, .role = .use, .constraint = .{ .any_in_class = idx_rc } },
+                            .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            .{ .kind = .{ .imm_u64 = v_td.lanes }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        });
+                    }
+                },
+
+                .shuffle => {
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    if (mfunc.vregs.items[dst.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+                    const va = val_to_vreg[ops[0].value.toIndex().?];
+                    const vb = val_to_vreg[ops[1].value.toIndex().?];
+                    if (mfunc.vregs.items[va.toIndex().?] != .vec128 or mfunc.vregs.items[vb.toIndex().?] != .vec128) {
+                        return error.UnsupportedInstruction;
+                    }
+                    const res_ty = func.values.items[results[0].toIndex().?].ty;
+                    const v_td = mod.types.get(res_ty).?.vec;
+                    const vec_sz = vecSizeForElemData(mod.types.get(v_td.elem).?) orelse return error.UnsupportedInstruction;
+                    const mask = extra.shuffle_mask.slice(u32, func.shuffle_indices.items);
+                    var pack_lo: u64 = 0;
+                    var pack_hi: u64 = 0;
+                    for (mask, 0..) |m_idx, i| {
+                        const byte_v: u64 = @intCast(m_idx & 0xff);
+                        if (i < 8) {
+                            pack_lo |= byte_v << @intCast(i * 8);
+                        } else {
+                            pack_hi |= byte_v << @intCast((i - 8) * 8);
+                        }
+                    }
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.vshuffle128, false), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .reg = .{ .vreg = va } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .reg = .{ .vreg = vb } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        .{ .kind = .{ .imm_u64 = pack_lo }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .imm_u64 = pack_hi }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                    });
+                },
+
+                .reduce_add => {
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const dst_rc = mfunc.vregs.items[dst.toIndex().?];
+                    const src = val_to_vreg[ops[0].value.toIndex().?];
+                    const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    if (mfunc.vregs.items[src.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+                    const elem_data = mod.types.get(mod.types.get(src_ty).?.vec.elem).?;
+                    const vec_sz = vecSizeForElemData(elem_data) orelse return error.UnsupportedInstruction;
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.vreduce_add, false), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                    });
+                },
+
+                .reduce_fadd, .reduce_fmul, .reduce_fmin, .reduce_fmax => {
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const dst_rc = mfunc.vregs.items[dst.toIndex().?];
+                    const src = val_to_vreg[ops[0].value.toIndex().?];
+                    if (mfunc.vregs.items[src.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+                    const kind_imm: u64 = switch (hir_op) {
+                        .reduce_fadd => 0,
+                        .reduce_fmul => 1,
+                        .reduce_fmin => 2,
+                        .reduce_fmax => 3,
+                        else => unreachable,
+                    };
+                    const is64_elem = (dst_rc == .fp64);
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.vreduce_fstrict, false), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .imm_u64 = @intFromBool(is64_elem) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        .{ .kind = .{ .imm_u64 = kind_imm }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                    });
+                },
+
+                .fence => {
+                    const ord = extra.atomic_attrs.order;
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.fence, true), &.{
+                        .{ .kind = .{ .imm_u64 = @backingInt(ord) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                    });
+                },
+
+                .atomic_load => {
+                    const attrs = extra.atomic_attrs;
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const dst_rc = mfunc.vregs.items[dst.toIndex().?];
+                    const ptr_vr = val_to_vreg[ops[0].value.toIndex().?];
+                    const sz_log2: u64 = switch (mod.types.get(inst.ty).?) {
+                        .i8 => 0,
+                        .i16 => 1,
+                        .i32 => 2,
+                        .i64 => 3,
+                        else => return error.UnsupportedInstruction,
+                    };
+                    const meta_imm: u64 = sz_log2 | (@as(u64, @backingInt(attrs.order)) << 4);
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.atomic_load, true), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = ptr_vr } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .imm_u64 = meta_imm }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                    });
+                },
+
+                .atomic_store => {
+                    const attrs = extra.atomic_attrs;
+                    const ptr_vr = val_to_vreg[ops[0].value.toIndex().?];
+                    const val_vr = val_to_vreg[ops[1].value.toIndex().?];
+                    const val_rc = mfunc.vregs.items[val_vr.toIndex().?];
+                    const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                    const sz_log2: u64 = switch (mod.types.get(val_ty).?) {
+                        .i8 => 0,
+                        .i16 => 1,
+                        .i32 => 2,
+                        .i64 => 3,
+                        else => return error.UnsupportedInstruction,
+                    };
+                    const meta_imm: u64 = sz_log2 | (@as(u64, @backingInt(attrs.order)) << 4);
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.atomic_store, true), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = ptr_vr } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .reg = .{ .vreg = val_vr } }, .role = .use, .constraint = .{ .any_in_class = val_rc } },
+                        .{ .kind = .{ .imm_u64 = meta_imm }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                    });
+                },
+
+                .atomic_rmw_xchg,
+                .atomic_rmw_add,
+                .atomic_rmw_sub,
+                .atomic_rmw_and,
+                .atomic_rmw_or,
+                .atomic_rmw_xor,
+                .atomic_rmw_min_s,
+                .atomic_rmw_min_u,
+                .atomic_rmw_max_s,
+                .atomic_rmw_max_u,
+                => {
+                    const attrs = extra.atomic_attrs;
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const dst_rc = mfunc.vregs.items[dst.toIndex().?];
+                    const ptr_vr = val_to_vreg[ops[0].value.toIndex().?];
+                    const val_vr = val_to_vreg[ops[1].value.toIndex().?];
+                    const val_rc = mfunc.vregs.items[val_vr.toIndex().?];
+                    const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                    const sz_log2: u64 = switch (mod.types.get(val_ty).?) {
+                        .i8 => 0,
+                        .i16 => 1,
+                        .i32 => 2,
+                        .i64 => 3,
+                        else => return error.UnsupportedInstruction,
+                    };
+                    const rmw_kind: u64 = switch (hir_op) {
+                        .atomic_rmw_xchg => 0,
+                        .atomic_rmw_add => 1,
+                        .atomic_rmw_sub => 2,
+                        .atomic_rmw_and => 3,
+                        .atomic_rmw_or => 4,
+                        .atomic_rmw_xor => 5,
+                        .atomic_rmw_min_s => 6,
+                        .atomic_rmw_min_u => 7,
+                        .atomic_rmw_max_s => 8,
+                        .atomic_rmw_max_u => 9,
+                        else => unreachable,
+                    };
+                    const meta_imm: u64 = rmw_kind | (sz_log2 << 4) | (@as(u64, @backingInt(attrs.order)) << 8);
+                    var rmw_inst = targetInst(.atomic_rmw, true);
+                    rmw_inst.clobbers_flags = true;
+                    _ = try mfunc.appendInst(cur_mblk, rmw_inst, &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = ptr_vr } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .reg = .{ .vreg = val_vr } }, .role = .use, .constraint = .{ .any_in_class = val_rc } },
+                        .{ .kind = .{ .imm_u64 = meta_imm }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                    });
+                },
+
+                .atomic_cmpxchg, .atomic_cmpxchg_weak => {
+                    const attrs = extra.atomic_attrs;
+                    const dst_obs = val_to_vreg[results[0].toIndex().?];
+                    const dst_obs_rc = mfunc.vregs.items[dst_obs.toIndex().?];
+                    const dst_ok = val_to_vreg[results[1].toIndex().?];
+                    const ptr_vr = val_to_vreg[ops[0].value.toIndex().?];
+                    const exp_vr = val_to_vreg[ops[1].value.toIndex().?];
+                    const des_vr = val_to_vreg[ops[2].value.toIndex().?];
+                    const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
+                    const sz_log2: u64 = switch (mod.types.get(val_ty).?) {
+                        .i8 => 0,
+                        .i16 => 1,
+                        .i32 => 2,
+                        .i64 => 3,
+                        else => return error.UnsupportedInstruction,
+                    };
+                    const is_weak: u64 = if (hir_op == .atomic_cmpxchg_weak) 1 else 0;
+                    const fail_ord = attrs.failure_order orelse .relaxed;
+                    const meta_imm: u64 = is_weak | (sz_log2 << 1) | (@as(u64, @backingInt(attrs.order)) << 4) | (@as(u64, @backingInt(fail_ord)) << 8);
+                    var cas_inst = targetInst(.atomic_cmpxchg, true);
+                    cas_inst.clobbers_flags = true;
+                    _ = try mfunc.appendInst(cur_mblk, cas_inst, &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst_obs } }, .role = .def, .constraint = .{ .any_in_class = dst_obs_rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = dst_ok } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                        .{ .kind = .{ .reg = .{ .vreg = ptr_vr } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .reg = .{ .vreg = exp_vr } }, .role = .use, .constraint = .{ .any_in_class = dst_obs_rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = des_vr } }, .role = .use, .constraint = .{ .any_in_class = dst_obs_rc } },
+                        .{ .kind = .{ .imm_u64 = meta_imm }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
                     });
                 },
 
@@ -1662,10 +2784,22 @@ test "aarch64 selector lowers @sum, FP, memory/stackalloc, and rejects unsupport
         \\    %loaded = load.f64 %f1 [align(8)]
         \\    ret %loaded
         \\}
-        \\func @wide(%a: i128, %b: i128) -> i128 {
+        \\func @wide_mem(%out: ptr, %a_ptr: ptr, %b_ptr: ptr) -> i16 {
         \\entry:
+        \\    %a = load.i128 %a_ptr [align(16)]
+        \\    %b = load.i128 %b_ptr [align(16)]
         \\    %r = add %a, %b
-        \\    ret %r
+        \\    store %out, %r [align(16)]
+        \\    %f = const.f16 1.5
+        \\    %s = fpext.f32 %f
+        \\    %bf = fptrunc.bf16 %s
+        \\    %bits = bitcast.i16 %bf
+        \\    ret %bits
+        \\}
+        \\func @unsupported_f128(%p: ptr) -> void {
+        \\entry:
+        \\    %q = load.f128 %p [align(16)]
+        \\    ret
         \\}
     ;
 
@@ -1691,9 +2825,13 @@ test "aarch64 selector lowers @sum, FP, memory/stackalloc, and rejects unsupport
     try mir.verifyMir(&mf_fp, .{});
     try std.testing.expectEqual(@as(usize, 1), mf_fp.frame_slots.items.len);
 
-    // Unsupported i128 cleanly rejected.
+    var mf_wide = try selectFunction(std.testing.allocator, t, f, &mod, &mod.functions.items[2]);
+    defer mf_wide.deinit();
+    try mir.verifyMir(&mf_wide, .{});
+
+    // Unsupported f128 cleanly rejected.
     try std.testing.expectError(
         error.UnsupportedInstruction,
-        selectFunction(std.testing.allocator, t, f, &mod, &mod.functions.items[2]),
+        selectFunction(std.testing.allocator, t, f, &mod, &mod.functions.items[3]),
     );
 }

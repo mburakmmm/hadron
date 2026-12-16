@@ -201,6 +201,25 @@ fn writeMemAttrs(attrs: module_mod.MemAttrs, w: *std.Io.Writer) !void {
     try w.writeByte(']');
 }
 
+fn writeAtomicAttrs(attrs: module_mod.AtomicAttrs, is_cmpxchg: bool, w: *std.Io.Writer) !void {
+    try w.writeAll(" [");
+    if (is_cmpxchg) {
+        try w.print("success({s}), failure({s})", .{
+            @tagName(attrs.order),
+            @tagName(attrs.failure_order orelse .relaxed),
+        });
+    } else {
+        try w.print("order({s})", .{@tagName(attrs.order)});
+    }
+    if (attrs.scope != .system) {
+        try w.print(", scope({s})", .{@tagName(attrs.scope)});
+    }
+    if (attrs.align_bytes) |al| {
+        try w.print(", align({d})", .{al});
+    }
+    try w.writeByte(']');
+}
+
 fn writeGlobalInit(mod: *const module_mod.Module, gi: module_mod.GlobalInit, w: *std.Io.Writer) anyerror!void {
     switch (gi) {
         .zero => try w.writeAll("zero"),
@@ -230,6 +249,19 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
         try writeSymbol(mod, mod.name, w);
     } else {
         try w.writeAll("unnamed");
+    }
+    if (mod.requires_simd or mod.requires_atomics) {
+        try w.writeAll(" requires [");
+        var req_count: usize = 0;
+        if (mod.requires_simd) {
+            try w.writeAll("simd");
+            req_count += 1;
+        }
+        if (mod.requires_atomics) {
+            if (req_count > 0) try w.writeAll(", ");
+            try w.writeAll("atomics");
+        }
+        try w.writeByte(']');
     }
     try w.writeByte('\n');
 
@@ -397,6 +429,39 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                         try writeOperand(mod, func, ops[1], w);
                         try writeMemAttrs(extra.mem_attrs, w);
                     },
+                    .shuffle => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[1], w);
+                        try w.writeAll(", [");
+                        const idxs = extra.shuffle_mask.slice(u32, func.shuffle_indices.items);
+                        for (idxs, 0..) |idx_val, k| {
+                            if (k > 0) try w.writeAll(", ");
+                            try w.print("{d}", .{idx_val});
+                        }
+                        try w.writeByte(']');
+                    },
+                    .vload_masked, .vstore_masked => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[1], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[2], w);
+                        try writeMemAttrs(extra.mem_attrs, w);
+                    },
+                    .gather, .scatter => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[1], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[2], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[3], w);
+                        try writeMemAttrs(extra.mem_attrs, w);
+                    },
                     .call => {
                         try w.writeAll(" @");
                         try writeSymbol(mod, extra.symbol, w);
@@ -456,6 +521,30 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                     .trap => {
                         try w.writeByte(' ');
                         try writeSymbol(mod, extra.trap_code, w);
+                    },
+                    .atomic_load => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try writeAtomicAttrs(extra.atomic_attrs, false, w);
+                    },
+                    .atomic_store, .atomic_rmw => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[1], w);
+                        try writeAtomicAttrs(extra.atomic_attrs, false, w);
+                    },
+                    .atomic_cmpxchg => {
+                        try w.writeByte(' ');
+                        try writeOperand(mod, func, ops[0], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[1], w);
+                        try w.writeAll(", ");
+                        try writeOperand(mod, func, ops[2], w);
+                        try writeAtomicAttrs(extra.atomic_attrs, true, w);
+                    },
+                    .fence => {
+                        try writeAtomicAttrs(extra.atomic_attrs, false, w);
                     },
                 }
                 try w.writeByte('\n');
@@ -590,7 +679,7 @@ test "parser rejects malformed inputs and enforces limits/capabilities" {
             .expected_code = "HIR-E003",
         },
         .{
-            .src = "hir 0.1\nmodule @m requires [simd]\n",
+            .src = "hir 0.1\nmodule @m requires [gpu]\n",
             .expected_err = error.UnsupportedCapability,
             .expected_code = "HIR-E004",
         },
@@ -705,4 +794,100 @@ fn parserOomScenario(allocator: std.mem.Allocator) !void {
 
 test "parser and printer oom cleanup" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, parserOomScenario, .{});
+}
+
+test "parser and printer round-trip requires simd and vector instructions" {
+    const src =
+        \\hir 0.1
+        \\module @simd_rt
+        \\requires [simd]
+        \\
+        \\func @k(%p: ptr<host>, %s: f32) -> f32 {
+        \\entry:
+        \\    %v0 = splat.vec<4, f32> %s
+        \\    %v1 = insertlane %v0, 2.5, 1
+        \\    %sh = shuffle %v0, %v1, [0, 5, 2, 7]
+        \\    %m0 = splat.vec<4, bool> true
+        \\    %off = splat.vec<4, isize> 0
+        \\    %g = gather.vec<4, f32> %p, %off, %m0, %sh [align(4)]
+        \\    %ld = vload.masked.vec<4, f32> %p, %m0, %g [align(16)]
+        \\    vstore.masked %p, %ld, %m0 [align(16)]
+        \\    scatter %p, %off, %ld, %m0 [align(4)]
+        \\    %sel = vselect %m0, %ld, %v1
+        \\    %sum = reduce.fadd %sel
+        \\    ret %sum
+        \\}
+    ;
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+
+    var mod1 = try parser.parse(&ctx, src, &diags);
+    defer mod1.deinit();
+    try std.testing.expect(mod1.requires_simd);
+
+    var w1: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w1.deinit();
+    try printModule(&mod1, &w1.writer);
+
+    var mod2 = try parser.parse(&ctx, w1.written(), &diags);
+    defer mod2.deinit();
+    var w2: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w2.deinit();
+    try printModule(&mod2, &w2.writer);
+
+    try std.testing.expectEqualStrings(w1.written(), w2.written());
+}
+
+test "parser and printer round-trip requires atomics and atomic instructions" {
+    const src =
+        \\hir 0.1
+        \\module @atomics_rt
+        \\requires [simd, atomics]
+        \\
+        \\func @k(%p: ptr<host>, %v: i64) -> (i64, bool) {
+        \\entry:
+        \\    %ld = atomic.load.i64 %p [order(acquire), align(8)]
+        \\    atomic.store %p, %v [order(release), align(8)]
+        \\    %r0 = atomic.rmw.xchg %p, %v [order(acq_rel), align(8)]
+        \\    %r1 = atomic.rmw.add %p, %ld [order(relaxed), align(8)]
+        \\    %c1 = const.i64 1
+        \\    %r2 = atomic.rmw.sub %p, %c1 [order(seq_cst), align(8)]
+        \\    %r3 = atomic.rmw.and %p, %r0 [order(relaxed), align(8)]
+        \\    %r4 = atomic.rmw.or %p, %r1 [order(acquire), align(8)]
+        \\    %r5 = atomic.rmw.xor %p, %r2 [order(release), align(8)]
+        \\    %r6 = atomic.rmw.min.s %p, %r3 [order(acq_rel), align(8)]
+        \\    %r7 = atomic.rmw.min.u %p, %r4 [order(relaxed), align(8)]
+        \\    %r8 = atomic.rmw.max.s %p, %r5 [order(seq_cst), align(8)]
+        \\    %r9 = atomic.rmw.max.u %p, %r6 [order(acquire), scope(workgroup), align(8)]
+        \\    %obs0, %ok0 = atomic.cmpxchg %p, %r7, %r8 [success(acq_rel), failure(acquire), align(8)]
+        \\    %obs1, %ok1 = atomic.cmpxchg.weak %p, %r9, %obs0 [success(relaxed), failure(relaxed), align(8)]
+        \\    fence [order(seq_cst)]
+        \\    ret %obs1, %ok1
+        \\}
+    ;
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+
+    var mod1 = try parser.parse(&ctx, src, &diags);
+    defer mod1.deinit();
+    try std.testing.expect(mod1.requires_simd);
+    try std.testing.expect(mod1.requires_atomics);
+
+    var w1: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w1.deinit();
+    try printModule(&mod1, &w1.writer);
+
+    var mod2 = try parser.parse(&ctx, w1.written(), &diags);
+    defer mod2.deinit();
+    var w2: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w2.deinit();
+    try printModule(&mod2, &w2.writer);
+
+    try std.testing.expectEqualStrings(w1.written(), w2.written());
 }

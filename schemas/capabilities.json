@@ -3,7 +3,7 @@
   "compiler_version": "0.1.0-dev",
   "hir_format_version": "0.1",
   "c_abi_version": "0.1",
-  "milestone": "M04",
+  "milestone": "M05",
   "targets": [
     {
       "triple": "aarch64-apple-darwin",
@@ -13,11 +13,41 @@
       "object_format": "macho",
       "status": "supported_native_verified",
       "pic_baseline": true,
+      "simd": {
+        "neon_128": "supported",
+        "sve": "unsupported"
+      },
+      "vectorizer": {
+        "loop": "o2_o3",
+        "slp": "o2_o3_os_oz",
+        "max_vector_bits": 128,
+        "runtime_alias_guards": "supported",
+        "fp_reductions": "unsupported_strict_order",
+        "sve_scalable": "unsupported"
+      },
+      "numerics": {
+        "i128": "legalized_subset",
+        "f16": "legalized_conversions_and_interp",
+        "bf16": "legalized_conversions_and_interp",
+        "f64_math": "strict_ieee_and_fma",
+        "nan_results": "canonical_quiet_nan",
+        "f128": "unsupported",
+        "strict_transcendentals": "unsupported"
+      },
+      "atomics": {
+        "widths": ["i8", "i16", "i32", "i64"],
+        "i128": "unsupported",
+        "scopes": ["system"],
+        "orderings": ["relaxed", "acquire", "release", "acq_rel", "seq_cst"]
+      },
       "engines": {
         "interpreter": "verified",
         "aot_o0": "supported",
         "aot_o1": "supported",
-        "aot_o2": "partial_scalar_only",
+        "aot_o2": "supported",
+        "aot_o3": "supported",
+        "aot_os": "supported",
+        "aot_oz": "supported",
         "jit": "unsupported",
         "nfe": "unsupported",
         "gpu": "unsupported"
@@ -31,11 +61,41 @@
       "object_format": "elf",
       "status": "supported_native_verified",
       "pic_baseline": true,
+      "simd": {
+        "neon_128": "supported",
+        "sve": "unsupported"
+      },
+      "vectorizer": {
+        "loop": "o2_o3",
+        "slp": "o2_o3_os_oz",
+        "max_vector_bits": 128,
+        "runtime_alias_guards": "supported",
+        "fp_reductions": "unsupported_strict_order",
+        "sve_scalable": "unsupported"
+      },
+      "numerics": {
+        "i128": "legalized_subset",
+        "f16": "legalized_conversions_and_interp",
+        "bf16": "legalized_conversions_and_interp",
+        "f64_math": "strict_ieee_and_fma",
+        "nan_results": "canonical_quiet_nan",
+        "f128": "unsupported",
+        "strict_transcendentals": "unsupported"
+      },
+      "atomics": {
+        "widths": ["i8", "i16", "i32", "i64"],
+        "i128": "unsupported",
+        "scopes": ["system"],
+        "orderings": ["relaxed", "acquire", "release", "acq_rel", "seq_cst"]
+      },
       "engines": {
         "interpreter": "verified",
         "aot_o0": "supported",
         "aot_o1": "supported",
-        "aot_o2": "partial_scalar_only",
+        "aot_o2": "supported",
+        "aot_o3": "supported",
+        "aot_os": "supported",
+        "aot_oz": "supported",
         "jit": "unsupported",
         "nfe": "unsupported",
         "gpu": "unsupported"
@@ -49,11 +109,45 @@
       "object_format": "elf",
       "status": "supported_native_verified",
       "pic_baseline": true,
+      "simd": {
+        "sse2_128": "supported",
+        "avx_256": "feature_gated",
+        "avx2_256": "feature_gated",
+        "fma": "feature_gated",
+        "avx512": "unsupported"
+      },
+      "vectorizer": {
+        "loop": "o2_o3",
+        "slp": "o2_o3_os_oz",
+        "max_vector_bits": 128,
+        "runtime_alias_guards": "supported",
+        "fp_reductions": "unsupported_strict_order",
+        "avx2_256_width": "unsupported"
+      },
+      "numerics": {
+        "i128": "legalized_subset",
+        "f16": "legalized_conversions_and_interp",
+        "bf16": "legalized_conversions_and_interp",
+        "f64_math": "strict_ieee_and_fma_feature_gated",
+        "nan_results": "canonical_quiet_nan",
+        "fp_integral_rounding": "sse4_1_feature_gated",
+        "f128": "unsupported",
+        "strict_transcendentals": "unsupported"
+      },
+      "atomics": {
+        "widths": ["i8", "i16", "i32", "i64"],
+        "i128": "unsupported",
+        "scopes": ["system"],
+        "orderings": ["relaxed", "acquire", "release", "acq_rel", "seq_cst"]
+      },
       "engines": {
         "interpreter": "verified",
         "aot_o0": "supported",
         "aot_o1": "supported",
-        "aot_o2": "partial_scalar_only",
+        "aot_o2": "supported",
+        "aot_o3": "supported",
+        "aot_os": "supported",
+        "aot_oz": "supported",
         "jit": "unsupported",
         "nfe": "unsupported",
         "gpu": "unsupported"
@@ -67,11 +161,45 @@
       "object_format": "coff",
       "status": "supported_native_verified",
       "pic_baseline": true,
+      "simd": {
+        "sse2_128": "supported",
+        "avx_256": "feature_gated",
+        "avx2_256": "feature_gated",
+        "fma": "feature_gated",
+        "avx512": "unsupported"
+      },
+      "vectorizer": {
+        "loop": "o2_o3",
+        "slp": "o2_o3_os_oz",
+        "max_vector_bits": 128,
+        "runtime_alias_guards": "supported",
+        "fp_reductions": "unsupported_strict_order",
+        "avx2_256_width": "unsupported"
+      },
+      "numerics": {
+        "i128": "legalized_subset",
+        "f16": "legalized_conversions_and_interp",
+        "bf16": "legalized_conversions_and_interp",
+        "f64_math": "strict_ieee_and_fma_feature_gated",
+        "nan_results": "canonical_quiet_nan",
+        "fp_integral_rounding": "sse4_1_feature_gated",
+        "f128": "unsupported",
+        "strict_transcendentals": "unsupported"
+      },
+      "atomics": {
+        "widths": ["i8", "i16", "i32", "i64"],
+        "i128": "unsupported",
+        "scopes": ["system"],
+        "orderings": ["relaxed", "acquire", "release", "acq_rel", "seq_cst"]
+      },
       "engines": {
         "interpreter": "verified",
         "aot_o0": "supported",
         "aot_o1": "supported",
-        "aot_o2": "partial_scalar_only",
+        "aot_o2": "supported",
+        "aot_o3": "supported",
+        "aot_os": "supported",
+        "aot_oz": "supported",
         "jit": "unsupported",
         "nfe": "unsupported",
         "gpu": "unsupported"

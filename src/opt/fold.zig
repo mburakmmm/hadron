@@ -6,6 +6,7 @@ const module_mod = @import("../hir/module.zig");
 const target_mod = @import("../target/target.zig");
 const value_mod = @import("../interp/value.zig");
 const interp_mod = @import("../interp/interp.zig");
+const math_helpers = @import("../target/math_helpers.zig");
 const budget_mod = @import("budget.zig");
 const use_def_mod = @import("use_def.zig");
 
@@ -43,11 +44,14 @@ pub fn runtimeValueToLiteral(rv: RuntimeValue, ty_id: ids.TypeId) ?module_mod.Li
         .i16_val => |v| .{ .int = @as(i128, v) },
         .i32_val => |v| .{ .int = @as(i128, v) },
         .i64_val => |v| .{ .int = @as(i128, v) },
+        .i128_val => |v| .{ .int = @as(i128, @bitCast(v)) },
         .isize_val => |v| .{ .int = @as(i128, v) },
+        .f16_bits => |b| .{ .float_bits = .{ .ty = ty_id, .bits = b } },
+        .bf16_bits => |b| .{ .float_bits = .{ .ty = ty_id, .bits = b } },
         .f32_bits => |b| .{ .float_bits = .{ .ty = ty_id, .bits = b } },
         .f64_bits => |b| .{ .float_bits = .{ .ty = ty_id, .bits = b } },
         .ptr_val => |p| if (p.eqlBits(.null_ptr)) .null_ptr else null,
-        .fnptr_val => null,
+        .fnptr_val, .vec_val => null,
     };
 }
 
@@ -153,20 +157,21 @@ pub fn foldInst(
                 return .{ .one = .{ .bool_val = bres } };
             }
 
-            const info_a = interp_mod.unpackIntBits(va, pbits) orelse return .none;
-            const raw_b = interp_mod.zeroExtendToU64(vb);
+            const info_a = interp_mod.unpackIntBitsWide(va, pbits) orelse return .none;
+            const raw_b = interp_mod.zeroExtendToU128(vb);
             const eff_ty = interp_mod.effectiveIntTyData(info_a.ty_data, pbits);
             const res = switch (eff_ty) {
-                .i8 => interp_mod.execIntBinopTyped(u8, i8, hop, info_a.raw, raw_b),
-                .i16 => interp_mod.execIntBinopTyped(u16, i16, hop, info_a.raw, raw_b),
-                .i32 => interp_mod.execIntBinopTyped(u32, i32, hop, info_a.raw, raw_b),
-                .i64 => interp_mod.execIntBinopTyped(u64, i64, hop, info_a.raw, raw_b),
+                .i8 => interp_mod.execIntBinopTypedWide(u8, i8, hop, info_a.raw, raw_b),
+                .i16 => interp_mod.execIntBinopTypedWide(u16, i16, hop, info_a.raw, raw_b),
+                .i32 => interp_mod.execIntBinopTypedWide(u32, i32, hop, info_a.raw, raw_b),
+                .i64 => interp_mod.execIntBinopTypedWide(u64, i64, hop, info_a.raw, raw_b),
+                .i128 => interp_mod.execIntBinopTypedWide(u128, i128, hop, info_a.raw, raw_b),
                 else => return .none,
             };
             return switch (res) {
-                .one => |raw| .{ .one = interp_mod.packIntValue(info_a.ty_data, raw, pbits) },
+                .one => |raw| .{ .one = interp_mod.packIntValueWide(info_a.ty_data, raw, pbits) },
                 .two => |pair| .{ .two = .{
-                    .a = interp_mod.packIntValue(info_a.ty_data, pair.val, pbits),
+                    .a = interp_mod.packIntValueWide(info_a.ty_data, pair.val, pbits),
                     .b = .{ .bool_val = pair.flag },
                 } },
                 .cmp => |flag| .{ .one = .{ .bool_val = flag } },
@@ -181,16 +186,17 @@ pub fn foldInst(
                 if (hop != .bit_not) return .none;
                 return .{ .one = .{ .bool_val = !va.bool_val } };
             }
-            const info_a = interp_mod.unpackIntBits(va, pbits) orelse return .none;
+            const info_a = interp_mod.unpackIntBitsWide(va, pbits) orelse return .none;
             const eff_ty = interp_mod.effectiveIntTyData(info_a.ty_data, pbits);
             const raw = switch (eff_ty) {
-                .i8 => interp_mod.execIntUnopTyped(u8, hop, info_a.raw),
-                .i16 => interp_mod.execIntUnopTyped(u16, hop, info_a.raw),
-                .i32 => interp_mod.execIntUnopTyped(u32, hop, info_a.raw),
-                .i64 => interp_mod.execIntUnopTyped(u64, hop, info_a.raw),
+                .i8 => interp_mod.execIntUnopTypedWide(u8, hop, info_a.raw),
+                .i16 => interp_mod.execIntUnopTypedWide(u16, hop, info_a.raw),
+                .i32 => interp_mod.execIntUnopTypedWide(u32, hop, info_a.raw),
+                .i64 => interp_mod.execIntUnopTypedWide(u64, hop, info_a.raw),
+                .i128 => interp_mod.execIntUnopTypedWide(u128, hop, info_a.raw),
                 else => return .none,
             };
-            return .{ .one = interp_mod.packIntValue(info_a.ty_data, raw, pbits) };
+            return .{ .one = interp_mod.packIntValueWide(info_a.ty_data, raw, pbits) };
         },
 
         .select => {
@@ -344,32 +350,32 @@ pub fn foldInst(
             const dst_data = mod.types.get(inst.ty) orelse return .none;
             switch (hop) {
                 .trunc, .zext => {
-                    if (interp_mod.unpackIntBits(src, pbits) == null) return .none;
-                    const raw = interp_mod.zeroExtendToU64(src);
+                    if (interp_mod.unpackIntBitsWide(src, pbits) == null) return .none;
+                    const raw = interp_mod.zeroExtendToU128(src);
                     return switch (dst_data) {
-                        .i8, .i16, .i32, .i64, .isize => .{ .one = interp_mod.packIntValue(dst_data, raw, pbits) },
+                        .i8, .i16, .i32, .i64, .i128, .isize => .{ .one = interp_mod.packIntValueWide(dst_data, raw, pbits) },
                         else => .none,
                     };
                 },
                 .sext => {
-                    if (interp_mod.unpackIntBits(src, pbits) == null) return .none;
-                    const s_val: u64 = @bitCast(interp_mod.signExtendToI64(src, pbits));
+                    if (interp_mod.unpackIntBitsWide(src, pbits) == null) return .none;
+                    const s_val: u128 = @bitCast(interp_mod.signExtendToI128(src, pbits));
                     return switch (dst_data) {
-                        .i8, .i16, .i32, .i64, .isize => .{ .one = interp_mod.packIntValue(dst_data, s_val, pbits) },
+                        .i8, .i16, .i32, .i64, .i128, .isize => .{ .one = interp_mod.packIntValueWide(dst_data, s_val, pbits) },
                         else => .none,
                     };
                 },
                 .booltoint => {
                     if (src != .bool_val) return .none;
-                    const bit: u64 = if (src.bool_val) 1 else 0;
+                    const bit: u128 = if (src.bool_val) 1 else 0;
                     return switch (dst_data) {
-                        .i8, .i16, .i32, .i64, .isize => .{ .one = interp_mod.packIntValue(dst_data, bit, pbits) },
+                        .i8, .i16, .i32, .i64, .i128, .isize => .{ .one = interp_mod.packIntValueWide(dst_data, bit, pbits) },
                         else => .none,
                     };
                 },
                 .inttobool => {
-                    if (interp_mod.unpackIntBits(src, pbits) == null) return .none;
-                    return .{ .one = .{ .bool_val = interp_mod.zeroExtendToU64(src) != 0 } };
+                    if (interp_mod.unpackIntBitsWide(src, pbits) == null) return .none;
+                    return .{ .one = .{ .bool_val = interp_mod.zeroExtendToU128(src) != 0 } };
                 },
                 else => return .none,
             }
@@ -421,26 +427,13 @@ pub fn foldInst(
             return .{ .one = interp_mod.packIntValue(dst_data, out_raw, pbits) };
         },
 
-        .fpext => {
+        .fpext, .fptrunc, .fpconvert => {
             const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
             const src = resolveConstOperand(mod, target, ops[0], src_ty, ctx, lookupFn) orelse return .none;
             const dst_data = mod.types.get(inst.ty) orelse return .none;
-            if (src == .f32_bits and dst_data == .f64) {
-                const f: f32 = @bitCast(src.f32_bits);
-                return .{ .one = .{ .f64_bits = value_mod.canonicalizeF64(@floatCast(f)) } };
-            }
-            return .none;
-        },
-
-        .fptrunc => {
-            const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-            const src = resolveConstOperand(mod, target, ops[0], src_ty, ctx, lookupFn) orelse return .none;
-            const dst_data = mod.types.get(inst.ty) orelse return .none;
-            if (src == .f64_bits and dst_data == .f32) {
-                const f: f64 = @bitCast(src.f64_bits);
-                return .{ .one = .{ .f32_bits = value_mod.canonicalizeF32(@floatCast(f)) } };
-            }
-            return .none;
+            if (dst_data == .f128) return .none;
+            const rv = interp_mod.evalFpToFpCast(src, dst_data) orelse return .none;
+            return .{ .one = rv };
         },
 
         .bitcast => {
@@ -448,6 +441,13 @@ pub fn foldInst(
             const src = resolveConstOperand(mod, target, ops[0], src_ty, ctx, lookupFn) orelse return .none;
             const dst_data = mod.types.get(inst.ty) orelse return .none;
             return switch (src) {
+                .i16_val => |v| switch (dst_data) {
+                    .f16 => .{ .one = .{ .f16_bits = v } },
+                    .bf16 => .{ .one = .{ .bf16_bits = v } },
+                    else => .none,
+                },
+                .f16_bits => |v| if (dst_data == .i16) .{ .one = .{ .i16_val = v } } else if (dst_data == .bf16) .{ .one = .{ .bf16_bits = v } } else .none,
+                .bf16_bits => |v| if (dst_data == .i16) .{ .one = .{ .i16_val = v } } else if (dst_data == .f16) .{ .one = .{ .f16_bits = v } } else .none,
                 .i32_val => |v| if (dst_data == .f32) .{ .one = .{ .f32_bits = v } } else .none,
                 .f32_bits => |v| if (dst_data == .i32) .{ .one = .{ .i32_val = v } } else .none,
                 .i64_val => |v| if (dst_data == .f64) .{ .one = .{ .f64_bits = v } } else .none,

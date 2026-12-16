@@ -164,6 +164,10 @@ fn parseCliArgs(allocator: std.mem.Allocator, argv: []const []const u8) !ParsedA
                 res.opt_level = 2;
             } else if (std.mem.eql(u8, ov, "O3") or std.mem.eql(u8, ov, "o3")) {
                 res.opt_level = 3;
+            } else if (std.mem.eql(u8, ov, "Os") or std.mem.eql(u8, ov, "os")) {
+                res.opt_level = 4;
+            } else if (std.mem.eql(u8, ov, "Oz") or std.mem.eql(u8, ov, "oz")) {
+                res.opt_level = 5;
             } else {
                 return error.InvalidFlagValue;
             }
@@ -223,6 +227,29 @@ fn parseTypedArg(spec: []const u8) !hadron.interp.value.RuntimeValue {
         if (v < std.math.minInt(i64) or v > std.math.maxInt(u64)) return error.InvalidArgSpec;
         return .{ .i64_val = @truncate(@as(u128, @bitCast(v))) };
     }
+    if (std.mem.eql(u8, ty_name, "i128")) {
+        const v = std.fmt.parseInt(i128, val_str, 0) catch {
+            const u = std.fmt.parseInt(u128, val_str, 0) catch return error.InvalidArgSpec;
+            return .{ .i128_val = u };
+        };
+        return .{ .i128_val = @bitCast(v) };
+    }
+    if (std.mem.eql(u8, ty_name, "f16")) {
+        if (std.mem.startsWith(u8, val_str, "0x")) {
+            const bits = std.fmt.parseInt(u16, val_str, 0) catch return error.InvalidArgSpec;
+            return .{ .f16_bits = bits };
+        }
+        const v = std.fmt.parseFloat(f64, val_str) catch return error.InvalidArgSpec;
+        return .{ .f16_bits = hadron.target.math_helpers.f64BitsToF16(@bitCast(v)) };
+    }
+    if (std.mem.eql(u8, ty_name, "bf16")) {
+        if (std.mem.startsWith(u8, val_str, "0x")) {
+            const bits = std.fmt.parseInt(u16, val_str, 0) catch return error.InvalidArgSpec;
+            return .{ .bf16_bits = bits };
+        }
+        const v = std.fmt.parseFloat(f64, val_str) catch return error.InvalidArgSpec;
+        return .{ .bf16_bits = hadron.target.math_helpers.f64BitsToBf16(@bitCast(v)) };
+    }
     if (std.mem.eql(u8, ty_name, "isize")) {
         const v = std.fmt.parseInt(i128, val_str, 0) catch return error.InvalidArgSpec;
         if (v < std.math.minInt(i64) or v > std.math.maxInt(u64)) return error.InvalidArgSpec;
@@ -261,12 +288,12 @@ fn writeHelp(writer: *std.Io.Writer) !void {
         \\      --target=<triple>                          Target triple (default: native)
         \\      --cpu=<name>                               Target CPU profile (e.g. generic, apple-m1, x86-64-v2)
         \\      --features=<+f,-f,...>                     Target ISA feature toggles
-        \\      -O0, -O1, -O2                              Optimization level (O0 baseline, O1 scalar, O2 scalar subset)
+        \\      -O0, -O1, -O2, -O3, -Os, -Oz               Optimization level (O2/O3 add loop+SLP vectorization; Os/Oz SLP only)
         \\      --linker=<path>                            Explicit platform linker executable
         \\      --sysroot=<path>                           Explicit SDK/sysroot for linking
         \\      --link-input=<path>                        Additional object/archive/C input for link
         \\      --json                                     Structured JSON output
-        \\  explain [--opt=O1|O2] [--target=...] [--json] <file.hir>  Show optimizer metrics and pass remarks
+        \\  explain [--opt=O0|O1|O2|O3|Os|Oz] [--target=...] [--cpu=...] [--features=...] [--json] <file.hir>  Show optimizer metrics and pass remarks
         \\  schema [--op=<mnemonic>] [--json]              Inspect enabled HIR opcode schema
         \\  targets [--json]                               List configured targets and AOT support
         \\  target-info [--target=<triple>] [--json]       Inspect target layout and capabilities
@@ -279,7 +306,7 @@ fn writeVersion(writer: *std.Io.Writer) !void {
     const major: u16 = @truncate(abi >> 16);
     const minor: u16 = @truncate(abi & 0xffff);
     try writer.print(
-        "hadron {s} (hir {s}, c-abi {d}.{d}, engines: interpreter, aot-o0/o1/o2-scalar(aarch64-macos,aarch64-linux,x86_64-linux,x86_64-windows); jit/nfe/gpu: unsupported)\n",
+        "hadron {s} (hir {s}, c-abi {d}.{d}, engines: interpreter, aot-o0/o1/o2/o3/os/oz(aarch64-macos,aarch64-linux,x86_64-linux,x86_64-windows); jit/nfe/gpu: unsupported)\n",
         .{
             hadron.version.compiler_version,
             hadron.version.hir_format_version,
@@ -324,33 +351,55 @@ fn writeDiagnosticsJsonArray(w: *std.Io.Writer, bag: *const hadron.diag.Diagnost
     try w.writeByte(']');
 }
 
-fn writeRuntimeValueJson(w: *std.Io.Writer, rv: hadron.interp.value.RuntimeValue) !void {
+fn writeRuntimeValueJson(w: *std.Io.Writer, rv: hadron.interp.value.RuntimeValue) error{WriteFailed}!void {
     switch (rv) {
         .bool_val => |b| try w.print("{{\"type\":\"bool\",\"value\":{}}}", .{b}),
         .i8_val => |v| try w.print("{{\"type\":\"i8\",\"value\":{d}}}", .{v}),
         .i16_val => |v| try w.print("{{\"type\":\"i16\",\"value\":{d}}}", .{v}),
         .i32_val => |v| try w.print("{{\"type\":\"i32\",\"value\":{d}}}", .{v}),
         .i64_val => |v| try w.print("{{\"type\":\"i64\",\"value\":{d}}}", .{v}),
+        .i128_val => |v| try w.print("{{\"type\":\"i128\",\"bits\":\"0x{x:0>32}\"}}", .{v}),
         .isize_val => |v| try w.print("{{\"type\":\"isize\",\"value\":{d}}}", .{v}),
+        .f16_bits => |b| try w.print("{{\"type\":\"f16\",\"bits\":\"0x{x:0>4}\"}}", .{b}),
+        .bf16_bits => |b| try w.print("{{\"type\":\"bf16\",\"bits\":\"0x{x:0>4}\"}}", .{b}),
         .f32_bits => |b| try w.print("{{\"type\":\"f32\",\"bits\":\"0x{x:0>8}\"}}", .{b}),
         .f64_bits => |b| try w.print("{{\"type\":\"f64\",\"bits\":\"0x{x:0>16}\"}}", .{b}),
         .ptr_val => |p| try w.print("{{\"type\":\"ptr\",\"addr\":\"0x{x}\",\"provenance\":{}}}", .{ p.addr, p.has_provenance }),
         .fnptr_val => |fp| try w.print("{{\"type\":\"fnptr\",\"func_idx\":{d}}}", .{fp.func_idx}),
+        .vec_val => |vv| {
+            try w.writeAll("{\"type\":\"vec\",\"lanes\":[");
+            for (vv.lanes, 0..) |lane, i| {
+                if (i > 0) try w.writeByte(',');
+                try writeRuntimeValueJson(w, lane);
+            }
+            try w.writeAll("]}");
+        },
     }
 }
 
-fn writeRuntimeValueText(w: *std.Io.Writer, rv: hadron.interp.value.RuntimeValue) !void {
+fn writeRuntimeValueText(w: *std.Io.Writer, rv: hadron.interp.value.RuntimeValue) error{WriteFailed}!void {
     switch (rv) {
         .bool_val => |b| try w.print("bool:{}", .{b}),
         .i8_val => |v| try w.print("i8:{d}", .{v}),
         .i16_val => |v| try w.print("i16:{d}", .{v}),
         .i32_val => |v| try w.print("i32:{d}", .{v}),
         .i64_val => |v| try w.print("i64:{d}", .{v}),
+        .i128_val => |v| try w.print("i128:0x{x:0>32}", .{v}),
         .isize_val => |v| try w.print("isize:{d}", .{v}),
+        .f16_bits => |b| try w.print("f16:0x{x:0>4}", .{b}),
+        .bf16_bits => |b| try w.print("bf16:0x{x:0>4}", .{b}),
         .f32_bits => |b| try w.print("f32:0x{x:0>8}", .{b}),
         .f64_bits => |b| try w.print("f64:0x{x:0>16}", .{b}),
         .ptr_val => |p| try w.print("ptr:0x{x}", .{p.addr}),
         .fnptr_val => |fp| try w.print("fnptr:{d}", .{fp.func_idx}),
+        .vec_val => |vv| {
+            try w.writeAll("vec:[");
+            for (vv.lanes, 0..) |lane, i| {
+                if (i > 0) try w.writeAll(", ");
+                try writeRuntimeValueText(w, lane);
+            }
+            try w.writeByte(']');
+        },
     }
 }
 
@@ -671,10 +720,10 @@ fn handleBuild(
 ) !u8 {
     const level = hadron.opt.pipeline.OptLevel.fromU32(parsed.opt_level) orelse {
         if (parsed.json) {
-            try stdout.writeAll("{\"ok\":false,\"status\":\"unsupported\",\"message\":\"only optimization levels O0, O1, and O2 (scalar subset) are supported in M04\"}\n");
+            try stdout.writeAll("{\"ok\":false,\"status\":\"unsupported\",\"message\":\"unknown optimization level (supported: O0, O1, O2, O3, Os, Oz)\"}\n");
             try stdout.flush();
         } else {
-            try stderr.writeAll("hadron: only -O0, -O1, and -O2 (scalar subset) optimization levels are supported in M04\n");
+            try stderr.writeAll("hadron: unknown optimization level (supported: -O0, -O1, -O2, -O3, -Os, -Oz)\n");
             try stderr.flush();
         }
         return EXIT_UNSUPPORTED;
@@ -768,7 +817,7 @@ fn handleBuild(
     };
 
     if (level != .o0) {
-        _ = hadron.opt.pipeline.run(allocator, &mod, tgt, level, null) catch {
+        _ = hadron.opt.pipeline.runWithFeatures(allocator, &mod, tgt, tgt_feats, level, null) catch {
             if (parsed.json) {
                 try stdout.writeAll("{\"ok\":false,\"stage\":\"optimize\",\"error\":\"OptFailed\"}\n");
                 try stdout.flush();
@@ -919,10 +968,10 @@ fn handleExplain(
     const raw_opt: u32 = if (parsed.opt_explicit) parsed.opt_level else 2;
     const level = hadron.opt.pipeline.OptLevel.fromU32(raw_opt) orelse {
         if (parsed.json) {
-            try stdout.writeAll("{\"ok\":false,\"status\":\"unsupported\",\"message\":\"only optimization levels O0, O1, and O2 (scalar subset) are supported in M04\"}\n");
+            try stdout.writeAll("{\"ok\":false,\"status\":\"unsupported\",\"message\":\"unknown optimization level (supported: O0, O1, O2, O3, Os, Oz)\"}\n");
             try stdout.flush();
         } else {
-            try stderr.writeAll("hadron: only O0, O1, and O2 (scalar subset) optimization levels are supported in M04\n");
+            try stderr.writeAll("hadron: unknown optimization level (supported: O0, O1, O2, O3, Os, Oz)\n");
             try stderr.flush();
         }
         return EXIT_UNSUPPORTED;
@@ -989,10 +1038,23 @@ fn handleExplain(
         return EXIT_INVALID_IR;
     };
 
+    const ex_feats = hadron.target.features.parseCpuAndFeatures(tgt, parsed.cpu, parsed.features) catch |err| {
+        if (parsed.json) {
+            try stdout.writeAll("{\"ok\":false,\"status\":\"unsupported\",\"error\":");
+            try writeJsonString(stdout, @errorName(err));
+            try stdout.writeAll("}\n");
+            try stdout.flush();
+        } else {
+            try stderr.print("hadron: invalid or unsupported --cpu/--features for target ({s})\n", .{@errorName(err)});
+            try stderr.flush();
+        }
+        return EXIT_UNSUPPORTED;
+    };
+
     var rl = hadron.opt.budget.RemarkLog.init(allocator, 128);
     defer rl.deinit();
 
-    const metrics = hadron.opt.pipeline.run(allocator, &mod, tgt, level, &rl) catch |err| {
+    const metrics = hadron.opt.pipeline.runWithFeatures(allocator, &mod, tgt, ex_feats, level, &rl) catch |err| {
         if (parsed.json) {
             try stdout.writeAll("{\"ok\":false,\"stage\":\"optimize\",\"error\":");
             try writeJsonString(stdout, @errorName(err));
@@ -1007,7 +1069,7 @@ fn handleExplain(
 
     if (parsed.json) {
         try stdout.print(
-            "{{\"ok\":true,\"target\":\"{s}\",\"opt_level\":\"{s}\",\"metrics\":{{\"rounds\":{d},\"changed\":{},\"budget_exhausted\":{},\"rewrites\":{d},\"egraph_applied\":{d},\"remarks_applied\":{d},\"remarks_missed\":{d},\"dropped_remarks\":{d}}},\"remarks\":[",
+            "{{\"ok\":true,\"target\":\"{s}\",\"opt_level\":\"{s}\",\"metrics\":{{\"rounds\":{d},\"changed\":{},\"budget_exhausted\":{},\"rewrites\":{d},\"egraph_applied\":{d},\"loops_vectorized\":{d},\"slp_groups\":{d},\"remarks_applied\":{d},\"remarks_missed\":{d},\"dropped_remarks\":{d}}},\"remarks\":[",
             .{
                 tgt.canonical_triple,
                 metrics.opt_level.label(),
@@ -1016,6 +1078,8 @@ fn handleExplain(
                 metrics.budget_exhausted,
                 metrics.total_rewrites,
                 metrics.egraph_applied,
+                metrics.loops_vectorized,
+                metrics.slp_groups,
                 metrics.remarks_applied,
                 metrics.remarks_missed,
                 rl.dropped,
@@ -1033,12 +1097,14 @@ fn handleExplain(
         }
         try stdout.writeAll("]}\n");
     } else {
-        try stdout.print("explain target={s} opt={s} rounds={d} rewrites={d} egraph={d} applied={d} missed={d}\n", .{
+        try stdout.print("explain target={s} opt={s} rounds={d} rewrites={d} egraph={d} loops_vectorized={d} slp_groups={d} applied={d} missed={d}\n", .{
             tgt.canonical_triple,
             metrics.opt_level.label(),
             metrics.rounds_executed,
             metrics.total_rewrites,
             metrics.egraph_applied,
+            metrics.loops_vectorized,
+            metrics.slp_groups,
             metrics.remarks_applied,
             metrics.remarks_missed,
         });
@@ -1062,14 +1128,14 @@ fn handleTargets(parsed: *const ParsedArgs, stdout: *std.Io.Writer) !u8 {
         for (list, 0..) |t, idx| {
             if (idx > 0) try stdout.writeByte(',');
             try stdout.print(
-                "{{\"triple\":\"{s}\",\"arch\":\"{s}\",\"os\":\"{s}\",\"abi\":\"{s}\",\"object_format\":\"{s}\",\"aot_object\":\"o0,o1,o2-scalar\",\"interpreter\":\"verified\"}}",
+                "{{\"triple\":\"{s}\",\"arch\":\"{s}\",\"os\":\"{s}\",\"abi\":\"{s}\",\"object_format\":\"{s}\",\"aot_object\":\"o0,o1,o2,o3,os,oz\",\"interpreter\":\"verified\"}}",
                 .{ t.canonical_triple, @tagName(t.arch), @tagName(t.os), @tagName(t.abi), @tagName(t.object_format) },
             );
         }
         try stdout.writeAll("]}\n");
     } else {
         for (list) |t| {
-            try stdout.print("{s}\t({s}/{s}/{s}/{s})\taot=o0,o1,o2-scalar\tinterp=verified\n", .{
+            try stdout.print("{s}\t({s}/{s}/{s}/{s})\taot=o0,o1,o2,o3,os,oz\tinterp=verified\n", .{
                 t.canonical_triple,
                 @tagName(t.arch),
                 @tagName(t.os),
@@ -1096,7 +1162,7 @@ fn handleTargetInfo(parsed: *const ParsedArgs, stdout: *std.Io.Writer, stderr: *
     };
 
     const aot_cap = if ((tgt.arch == .aarch64 and (tgt.object_format == .macho or tgt.object_format == .elf)) or
-        (tgt.arch == .x86_64 and ((tgt.abi == .sysv and tgt.object_format == .elf) or (tgt.abi == .win64 and tgt.object_format == .coff)))) "o0,o1,o2-scalar" else "unsupported";
+        (tgt.arch == .x86_64 and ((tgt.abi == .sysv and tgt.object_format == .elf) or (tgt.abi == .win64 and tgt.object_format == .coff)))) "o0,o1,o2,o3,os,oz" else "unsupported";
 
     if (parsed.json) {
         try stdout.print(
@@ -1329,7 +1395,7 @@ test "cli targets listing and invalid/unsupported --cpu and --features rejection
     const bad_invocations = [_][]const []const u8{
         &.{ "hadron", "build", "--emit=obj", "--json", "--target=aarch64-apple-darwin", "--cpu=x86-64", hir_path },
         &.{ "hadron", "build", "--emit=obj", "--json", "--target=x86_64-unknown-linux-gnu", "--cpu=bogus-cpu", hir_path },
-        &.{ "hadron", "build", "--emit=obj", "--json", "--target=x86_64-unknown-linux-gnu", "--features=+avx2", hir_path },
+        &.{ "hadron", "build", "--emit=obj", "--json", "--target=x86_64-unknown-linux-gnu", "--features=+avx512f", hir_path },
     };
     for (bad_invocations) |argv| {
         var parsed = try parseCliArgs(std.testing.allocator, argv);
@@ -1344,7 +1410,7 @@ test "cli targets listing and invalid/unsupported --cpu and --features rejection
     }
 }
 
-test "cli explain and -O2 scalar vs -O3 unsupported" {
+test "cli explain and builds across O1/O2/O3/Os/Oz with vectorizer policies" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.writeFile(std.testing.io, .{
@@ -1359,6 +1425,24 @@ test "cli explain and -O2 scalar vs -O3 unsupported" {
         \\    %s = add %m3, %m5
         \\    ret %s
         \\}
+        \\func @vadd(%a: ptr<host>, %b: ptr<host>, %n: isize) -> void [cc(c), export] {
+        \\entry:
+        \\    jump lp(0)
+        \\lp(%i: isize):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %pa = ptrindex.i32 %a, %i
+        \\    %pb = ptrindex.i32 %b, %i
+        \\    %va = load.i32 %pa [align(4)]
+        \\    %vb = load.i32 %pb [align(4)]
+        \\    %s = add %va, %vb
+        \\    store %pa, %s [align(4)]
+        \\    %ni = add %i, 1
+        \\    jump lp(%ni)
+        \\done:
+        \\    ret
+        \\}
         ,
     });
     const hir_path = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}/opt.hir", .{tmp.sub_path});
@@ -1366,29 +1450,81 @@ test "cli explain and -O2 scalar vs -O3 unsupported" {
     const obj_path = try std.fmt.allocPrint(std.testing.allocator, ".zig-cache/tmp/{s}/opt.o", .{tmp.sub_path});
     defer std.testing.allocator.free(obj_path);
 
-    var p_exp = try parseCliArgs(std.testing.allocator, &.{ "hadron", "explain", "--opt=O2", "--json", hir_path });
-    defer p_exp.deinit(std.testing.allocator);
-    var out_e: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out_e.deinit();
-    var err_e: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer err_e.deinit();
-    try std.testing.expectEqual(EXIT_OK, try handleExplain(std.testing.allocator, std.testing.io, &p_exp, &out_e.writer, &err_e.writer));
-    try std.testing.expect(std.mem.indexOf(u8, out_e.written(), "\"opt_level\":\"o2-scalar\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out_e.written(), "\"egraph_applied\":1") != null);
+    const ExplainCase = struct { opt: []const u8, label: []const u8, loops: []const u8, slp_or_egraph: []const u8 };
+    const cases = [_]ExplainCase{
+        .{ .opt = "--opt=O2", .label = "\"opt_level\":\"o2\"", .loops = "\"loops_vectorized\":1", .slp_or_egraph = "\"egraph_applied\":1" },
+        .{ .opt = "--opt=O3", .label = "\"opt_level\":\"o3\"", .loops = "\"loops_vectorized\":1", .slp_or_egraph = "\"egraph_applied\":1" },
+        .{ .opt = "--opt=Os", .label = "\"opt_level\":\"os\"", .loops = "\"loops_vectorized\":0", .slp_or_egraph = "\"egraph_applied\":1" },
+        .{ .opt = "--opt=Oz", .label = "\"opt_level\":\"oz\"", .loops = "\"loops_vectorized\":0", .slp_or_egraph = "\"egraph_applied\":1" },
+        .{ .opt = "--opt=O1", .label = "\"opt_level\":\"o1\"", .loops = "\"loops_vectorized\":0", .slp_or_egraph = "\"egraph_applied\":0" },
+    };
+    for (cases) |c| {
+        var p_exp = try parseCliArgs(std.testing.allocator, &.{ "hadron", "explain", c.opt, "--target=aarch64-apple-darwin", "--json", hir_path });
+        defer p_exp.deinit(std.testing.allocator);
+        var out_e: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer out_e.deinit();
+        var err_e: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer err_e.deinit();
+        try std.testing.expectEqual(EXIT_OK, try handleExplain(std.testing.allocator, std.testing.io, &p_exp, &out_e.writer, &err_e.writer));
+        const w = out_e.written();
+        try std.testing.expect(std.mem.indexOf(u8, w, c.label) != null);
+        try std.testing.expect(std.mem.indexOf(u8, w, c.loops) != null);
+        try std.testing.expect(std.mem.indexOf(u8, w, c.slp_or_egraph) != null);
+    }
 
-    var p_o2 = try parseCliArgs(std.testing.allocator, &.{ "hadron", "build", "-O2", "--emit=obj", "-o", obj_path, hir_path });
-    defer p_o2.deinit(std.testing.allocator);
-    var out_b: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out_b.deinit();
-    var err_b: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer err_b.deinit();
-    try std.testing.expectEqual(EXIT_OK, try handleBuild(std.testing.allocator, std.testing.io, &p_o2, &out_b.writer, &err_b.writer));
+    // Invalid feature toggles fail clearly instead of silently using a baseline.
+    var p_bad = try parseCliArgs(std.testing.allocator, &.{ "hadron", "explain", "--opt=O2", "--target=aarch64-apple-darwin", "--features=-neon", "--json", hir_path });
+    defer p_bad.deinit(std.testing.allocator);
+    var out_bad: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out_bad.deinit();
+    var err_bad: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer err_bad.deinit();
+    try std.testing.expectEqual(EXIT_UNSUPPORTED, try handleExplain(std.testing.allocator, std.testing.io, &p_bad, &out_bad.writer, &err_bad.writer));
 
-    var p_o3 = try parseCliArgs(std.testing.allocator, &.{ "hadron", "build", "-O3", "--emit=obj", "--json", "-o", obj_path, hir_path });
-    defer p_o3.deinit(std.testing.allocator);
-    var out_3: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out_3.deinit();
-    var err_3: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer err_3.deinit();
-    try std.testing.expectEqual(EXIT_UNSUPPORTED, try handleBuild(std.testing.allocator, std.testing.io, &p_o3, &out_3.writer, &err_3.writer));
+    for ([_][]const u8{ "-O1", "-O2", "-O3", "-Os", "-Oz" }) |flag| {
+        for ([_][]const u8{ "--target=aarch64-apple-darwin", "--target=x86_64-unknown-linux-gnu", "--target=x86_64-pc-windows-msvc" }) |tflag| {
+            var p_b = try parseCliArgs(std.testing.allocator, &.{ "hadron", "build", flag, tflag, "--emit=obj", "-o", obj_path, hir_path });
+            defer p_b.deinit(std.testing.allocator);
+            var out_b: std.Io.Writer.Allocating = .init(std.testing.allocator);
+            defer out_b.deinit();
+            var err_b: std.Io.Writer.Allocating = .init(std.testing.allocator);
+            defer err_b.deinit();
+            try std.testing.expectEqual(EXIT_OK, try handleBuild(std.testing.allocator, std.testing.io, &p_b, &out_b.writer, &err_b.writer));
+        }
+    }
+
+    // Unknown optimization spellings are rejected by the argument parser.
+    try std.testing.expectError(error.InvalidFlagValue, parseCliArgs(std.testing.allocator, &.{ "hadron", "explain", "--opt=O9", hir_path }));
+}
+
+test "schemas/capabilities.json agrees with implemented optimization levels and vectorizer width" {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "schemas/capabilities.json", std.testing.allocator, .limited(1 << 20));
+    defer std.testing.allocator.free(bytes);
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, bytes, .{});
+    defer parsed.deinit();
+    const targets = parsed.value.object.get("targets").?.array.items;
+    try std.testing.expectEqual(@as(usize, 4), targets.len);
+    const max_bits_expected: i64 = 128;
+    for (targets) |t| {
+        const triple = t.object.get("triple").?.string;
+        const tgt = try hadron.target.descriptor.Target.fromTriple(triple);
+        const engines = t.object.get("engines").?.object;
+        // Every level the CLI and C ABI accept must be listed as supported, and vice versa.
+        for ([_][]const u8{ "aot_o0", "aot_o1", "aot_o2", "aot_o3", "aot_os", "aot_oz" }) |key| {
+            try std.testing.expectEqualStrings("supported", engines.get(key).?.string);
+        }
+        var lvl: u32 = 0;
+        while (lvl <= 5) : (lvl += 1) try std.testing.expect(hadron.opt.pipeline.OptLevel.fromU32(lvl) != null);
+        try std.testing.expect(hadron.opt.pipeline.OptLevel.fromU32(6) == null);
+        // The advertised vectorizer width is exactly what the cost model selects for the baseline.
+        const vec = t.object.get("vectorizer").?.object;
+        try std.testing.expectEqual(max_bits_expected, vec.get("max_vector_bits").?.integer);
+        const cm = hadron.target.cost.VectorCostModel.init(tgt, hadron.target.features.TargetFeatures.baselineFor(tgt));
+        try std.testing.expectEqual(@as(u16, @intCast(max_bits_expected)), cm.max_vector_bits);
+        if (tgt.arch == .x86_64) {
+            // "avx2_256_width": "unsupported" — enabling AVX2 must not silently widen auto-vectorization.
+            const avx2 = try hadron.target.features.parseCpuAndFeatures(tgt, null, "+avx,+avx2");
+            try std.testing.expectEqual(@as(u16, 128), hadron.target.cost.VectorCostModel.init(tgt, avx2).max_vector_bits);
+        }
+    }
 }

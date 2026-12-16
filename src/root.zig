@@ -14,6 +14,9 @@ pub const target = struct {
     pub const layout = @import("target/layout.zig");
     pub const features = @import("target/features.zig");
     pub const cost = @import("target/cost.zig");
+    pub const vec_legalize = @import("target/vec_legalize.zig");
+    pub const math_helpers = @import("target/math_helpers.zig");
+    pub const fp_canon = @import("target/fp_canon.zig");
 };
 
 /// HIR representation, schema, lexer, parser, printer, verifier, and ownership modules.
@@ -54,6 +57,7 @@ pub const targets = struct {
 /// AOT code generation orchestration.
 pub const codegen = struct {
     pub const aot = @import("codegen/aot.zig");
+    pub const xcheck = @import("codegen/xcheck.zig");
 };
 
 /// Machine IR representation and lowering helpers.
@@ -86,6 +90,10 @@ pub const opt = struct {
     pub const rewrite_validator = @import("opt/rewrite_validator.zig");
     pub const pipeline = @import("opt/pipeline.zig");
     pub const o1 = @import("opt/o1.zig");
+    pub const vec_analysis = @import("opt/vec_analysis.zig");
+    pub const loop_vectorize = @import("opt/loop_vectorize.zig");
+    pub const slp_vectorize = @import("opt/slp_vectorize.zig");
+    pub const vectorize = @import("opt/vectorize.zig");
 };
 
 /// Object image representation and direct binary object writers.

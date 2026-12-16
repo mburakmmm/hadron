@@ -1,6 +1,8 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const types = @import("../hir/types.zig");
 const opcodes = @import("../hir/opcodes.zig");
+const module_mod = @import("../hir/module.zig");
 const target_mod = @import("target.zig");
 
 /// Explicit AArch64 ISA feature flags.
@@ -96,8 +98,14 @@ pub fn parseCpuAndFeatures(
                     out.x86_64.sse4_1 = true;
                     out.x86_64.popcnt = true;
                 } else if (std.mem.eql(u8, c, "x86-64-v3")) {
-                    // Requires AVX/AVX2/FMA which belong to M05 vector engine.
-                    return error.UnsupportedFeature;
+                    out.x86_64.sse2 = true;
+                    out.x86_64.sse4_1 = true;
+                    out.x86_64.popcnt = true;
+                    out.x86_64.bmi1 = true;
+                    out.x86_64.lzcnt = true;
+                    out.x86_64.avx = true;
+                    out.x86_64.avx2 = true;
+                    out.x86_64.fma = true;
                 } else {
                     return error.InvalidCpu;
                 }
@@ -148,11 +156,19 @@ pub fn parseCpuAndFeatures(
                         out.x86_64.bmi1 = enable;
                     } else if (std.mem.eql(u8, name, "lzcnt")) {
                         out.x86_64.lzcnt = enable;
-                    } else if (std.mem.eql(u8, name, "avx") or
-                        std.mem.eql(u8, name, "avx2") or
-                        std.mem.eql(u8, name, "fma") or
-                        std.mem.eql(u8, name, "avx512f"))
-                    {
+                    } else if (std.mem.eql(u8, name, "avx")) {
+                        out.x86_64.avx = enable;
+                        if (!enable) {
+                            out.x86_64.avx2 = false;
+                            out.x86_64.fma = false;
+                        }
+                    } else if (std.mem.eql(u8, name, "avx2")) {
+                        out.x86_64.avx2 = enable;
+                        if (enable) out.x86_64.avx = true;
+                    } else if (std.mem.eql(u8, name, "fma")) {
+                        out.x86_64.fma = enable;
+                        if (enable) out.x86_64.avx = true;
+                    } else if (std.mem.eql(u8, name, "avx512f")) {
                         if (enable) return error.UnsupportedFeature;
                     } else {
                         return error.InvalidFeature;
@@ -163,6 +179,89 @@ pub fn parseCpuAndFeatures(
     }
 
     return out;
+}
+
+const CpuidRegs = struct {
+    eax: u32,
+    ebx: u32,
+    ecx: u32,
+    edx: u32,
+};
+
+fn x86Cpuid(leaf: u32, subleaf: u32) CpuidRegs {
+    if (comptime builtin.cpu.arch != .x86_64) unreachable;
+    var eax: u32 = undefined;
+    var ebx: u32 = undefined;
+    var ecx: u32 = undefined;
+    var edx: u32 = undefined;
+    asm volatile ("cpuid"
+        : [eax] "={eax}" (eax),
+          [ebx] "={ebx}" (ebx),
+          [ecx] "={ecx}" (ecx),
+          [edx] "={edx}" (edx),
+        : [in_eax] "{eax}" (leaf),
+          [in_ecx] "{ecx}" (subleaf),
+    );
+    return .{ .eax = eax, .ebx = ebx, .ecx = ecx, .edx = edx };
+}
+
+fn x86Xgetbv0() u64 {
+    if (comptime builtin.cpu.arch != .x86_64) unreachable;
+    var lo: u32 = undefined;
+    var hi: u32 = undefined;
+    asm volatile ("xgetbv"
+        : [lo] "={eax}" (lo),
+          [hi] "={edx}" (hi),
+        : [idx] "{ecx}" (@as(u32, 0)),
+    );
+    return (@as(u64, hi) << 32) | lo;
+}
+
+/// Checks whether the current runtime host CPU AND OS extended-register state support `features`.
+/// On x86-64, checks `OSXSAVE` and `XCR0[2:1]` (`XGETBV`) before allowing AVX/AVX2/FMA execution.
+pub fn hostSupportsFeatures(target: target_mod.Target, features: TargetFeatures) bool {
+    const arch_matches = switch (target.arch) {
+        .aarch64 => builtin.cpu.arch == .aarch64,
+        .x86_64 => builtin.cpu.arch == .x86_64,
+    };
+    if (!arch_matches or @as(target_mod.Arch, features) != target.arch) return false;
+    switch (features) {
+        .aarch64 => |af| {
+            return af.fp and af.neon and !af.lse and !af.fp16 and !af.bf16 and !af.dotprod and !af.sve and !af.sve2;
+        },
+        .x86_64 => |xf| {
+            if (comptime builtin.cpu.arch != .x86_64) return false;
+            const leaf1 = x86Cpuid(1, 0);
+            if (xf.sse2 and (leaf1.edx & (@as(u32, 1) << 26)) == 0) return false;
+            if (xf.sse4_1 and (leaf1.ecx & (@as(u32, 1) << 19)) == 0) return false;
+            if (xf.popcnt and (leaf1.ecx & (@as(u32, 1) << 23)) == 0) return false;
+
+            const needs_ymm = xf.avx or xf.avx2 or xf.fma;
+            if (needs_ymm) {
+                const has_osxsave = (leaf1.ecx & (@as(u32, 1) << 27)) != 0;
+                const has_hw_avx = (leaf1.ecx & (@as(u32, 1) << 28)) != 0;
+                if (!has_osxsave or !has_hw_avx) return false;
+                const xcr0 = x86Xgetbv0();
+                if ((xcr0 & 0x6) != 0x6) return false;
+            }
+            if (xf.fma and (leaf1.ecx & (@as(u32, 1) << 12)) == 0) return false;
+
+            if (xf.bmi1 or xf.avx2) {
+                const max_basic = x86Cpuid(0, 0).eax;
+                if (max_basic < 7) return false;
+                const leaf7 = x86Cpuid(7, 0);
+                if (xf.bmi1 and (leaf7.ebx & (@as(u32, 1) << 3)) == 0) return false;
+                if (xf.avx2 and (leaf7.ebx & (@as(u32, 1) << 5)) == 0) return false;
+            }
+            if (xf.lzcnt) {
+                const max_ext = x86Cpuid(0x8000_0000, 0).eax;
+                if (max_ext < 0x8000_0001) return false;
+                const ext1 = x86Cpuid(0x8000_0001, 0);
+                if ((ext1.ecx & (@as(u32, 1) << 5)) == 0) return false;
+            }
+            return true;
+        },
+    }
 }
 
 pub const LegalizationAction = enum {
@@ -189,10 +288,107 @@ pub fn legalizeScalarOp(
         return .{ .action = .unsupported, .reason = "target architecture is not AArch64 (M03)" };
     }
 
-    // Reject vector, scalable, and wide/half scalar types deferred to M05.
+    // Reject vector, scalable, and reserved/aggregate types.
     switch (ty_data) {
-        .vec, .svec => return .{ .action = .unsupported, .reason = "SIMD vector lowering belongs to M05" },
-        .i128, .f16, .bf16, .f128 => return .{ .action = .unsupported, .reason = "extended numeric width belongs to M05" },
+        .vec, .svec => return .{ .action = .unsupported, .reason = "SIMD vector lowering belongs to M05 vector engine" },
+        .f128 => return .{ .action = .unsupported, .reason = "f128 binary128 precision is reserved and unsupported" },
+        .i128 => return switch (op) {
+            .const_op,
+            .add,
+            .sub,
+            .neg,
+            .bit_and,
+            .bit_or,
+            .bit_xor,
+            .bit_not,
+            .icmp_eq,
+            .icmp_ne,
+            .select,
+            .jump,
+            .branch,
+            .load,
+            .store,
+            .trunc,
+            .zext,
+            .sext,
+            .bitcast,
+            .ret,
+            => .{ .action = .expand, .reason = "legalized 128-bit integer pair sequence" },
+            .mul,
+            .sdiv,
+            .udiv,
+            .srem,
+            .urem,
+            .shl,
+            .lshr,
+            .ashr,
+            .rotl,
+            .rotr,
+            .clz,
+            .ctz,
+            .popcnt,
+            .bswap,
+            .bitrev,
+            => .{ .action = .helper, .reason = "i128 wide arithmetic/shift runtime helper contract" },
+            else => .{ .action = .unsupported, .reason = "unsupported i128 scalar operation" },
+        },
+        .f16, .bf16 => return switch (op) {
+            .const_op,
+            .load,
+            .store,
+            .bitcast,
+            .fneg,
+            .fabs,
+            .fcopysign,
+            .fisnan,
+            .fisinf,
+            .fisfinite,
+            .fsignbit,
+            .fpext,
+            .fptrunc,
+            .fpconvert,
+            .select,
+            .jump,
+            .branch,
+            .ret,
+            => .{ .action = .expand, .reason = "legalized IEEE binary16/bfloat16 conversion or bit sequence" },
+            .fadd,
+            .fsub,
+            .fmul,
+            .fdiv,
+            .fma,
+            .fsqrt,
+            .fmin,
+            .fmax,
+            .fminnum,
+            .fmaxnum,
+            .ffloor,
+            .fceil,
+            .ftrunc,
+            .froundeven,
+            .fcmp_oeq,
+            .fcmp_one,
+            .fcmp_olt,
+            .fcmp_ole,
+            .fcmp_ogt,
+            .fcmp_oge,
+            .fcmp_ord,
+            .fcmp_ueq,
+            .fcmp_une,
+            .fcmp_ult,
+            .fcmp_ule,
+            .fcmp_ugt,
+            .fcmp_uge,
+            .fcmp_uno,
+            .sitofp,
+            .uitofp,
+            .fptosi,
+            .fptoui,
+            .fptosi_saturating,
+            .fptoui_saturating,
+            => .{ .action = .helper, .reason = "softfp/widening helper contract for f16/bf16" },
+            else => .{ .action = .unsupported, .reason = "unsupported f16/bf16 operation" },
+        },
         .array, .struct_type => return .{ .action = .unsupported, .reason = "aggregate SSA values require scalarization/ABI decomposition" },
         else => {},
     }
@@ -338,7 +534,89 @@ pub fn legalizeScalarOp(
 
         .memcpy, .memmove, .memset => .{ .action = .helper, .reason = "lowered via bounded loop or runtime helper" },
 
-        .fpconvert => .{ .action = .unsupported, .reason = "f16/bf16 conversion belongs to M05" },
+        .fpconvert => .{ .action = .expand, .reason = "legalized FP format conversion" },
+
+        .splat,
+        .extractlane,
+        .insertlane,
+        .shuffle,
+        .vselect,
+        .reduce_add,
+        .reduce_mul,
+        .reduce_and,
+        .reduce_or,
+        .reduce_xor,
+        .reduce_min_s,
+        .reduce_min_u,
+        .reduce_max_s,
+        .reduce_max_u,
+        .reduce_any,
+        .reduce_all,
+        .reduce_fadd,
+        .reduce_fmul,
+        .reduce_fmin,
+        .reduce_fmax,
+        .vload_masked,
+        .vstore_masked,
+        .gather,
+        .scatter,
+        => .{ .action = .unsupported, .reason = "vector lowering uses vec_legalize" },
+
+        .atomic_load,
+        .atomic_store,
+        .atomic_rmw_xchg,
+        .atomic_rmw_add,
+        .atomic_rmw_sub,
+        .atomic_rmw_and,
+        .atomic_rmw_or,
+        .atomic_rmw_xor,
+        .atomic_rmw_min_s,
+        .atomic_rmw_min_u,
+        .atomic_rmw_max_s,
+        .atomic_rmw_max_u,
+        .atomic_cmpxchg,
+        .atomic_cmpxchg_weak,
+        .fence,
+        => legalizeAtomicOp(target, op, ty_data, .system),
+    };
+}
+
+/// Target legalization decision for atomic memory operations and fences (M05-V04).
+pub fn legalizeAtomicOp(
+    target: target_mod.Target,
+    op: opcodes.Opcode,
+    scalar_ty: types.TypeData,
+    scope: module_mod.AtomicScope,
+) LegalizationDecision {
+    if (target.arch != .aarch64 and target.arch != .x86_64) {
+        return .{ .action = .unsupported, .reason = "target architecture does not support CPU atomics" };
+    }
+    if (scope != .system) {
+        return .{ .action = .unsupported, .reason = "non-system atomic scope unsupported on CPU targets" };
+    }
+    if (op == .fence) {
+        return .{ .action = .native, .reason = "hardware memory barrier / compiler fence" };
+    }
+    switch (scalar_ty) {
+        .i8, .i16, .i32, .i64 => {},
+        else => return .{ .action = .unsupported, .reason = "unsupported atomic width/type (only i8, i16, i32, i64 supported)" },
+    }
+    return switch (op) {
+        .atomic_load, .atomic_store => .{ .action = .native, .reason = "native ordered atomic load/store" },
+        .atomic_rmw_xchg,
+        .atomic_rmw_add,
+        .atomic_rmw_sub,
+        .atomic_rmw_and,
+        .atomic_rmw_or,
+        .atomic_rmw_xor,
+        .atomic_rmw_min_s,
+        .atomic_rmw_min_u,
+        .atomic_rmw_max_s,
+        .atomic_rmw_max_u,
+        .atomic_cmpxchg,
+        .atomic_cmpxchg_weak,
+        => .{ .action = .expand, .reason = "native LL/SC (AArch64) or LOCK XADD/XCHG/CMPXCHG (x86-64)" },
+        else => .{ .action = .unsupported, .reason = "not an atomic opcode" },
     };
 }
 
@@ -351,7 +629,11 @@ test "aarch64 legalization decisions and unsupported rejections" {
     try std.testing.expectEqual(LegalizationAction.native, legalizeScalarOp(t, f, .fadd, .f64).action);
     try std.testing.expectEqual(LegalizationAction.helper, legalizeScalarOp(t, f, .memcpy, .{ .ptr = .host }).action);
 
-    try std.testing.expectEqual(LegalizationAction.unsupported, legalizeScalarOp(t, f, .add, .i128).action);
+    try std.testing.expectEqual(LegalizationAction.expand, legalizeScalarOp(t, f, .add, .i128).action);
+    try std.testing.expectEqual(LegalizationAction.helper, legalizeScalarOp(t, f, .sdiv, .i128).action);
+    try std.testing.expectEqual(LegalizationAction.expand, legalizeScalarOp(t, f, .fpconvert, .bf16).action);
+    try std.testing.expectEqual(LegalizationAction.helper, legalizeScalarOp(t, f, .fadd, .f16).action);
+    try std.testing.expectEqual(LegalizationAction.unsupported, legalizeScalarOp(t, f, .fadd, .f128).action);
     try std.testing.expectEqual(LegalizationAction.unsupported, legalizeScalarOp(t, f, .fadd, .{ .vec = .{ .lanes = 4, .elem = types.TypePool.f32_id } }).action);
     try std.testing.expectEqual(LegalizationAction.unsupported, legalizeScalarOp(target_mod.Target.x86_64_linux, f, .add, .i64).action);
 }
@@ -378,10 +660,42 @@ test "CPU and ISA feature validation rejects cross-arch, invalid, and unsupporte
     try std.testing.expectError(error.InvalidFeature, parseCpuAndFeatures(x64, null, "+neon"));
     try std.testing.expectError(error.InvalidFeature, parseCpuAndFeatures(mac, null, "+sse2"));
 
+    const v3 = try parseCpuAndFeatures(x64, "x86-64-v3", null);
+    try std.testing.expect(v3.x86_64.sse4_1 and v3.x86_64.avx and v3.x86_64.avx2 and v3.x86_64.fma and v3.x86_64.bmi1 and v3.x86_64.lzcnt);
+
+    const avx_only = try parseCpuAndFeatures(x64, null, "+avx2,+fma,-avx");
+    try std.testing.expect(!avx_only.x86_64.avx and !avx_only.x86_64.avx2 and !avx_only.x86_64.fma);
+
+    // Host capability smoke check respects host architecture and OS feature state.
+    if (@import("builtin").cpu.arch == .aarch64) {
+        try std.testing.expect(hostSupportsFeatures(mac, .{ .aarch64 = AArch64Features.appleBaseline() }));
+        try std.testing.expect(!hostSupportsFeatures(x64, .{ .x86_64 = X86_64Features.baseline() }));
+    }
+
     // Unimplemented M05 extensions or disabling baseline requirements
-    try std.testing.expectError(error.UnsupportedFeature, parseCpuAndFeatures(x64, "x86-64-v3", null));
-    try std.testing.expectError(error.UnsupportedFeature, parseCpuAndFeatures(x64, null, "+avx2"));
+    try std.testing.expectError(error.UnsupportedFeature, parseCpuAndFeatures(x64, null, "+avx512f"));
     try std.testing.expectError(error.UnsupportedFeature, parseCpuAndFeatures(mac, null, "+sve2"));
     try std.testing.expectError(error.UnsupportedFeature, parseCpuAndFeatures(x64, null, "-sse2"));
     try std.testing.expectError(error.UnsupportedFeature, parseCpuAndFeatures(mac, null, "-fp"));
+    try std.testing.expectError(error.UnsupportedFeature, parseCpuAndFeatures(mac, null, "-neon"));
+}
+
+test "M05-V04 atomic capability legalization accepts i8..i64 system scope and rejects i128/f64/non-system" {
+    for ([_]target_mod.Target{
+        target_mod.Target.aarch64_macos,
+        target_mod.Target.aarch64_linux,
+        target_mod.Target.x86_64_linux,
+        target_mod.Target.x86_64_windows,
+    }) |tgt| {
+        try std.testing.expectEqual(LegalizationAction.native, legalizeAtomicOp(tgt, .fence, .void, .system).action);
+        try std.testing.expectEqual(LegalizationAction.native, legalizeAtomicOp(tgt, .atomic_load, .i8, .system).action);
+        try std.testing.expectEqual(LegalizationAction.native, legalizeAtomicOp(tgt, .atomic_store, .i16, .system).action);
+        try std.testing.expectEqual(LegalizationAction.expand, legalizeAtomicOp(tgt, .atomic_rmw_add, .i32, .system).action);
+        try std.testing.expectEqual(LegalizationAction.expand, legalizeAtomicOp(tgt, .atomic_cmpxchg, .i64, .system).action);
+
+        try std.testing.expectEqual(LegalizationAction.unsupported, legalizeAtomicOp(tgt, .atomic_load, .i128, .system).action);
+        try std.testing.expectEqual(LegalizationAction.unsupported, legalizeAtomicOp(tgt, .atomic_load, .f64, .system).action);
+        try std.testing.expectEqual(LegalizationAction.unsupported, legalizeAtomicOp(tgt, .atomic_rmw_add, .i32, .workgroup).action);
+        try std.testing.expectEqual(LegalizationAction.unsupported, legalizeAtomicOp(tgt, .fence, .void, .device).action);
+    }
 }

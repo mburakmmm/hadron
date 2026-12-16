@@ -147,7 +147,7 @@ fn runtimeToCVal(rv: value_mod.RuntimeValue) ?CValue {
         .isize_val => |v| .{ .kind = 6, .reserved = 0, .bits = v },
         .f32_bits => |v| .{ .kind = 7, .reserved = 0, .bits = v },
         .f64_bits => |v| .{ .kind = 8, .reserved = 0, .bits = v },
-        .ptr_val, .fnptr_val => null,
+        .i128_val, .f16_bits, .bf16_bits, .ptr_val, .fnptr_val, .vec_val => null,
     };
 }
 
@@ -869,7 +869,7 @@ export fn hc_emit_object(
         return statusCode(.verification_failed);
     }
     const level = opt_pipeline_mod.OptLevel.fromU32(opt_level) orelse {
-        emitSingleDiag(diag_out, max_diags, "AOT-E002", "only optimization levels O0, O1, and O2 (scalar subset) are implemented in M04");
+        emitSingleDiag(diag_out, max_diags, "AOT-E002", "unknown optimization level (supported: HC_OPT_O0..HC_OPT_OZ)");
         return statusCode(.unsupported);
     };
 
@@ -897,7 +897,7 @@ export fn hc_emit_object(
             defer opt_mod.deinit();
             verifier_mod.verify(&opt_mod, &tmp_diags, .{}) catch return statusCode(.verification_failed);
 
-            _ = opt_pipeline_mod.run(c_alloc, &opt_mod, th.target, level, null) catch |err| {
+            _ = opt_pipeline_mod.runWithFeatures(c_alloc, &opt_mod, th.target, tf, level, null) catch |err| {
                 const st: Status = switch (err) {
                     error.OutOfMemory => .out_of_memory,
                     error.ResourceLimitExceeded, error.IdOverflow => .resource_limit,
@@ -978,12 +978,12 @@ test "c api lifecycle, builder, parse, verify, and interp" {
     try std.testing.expectEqual(@as(i32, 0), hc_interp_result_value_get(res_h, 0, &out_val));
     try std.testing.expectEqual(@as(u64, 42), out_val.bits);
 
-    // Test hc_emit_object: negative O3 rejection + positive O2/O0 Mach-O emission.
+    // Test hc_emit_object: negative unknown-level rejection + positive O2/O0 Mach-O emission.
     var tgt_h: ?*TargetHandle = null;
     try std.testing.expectEqual(@as(i32, 0), hc_target_create(ctx, "aarch64-apple-darwin", 20, &tgt_h));
 
     var obj_buf: ?*BufferHandle = null;
-    try std.testing.expectEqual(statusCode(.unsupported), hc_emit_object(mod, tgt_h, 3, &obj_buf, &diag_h));
+    try std.testing.expectEqual(statusCode(.unsupported), hc_emit_object(mod, tgt_h, 6, &obj_buf, &diag_h));
     try std.testing.expect(obj_buf == null);
     try std.testing.expect(diag_h != null);
     hc_diagnostics_destroy(diag_h);

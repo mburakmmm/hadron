@@ -148,7 +148,13 @@ const Parser = struct {
             if (self.peek().kind != .r_bracket) {
                 while (true) {
                     const feat = try self.expect(.ident, "capability name");
-                    if (!std.mem.eql(u8, feat.lexeme, "core")) {
+                    if (std.mem.eql(u8, feat.lexeme, "core")) {
+                        // always enabled
+                    } else if (std.mem.eql(u8, feat.lexeme, "simd")) {
+                        self.mod.requires_simd = true;
+                    } else if (std.mem.eql(u8, feat.lexeme, "atomics")) {
+                        self.mod.requires_atomics = true;
+                    } else {
                         return self.fail("HIR-E004", error.UnsupportedCapability, feat.span, "unsupported required extension '{s}'", .{feat.lexeme});
                     }
                     if (self.peek().kind == .comma) {
@@ -431,6 +437,90 @@ const Parser = struct {
             }
         }
         _ = try self.expect(.r_bracket, "']'");
+        return attrs;
+    }
+
+    fn parseAtomicOrderName(self: *Parser, tok: lexer_mod.Token) ParseError!module_mod.AtomicOrder {
+        if (std.mem.eql(u8, tok.lexeme, "relaxed")) return .relaxed;
+        if (std.mem.eql(u8, tok.lexeme, "acquire")) return .acquire;
+        if (std.mem.eql(u8, tok.lexeme, "release")) return .release;
+        if (std.mem.eql(u8, tok.lexeme, "acq_rel")) return .acq_rel;
+        if (std.mem.eql(u8, tok.lexeme, "seq_cst")) return .seq_cst;
+        return self.fail("HIR-E009", error.SyntaxError, tok.span, "unknown atomic memory ordering '{s}'", .{tok.lexeme});
+    }
+
+    fn parseAtomicScopeName(self: *Parser, tok: lexer_mod.Token) ParseError!module_mod.AtomicScope {
+        if (std.mem.eql(u8, tok.lexeme, "system")) return .system;
+        if (std.mem.eql(u8, tok.lexeme, "workgroup")) return .workgroup;
+        if (std.mem.eql(u8, tok.lexeme, "device")) return .device;
+        if (std.mem.eql(u8, tok.lexeme, "subgroup")) return .subgroup;
+        return self.fail("HIR-E009", error.SyntaxError, tok.span, "unknown atomic scope '{s}'", .{tok.lexeme});
+    }
+
+    fn parseAtomicAttrs(self: *Parser, is_cmpxchg: bool, allow_align: bool) ParseError!module_mod.AtomicAttrs {
+        var attrs: module_mod.AtomicAttrs = .{};
+        var saw_order = false;
+        var saw_success = false;
+        var saw_failure = false;
+
+        const lb = try self.expect(.l_bracket, "'['");
+        try self.enterNesting(lb.span);
+        defer self.leaveNesting();
+
+        if (self.peek().kind != .r_bracket) {
+            while (true) {
+                const attr_tok = try self.expect(.ident, "atomic attribute");
+                if (std.mem.eql(u8, attr_tok.lexeme, "order") and !is_cmpxchg) {
+                    _ = try self.expect(.l_paren, "'('");
+                    const ord_tok = try self.expect(.ident, "memory ordering");
+                    attrs.order = try self.parseAtomicOrderName(ord_tok);
+                    saw_order = true;
+                    _ = try self.expect(.r_paren, "')'");
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "success") and is_cmpxchg) {
+                    _ = try self.expect(.l_paren, "'('");
+                    const ord_tok = try self.expect(.ident, "success ordering");
+                    attrs.order = try self.parseAtomicOrderName(ord_tok);
+                    saw_success = true;
+                    _ = try self.expect(.r_paren, "')'");
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "failure") and is_cmpxchg) {
+                    _ = try self.expect(.l_paren, "'('");
+                    const ord_tok = try self.expect(.ident, "failure ordering");
+                    attrs.failure_order = try self.parseAtomicOrderName(ord_tok);
+                    saw_failure = true;
+                    _ = try self.expect(.r_paren, "')'");
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "scope")) {
+                    _ = try self.expect(.l_paren, "'('");
+                    const sc_tok = try self.expect(.ident, "atomic scope");
+                    attrs.scope = try self.parseAtomicScopeName(sc_tok);
+                    _ = try self.expect(.r_paren, "')'");
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "align") and allow_align) {
+                    _ = try self.expect(.l_paren, "'('");
+                    const n_tok = try self.expect(.int_lit, "alignment");
+                    const align_val = try self.parseU32Literal(n_tok);
+                    if (align_val == 0 or !std.math.isPowerOfTwo(align_val)) {
+                        return self.fail("HIR-E009", error.SyntaxError, n_tok.span, "alignment must be a positive power of two", .{});
+                    }
+                    attrs.align_bytes = align_val;
+                    _ = try self.expect(.r_paren, "')'");
+                } else {
+                    return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "unknown or invalid atomic attribute '{s}'", .{attr_tok.lexeme});
+                }
+                if (self.peek().kind == .comma) {
+                    _ = self.advance();
+                } else break;
+            }
+        }
+        _ = try self.expect(.r_bracket, "']'");
+
+        if (is_cmpxchg) {
+            if (!saw_success or !saw_failure) {
+                return self.fail("HIR-E009", error.SyntaxError, lb.span, "atomic.cmpxchg requires both success(...) and failure(...) attributes", .{});
+            }
+        } else {
+            if (!saw_order) {
+                return self.fail("HIR-E009", error.SyntaxError, lb.span, "atomic instruction requires order(...) attribute", .{});
+            }
+        }
         return attrs;
     }
 
@@ -1022,6 +1112,56 @@ const Parser = struct {
                 try operands.append(self.ctx.allocator, val_op);
                 extra = .{ .mem_attrs = try self.parseMemAttrs(true) };
             },
+            .shuffle => {
+                const v0 = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, v0);
+                _ = try self.expect(.comma, "','");
+                const v1 = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 1);
+                try operands.append(self.ctx.allocator, v1);
+                _ = try self.expect(.comma, "','");
+                const lb = try self.expect(.l_bracket, "'['");
+                try self.enterNesting(lb.span);
+                const start_u32: u32 = @intCast(func.shuffle_indices.items.len);
+                if (self.peek().kind != .r_bracket) {
+                    while (true) {
+                        const idx_tok = try self.expect(.int_lit, "shuffle lane index");
+                        const lane_idx = try self.parseU32Literal(idx_tok);
+                        try func.shuffle_indices.append(self.ctx.allocator, lane_idx);
+                        if (self.peek().kind == .comma) {
+                            _ = self.advance();
+                        } else break;
+                    }
+                }
+                _ = try self.expect(.r_bracket, "']'");
+                self.leaveNesting();
+                const len_u32: u32 = @intCast(func.shuffle_indices.items.len - start_u32);
+                extra = .{ .shuffle_mask = .{ .start = start_u32, .len = len_u32 } };
+            },
+            .vload_masked, .vstore_masked => {
+                const a = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, a);
+                _ = try self.expect(.comma, "','");
+                const b = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 1);
+                try operands.append(self.ctx.allocator, b);
+                _ = try self.expect(.comma, "','");
+                const c = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 2);
+                try operands.append(self.ctx.allocator, c);
+                extra = .{ .mem_attrs = try self.parseMemAttrs(false) };
+            },
+            .gather, .scatter => {
+                const a = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, a);
+                _ = try self.expect(.comma, "','");
+                const b = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 1);
+                try operands.append(self.ctx.allocator, b);
+                _ = try self.expect(.comma, "','");
+                const c = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 2);
+                try operands.append(self.ctx.allocator, c);
+                _ = try self.expect(.comma, "','");
+                const d = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 3);
+                try operands.append(self.ctx.allocator, d);
+                extra = .{ .mem_attrs = try self.parseMemAttrs(false) };
+            },
             .call => {
                 const callee_tok = try self.expect(.global_id, "@callee");
                 extra = .{ .symbol = try self.mod.internSymbol(callee_tok.lexeme) };
@@ -1112,6 +1252,33 @@ const Parser = struct {
             .trap => {
                 const code_tok = try self.expect(.ident, "trap code");
                 extra = .{ .trap_code = try self.mod.internSymbol(code_tok.lexeme) };
+            },
+            .atomic_load => {
+                const ptr_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, ptr_op);
+                extra = .{ .atomic_attrs = try self.parseAtomicAttrs(false, true) };
+            },
+            .atomic_store, .atomic_rmw => {
+                const ptr_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, ptr_op);
+                _ = try self.expect(.comma, "','");
+                const val_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 1);
+                try operands.append(self.ctx.allocator, val_op);
+                extra = .{ .atomic_attrs = try self.parseAtomicAttrs(false, true) };
+            },
+            .atomic_cmpxchg => {
+                const ptr_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 0);
+                try operands.append(self.ctx.allocator, ptr_op);
+                _ = try self.expect(.comma, "','");
+                const exp_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 1);
+                try operands.append(self.ctx.allocator, exp_op);
+                _ = try self.expect(.comma, "','");
+                const des_op = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, 2);
+                try operands.append(self.ctx.allocator, des_op);
+                extra = .{ .atomic_attrs = try self.parseAtomicAttrs(true, true) };
+            },
+            .fence => {
+                extra = .{ .atomic_attrs = try self.parseAtomicAttrs(false, false) };
             },
         }
 

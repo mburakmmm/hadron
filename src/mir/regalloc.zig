@@ -40,7 +40,7 @@ const Bank = enum { gpr, fp };
 fn bankOf(class: mir.RegClass) Bank {
     return switch (class) {
         .gpr32, .gpr64 => .gpr,
-        .fp32, .fp64 => .fp,
+        .fp32, .fp64, .vec128 => .fp,
         .flags => unreachable,
     };
 }
@@ -51,6 +51,7 @@ fn canonicalMoveClass(class: mir.RegClass) mir.RegClass {
         .gpr64, .flags => .gpr64,
         .fp32 => .fp32,
         .fp64 => .fp64,
+        .vec128 => .vec128,
     };
 }
 
@@ -58,6 +59,7 @@ fn spillSizeAndAlign(class: mir.RegClass) struct { size: u32, @"align": u32 } {
     return switch (class) {
         .gpr32, .fp32 => .{ .size = 4, .@"align" = 4 },
         .gpr64, .fp64, .flags => .{ .size = 8, .@"align" = 8 },
+        .vec128 => .{ .size = 16, .@"align" = 16 },
     };
 }
 
@@ -65,6 +67,12 @@ const CallSite = struct {
     pos: u32,
     clobber_gpr_mask: u32,
     clobber_fp_mask: u32,
+};
+
+const EntryFixedUse = struct {
+    pos: u32,
+    bank: Bank,
+    reg_idx: u5,
 };
 
 const LiveInterval = struct {
@@ -561,14 +569,36 @@ pub fn allocateWithStrategy(
 
     var calls: std.ArrayList(CallSite) = .empty;
     defer calls.deinit(allocator);
+    var entry_fixed_uses: std.ArrayList(EntryFixedUse) = .empty;
+    defer entry_fixed_uses.deinit(allocator);
 
     var cur_pos: u32 = 0;
-    for (mfunc.block_order.items) |bid| {
+    for (mfunc.block_order.items, 0..) |bid, order_idx| {
         const b_idx = bid.toIndex().?;
         const blk = &mfunc.blocks.items[b_idx];
         blk_start[b_idx] = cur_pos;
         for (blk.insts.items) |inst_id| {
             const inst = mfunc.insts.items[inst_id.toIndex().?];
+            if (order_idx == 0) {
+                for (mfunc.instOperands(inst_id)) |op| {
+                    if (op.role == .use and op.kind == .reg and op.kind.reg == .preg) {
+                        const preg = op.kind.reg.preg;
+                        if (preg.bank == .gpr and preg.index < 31) {
+                            try entry_fixed_uses.append(allocator, .{
+                                .pos = cur_pos,
+                                .bank = .gpr,
+                                .reg_idx = @intCast(preg.index),
+                            });
+                        } else if (preg.bank == .fp and preg.index < 32) {
+                            try entry_fixed_uses.append(allocator, .{
+                                .pos = cur_pos,
+                                .bank = .fp,
+                                .reg_idx = @intCast(preg.index),
+                            });
+                        }
+                    }
+                }
+            }
             if (inst.is_call) {
                 try calls.append(allocator, .{
                     .pos = cur_pos,
@@ -745,7 +775,17 @@ pub fn allocateWithStrategy(
         const insts = mfunc.blocks.items[b_idx].insts.items;
         var pos = b_s;
         for (insts) |inst_id| {
+            const m_inst = mfunc.insts.items[inst_id.toIndex().?];
             const ops = mfunc.instOperands(inst_id);
+            if (m_inst.op == .copy and ops.len == 2 and
+                ops[0].role == .def and ops[0].kind == .reg and ops[0].kind.reg == .vreg and
+                ops[1].role == .use and ops[1].kind == .reg and ops[1].kind.reg == .preg)
+            {
+                const dst_idx = ops[0].kind.reg.vreg.toIndex().?;
+                if (intervals[dst_idx].fixed_hint == null) {
+                    intervals[dst_idx].fixed_hint = ops[1].kind.reg.preg;
+                }
+            }
             for (ops) |op| {
                 if (op.kind != .reg or op.kind.reg != .vreg) continue;
                 const v_idx = op.kind.reg.vreg.toIndex().?;
@@ -780,7 +820,19 @@ pub fn allocateWithStrategy(
         for (calls.items) |c| {
             if (iv.start < c.pos and iv.end > c.pos) {
                 iv.crosses_call = true;
-                iv.clobber_mask |= if (bank == .gpr) c.clobber_gpr_mask else c.clobber_fp_mask;
+                // Only lower 64 bits (d8..d15) are callee-saved in AAPCS64; 128-bit vec128 is fully call-clobbered.
+                iv.clobber_mask |= if (bank == .gpr)
+                    c.clobber_gpr_mask
+                else if (iv.class == .vec128)
+                    0xffff_ffff
+                else
+                    c.clobber_fp_mask;
+            }
+        }
+        // Prevent any interval allocated before a pending entry-ABI physical register read from clobbering it.
+        for (entry_fixed_uses.items) |efu| {
+            if (efu.bank == bank and iv.start < efu.pos) {
+                iv.clobber_mask |= (@as(u32, 1) << efu.reg_idx);
             }
         }
     }
@@ -1375,4 +1427,58 @@ test "priority backtracking keeps high-density loop vregs in registers while spi
     try std.testing.expectEqual(AllocStrategy.priority_backtracking, res.strategy_used);
     try std.testing.expect(res.spill_slot_count > 0);
     try mir.verifyMir(&mf, .{ .require_no_block_params = true, .require_allocated = true, .target_abi = .apple_arm64 });
+}
+
+test "regalloc preserves incoming entry ABI PRegs before subsequent entry copies under both strategies" {
+    for ([_]AllocStrategy{ .linear_scan, .priority_backtracking }) |strat| {
+        var mf = mir.MFunction.init(std.testing.allocator, .invalid);
+        defer mf.deinit();
+
+        const b0 = try mf.createBlock();
+        const p0 = try mf.newVReg(.gpr64);
+        const p1 = try mf.newVReg(.gpr64);
+        const p2 = try mf.newVReg(.gpr64);
+        const sum0 = try mf.newVReg(.gpr64);
+        const sum1 = try mf.newVReg(.gpr64);
+
+        // Sequentially copy incoming ABI arguments x0, x1, x2 into virtual registers.
+        _ = try mf.appendInst(b0, .{ .op = .copy }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = p0 } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .copy }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = p1 } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(1) } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .copy }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = p2 } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(2) } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(2) } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 2 }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = sum0 } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .vreg = p0 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .vreg = p1 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 2 }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = sum1 } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .vreg = sum0 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .vreg = p2 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = sum1 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+
+        _ = try allocateWithStrategy(std.testing.allocator, target_mod.Target.aarch64_macos, &mf, strat);
+        try mir.verifyMir(&mf, .{ .require_no_block_params = true, .require_allocated = true, .target_abi = .apple_arm64 });
+        const b0_insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        // All 3 entry copies coalesce cleanly without clobbering incoming ABI registers: only add0, add1, ret remain.
+        try std.testing.expectEqual(@as(usize, 3), b0_insts.len);
+        const r0 = mf.instOperands(b0_insts[0])[1].kind.reg.preg;
+        const r1 = mf.instOperands(b0_insts[0])[2].kind.reg.preg;
+        const r2 = mf.instOperands(b0_insts[1])[2].kind.reg.preg;
+        // Entry parameters x0, x1, x2 must remain distinct and match incoming ABI slots cleanly.
+        try std.testing.expectEqual(@as(u8, 0), r0.index);
+        try std.testing.expectEqual(@as(u8, 1), r1.index);
+        try std.testing.expectEqual(@as(u8, 2), r2.index);
+    }
 }

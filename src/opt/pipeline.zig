@@ -4,20 +4,32 @@ const diag_mod = @import("../core/diag.zig");
 const module_mod = @import("../hir/module.zig");
 const verifier_mod = @import("../hir/verifier.zig");
 const target_mod = @import("../target/target.zig");
+const features_mod = @import("../target/features.zig");
 const budget_mod = @import("budget.zig");
 const o1_mod = @import("o1.zig");
 const egraph_mod = @import("egraph.zig");
+const inliner_mod = @import("inliner.zig");
+const analysis_mod = @import("analysis_manager.zig");
+const dce_mod = @import("dce.zig");
+const vectorize_mod = @import("vectorize.zig");
 
+/// Optimization levels. Numeric values are the stable `HC_OPT_*` / CLI `-O` encoding.
 pub const OptLevel = enum(u8) {
     o0 = 0,
     o1 = 1,
-    o2_scalar = 2,
+    o2 = 2,
+    o3 = 3,
+    os = 4,
+    oz = 5,
 
     pub fn label(self: OptLevel) []const u8 {
         return switch (self) {
             .o0 => "o0",
             .o1 => "o1",
-            .o2_scalar => "o2-scalar",
+            .o2 => "o2",
+            .o3 => "o3",
+            .os => "os",
+            .oz => "oz",
         };
     }
 
@@ -25,8 +37,125 @@ pub const OptLevel = enum(u8) {
         return switch (level) {
             0 => .o0,
             1 => .o1,
-            2 => .o2_scalar,
+            2 => .o2,
+            3 => .o3,
+            4 => .os,
+            5 => .oz,
             else => null,
+        };
+    }
+};
+
+/// Deterministic per-level budget and cost policy (ARCHITECTURE §5.2). Higher levels only raise
+/// work budgets; they never relax semantics (no fast-math, no UB assumptions).
+pub const LevelPolicy = struct {
+    o1_rounds: u32,
+    budget_level: u32,
+    enable_inline: bool,
+    inline_config: inliner_mod.InlineConfig,
+    egraph: bool,
+    egraph_limits: egraph_mod.EGraphLimits,
+    /// The loop vectorizer duplicates the loop (vector loop + scalar epilogue + guards), so it is a
+    /// speed-only transform and disabled for size levels.
+    loop_vectorize: bool,
+    /// SLP replaces `VF` scalar stores/ops with one vector op each and never grows code when
+    /// profitable, so size levels keep it.
+    slp_vectorize: bool,
+    max_guard_pairs: u32,
+    max_loop_body_insts: u32,
+
+    pub fn forLevel(level: OptLevel) LevelPolicy {
+        return switch (level) {
+            .o0 => .{
+                .o1_rounds = 0,
+                .budget_level = 0,
+                .enable_inline = false,
+                .inline_config = .{},
+                .egraph = false,
+                .egraph_limits = .{},
+                .loop_vectorize = false,
+                .slp_vectorize = false,
+                .max_guard_pairs = 0,
+                .max_loop_body_insts = 0,
+            },
+            .o1 => .{
+                .o1_rounds = 2,
+                .budget_level = 1,
+                .enable_inline = true,
+                .inline_config = .{},
+                .egraph = false,
+                .egraph_limits = .{},
+                .loop_vectorize = false,
+                .slp_vectorize = false,
+                .max_guard_pairs = 0,
+                .max_loop_body_insts = 0,
+            },
+            .o2 => .{
+                .o1_rounds = 2,
+                .budget_level = 2,
+                .enable_inline = true,
+                .inline_config = .{},
+                .egraph = true,
+                .egraph_limits = .{},
+                .loop_vectorize = true,
+                .slp_vectorize = true,
+                .max_guard_pairs = 8,
+                .max_loop_body_insts = 256,
+            },
+            .o3 => .{
+                .o1_rounds = 3,
+                .budget_level = 3,
+                .enable_inline = true,
+                .inline_config = .{
+                    .max_callee_insts = 64,
+                    .max_callee_blocks = 16,
+                    .single_site_bonus_insts = 32,
+                    .max_caller_growth_insts = 512,
+                    .max_inlines_per_module = 128,
+                },
+                .egraph = true,
+                .egraph_limits = .{ .max_enodes = 4096, .max_eclasses = 2048, .max_iterations = 8 },
+                .loop_vectorize = true,
+                .slp_vectorize = true,
+                .max_guard_pairs = 16,
+                .max_loop_body_insts = 512,
+            },
+            .os => .{
+                .o1_rounds = 2,
+                .budget_level = 2,
+                .enable_inline = true,
+                .inline_config = .{
+                    .max_callee_insts = 8,
+                    .max_callee_blocks = 2,
+                    .single_site_bonus_insts = 8,
+                    .max_caller_growth_insts = 16,
+                    .max_inlines_per_module = 16,
+                },
+                .egraph = true,
+                .egraph_limits = .{},
+                .loop_vectorize = false,
+                .slp_vectorize = true,
+                .max_guard_pairs = 0,
+                .max_loop_body_insts = 0,
+            },
+            .oz => .{
+                .o1_rounds = 3,
+                .budget_level = 3,
+                .enable_inline = true,
+                .inline_config = .{
+                    .max_callee_insts = 4,
+                    .max_callee_blocks = 1,
+                    .single_site_bonus_insts = 0,
+                    .max_caller_growth_insts = 4,
+                    .max_inlines_per_module = 8,
+                },
+                .egraph = true,
+                .egraph_limits = .{ .max_enodes = 2048, .max_eclasses = 1024, .max_iterations = 6 },
+                .loop_vectorize = false,
+                .slp_vectorize = true,
+                .max_guard_pairs = 0,
+                .max_loop_body_insts = 0,
+            },
         };
     }
 };
@@ -38,40 +167,62 @@ pub const PassMetrics = struct {
     budget_exhausted: bool = false,
     total_rewrites: u64 = 0,
     egraph_applied: u32 = 0,
+    loops_vectorized: u32 = 0,
+    slp_groups: u32 = 0,
     remarks_applied: u32 = 0,
     remarks_missed: u32 = 0,
 };
 
-/// Unified scalar optimizer driver supporting `o0`, `o1`, and the explicitly labeled `o2-scalar`
-/// subset (`O1 + bounded EGraph + O1 cleanup`). Returns `ModuleNotVerified` / `PostOptVerifyFailed`
-/// on invariant violations.
+pub const PipelineError = o1_mod.O1Error;
+
+/// Runs the pipeline for `level` with the target's baseline CPU features.
 pub fn run(
     allocator: std.mem.Allocator,
     mod: *module_mod.Module,
     target: target_mod.Target,
     level: OptLevel,
     remarks: ?*budget_mod.RemarkLog,
-) o1_mod.O1Error!PassMetrics {
+) PipelineError!PassMetrics {
+    return runWithFeatures(allocator, mod, target, features_mod.TargetFeatures.baselineFor(target), level, remarks);
+}
+
+/// Staged pipeline (ARCHITECTURE §5.2): bounded O1 scalar cleanup with costed inlining, LICM and
+/// induction simplification -> bounded e-graph -> scalar re-clean -> loop vectorizer + SLP (cost and
+/// capability gated by `features`) -> DCE of scalar leftovers -> final verifier gate.
+pub fn runWithFeatures(
+    allocator: std.mem.Allocator,
+    mod: *module_mod.Module,
+    target: target_mod.Target,
+    features: features_mod.TargetFeatures,
+    level: OptLevel,
+    remarks: ?*budget_mod.RemarkLog,
+) PipelineError!PassMetrics {
     if (!mod.isVerified()) return error.ModuleNotVerified;
 
     var metrics: PassMetrics = .{ .opt_level = level };
     if (level == .o0) return metrics;
+    const policy = LevelPolicy.forLevel(level);
 
     const start_remark_idx = if (remarks) |rl| rl.items.items.len else 0;
 
-    const s1 = try o1_mod.runO1(allocator, mod, target, .{ .max_rounds = 2 }, remarks);
+    const s1 = try o1_mod.runO1(allocator, mod, target, .{
+        .max_rounds = policy.o1_rounds,
+        .budget_level = policy.budget_level,
+        .enable_inline = policy.enable_inline,
+        .inline_config = policy.inline_config,
+    }, remarks);
     metrics.rounds_executed += s1.rounds_executed;
     metrics.any_changed = s1.any_changed;
     metrics.budget_exhausted = s1.budget_exhausted;
     metrics.total_rewrites += s1.rewrites;
 
-    if (level == .o2_scalar) {
-        var eg_budget = budget_mod.WorkBudget.forOptLevel(2);
+    if (policy.egraph) {
+        var eg_budget = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
         var eg_changed = false;
         for (mod.functions.items, 0..) |*func, f_idx| {
             if (func.is_declaration or eg_budget.exhausted) continue;
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
-            if (try egraph_mod.run(allocator, mod, fid, target, .{}, &eg_budget, remarks)) {
+            if (try egraph_mod.run(allocator, mod, fid, target, policy.egraph_limits, &eg_budget, remarks)) {
                 eg_changed = true;
                 metrics.egraph_applied += 1;
             }
@@ -81,27 +232,47 @@ pub fn run(
 
         if (eg_changed) {
             metrics.any_changed = true;
-            var diags = diag_mod.DiagnosticBag.init(allocator, mod.ctx.limits.max_diagnostics);
-            defer diags.deinit();
-            verifier_mod.verify(mod, &diags, .{}) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                else => return error.PostOptVerifyFailed,
-            };
-            const s2 = try o1_mod.runO1(allocator, mod, target, .{ .max_rounds = 1 }, remarks);
+            try verifyOrFail(allocator, mod);
+            const s2 = try o1_mod.runO1(allocator, mod, target, .{
+                .max_rounds = 1,
+                .budget_level = policy.budget_level,
+                .enable_inline = false,
+            }, remarks);
             metrics.rounds_executed += s2.rounds_executed;
             metrics.total_rewrites += s2.rewrites;
             if (s2.budget_exhausted) metrics.budget_exhausted = true;
         }
     }
 
-    if (!mod.isVerified()) {
-        var diags = diag_mod.DiagnosticBag.init(allocator, mod.ctx.limits.max_diagnostics);
-        defer diags.deinit();
-        verifier_mod.verify(mod, &diags, .{}) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.PostOptVerifyFailed,
+    if (policy.loop_vectorize or policy.slp_vectorize) {
+        if (!mod.isVerified()) try verifyOrFail(allocator, mod);
+        var vb = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+        const vs = vectorize_mod.run(allocator, mod, target, features, .{
+            .enable_loop = policy.loop_vectorize,
+            .enable_slp = policy.slp_vectorize,
+            .loop = .{ .max_guard_pairs = policy.max_guard_pairs, .allow_runtime_alias_guards = policy.max_guard_pairs > 0, .max_body_insts = policy.max_loop_body_insts },
+        }, &vb, remarks) catch |err| switch (err) {
+            error.ModuleNotVerified, error.PostOptVerifyFailed => return error.PostOptVerifyFailed,
+            else => |e| return e,
         };
+        metrics.loops_vectorized = vs.loops_vectorized;
+        metrics.slp_groups = vs.slp_groups;
+        metrics.total_rewrites += vb.rewrites;
+        if (vs.budget_exhausted) metrics.budget_exhausted = true;
+        if (vs.loops_vectorized + vs.slp_groups > 0) {
+            metrics.any_changed = true;
+            // Remove scalar address/arith leftovers of vectorized trees (effects-preserving DCE).
+            var am = analysis_mod.AnalysisManager.init(allocator);
+            defer am.deinit();
+            var db = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+            for (mod.functions.items, 0..) |*func, f_idx| {
+                if (func.is_declaration) continue;
+                _ = try dce_mod.run(allocator, &am, mod, @fromBackingInt(@intCast(f_idx)), &db, remarks);
+            }
+        }
     }
+
+    if (!mod.isVerified()) try verifyOrFail(allocator, mod);
 
     if (remarks) |rl| {
         for (rl.items.items[start_remark_idx..]) |entry| {
@@ -115,7 +286,16 @@ pub fn run(
     return metrics;
 }
 
-test "pipeline runs o1 and o2_scalar cleanly with remarks and interpreter equivalence" {
+fn verifyOrFail(allocator: std.mem.Allocator, mod: *module_mod.Module) PipelineError!void {
+    var diags = diag_mod.DiagnosticBag.init(allocator, mod.ctx.limits.max_diagnostics);
+    defer diags.deinit();
+    verifier_mod.verify(mod, &diags, .{}) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.PostOptVerifyFailed,
+    };
+}
+
+test "pipeline runs o1 and o2 cleanly with remarks and interpreter equivalence" {
     const context = @import("../core/context.zig");
     const parser = @import("../hir/parser.zig");
     const interp = @import("../interp/interp.zig");
@@ -149,8 +329,8 @@ test "pipeline runs o1 and o2_scalar cleanly with remarks and interpreter equiva
     var rl = budget_mod.RemarkLog.init(std.testing.allocator, 64);
     defer rl.deinit();
 
-    const m = try run(std.testing.allocator, &mod2, tgt, .o2_scalar, &rl);
-    try std.testing.expectEqual(OptLevel.o2_scalar, m.opt_level);
+    const m = try run(std.testing.allocator, &mod2, tgt, .o2, &rl);
+    try std.testing.expectEqual(OptLevel.o2, m.opt_level);
     try std.testing.expect(m.any_changed);
     try std.testing.expect(m.egraph_applied >= 1);
     try std.testing.expect(m.remarks_applied >= 1);
@@ -162,4 +342,103 @@ test "pipeline runs o1 and o2_scalar cleanly with remarks and interpreter equiva
     defer r2.deinit();
     try std.testing.expectEqual(@as(u64, 72), r0.status.returned[0].i64_val);
     try std.testing.expectEqual(r0.status.returned[0].i64_val, r2.status.returned[0].i64_val);
+}
+
+test "V06 O1/O2/O3/Os/Oz pipelines: interpreter differential, determinism and size policy on the vectorizer fixture" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const printer = @import("../hir/printer.zig");
+    const interp = @import("../interp/interp.zig");
+    const testing = std.testing;
+
+    var ctx = context.Context.init(testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag_mod.DiagnosticBag.init(testing.allocator, 64);
+    defer diags.deinit();
+
+    const Parsed = struct {
+        fn get(c: anytype, d: *diag_mod.DiagnosticBag, src: []const u8) !module_mod.Module {
+            var m = try parser.parse(c, src, d);
+            errdefer m.deinit();
+            try verifier_mod.verify(&m, d, .{});
+            return m;
+        }
+        fn print(m: *const module_mod.Module, out: *std.Io.Writer.Allocating) ![]const u8 {
+            try printer.printModule(m, &out.writer);
+            return out.written();
+        }
+    };
+
+    var base = try Parsed.get(&ctx, &diags, vectorize_mod.fixture_src);
+    defer base.deinit();
+
+    const levels = [_]OptLevel{ .o1, .o2, .o3, .os, .oz };
+    const tgts = [_]target_mod.Target{ target_mod.Target.aarch64_macos, target_mod.Target.x86_64_linux };
+    for (tgts) |tgt| {
+        var o2_lines: usize = 0;
+        for (levels) |lvl| {
+            var m = try Parsed.get(&ctx, &diags, vectorize_mod.fixture_src);
+            defer m.deinit();
+            var rl = budget_mod.RemarkLog.init(testing.allocator, 512);
+            defer rl.deinit();
+            const pm = try runWithFeatures(testing.allocator, &m, tgt, features_mod.TargetFeatures.baselineFor(tgt), lvl, &rl);
+            try testing.expect(m.isVerified());
+            const pol = LevelPolicy.forLevel(lvl);
+            if (!pol.loop_vectorize) try testing.expectEqual(@as(u32, 0), pm.loops_vectorized);
+            if (pol.loop_vectorize) try testing.expect(pm.loops_vectorized >= 5);
+            if (!pol.slp_vectorize) try testing.expectEqual(@as(u32, 0), pm.slp_groups);
+            try testing.expectEqual(pm.loops_vectorized + pm.slp_groups > 0, m.requires_simd);
+
+            // Determinism: identical input and options give byte-identical IR.
+            var m2 = try Parsed.get(&ctx, &diags, vectorize_mod.fixture_src);
+            defer m2.deinit();
+            _ = try runWithFeatures(testing.allocator, &m2, tgt, features_mod.TargetFeatures.baselineFor(tgt), lvl, null);
+            var p1: std.Io.Writer.Allocating = .init(testing.allocator);
+            defer p1.deinit();
+            var p2: std.Io.Writer.Allocating = .init(testing.allocator);
+            defer p2.deinit();
+            const t1 = try Parsed.print(&m, &p1);
+            try testing.expectEqualStrings(t1, try Parsed.print(&m2, &p2));
+            const lines = std.mem.count(u8, t1, "\n");
+            if (lvl == .o2) o2_lines = lines;
+            // Size levels never duplicate loops, so they stay smaller than the O2 result.
+            if (lvl == .os or lvl == .oz) try testing.expect(lines < o2_lines);
+
+            const ovls = [_]i64{ 0, 1, 3, 4, 9 };
+            var n: i64 = 0;
+            while (n <= 37) : (n += 1) {
+                for (ovls) |ovl| {
+                    const args_i = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .i32_val = 0x9E3779B1 }, .{ .isize_val = @bitCast(ovl) } };
+                    var rb = try interp.runFunction(testing.allocator, &base, "drive_int", &args_i, .{ .target = tgt });
+                    defer rb.deinit();
+                    var ro = try interp.runFunction(testing.allocator, &m, "drive_int", &args_i, .{ .target = tgt });
+                    defer ro.deinit();
+                    try testing.expect(rb.status == .returned and ro.status == .returned);
+                    try testing.expectEqual(rb.status.returned[0].i32_val, ro.status.returned[0].i32_val);
+
+                    const args_f = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .isize_val = @bitCast(ovl) } };
+                    var fb = try interp.runFunction(testing.allocator, &base, "drive_fp", &args_f, .{ .target = tgt });
+                    defer fb.deinit();
+                    var fo = try interp.runFunction(testing.allocator, &m, "drive_fp", &args_f, .{ .target = tgt });
+                    defer fo.deinit();
+                    try testing.expect(fb.status == .returned and fo.status == .returned);
+                    try testing.expectEqual(fb.status.returned[0].i32_val, fo.status.returned[0].i32_val);
+                }
+                const args_d = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .i32_val = 12345 } };
+                var db = try interp.runFunction(testing.allocator, &base, "local_dot", &args_d, .{ .target = tgt });
+                defer db.deinit();
+                var do_ = try interp.runFunction(testing.allocator, &m, "local_dot", &args_d, .{ .target = tgt });
+                defer do_.deinit();
+                try testing.expectEqual(db.status.returned[0].i32_val, do_.status.returned[0].i32_val);
+
+                const args_w = [_]interp.RuntimeValue{.{ .isize_val = @bitCast(n) }};
+                var wb = try interp.runFunction(testing.allocator, &base, "drive_wide", &args_w, .{ .target = tgt });
+                defer wb.deinit();
+                var wo = try interp.runFunction(testing.allocator, &m, "drive_wide", &args_w, .{ .target = tgt });
+                defer wo.deinit();
+                try testing.expect(wb.status == .returned and wo.status == .returned);
+                try testing.expectEqual(wb.status.returned[0].i32_val, wo.status.returned[0].i32_val);
+            }
+        }
+    }
 }

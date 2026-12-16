@@ -134,6 +134,18 @@ fn isFpScalar(data: types.TypeData) bool {
     };
 }
 
+pub fn isVec128(target: target_mod.Target, pool: *const types.TypePool, ty_id: ids.TypeId) bool {
+    const data = pool.get(ty_id) orelse return false;
+    if (data != .vec) return false;
+    const elem_data = pool.get(data.vec.elem) orelse return false;
+    switch (elem_data) {
+        .i8, .i16, .i32, .i64, .f32, .f64 => {},
+        else => return false,
+    }
+    const tl = layout_mod.layoutOf(target, pool, ty_id) catch return false;
+    return tl.size == 16;
+}
+
 fn alignUpU32(val: u32, alignment: u32) u32 {
     const a = @max(@as(u32, 1), alignment);
     return (val + (a - 1)) & ~(a - 1);
@@ -186,14 +198,14 @@ pub fn classifySignature(
                 params[i] = .{ .stack = .{ .offset = nsaa, .size = slot_size, .@"align" = slot_align } };
                 nsaa += slot_size;
             }
-        } else if (isFpScalar(data)) {
+        } else if (isFpScalar(data) or isVec128(target, pool, ty_id)) {
             if (nsrn < 8) {
                 params[i] = .{ .reg = PReg.fp(nsrn) };
                 nsrn += 1;
             } else {
                 const tl = layout_mod.layoutOf(target, pool, ty_id) catch return error.UnsupportedAbiSignature;
-                const slot_size: u32 = if (target.abi == .apple_arm64) @intCast(tl.size) else 8;
-                const slot_align: u32 = if (target.abi == .apple_arm64) tl.@"align" else 8;
+                const slot_size: u32 = if (isVec128(target, pool, ty_id)) 16 else if (target.abi == .apple_arm64) @intCast(tl.size) else 8;
+                const slot_align: u32 = if (isVec128(target, pool, ty_id)) 16 else if (target.abi == .apple_arm64) tl.@"align" else 8;
                 nsaa = alignUpU32(nsaa, slot_align);
                 params[i] = .{ .stack = .{ .offset = nsaa, .size = slot_size, .@"align" = slot_align } };
                 nsaa += slot_size;
@@ -211,7 +223,7 @@ pub fn classifySignature(
             if (res_gpr >= 8) return error.UnsupportedAbiSignature;
             results[i] = .{ .reg = PReg.gpr(res_gpr) };
             res_gpr += 1;
-        } else if (isFpScalar(data)) {
+        } else if (isFpScalar(data) or isVec128(target, pool, ty_id)) {
             if (res_fp >= 8) return error.UnsupportedAbiSignature;
             results[i] = .{ .reg = PReg.fp(res_fp) };
             res_fp += 1;

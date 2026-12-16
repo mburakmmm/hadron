@@ -193,7 +193,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const native_tgt = hadron.target.descriptor.Target.native() catch hadron.target.descriptor.Target.aarch64_macos;
-    const levels = [_]hadron.opt.pipeline.OptLevel{ .o0, .o1, .o2_scalar };
+    const levels = [_]hadron.opt.pipeline.OptLevel{ .o0, .o1, .o2 };
     var level_results: [levels.len]OptBenchResult = undefined;
     for (levels, 0..) |lvl, li| {
         level_results[li] = try benchOptLevel(allocator, io, native_tgt, lvl);

@@ -230,6 +230,16 @@ fn inlineCallSite(
                 .field_index => |fi| .{ .field_index = fi },
                 .trap_code => |tc| .{ .trap_code = tc },
                 .mem_attrs => |ma| .{ .mem_attrs = ma },
+                .atomic_attrs => |aa| .{ .atomic_attrs = aa },
+                .shuffle_mask => |sm| blk_sm: {
+                    const old_idxs = sm.slice(u32, callee.shuffle_indices.items);
+                    if (caller.shuffle_indices.items.len + old_idxs.len > std.math.maxInt(u32)) {
+                        return error.IdOverflow;
+                    }
+                    const sm_start: u32 = @intCast(caller.shuffle_indices.items.len);
+                    try caller.shuffle_indices.appendSlice(allocator, old_idxs);
+                    break :blk_sm .{ .shuffle_mask = .{ .start = sm_start, .len = @intCast(old_idxs.len) } };
+                },
                 .jump => |e| .{ .jump = try cloneEdge(allocator, caller, callee, e, block_map, val_map) },
                 .branch => |br| .{ .branch = .{
                     .then_edge = try cloneEdge(allocator, caller, callee, br.then_edge, block_map, val_map),

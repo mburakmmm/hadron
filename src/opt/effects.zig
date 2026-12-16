@@ -8,6 +8,7 @@ pub const EffectFlags = struct {
     reads_memory: bool = false,
     writes_memory: bool = false,
     is_volatile: bool = false,
+    is_atomic: bool = false,
     may_trap: bool = false,
     may_not_terminate: bool = false,
     is_terminator: bool = false,
@@ -17,6 +18,7 @@ pub const EffectFlags = struct {
         return !self.reads_memory and
             !self.writes_memory and
             !self.is_volatile and
+            !self.is_atomic and
             !self.may_trap and
             !self.may_not_terminate and
             !self.is_terminator;
@@ -25,6 +27,7 @@ pub const EffectFlags = struct {
     pub fn isSafeToDeleteIfDead(self: EffectFlags) bool {
         return !self.writes_memory and
             !self.is_volatile and
+            !self.is_atomic and
             !self.may_trap and
             !self.may_not_terminate and
             !self.is_terminator;
@@ -60,10 +63,10 @@ pub fn classifyInst(func: *const module_mod.Function, inst_id: ids.InstId) Effec
     };
 
     switch (op) {
-        .load => {
+        .load, .vload_masked, .gather => {
             flags.reads_memory = true;
         },
-        .store => {
+        .store, .vstore_masked, .scatter => {
             flags.writes_memory = true;
         },
         .memcpy, .memmove => {
@@ -80,6 +83,26 @@ pub fn classifyInst(func: *const module_mod.Function, inst_id: ids.InstId) Effec
             flags.reads_memory = true;
             flags.writes_memory = true;
             flags.may_not_terminate = true;
+        },
+        .atomic_load,
+        .atomic_store,
+        .atomic_rmw_xchg,
+        .atomic_rmw_add,
+        .atomic_rmw_sub,
+        .atomic_rmw_and,
+        .atomic_rmw_or,
+        .atomic_rmw_xor,
+        .atomic_rmw_min_s,
+        .atomic_rmw_min_u,
+        .atomic_rmw_max_s,
+        .atomic_rmw_max_u,
+        .atomic_cmpxchg,
+        .atomic_cmpxchg_weak,
+        .fence,
+        => {
+            flags.is_atomic = true;
+            flags.reads_memory = true;
+            flags.writes_memory = true;
         },
         else => {},
     }

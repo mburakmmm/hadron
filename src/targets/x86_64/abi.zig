@@ -105,6 +105,18 @@ fn isFpScalar(data: types.TypeData) bool {
     };
 }
 
+pub fn isVec128(target: target_mod.Target, pool: *const types.TypePool, ty_id: ids.TypeId) bool {
+    const data = pool.get(ty_id) orelse return false;
+    if (data != .vec) return false;
+    const elem_data = pool.get(data.vec.elem) orelse return false;
+    switch (elem_data) {
+        .i8, .i16, .i32, .i64, .f32, .f64 => {},
+        else => return false,
+    }
+    const tl = layout_mod.layoutOf(target, pool, ty_id) catch return false;
+    return tl.size == 16;
+}
+
 fn alignUpU32(val: u32, alignment: u32) u32 {
     const a = @max(@as(u32, 1), alignment);
     return (val + (a - 1)) & ~(a - 1);
@@ -138,7 +150,8 @@ pub fn classifySignature(
 
     for (param_tys, 0..) |ty_id, i| {
         const data = pool.get(ty_id) orelse return error.UnsupportedAbiSignature;
-        if (!isGpScalar(data) and !isFpScalar(data)) return error.UnsupportedAbiSignature;
+        const vec128 = !is_win64 and isVec128(target, pool, ty_id);
+        if (!isGpScalar(data) and !isFpScalar(data) and !vec128) return error.UnsupportedAbiSignature;
 
         if (is_win64) {
             if (i < 4) {
@@ -168,9 +181,11 @@ pub fn classifySignature(
                 nsrn += 1;
             } else {
                 const tl = layout_mod.layoutOf(target, pool, ty_id) catch return error.UnsupportedAbiSignature;
-                stack_off = alignUpU32(stack_off, 8);
-                params[i] = .{ .stack = .{ .offset = stack_off, .size = @intCast(tl.size), .@"align" = 8 } };
-                stack_off += 8;
+                const slot_size: u32 = if (vec128) 16 else 8;
+                const slot_align: u32 = if (vec128) 16 else 8;
+                stack_off = alignUpU32(stack_off, slot_align);
+                params[i] = .{ .stack = .{ .offset = stack_off, .size = @intCast(tl.size), .@"align" = slot_align } };
+                stack_off += slot_size;
             }
         }
     }
@@ -182,11 +197,12 @@ pub fn classifySignature(
 
     for (result_tys, 0..) |ty_id, i| {
         const data = pool.get(ty_id) orelse return error.UnsupportedAbiSignature;
+        const vec128 = !is_win64 and isVec128(target, pool, ty_id);
         if (isGpScalar(data)) {
             if (ret_gp >= gp_ret_regs.len) return error.UnsupportedAbiSignature;
             results[i] = .{ .gpr = gp_ret_regs[ret_gp] };
             ret_gp += 1;
-        } else if (isFpScalar(data)) {
+        } else if (isFpScalar(data) or vec128) {
             if (ret_fp >= fp_ret_regs.len) return error.UnsupportedAbiSignature;
             results[i] = .{ .xmm = fp_ret_regs[ret_fp] };
             ret_fp += 1;

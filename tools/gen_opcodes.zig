@@ -23,19 +23,21 @@ const SchemaFile = struct {
 const valid_families = [_][]const u8{
     "constant",   "int_arith", "bitwise",  "int_cmp", "select", "control",
     "fp_arith",   "fp_cmp",    "fp_class", "conv",    "memory", "call",
-    "terminator",
+    "terminator", "vector",    "atomic",
 };
 
 const valid_syntaxes = [_][]const u8{
-    "const_lit", "unop",   "binop",       "ternop",
-    "guard",     "addr",   "stackalloc",  "fieldaddr",
-    "load",      "store",  "call",        "call_indirect",
-    "jump",      "branch", "switch_term", "ret",
-    "trap",
+    "const_lit",     "unop",           "binop",       "ternop",
+    "guard",         "addr",           "stackalloc",  "fieldaddr",
+    "load",          "store",          "shuffle",     "vload_masked",
+    "vstore_masked", "gather",         "scatter",     "call",
+    "call_indirect", "jump",           "branch",      "switch_term",
+    "ret",           "trap",           "atomic_load", "atomic_store",
+    "atomic_rmw",    "atomic_cmpxchg", "fence",
 };
 
 const valid_results = [_][]const u8{ "zero", "one", "two", "variadic" };
-const valid_capabilities = [_][]const u8{"core"};
+const valid_capabilities = [_][]const u8{ "core", "simd", "atomics" };
 
 fn containsStr(haystack: []const []const u8, needle: []const u8) bool {
     for (haystack) |item| {
@@ -124,6 +126,8 @@ pub fn main(init: std.process.Init) !void {
         \\    memory,
         \\    call,
         \\    terminator,
+        \\    vector,
+        \\    atomic,
         \\};
         \\
         \\pub const SyntaxKind = enum {
@@ -137,6 +141,11 @@ pub fn main(init: std.process.Init) !void {
         \\    fieldaddr,
         \\    load,
         \\    store,
+        \\    shuffle,
+        \\    vload_masked,
+        \\    vstore_masked,
+        \\    gather,
+        \\    scatter,
         \\    call,
         \\    call_indirect,
         \\    jump,
@@ -144,6 +153,11 @@ pub fn main(init: std.process.Init) !void {
         \\    switch_term,
         \\    ret,
         \\    trap,
+        \\    atomic_load,
+        \\    atomic_store,
+        \\    atomic_rmw,
+        \\    atomic_cmpxchg,
+        \\    fence,
         \\};
         \\
         \\pub const ResultCount = enum {
@@ -155,6 +169,8 @@ pub fn main(init: std.process.Init) !void {
         \\
         \\pub const Capability = enum {
         \\    core,
+        \\    simd,
+        \\    atomics,
         \\};
         \\
         \\pub const Opcode = enum(u16) {

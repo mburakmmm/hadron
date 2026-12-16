@@ -174,7 +174,7 @@ pub fn lowerBlockParams(
                     .class = class,
                 };
                 switch (class) {
-                    .fp32, .fp64 => try fp_moves.append(mfunc.allocator, mv),
+                    .fp32, .fp64, .vec128 => try fp_moves.append(mfunc.allocator, mv),
                     else => try gpr_moves.append(mfunc.allocator, mv),
                 }
             }
