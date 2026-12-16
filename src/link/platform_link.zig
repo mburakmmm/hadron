@@ -94,8 +94,12 @@ pub fn buildLinkArgv(allocator: std.mem.Allocator, opts: LinkOptions) LinkError!
     for (opts.object_paths) |obj_p| {
         try argv.append(allocator, try allocator.dupe(u8, obj_p));
     }
-    try argv.append(allocator, try allocator.dupe(u8, "-o"));
-    try argv.append(allocator, try allocator.dupe(u8, opts.output_path));
+    if (opts.target.os == .windows and linkerBasenameIsMsvcLink(linker_path)) {
+        try argv.append(allocator, try std.fmt.allocPrint(allocator, "/OUT:{s}", .{opts.output_path}));
+    } else {
+        try argv.append(allocator, try allocator.dupe(u8, "-o"));
+        try argv.append(allocator, try allocator.dupe(u8, opts.output_path));
+    }
     for (opts.extra_args) |extra| {
         try argv.append(allocator, try allocator.dupe(u8, extra));
     }
@@ -192,6 +196,9 @@ test "platform link argv construction, cross-target rejection, and missing linke
         std.testing.allocator.free(win_argv);
     }
     try std.testing.expectEqualStrings("/LIBPATH:C:\\WinSDK\\Lib", win_argv[1]);
+    try std.testing.expectEqualStrings("a.obj", win_argv[2]);
+    try std.testing.expectEqualStrings("/OUT:app.exe", win_argv[3]);
+    try std.testing.expectEqual(@as(usize, 4), win_argv.len);
 
     // Missing explicit linker fails with actionable error.
     try std.testing.expectError(

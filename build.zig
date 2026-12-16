@@ -191,4 +191,18 @@ pub fn build(b: *std.Build) void {
     });
     const bench_step = b.step("bench", "Run M01 parse/verify/print/interpreter benchmark");
     bench_step.dependOn(&b.addRunArtifact(bench_exe).step);
+
+    const bench_native_exe = b.addExecutable(.{
+        .name = "native-o0-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("benchmarks/native_o0_bench.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "hadron", .module = hadron_mod },
+            },
+        }),
+    });
+    const bench_native_step = b.step("bench-native", "Run native O0 AOT compile and execution baseline benchmark");
+    bench_native_step.dependOn(&b.addRunArtifact(bench_native_exe).step);
 }

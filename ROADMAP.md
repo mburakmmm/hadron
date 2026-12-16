@@ -9,13 +9,13 @@ Authority: `AGENTS.md` governs work; `HIR.md` governs semantics; `ARCHITECTURE.m
 | Field | State |
 |---|---|
 | Current milestone | M04 — Optimizer (0.4) |
-| Active task | O01 — Revision-aware analysis manager, use-def, CFG/dominance, effect/trap/nontermination tracking and deterministic work budgets |
+| Active task | O02 — Exact folding, SCCP, CFG simplification, DCE, local CSE/GVN and scalar peepholes (O1 pipeline) |
 | Status | TODO |
-| Dependencies | M01 (F01–F08), M02 (N01–N06), M03 (P01–P05) all DONE |
-| Verified implementation | M01–M03 complete (Mach-O ARM64, ELF64 ARM64/x86-64, PE/COFF Win64, CPU/feature validation, SDK `zig-out/` layout + `schemas/capabilities.json` + `hc_target_get_capabilities`) |
-| Last passing checks | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 79/79 tests), standalone `/usr/bin/cc -std=c11` static/shared SDK smoke (`STANDALONE_SDK_OK`), plus native execution across all 4 P0 targets (`aarch64-macos`, `aarch64-linux`, `x86_64-linux`, `x86_64-windows`) & 2-host SHA-256 determinism |
+| Dependencies | M01–M03 DONE; O01 DONE |
+| Verified implementation | M01–M03 complete; O01 (`src/opt/{effects,cfg,use_def,budget,analysis_manager}.zig`) |
+| Last passing checks | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 84/84 tests: pure/trap/volatile/memory/call `effects`, CSR `CfgAnalysis` w/ O(1) Euler dominance & irreducible cycles, CSR `UseDefAnalysis` + `replaceAllUses`, deterministic `WorkBudget`/`RemarkLog`, revision-keyed `AnalysisManager`) |
 | Blockers | None |
-| Next task | O01 — Revision-aware analysis manager, use-def, CFG/dominance, effect/trap/nontermination tracking and deterministic work budgets |
+| Next task | O02 — Exact folding, SCCP, CFG simplification, DCE, local CSE/GVN and scalar peepholes; O1 pipeline and differential fixtures |
 
 **First session:** inspect working tree and existing files; do not overwrite user work. Check installed stable Zig, RTK and Graphify using local version/help; pin exact Zig version in build/CI, without global installation or unapproved migration. Use AGENTS.md workflow and scoped reads. If code already exists, reconcile task states against actual tests instead of rebuilding it. No work on later milestones until prerequisites pass; approved independent tasks may be selected explicitly. Maintain this table in place; do not append session diaries.
 
@@ -97,7 +97,7 @@ L-series may progress alongside CPU work only if assigned explicitly; L01 and L0
 
 | ID | Work and acceptance evidence | Status |
 |---|---|---|
-| O01 | Revision-aware analysis manager, use-def, CFG/dominance, effect/trap/nontermination tracking and deterministic work budgets. | TODO |
+| O01 | Revision-aware analysis manager, use-def, CFG/dominance, effect/trap/nontermination tracking and deterministic work budgets. | DONE |
 | O02 | Exact folding, SCCP, CFG simplification, DCE, local CSE/GVN and scalar peepholes; O1 pipeline, per-pass differential fixtures. | TODO |
 | O03 | Known bits/range/alias and escape analysis; Memory SSA, forwarding/DSE with conservative external/atomic/volatile handling. | TODO |
 | O04 | Costed inlining, call graph/SCC effects, LICM, induction simplification and bounded loop transforms; irreducible CFG safe fallback. | TODO |
@@ -260,4 +260,7 @@ Use one short row per completed/blocked task, replace stale entries when rerun. 
 | P04 | DONE | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 78/78 tests: `src/target/features.zig` `parseCpuAndFeatures` + `TargetFeatures` cross-arch/invalid/M05 rejection, `src/link/platform_link.zig` `-isysroot`/`--sysroot=`/`/LIBPATH:`, `src/cli/main.zig` `targets`/`--cpu`/`--features` exit 3 checks, `src/codegen/aot.zig` 4-target deterministic matrix), plus identical SHA-256 across `aarch64-macos` (`hadron`) and `x86_64-windows` (`hadron.exe`) hosts for all 4 P0 targets | zig 0.17.1 / aarch64-macos + win64 x86_64 |
 | P05 | DONE | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 79/79 tests: `schemas/capabilities.json` + `zig-out/share/hadron/schemas/` SDK install, additive `hc_target_get_capabilities` + `HC_CAP_*` flags, `.data` pointer-table `addr(@sym)` + local/extern/indirect PIC test executed natively on `aarch64-macos`), standalone `/usr/bin/cc -std=c11` static/shared `zig-out/` SDK smoke (`STANDALONE_SDK_OK`); **M03 exit gate passed** | zig 0.17.1 / aarch64-macos |
 
-**Next action:** O01 (M04). Read `HIR.md` §§5–8, 11, 13 and `ARCHITECTURE.md` §§5, 8; implement revision-aware analysis manager (`RevisionId` invalidation), use-def chains, CFG/dominance queries, effect/trap/nontermination classification, and bounded work budgets.
+| O01 | DONE | `zig build fmt-check`, `zig build`, `zig build test --summary all` (19/19 steps, 84/84 tests: `src/opt/effects.zig`, `src/opt/cfg.zig` CSR + Euler dominance + Hecht-Ullman irreducibility, `src/opt/use_def.zig` CSR + `replaceAllUses` verifier check, `src/opt/budget.zig` deterministic `WorkBudget`/`RemarkLog`, `src/opt/analysis_manager.zig` revision-keyed cache/invalidation + nontermination detection) | zig 0.17.1 / aarch64-macos |
+| M03.1 | DONE | MSVC `lld-link`/`link.exe` `/OUT:` fix (`src/link/platform_link.zig`), consolidated CI (`macos-suite` + `ubuntu-24.04-arm` vs `ubuntu-latest` cross-host determinism), `zig build bench-native -Doptimize=ReleaseFast` O0 baseline on `aarch64-macos` (`sum_loop(1M)` compile medians: `19,916ns` macOS/`12,667ns` aarch64-linux/`5,042ns` x64-linux/`3,958ns` win64; native exec median `873,000ns`) | zig 0.17.1 / aarch64-macos |
+
+**Next action:** O02 (M04). Implement exact constant folding (`i8..i64`, `f32`/`f64`, checked/saturating), sparse conditional constant propagation (SCCP), CFG simplification/unreachable cleanup, effect/trap/nontermination-preserving DCE, local CSE/dom-scoped GVN, scalar peepholes, and wire bounded `O1` optimization pipeline (`opt/o1.zig`) differential-tested against interpreter.

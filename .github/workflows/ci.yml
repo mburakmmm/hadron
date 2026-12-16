@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -57,10 +57,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS ARM64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            cc: cc
           - name: Linux x86-64
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -137,12 +133,76 @@ jobs:
           ${{ matrix.cc }} driver.c "$OBJ" -o "$EXE"
           "$EXE"
 
+  macos-suite:
+    name: macOS ARM64 Full Suite (Build, Test, Execute, SDK)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Verify Zig version & formatting
+        run: |
+          zig version
+          zig build fmt-check
+
+      - name: Build CLI/SDK and run full test suite
+        run: |
+          zig build
+          zig build test --summary all
+
+      - name: Native Mach-O emit, link, and execute
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > sum_mac.hir << 'EOF'
+          hir 0.1
+          module @ci_mac
+          func @sum(%n: i64) -> i64 [cc(c), export] {
+          entry:
+              jump loop(0, 0)
+          loop(%i: i64, %acc: i64):
+              %more = icmp.ult %i, %n
+              branch %more, body, exit(%acc)
+          body:
+              %next = add %i, 1
+              %total = add %acc, %i
+              jump loop(%next, %total)
+          exit(%res: i64):
+              ret %res
+          }
+          EOF
+          cat > driver_mac.c << 'EOF'
+          #include <stdint.h>
+          extern int64_t sum(int64_t n);
+          int main(void) { return sum(100) == 4950 ? 0 : 1; }
+          EOF
+          ./zig-out/bin/hadron build --emit=obj --target=aarch64-apple-darwin -o sum_mac.o sum_mac.hir
+          cc driver_mac.c sum_mac.o -o ci_mac
+          ./ci_mac
+
+      - name: Verify standalone C11 SDK static and shared consumers
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f zig-out/include/hadron.h
+          test -f zig-out/share/hadron/schemas/hir_opcodes.json
+          test -f zig-out/share/hadron/schemas/capabilities.json
+          cc -std=c11 -Wall -Wextra -Werror -Izig-out/include tests/c_abi_smoke.c zig-out/lib/libhadron.a -lm -o sdk_static
+          ./sdk_static
+          cc -std=c11 -Wall -Wextra -Werror -Izig-out/include tests/c_abi_smoke.c -Lzig-out/lib -lhadron -Wl,-rpath,"$PWD/zig-out/lib" -o sdk_shared
+          ./sdk_shared
+
   emit-determinism-matrix:
     name: Emit 4-Target Matrix (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [ubuntu-24.04-arm, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -194,11 +254,7 @@ jobs:
           ./zig-out/bin/hadron build --emit=obj --target=x86_64-unknown-linux-gnu -o out_matrix/x64_lin.o matrix.hir
           ./zig-out/bin/hadron build --emit=obj --target=x86_64-pc-windows-msvc -o out_matrix/win64.obj matrix.hir
 
-          if command -v sha256sum >/dev/null 2>&1; then
-            (cd out_matrix && sha256sum mac.o arm64_lin.o x64_lin.o win64.obj) > sha256.txt
-          else
-            (cd out_matrix && shasum -a 256 mac.o arm64_lin.o x64_lin.o win64.obj) > sha256.txt
-          fi
+          (cd out_matrix && sha256sum mac.o arm64_lin.o x64_lin.o win64.obj) > sha256.txt
           cat sha256.txt
 
       - name: Upload SHA-256 manifest
@@ -208,28 +264,24 @@ jobs:
           path: sha256.txt
 
   verify-cross-host-determinism:
-    name: Verify Cross-Host Byte Determinism
+    name: Verify Cross-Host Byte Determinism (ARM64 vs x86-64)
     needs: [emit-determinism-matrix]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: hashes-macos-latest
-          path: mac
+          name: hashes-ubuntu-24.04-arm
+          path: arm64
       - uses: actions/download-artifact@v4
         with:
           name: hashes-ubuntu-latest
-          path: linux
-      - name: Compare ARM64 macOS vs x86-64 Linux SHA-256 manifests
-        run: diff -u mac/sha256.txt linux/sha256.txt
+          path: x64
+      - name: Compare ARM64 Linux vs x86-64 Linux SHA-256 manifests
+        run: diff -u arm64/sha256.txt x64/sha256.txt
 
   sdk-c-consumer:
-    name: Standalone C11 SDK Consumer (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    name: Standalone C11 SDK Consumer (ubuntu-latest)
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

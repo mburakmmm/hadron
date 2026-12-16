@@ -1,0 +1,151 @@
+const std = @import("std");
+const ids = @import("../core/ids.zig");
+const opcodes = @import("../hir/opcodes.zig");
+const module_mod = @import("../hir/module.zig");
+
+/// Conservative side-effect, memory, trap, and nontermination properties of an HIR instruction.
+pub const EffectFlags = struct {
+    reads_memory: bool = false,
+    writes_memory: bool = false,
+    is_volatile: bool = false,
+    may_trap: bool = false,
+    may_not_terminate: bool = false,
+    is_terminator: bool = false,
+    is_allocation: bool = false,
+
+    pub fn isPure(self: EffectFlags) bool {
+        return !self.reads_memory and
+            !self.writes_memory and
+            !self.is_volatile and
+            !self.may_trap and
+            !self.may_not_terminate and
+            !self.is_terminator;
+    }
+
+    pub fn isSafeToDeleteIfDead(self: EffectFlags) bool {
+        return !self.writes_memory and
+            !self.is_volatile and
+            !self.may_trap and
+            !self.may_not_terminate and
+            !self.is_terminator;
+    }
+
+    pub fn isSafeToSpeculate(self: EffectFlags) bool {
+        return self.isPure() and !self.is_allocation;
+    }
+};
+
+/// Derives `EffectFlags` for one instruction directly from the generated opcode schema and instruction extras.
+pub fn classifyInst(func: *const module_mod.Function, inst_id: ids.InstId) EffectFlags {
+    const idx = inst_id.toIndex() orelse return .{};
+    if (idx >= func.insts.items.len) return .{};
+    const inst = func.insts.items[idx];
+    const op = opcodes.fromId(inst.opcode) orelse return .{
+        .reads_memory = true,
+        .writes_memory = true,
+        .may_trap = true,
+        .may_not_terminate = true,
+    };
+    const meta = opcodes.info(op);
+    const extra = func.instExtra(inst_id) orelse .none;
+    const mem_volatile = switch (extra) {
+        .mem_attrs => |ma| ma.is_volatile,
+        else => false,
+    };
+
+    var flags: EffectFlags = .{
+        .may_trap = meta.may_trap,
+        .is_terminator = meta.is_terminator,
+        .is_volatile = mem_volatile,
+    };
+
+    switch (op) {
+        .load => {
+            flags.reads_memory = true;
+        },
+        .store => {
+            flags.writes_memory = true;
+        },
+        .memcpy, .memmove => {
+            flags.reads_memory = true;
+            flags.writes_memory = true;
+        },
+        .memset => {
+            flags.writes_memory = true;
+        },
+        .stackalloc => {
+            flags.is_allocation = true;
+        },
+        .call, .call_indirect => {
+            flags.reads_memory = true;
+            flags.writes_memory = true;
+            flags.may_not_terminate = true;
+        },
+        else => {},
+    }
+    return flags;
+}
+
+test "effects classification distinguishes pure, trapping, volatile, memory, and call barriers" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+
+    const src =
+        \\hir 0.1
+        \\module @effects_test
+        \\extern func @ext(%x: i64) -> i64 [cc(c)]
+        \\func @f(%a: i64, %b: i64) -> i64 [cc(c)] {
+        \\entry:
+        \\    %sum = add %a, %b
+        \\    %q = sdiv %sum, %b
+        \\    %slot = stackalloc.i64 1 [align(8)]
+        \\    store %slot, %q [align(8)]
+        \\    %ld = load.i64 %slot [align(8)]
+        \\    %c = call @ext(%ld)
+        \\    ret %c
+        \\}
+    ;
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    const f = &mod.functions.items[1];
+    const blk = &f.blocks.items[0];
+    // 0: add, 1: sdiv, 2: stackalloc, 3: store, 4: load, 5: call, 6: ret
+    const e_add = classifyInst(f, blk.insts.items[0]);
+    try std.testing.expect(e_add.isPure());
+    try std.testing.expect(e_add.isSafeToSpeculate());
+    try std.testing.expect(e_add.isSafeToDeleteIfDead());
+
+    const e_sdiv = classifyInst(f, blk.insts.items[1]);
+    try std.testing.expect(e_sdiv.may_trap);
+    try std.testing.expect(!e_sdiv.isPure());
+    try std.testing.expect(!e_sdiv.isSafeToDeleteIfDead());
+
+    const e_sa = classifyInst(f, blk.insts.items[2]);
+    try std.testing.expect(e_sa.is_allocation);
+    try std.testing.expect(e_sa.may_trap);
+    try std.testing.expect(!e_sa.isSafeToDeleteIfDead());
+    try std.testing.expect(!e_sa.isSafeToSpeculate());
+
+    const e_store = classifyInst(f, blk.insts.items[3]);
+    try std.testing.expect(e_store.writes_memory and e_store.may_trap);
+    try std.testing.expect(!e_store.isSafeToDeleteIfDead());
+
+    const e_load = classifyInst(f, blk.insts.items[4]);
+    try std.testing.expect(e_load.reads_memory and e_load.may_trap and !e_load.writes_memory);
+
+    const e_call = classifyInst(f, blk.insts.items[5]);
+    try std.testing.expect(e_call.reads_memory and e_call.writes_memory and e_call.may_not_terminate and e_call.may_trap);
+
+    const e_ret = classifyInst(f, blk.insts.items[6]);
+    try std.testing.expect(e_ret.is_terminator);
+}

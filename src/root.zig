@@ -61,6 +61,15 @@ pub const mir = struct {
     pub const regalloc = @import("mir/regalloc.zig");
 };
 
+/// Optimizer analysis manager, CFG/dominance, use-def, effects, and work budgets.
+pub const opt = struct {
+    pub const effects = @import("opt/effects.zig");
+    pub const cfg = @import("opt/cfg.zig");
+    pub const use_def = @import("opt/use_def.zig");
+    pub const budget = @import("opt/budget.zig");
+    pub const analysis_manager = @import("opt/analysis_manager.zig");
+};
+
 /// Object image representation and direct binary object writers.
 pub const object = struct {
     pub const image = @import("object/image.zig");
@@ -84,6 +93,7 @@ test {
     std.testing.refAllDecls(targets.x86_64);
     std.testing.refAllDecls(codegen);
     std.testing.refAllDecls(mir);
+    std.testing.refAllDecls(opt);
     std.testing.refAllDecls(object);
     std.testing.refAllDecls(link);
 }
