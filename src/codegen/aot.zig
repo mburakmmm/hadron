@@ -1945,6 +1945,10 @@ test "M05 HIR §5.2 NaN canonicalization: native Apple Silicon oracle at O0/O2, 
         _ = try pipeline.runWithFeatures(alloc, &m, x64, v2, .o2, null);
         const obj = try compileModuleToObjectWithOptions(alloc, x64, v2, &m, .{ .opt_level = 2 });
         defer alloc.free(obj);
+        try std.testing.expect(obj.len > 128);
+        // Disassembly needs a multi-arch objdump: Apple's LLVM objdump (as in the V04 test); GNU
+        // binutils on non-x86 hosts and Windows runners cannot decode x86-64.
+        if (builtin.os.tag != .macos) return;
         var tmp = std.testing.tmpDir(.{});
         defer tmp.cleanup();
         try tmp.dir.writeFile(io, .{ .sub_path = "x.o", .data = obj });
