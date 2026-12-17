@@ -1,0 +1,223 @@
+hir 0.1
+module @wide_ops
+requires [simd]
+
+func @i128_ops(%pa: ptr<host>, %pb: ptr<host>, %po: ptr<host>, %c: i32) -> i32 [cc(c), export] {
+entry:
+    %a = load.i128 %pa [align(8)]
+    %b = load.i128 %pb [align(8)]
+    %s = add %a, %b
+    %s1 = add %s, 1
+    %d = sub %a, %b
+    %n = neg %a
+    %x = xor %s1, %d
+    %an = and %a, %b
+    %o = or %a, %n
+    %nt = not %b
+    store %po, %s1 [align(8)]
+    %p1 = ptradd %po, 16
+    store %p1, %d [align(8)]
+    %p2 = ptradd %po, 32
+    store %p2, %n [align(8)]
+    %p3 = ptradd %po, 48
+    store %p3, %x [align(8)]
+    %p4 = ptradd %po, 64
+    store %p4, %an [align(8)]
+    %p5 = ptradd %po, 80
+    store %p5, %o [align(8)]
+    %p6 = ptradd %po, 96
+    store %p6, %nt [align(8)]
+    %t = trunc.i64 %a
+    %p7 = ptradd %po, 112
+    store %p7, %t [align(8)]
+    %z = zext.i128 %c
+    %p8 = ptradd %po, 128
+    store %p8, %z [align(8)]
+    %sx = sext.i128 %c
+    %p9 = ptradd %po, 144
+    store %p9, %sx [align(8)]
+    %nz = icmp.ne %c, 0
+    %sel = select %nz, %a, %b
+    %p10 = ptradd %po, 160
+    store %p10, %sel [align(8)]
+    %c0 = icmp.eq %a, %b
+    %c1 = icmp.ne %a, %b
+    %c2 = icmp.slt %a, %b
+    %c3 = icmp.sle %a, %b
+    %c4 = icmp.sgt %a, %b
+    %c5 = icmp.sge %a, %b
+    %c6 = icmp.ult %a, %b
+    %c7 = icmp.ule %a, %b
+    %c8 = icmp.ugt %a, %b
+    %c9 = icmp.uge %a, %b
+    %k0 = booltoint.i32 %c0
+    %k1 = booltoint.i32 %c1
+    %k2 = booltoint.i32 %c2
+    %k3 = booltoint.i32 %c3
+    %k4 = booltoint.i32 %c4
+    %k5 = booltoint.i32 %c5
+    %k6 = booltoint.i32 %c6
+    %k7 = booltoint.i32 %c7
+    %k8 = booltoint.i32 %c8
+    %k9 = booltoint.i32 %c9
+    %m1 = shl %k1, 1
+    %m2 = shl %k2, 2
+    %m3 = shl %k3, 3
+    %m4 = shl %k4, 4
+    %m5 = shl %k5, 5
+    %m6 = shl %k6, 6
+    %m7 = shl %k7, 7
+    %m8 = shl %k8, 8
+    %m9 = shl %k9, 9
+    %r1 = or %k0, %m1
+    %r2 = or %r1, %m2
+    %r3 = or %r2, %m3
+    %r4 = or %r3, %m4
+    %r5 = or %r4, %m5
+    %r6 = or %r5, %m6
+    %r7 = or %r6, %m7
+    %r8 = or %r7, %m8
+    %r9 = or %r8, %m9
+    ret %r9
+}
+
+func @i128_loop(%pa: ptr<host>, %n: i32, %po: ptr<host>) -> void [cc(c), export] {
+entry:
+    %a = load.i128 %pa [align(8)]
+    jump loop(0, %a)
+loop(%i: i32, %acc: i128):
+    %more = icmp.slt %i, %n
+    branch %more, body, exit(%acc)
+body:
+    %dbl = add %acc, %acc
+    %next = add %i, 1
+    jump loop(%next, %dbl)
+exit(%r: i128):
+    store %po, %r [align(8)]
+    ret
+}
+
+func @bf16_ops(%bits: i16, %x: f32, %po: ptr<host>) -> i16 [cc(c), export] {
+entry:
+    %bf = bitcast.bf16 %bits
+    %f = fpext.f32 %bf
+    store %po, %f [align(4)]
+    %d = fpext.f64 %bf
+    %p1 = ptradd %po, 8
+    store %p1, %d [align(8)]
+    %ng = fneg %bf
+    %p2 = ptradd %po, 16
+    store %p2, %ng [align(2)]
+    %ab = fabs %bf
+    %p3 = ptradd %po, 18
+    store %p3, %ab [align(2)]
+    %k = const.bf16 1.5
+    %p4 = ptradd %po, 20
+    store %p4, %k [align(2)]
+    %t = fptrunc.bf16 %x
+    %r = bitcast.i16 %t
+    ret %r
+}
+
+func @f16_sign(%bits: i16, %po: ptr<host>) -> i16 [cc(c), export] {
+entry:
+    %h = bitcast.f16 %bits
+    %ab = fabs %h
+    store %po, %ab [align(2)]
+    %k = const.f16 -2.5
+    %p1 = ptradd %po, 2
+    store %p1, %k [align(2)]
+    %ng = fneg %h
+    %r = bitcast.i16 %ng
+    ret %r
+}
+
+func @v8f_ops(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>) -> f32 [cc(c), export] {
+entry:
+    %x = load.vec<8, f32> %p [align(4)]
+    %y = load.vec<8, f32> %q [align(4)]
+    %a = fadd %x, %y
+    %s = fsub %a, %y
+    %m = fmul %s, %x
+    %d = fdiv %m, %y
+    %r = fsqrt %d
+    %ng = fneg %r
+    %ab = fabs %ng
+    store %o, %ab [align(4)]
+    %e = extractlane %a, 5
+    %h = reduce.fmax %x
+    %sum = fadd %e, %h
+    ret %sum
+}
+
+func @v8i_ops(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>, %idx: i32, %val: i32) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(4)]
+    %y = load.vec<8, i32> %q [align(4)]
+    %a = add %x, %y
+    %m = mul %x, %y
+    %an = and %m, %a
+    %orr = or %an, %y
+    %xr = xor %orr, %x
+    %sb = sub %xr, %y
+    %n = neg %sb
+    %nt = not %n
+    %ins = insertlane %nt, %val, %idx
+    %ins2 = insertlane %ins, 77, 6
+    %sh = shuffle %ins2, %x, [15, 0, 9, 3, 12, 7, 2, 10]
+    store %o, %sh [align(4)]
+    %sp = splat.vec<8, i32> %val
+    %t = add %sh, %sp
+    %o2 = ptradd %o, 32
+    store %o2, %t [align(4)]
+    %e = extractlane %t, %idx
+    %rs = reduce.add %t
+    %rx = reduce.max.s %x
+    %u = add %e, %rs
+    %w = add %u, %rx
+    ret %w
+}
+
+func @v4d_loop(%p: ptr<host>, %n: i32, %o: ptr<host>) -> f64 [cc(c), export] {
+entry:
+    %x = load.vec<4, f64> %p [align(8)]
+    jump loop(0, %x)
+loop(%i: i32, %acc: vec<4, f64>):
+    %more = icmp.slt %i, %n
+    branch %more, body, exit(%acc)
+body:
+    %dd = fadd %acc, %acc
+    %odd = and %i, 1
+    %isodd = icmp.ne %odd, 0
+    %v = select %isodd, %dd, %acc
+    %next = add %i, 1
+    jump loop(%next, %v)
+exit(%r: vec<4, f64>):
+    store %o, %r [align(8)]
+    %s = reduce.fadd %r
+    ret %s
+}
+
+func @vmisc(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x16 = load.vec<16, i16> %p [align(2)]
+    %y16 = load.vec<16, i16> %q [align(2)]
+    %a16 = add %x16, %y16
+    store %o, %a16 [align(2)]
+    %x64 = load.vec<4, i64> %p [align(8)]
+    %y64 = load.vec<4, i64> %q [align(8)]
+    %s64 = sub %x64, %y64
+    %o1 = ptradd %o, 32
+    store %o1, %s64 [align(8)]
+    %x8 = load.vec<32, i8> %p [align(1)]
+    %y8 = load.vec<32, i8> %q [align(1)]
+    %r8 = xor %x8, %y8
+    %o2 = ptradd %o, 64
+    store %o2, %r8 [align(1)]
+    %x32 = load.vec<8, i32> %p [align(4)]
+    %b64 = bitcast.vec<4, i64> %x32
+    %t64 = add %b64, %y64
+    %o3 = ptradd %o, 96
+    store %o3, %t64 [align(8)]
+    ret
+}

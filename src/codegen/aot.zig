@@ -13,6 +13,8 @@ const frame = @import("../targets/aarch64/frame.zig");
 const emit = @import("../targets/aarch64/emit.zig");
 const x64_abi = @import("../targets/x86_64/abi.zig");
 const x64_codegen = @import("../targets/x86_64/codegen.zig");
+const x64_isel = @import("../targets/x86_64/isel.zig");
+const x64_mir_emit = @import("../targets/x86_64/mir_emit.zig");
 const image = @import("../object/image.zig");
 const macho = @import("../object/macho.zig");
 const elf = @import("../object/elf.zig");
@@ -21,6 +23,20 @@ const xcheck = @import("xcheck.zig");
 
 pub const AotOptions = struct {
     opt_level: u8 = 0,
+    /// Forces the x86-64 per-value stack-slot backend (measurement/differential baseline only).
+    x86_stack_backend: bool = false,
+    /// Optional x86-64 backend counters, accumulated across calls (not owned).
+    x86_stats: ?*X86MirStats = null,
+};
+
+/// Per-module x86-64 backend counters (H04 evidence): which path compiled each function (the stack
+/// path only runs when `x86_stack_backend` forces it) and how many spill stores/reloads the
+/// allocator inserted.
+pub const X86MirStats = struct {
+    mir_functions: u32 = 0,
+    stack_functions: u32 = 0,
+    spill_stores: u32 = 0,
+    spill_reloads: u32 = 0,
 };
 
 pub const AotError = error{
@@ -359,13 +375,7 @@ pub fn compileModuleToImageWithOptions(
                 emitted.fixups,
             );
         } else {
-            var emitted = try x64_codegen.compileFunction(
-                allocator,
-                target,
-                features.x86_64,
-                mod,
-                func,
-            );
+            var emitted = try compileX86Function(allocator, target, features.x86_64, mod, func, opts, opts.x86_stats);
             defer emitted.deinit();
 
             try appendCompiledFunction(
@@ -410,6 +420,43 @@ pub fn compileModuleToImageWithOptions(
 
     try img.validate();
     return img;
+}
+
+/// Compiles one x86-64 function through selector -> shared MIR regalloc -> emitter. Operations the
+/// selector does not implement fail with `UnsupportedInstruction`; the per-value stack-slot backend
+/// is used only when `opts.x86_stack_backend` asks for it (measurement/differential baseline).
+pub fn compileX86Function(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    features: features_mod.X86_64Features,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    opts: AotOptions,
+    stats: ?*X86MirStats,
+) AotError!x64_codegen.EmittedX64Function {
+    if (!opts.x86_stack_backend) {
+        if (!features.sse2) return error.UnsupportedInstruction; // x86-64 floating point and vectors use SSE2
+        var mf = x64_isel.selectFunction(allocator, target, features, mod, func) catch |err| switch (err) {
+            error.MirUnsupported => return error.UnsupportedInstruction,
+            else => |e| return e,
+        };
+        defer mf.deinit();
+        const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
+        const res = try regalloc.allocateWithStrategy(allocator, target, &mf, strategy);
+        const emitted = x64_mir_emit.emitFunction(allocator, target, mod, &mf) catch |err| switch (err) {
+            error.UnsupportedInstruction => return error.UnsupportedInstruction,
+            error.LayoutOverflow => return error.LayoutOverflow,
+            error.OutOfMemory => return error.OutOfMemory,
+        };
+        if (stats) |st| {
+            st.mir_functions += 1;
+            st.spill_stores += res.store_count;
+            st.spill_reloads += res.reload_count;
+        }
+        return emitted;
+    }
+    if (stats) |st| st.stack_functions += 1;
+    return x64_codegen.compileFunction(allocator, target, features, mod, func);
 }
 
 /// Compiles a verified HIR `Module` into an `EncodedImage` (legacy AArch64-features helper).
@@ -1990,5 +2037,315 @@ test "M05 HIR §5.2 NaN canonicalization: native Apple Silicon oracle at O0/O2, 
         if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("{s}\n", .{run.stdout});
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
         try std.testing.expect(std.mem.indexOf(u8, run.stdout, ", 0 failures") != null);
+    }
+}
+
+test "x86-64 MIR backend: register-allocated selection, no silent fallback, golden bytes" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const src =
+        \\hir 0.1
+        \\module @h04
+        \\func @madd(%a: i64, %b: i64, %c: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %m = mul %a, %b
+        \\    %s = add %m, %c
+        \\    ret %s
+        \\}
+        \\func @vadd(%pa: ptr, %pb: ptr) -> i32 [cc(c), export] {
+        \\entry:
+        \\    %a = load.vec<8, i32> %pa
+        \\    %b = load.vec<8, i32> %pb
+        \\    %s = add %a, %b
+        \\    %r = reduce.add %s
+        \\    ret %r
+        \\}
+        \\func @f16add(%p: ptr<host>) -> void [cc(c), export] {
+        \\entry:
+        \\    %a = load.f16 %p
+        \\    %s = fadd %a, %a
+        \\    store %p, %s
+        \\    ret
+        \\}
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    const feats = features_mod.X86_64Features.baseline();
+    var stats: X86MirStats = .{};
+    var madd = try compileX86Function(std.testing.allocator, target_mod.Target.x86_64_linux, feats, &mod, &mod.functions.items[0], .{}, &stats);
+    defer madd.deinit();
+    // push rbp; mov rbp, rsp; mov rax, rdi; imul rax, rsi; add rax, rdx; pop rbp; ret
+    // (objdump-verified; no stack slot is touched, unlike the stack-slot backend).
+    try std.testing.expectEqualSlices(u8, &.{
+        0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf8, 0x48, 0x0f, 0xaf, 0xc6, 0x48, 0x01, 0xd0, 0x5d, 0xc3,
+    }, madd.code);
+    try std.testing.expectEqual(@as(u32, 1), stats.mir_functions);
+
+    // 256-bit vectors are split into two xmm halves on SSE2 targets.
+    var vadd = try compileX86Function(std.testing.allocator, target_mod.Target.x86_64_linux, feats, &mod, &mod.functions.items[1], .{}, &stats);
+    defer vadd.deinit();
+    try std.testing.expectEqual(@as(u32, 2), stats.mir_functions);
+
+    // There is no silent fallback: an operation without a MIR lowering is rejected.
+    try std.testing.expectError(error.UnsupportedInstruction, compileX86Function(std.testing.allocator, target_mod.Target.x86_64_linux, feats, &mod, &mod.functions.items[2], .{}, &stats));
+    try std.testing.expectEqual(@as(u32, 0), stats.stack_functions);
+
+    // Forcing the baseline backend compiles the scalar function with stack slots.
+    var forced = try compileX86Function(std.testing.allocator, target_mod.Target.x86_64_linux, feats, &mod, &mod.functions.items[0], .{ .x86_stack_backend = true }, &stats);
+    defer forced.deinit();
+    try std.testing.expectEqual(@as(u32, 1), stats.stack_functions);
+    try std.testing.expect(forced.code.len > madd.code.len);
+}
+
+/// Register-pressure fixture: 36 values stay live across saturating, checked and trapping
+/// arithmetic, so the allocator spills their operands (H06 regression: AArch64 instruction temps
+/// used to come from the 3-register reload scratch pool and exhausted it).
+fn pressureFixture(alloc: std.mem.Allocator) ![]u8 {
+    const n = 36;
+    var aw: std.Io.Writer.Allocating = .init(alloc);
+    errdefer aw.deinit();
+    const w = &aw.writer;
+    try w.writeAll("hir 0.1\nmodule @press\nfunc @press(%s: i32) -> i32 [cc(c), export] {\nentry:\n");
+    for (0..n) |k| try w.print("    %v{d} = mul %s, {d}\n", .{ k, (0x9E3779B1 *% @as(u32, @intCast(k + 1))) & 0x7fffffff });
+    for (0..n) |k| try w.print("    %w{d} = xor %v{d}, {d}\n", .{ k, k, (k * 0x01010101) & 0x7fffffff });
+    const sat = [_][]const u8{ "add.saturating.s", "add.saturating.u", "sub.saturating.s", "sub.saturating.u", "mul.saturating.s", "mul.saturating.u" };
+    var results: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (results.items) |r| alloc.free(r);
+        results.deinit(alloc);
+    }
+    for (0..n) |k| {
+        try w.print("    %r{d} = {s} %v{d}, %w{d}\n", .{ k, sat[k % sat.len], k, (k * 7 + 3) % n });
+        try results.append(alloc, try std.fmt.allocPrint(alloc, "%r{d}", .{k}));
+    }
+    const chk = [_][]const u8{ "add.checked.s", "sub.checked.u", "mul.checked.s" };
+    var k: usize = 0;
+    while (k < n) : (k += 3) {
+        try w.print("    %c{d}, %f{d} = {s} %w{d}, %v{d}\n", .{ k, k, chk[(k / 3) % 3], k, (k + 5) % n });
+        try w.print("    %one{d} = const.i32 1\n    %zero{d} = const.i32 0\n    %fz{d} = select %f{d}, %one{d}, %zero{d}\n", .{ k, k, k, k, k, k });
+        try w.print("    %cc{d} = add %c{d}, %fz{d}\n", .{ k, k, k });
+        try results.append(alloc, try std.fmt.allocPrint(alloc, "%cc{d}", .{k}));
+    }
+    const trp = [_][]const u8{ "add.trap.s", "mul.trap.u", "sub.trap.s", "add.trap.u" };
+    k = 1;
+    while (k < n) : (k += 4) {
+        try w.print("    %m{d} = and %v{d}, 1023\n    %n{d} = and %w{d}, 1023\n", .{ k, k, k, (k + 9) % n });
+        try w.print("    %t{d} = {s} %m{d}, %n{d}\n", .{ k, trp[(k / 4) % 4], k, k });
+        try results.append(alloc, try std.fmt.allocPrint(alloc, "%t{d}", .{k}));
+    }
+    // Fold everything (all inputs stay live to here).
+    var acc_buf: [16]u8 = undefined;
+    var acc: []const u8 = "%v0";
+    var i: usize = 0;
+    const Fold = struct {
+        fn one(wr: *std.Io.Writer, idx: *usize, cur: *[]const u8, buf: *[16]u8, x: []const u8) !void {
+            try wr.print("    %a{d} = xor {s}, {s}\n    %b{d} = mul %a{d}, 31\n", .{ idx.*, cur.*, x, idx.*, idx.* });
+            cur.* = try std.fmt.bufPrint(buf, "%b{d}", .{idx.*});
+            idx.* += 1;
+        }
+    };
+    var xbuf: [16]u8 = undefined;
+    for (1..n) |j| try Fold.one(w, &i, &acc, &acc_buf, try std.fmt.bufPrint(&xbuf, "%v{d}", .{j}));
+    for (0..n) |j| try Fold.one(w, &i, &acc, &acc_buf, try std.fmt.bufPrint(&xbuf, "%w{d}", .{j}));
+    for (results.items) |r| try Fold.one(w, &i, &acc, &acc_buf, r);
+    try w.print("    ret {s}\n}}\n", .{acc});
+    return aw.toOwnedSlice();
+}
+
+test "H06 regression: AArch64 saturating/checked/trapping ops under register pressure take temps from the allocator, not the reload scratch pool" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+    const alloc = std.testing.allocator;
+
+    const src = try pressureFixture(alloc);
+    defer alloc.free(src);
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    const mac = target_mod.Target.aarch64_macos;
+    const seeds = [_]i32{ 0, 1, -1, 12345, 0x7fffffff, std.math.minInt(i32), 0x10001, -77777 };
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var drv: std.Io.Writer.Allocating = .init(alloc);
+    defer drv.deinit();
+    try drv.writer.writeAll("#include <stdint.h>\n#include <stdio.h>\nextern int32_t press(int32_t);\nint main(void) {\n    int bad = 0;\n");
+    for (seeds) |s| {
+        const args = [_]interp.RuntimeValue{.{ .i32_val = @bitCast(s) }};
+        var r = try interp.runFunction(alloc, &mod, "press", &args, .{ .target = mac });
+        defer r.deinit();
+        try std.testing.expect(r.status == .returned);
+        const want: i32 = @bitCast(r.status.returned[0].i32_val);
+        try drv.writer.print("    if (press((int32_t){d}) != (int32_t){d}) {{ printf(\"seed {d}\\n\"); bad = 1; }}\n", .{ s, want, s });
+    }
+    try drv.writer.writeAll("    return bad;\n}\n");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "driver.c", .data = drv.written() });
+
+    for ([_]u8{ 0, 1, 2, 3 }) |lvl| {
+        for ([_]target_mod.Target{ target_mod.Target.aarch64_linux, mac }) |t| {
+            const obj = try compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &mod, .{ .opt_level = lvl });
+            defer alloc.free(obj);
+            if (!(builtin.os.tag == .macos and builtin.cpu.arch == .aarch64) or t.os != .macos) continue;
+            try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "press.o", .data = obj });
+            const cc_res = try std.process.run(alloc, std.testing.io, .{ .argv = &.{ "/usr/bin/cc", "driver.c", "press.o", "-o", "press" }, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(cc_res.stdout);
+            defer alloc.free(cc_res.stderr);
+            try std.testing.expect(cc_res.term == .exited and cc_res.term.exited == 0);
+            const run_res = try std.process.run(alloc, std.testing.io, .{ .argv = &.{"./press"}, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(run_res.stdout);
+            defer alloc.free(run_res.stderr);
+            if (!(run_res.term == .exited and run_res.term.exited == 0)) std.debug.print("O{d}: {s}\n", .{ lvl, run_res.stdout });
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run_res.term);
+        }
+    }
+}
+
+/// Counted-loop kernels with the same shapes as `benchmarks/vec_bench.zig` (element-wise add,
+/// dot product reduction, f32 map, byte map) plus a caller of a small helper.
+const h07_kernels =
+    \\hir 0.1
+    \\module @h07
+    \\func @vadd(%a: ptr<host>, %b: ptr<host>, %c: ptr<host>, %n: isize) -> void [cc(c), export] {
+    \\entry:
+    \\    jump lp(0)
+    \\lp(%i: isize):
+    \\    %go = icmp.slt %i, %n
+    \\    branch %go, body, done
+    \\body:
+    \\    %pa = ptrindex.i32 %a, %i
+    \\    %pb = ptrindex.i32 %b, %i
+    \\    %pc = ptrindex.i32 %c, %i
+    \\    %x = load.i32 %pa [align(4)]
+    \\    %y = load.i32 %pb [align(4)]
+    \\    %s = add %x, %y
+    \\    store %pc, %s [align(4)]
+    \\    %i1 = add %i, 1
+    \\    jump lp(%i1)
+    \\done:
+    \\    ret
+    \\}
+    \\func @dot(%a: ptr<host>, %b: ptr<host>, %n: isize) -> i32 [cc(c), export] {
+    \\entry:
+    \\    jump lp(0, 0)
+    \\lp(%i: isize, %acc: i32):
+    \\    %go = icmp.slt %i, %n
+    \\    branch %go, body, done(%acc)
+    \\body:
+    \\    %pa = ptrindex.i32 %a, %i
+    \\    %pb = ptrindex.i32 %b, %i
+    \\    %x = load.i32 %pa [align(4)]
+    \\    %y = load.i32 %pb [align(4)]
+    \\    %m = mul %x, %y
+    \\    %acc1 = add %acc, %m
+    \\    %i1 = add %i, 1
+    \\    jump lp(%i1, %acc1)
+    \\done(%r: i32):
+    \\    ret %r
+    \\}
+    \\func @fmap(%a: ptr<host>, %c: ptr<host>, %n: isize) -> void [cc(c), export] {
+    \\entry:
+    \\    jump lp(0)
+    \\lp(%i: isize):
+    \\    %go = icmp.slt %i, %n
+    \\    branch %go, body, done
+    \\body:
+    \\    %pa = ptrindex.f32 %a, %i
+    \\    %pc = ptrindex.f32 %c, %i
+    \\    %x = load.f32 %pa [align(4)]
+    \\    %y = fmul %x, 1.5
+    \\    %z = fadd %y, 0.25
+    \\    store %pc, %z [align(4)]
+    \\    %i1 = add %i, 1
+    \\    jump lp(%i1)
+    \\done:
+    \\    ret
+    \\}
+    \\func @bytes(%a: ptr<host>, %c: ptr<host>, %n: isize) -> void [cc(c), export] {
+    \\entry:
+    \\    jump lp(0)
+    \\lp(%i: isize):
+    \\    %go = icmp.slt %i, %n
+    \\    branch %go, body, done
+    \\body:
+    \\    %pa = ptrindex.i8 %a, %i
+    \\    %pc = ptrindex.i8 %c, %i
+    \\    %x = load.i8 %pa [align(1)]
+    \\    %y = xor %x, 90
+    \\    %z = add %y, 7
+    \\    store %pc, %z [align(1)]
+    \\    %i1 = add %i, 1
+    \\    jump lp(%i1)
+    \\done:
+    \\    ret
+    \\}
+    \\func @mix(%x: i64, %y: i64) -> i64 {
+    \\entry:
+    \\    %a = mul %x, 31
+    \\    %b = xor %a, %y
+    \\    %c = add %b, 17
+    \\    %d = mul %c, %x
+    \\    %e = sub %d, %y
+    \\    ret %e
+    \\}
+    \\func @use_mix(%p: i64, %q: i64) -> i64 [cc(c), export] {
+    \\entry:
+    \\    %r = call @mix(%p, %q)
+    \\    ret %r
+    \\}
+;
+
+fn textBytes(alloc: std.mem.Allocator, t: target_mod.Target, src: []const u8, lvl: @import("../opt/pipeline.zig").OptLevel) !u64 {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const feats = features_mod.TargetFeatures.baselineFor(t);
+    _ = try pipeline.runWithFeatures(alloc, &mod, t, feats, lvl, null);
+    var img = try compileModuleToImageWithOptions(alloc, t, feats, &mod, .{ .opt_level = @backingInt(lvl) });
+    defer img.deinit();
+    var n: u64 = 0;
+    for (img.sections.items) |*s| {
+        if (s.kind == .text) n += s.logicalSize();
+    }
+    return n;
+}
+
+test "H07 Os/Oz size policy: code size never exceeds O1 on the benchmark kernels and the vectorizer fixture, all four P0 targets" {
+    const vectorize = @import("../opt/vectorize.zig");
+    const alloc = std.testing.allocator;
+    const targets = [_]target_mod.Target{ target_mod.Target.aarch64_macos, target_mod.Target.aarch64_linux, target_mod.Target.x86_64_linux, target_mod.Target.x86_64_windows };
+    for ([_][]const u8{ h07_kernels, vectorize.fixture_src }) |src| {
+        for (targets) |t| {
+            const o1 = try textBytes(alloc, t, src, .o1);
+            const os = try textBytes(alloc, t, src, .os);
+            const oz = try textBytes(alloc, t, src, .oz);
+            if (os > o1 or oz > o1) std.debug.print("{s}-{s}: O1={d} Os={d} Oz={d}\n", .{ @tagName(t.arch), @tagName(t.os), o1, os, oz });
+            try std.testing.expect(os <= o1);
+            try std.testing.expect(oz <= o1);
+        }
     }
 }

@@ -134,3 +134,19 @@ Preserve user edits; no destructive Git commands, force pushes, unsolicited comm
 - Use version-specific Zig documentation.
 - Preserve C ABI compatibility with consumers
   built using older Zig versions.
+
+
+## Mandatory agent tooling: Graphify and RTK
+
+Owner decision: both tools are mandatory for agent work in this repository. They stay development-only, never product, runtime or CI prerequisites. §3's raw-evidence rules still win.
+
+- **Graphify first.** The local, code-only graph lives at `graphify-out/graph.json`. It is gitignored and built by AST, with no LLM or API.
+  - Before the first grep, search or source read for a codebase question, run `graphify query "<question>" --budget 1000`, `graphify explain "<symbol>"` or `graphify path "<A>" "<B>"`.
+  - Read raw files only at lines the graph or an earlier read located. Put this rule in every subagent prompt that explores code.
+- **Keep the graph current.** After structural code changes, run `graphify update .`. Git hooks (post-commit, post-checkout, post-merge, post-rewrite) refresh it automatically.
+  - If the graph is missing, run `graphify extract . --code-only && graphify cluster-only . --no-label --no-viz`.
+  - Never use paid or remote labeling.
+  - A graph is a navigation cache, not proof: inspect the source before editing.
+- **RTK always.** The global Claude Code PreToolUse hook (`rtk hook claude`) rewrites supported commands to `rtk …`. Do not add a second project-level RTK hook, which would double-wrap.
+  - Use `rtk` explicitly for supported commands the hook does not rewrite.
+  - Use `rtk bypass <cmd>` or the raw command only for §3 exceptions: Zig diagnostics, panics, wrong-code evidence, disassembly, binary streams and test oracles.

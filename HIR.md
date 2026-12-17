@@ -203,6 +203,7 @@ Fast-math extension: per-instruction attributes `[fp(contract)]`, `[fp(reassoc)]
 |---|---|
 | `trunc.T` | Integer low bits; destination narrower |
 | `zext.T`, `sext.T` | Integer extension; destination wider, zero/sign extension respectively |
+| `isize` conversions | `zext`/`sext`/`trunc` may convert between `isize` and a fixed-width integer. Because `isize` is 32 or 64 bits, a form is valid only if it is valid for both widths: `zext`/`sext` to `isize` and `trunc` from `isize` need a fixed-width side of at most 32 bits; `trunc` to `isize` and `zext`/`sext` from `isize` need at least 64 bits. When the widths are equal on the target, the conversion is the identity. Other `isize` widths/forms are rejected (HIR-E021) |
 | `booltoint.T` | false=0, true=1 |
 | `inttobool` | Zero=false, nonzero=true |
 | `sitofp.T`, `uitofp.T` | Convert signed/unsigned integer, nearest-even |

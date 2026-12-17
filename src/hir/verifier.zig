@@ -1234,6 +1234,30 @@ const Verifier = struct {
                     try self.report("HIR-E021", span, "'{s}' vector conversion requires matching lane counts", .{meta.mnemonic});
                     return;
                 }
+                // `isize` is 32 or 64 bits depending on the target (HIR.md §4 conversions). A
+                // conversion with one `isize` side is accepted only when it is valid for both
+                // widths, so verification stays target-independent; equal widths are identity.
+                const src_isize = uv_src.elem_data == .isize;
+                const dst_isize = uv_dst.elem_data == .isize;
+                if (src_isize or dst_isize) {
+                    if (src_isize and dst_isize) {
+                        try self.report("HIR-E021", span, "'{s}' between isize and isize is not a conversion", .{meta.mnemonic});
+                        return;
+                    }
+                    const other = intBitWidth(if (src_isize) uv_dst.elem_data else uv_src.elem_data) orelse {
+                        try self.report("HIR-E021", span, "'{s}' requires a fixed-width integer on the non-isize side", .{meta.mnemonic});
+                        return;
+                    };
+                    const widening = op == .zext or op == .sext;
+                    // Narrow side must be <= 32 bits, wide side >= 64 bits, for every isize width.
+                    const ok = if (widening == dst_isize) other <= 32 else other >= 64;
+                    if (!ok) {
+                        try self.report("HIR-E021", span, "'{s}' with isize requires the fixed-width side to be {s} so it is valid for 32- and 64-bit isize", .{ meta.mnemonic, if (widening == dst_isize) "at most 32 bits" else "at least 64 bits" });
+                        return;
+                    }
+                    setResultType(func, inst_id, 0, inst.ty);
+                    return;
+                }
                 const src_w = intBitWidth(uv_src.elem_data) orelse {
                     try self.report("HIR-E021", span, "'{s}' requires fixed-width integer source", .{meta.mnemonic});
                     return;
@@ -2742,4 +2766,46 @@ test "atomic verification rules and negative rejections" {
         \\    ret %x
         \\}
     , "HIR-E021", .{});
+}
+
+test "isize zext/sext/trunc are accepted only when valid for 32- and 64-bit isize" {
+    const ok =
+        \\hir 0.1
+        \\module @isz
+        \\func @f(%a: i32, %w: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %x = zext.isize %a
+        \\    %y = sext.isize %a
+        \\    %n = trunc.i8 %a
+        \\    %z = sext.isize %n
+        \\    %t = trunc.isize %w
+        \\    %u = trunc.i32 %x
+        \\    %v = sext.i64 %y
+        \\    %r = zext.i64 %t
+        \\    ret %v
+        \\}
+    ;
+    try verifySource(ok, .{});
+    const bad = [_][]const u8{
+        "zext.isize %w", // i64 -> isize is narrowing on 32-bit targets
+        "sext.isize %w",
+        "trunc.isize %a", // i32 -> isize is widening on 64-bit targets
+        "trunc.i64 %x", // isize -> i64 widens on 32-bit targets
+        "sext.i32 %x", // isize -> i32 narrows on 64-bit targets
+        "zext.isize %x", // isize -> isize
+    };
+    for (bad) |ins| {
+        var buf: [512]u8 = undefined;
+        const src = try std.fmt.bufPrint(&buf,
+            \\hir 0.1
+            \\module @isz
+            \\func @f(%a: i32, %w: i64) -> i32 [cc(c), export] {{
+            \\entry:
+            \\    %x = zext.isize %a
+            \\    %bad = {s}
+            \\    ret %a
+            \\}}
+        , .{ins});
+        try std.testing.expectError(error.VerificationFailed, verifySource(src, .{}));
+    }
 }

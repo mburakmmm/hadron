@@ -1,6 +1,6 @@
 /* Oracle for tests/fixtures/avx2_vec.hir (x86-64-v3 / AVX2 256-bit HIR vectors).
  * IEEE lane-wise results, canonical positive quiet NaN for NaN-producing lanes (HIR §5.2),
- * wrapping i32 arithmetic. Build: cc -std=c11 -O0 -ffp-contract=off avx2_vec_driver.c obj -lm */
+ * wrapping i32 arithmetic, single-rounding fused multiply-add (fmaf). Build: cc -std=c11 -O0 -ffp-contract=off avx2_vec_driver.c obj -lm */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -9,6 +9,7 @@
 void v8f_madd(const float *, const float *, float *);
 void v4d_sub(const double *, const double *, double *);
 void v8i_muladd(const int32_t *, const int32_t *, int32_t *);
+void v8f_fma(const float *, const float *, float *);
 
 static uint32_t c32(float f) { uint32_t b; if (isnan(f)) return 0x7fc00000u; memcpy(&b, &f, 4); return b; }
 static uint64_t c64(double d) { uint64_t b; if (isnan(d)) return 0x7ff8000000000000ull; memcpy(&b, &d, 8); return b; }
@@ -44,6 +45,14 @@ int main(void) {
             uint64_t got; memcpy(&got, &dout[l], 8);
             uint64_t want = c64(sqrt(da[l] - db[l]));
             checks++; if (got != want) { if (fails < 10) printf("v4d r=%d l=%d got=%016llx want=%016llx\n", r, l, (unsigned long long)got, (unsigned long long)want); fails++; }
+        }
+        v8f_fma(a, b, o);
+        for (int l = 0; l < 8; l++) {
+            uint32_t got; memcpy(&got, &o[l], 4);
+            float f = fmaf(a[l], b[l], a[l]);
+            if (isnan(f)) f = f_of(0x7fc00000u); /* canonical before it feeds the second fma */
+            uint32_t want = c32(fmaf(f, f, b[l]));
+            checks++; if (got != want) { if (fails < 10) printf("v8f_fma r=%d l=%d got=%08x want=%08x\n", r, l, got, want); fails++; }
         }
         v8i_muladd(ia, ib, io);
         for (int l = 0; l < 8; l++) {

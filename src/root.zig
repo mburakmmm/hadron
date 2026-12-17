@@ -58,6 +58,7 @@ pub const targets = struct {
 pub const codegen = struct {
     pub const aot = @import("codegen/aot.zig");
     pub const xcheck = @import("codegen/xcheck.zig");
+    pub const fuzz_gen = @import("codegen/fuzz_gen.zig");
 };
 
 /// Machine IR representation and lowering helpers.
@@ -65,6 +66,7 @@ pub const mir = struct {
     pub const ir = @import("mir/mir.zig");
     pub const parallel_copy = @import("mir/parallel_copy.zig");
     pub const regalloc = @import("mir/regalloc.zig");
+    pub const reginfo = @import("mir/reginfo.zig");
 };
 
 /// Optimizer analysis manager, CFG/dominance, use-def, effects, work budgets, and optimization passes.
@@ -93,6 +95,7 @@ pub const opt = struct {
     pub const vec_analysis = @import("opt/vec_analysis.zig");
     pub const loop_vectorize = @import("opt/loop_vectorize.zig");
     pub const slp_vectorize = @import("opt/slp_vectorize.zig");
+    pub const loop_unroll = @import("opt/loop_unroll.zig");
     pub const vectorize = @import("opt/vectorize.zig");
 };
 

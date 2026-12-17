@@ -2,6 +2,10 @@
 //! LLVM-based C compiler (`/usr/bin/cc -O2 -ffp-contract=off`, same strict semantics: wrapping
 //! unsigned integers, no FP contraction/reassociation) on identical kernels.
 //!
+//! Environment (H08, development-only): `HADRON_BENCH_CC` selects the reference C compiler
+//! (default `/usr/bin/cc`); `HADRON_BENCH_CPU` selects a CPU profile (e.g. `x86-64-v3`) used for
+//! both Hadron's target features and the reference's `-march=`, so both sides get the same ISA.
+//!
 //! Development-only tool. The reference compiler is an optional measurement oracle, never a build
 //! or runtime dependency of Hadron. Every timed run also checks bit-identical results between
 //! Hadron and the reference before any number is reported.
@@ -158,9 +162,14 @@ const driver_c =
     \\    t0 = now_ns(); for (int r = 0; r < REPS; r++) sink += h_dot(ua, ub, N); t1 = now_ns(); th = t1 - t0;
     \\    t0 = now_ns(); for (int r = 0; r < REPS; r++) sink += r_dot(ua, ub, N); t1 = now_ns(); tr = t1 - t0;
     \\    printf("dot_u32 %lld %lld\n", th, tr);
-    \\    /* fmap (strict IEEE, compared bitwise; NaN payloads canonical on AArch64 default-NaN) */
+    \\    /* fmap (strict IEEE): non-NaN lanes compared bitwise; where the reference is NaN (its payload
+    \\       is host-defined, e.g. x86 SSE yields 0xFFC00000) Hadron must give HIR's canonical positive
+    \\       quiet NaN 0x7FC00000 (HIR.md §5.2). */
     \\    h_fmap(fa, fb, fc, N); r_fmap(fa, fb, fd, N);
-    \\    if (memcmp(fc, fd, sizeof fc) != 0) return 12;
+    \\    for (int i = 0; i < N; i++) {
+    \\        uint32_t hb, rb; memcpy(&hb, &fc[i], 4); memcpy(&rb, &fd[i], 4);
+    \\        if (fd[i] != fd[i]) { if (hb != 0x7FC00000u) return 12; } else if (hb != rb) return 12;
+    \\    }
     \\    t0 = now_ns(); for (int r = 0; r < REPS; r++) h_fmap(fa, fb, fc, N); t1 = now_ns(); th = t1 - t0;
     \\    t0 = now_ns(); for (int r = 0; r < REPS; r++) r_fmap(fa, fb, fd, N); t1 = now_ns(); tr = t1 - t0;
     \\    printf("fmap_f32 %lld %lld\n", th, tr);
@@ -202,9 +211,36 @@ fn runChecked(allocator: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, argv: [
     return res.stdout;
 }
 
+/// Reference compiler invocation shared by every level.
+const RefConfig = struct {
+    cc: []const u8,
+    /// `-march=<cpu>` when a CPU profile is selected, else null.
+    march: ?[]const u8,
+
+    fn argv(self: RefConfig, buf: *[12][]const u8, tail: []const []const u8) []const []const u8 {
+        var n: usize = 0;
+        buf[n] = self.cc;
+        n += 1;
+        buf[n] = "-O2";
+        n += 1;
+        buf[n] = "-ffp-contract=off";
+        n += 1;
+        if (self.march) |m| {
+            buf[n] = m;
+            n += 1;
+        }
+        for (tail) |t| {
+            buf[n] = t;
+            n += 1;
+        }
+        return buf[0..n];
+    }
+};
+
 fn benchLevel(
     allocator: std.mem.Allocator,
     io: std.Io,
+    ref: RefConfig,
     tgt: hadron.target.descriptor.Target,
     tf: hadron.target.features.TargetFeatures,
     level: hadron.opt.pipeline.OptLevel,
@@ -239,7 +275,8 @@ fn benchLevel(
 
     const d = dir orelse return result;
     try d.writeFile(io, .{ .sub_path = "kernels.o", .data = last_obj.? });
-    allocator.free(try runChecked(allocator, io, d, &.{ "/usr/bin/cc", "-O2", "-ffp-contract=off", "driver.c", "kernels.o", "ref.o", "-o", "bench_bin" }));
+    var av: [12][]const u8 = undefined;
+    allocator.free(try runChecked(allocator, io, d, ref.argv(&av, &.{ "driver.c", "kernels.o", "ref.o", "-o", "bench_bin" })));
 
     var per: [kernel_names.len][2][exec_samples]i96 = undefined;
     for (0..exec_samples) |si| {
@@ -271,7 +308,14 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     const native_tgt = try hadron.target.descriptor.Target.native();
-    const tf = hadron.target.features.TargetFeatures.baselineFor(native_tgt);
+    const cpu_env = init.environ_map.get("HADRON_BENCH_CPU");
+    const tf = if (cpu_env) |cpu|
+        try hadron.target.features.parseCpuAndFeatures(native_tgt, cpu, null)
+    else
+        hadron.target.features.TargetFeatures.baselineFor(native_tgt);
+    const march_owned: ?[]u8 = if (cpu_env) |cpu| try std.fmt.allocPrint(allocator, "-march={s}", .{cpu}) else null;
+    defer if (march_owned) |m| allocator.free(m);
+    const ref: RefConfig = .{ .cc = init.environ_map.get("HADRON_BENCH_CC") orelse "/usr/bin/cc", .march = march_owned };
     const can_execute = builtin.os.tag == .macos or builtin.os.tag == .linux;
 
     const tmp_rel = ".zig-cache/bench_vec_tmp";
@@ -286,8 +330,9 @@ pub fn main(init: std.process.Init) !void {
         dir_opt = d;
         try d.writeFile(io, .{ .sub_path = "ref.c", .data = reference_c });
         try d.writeFile(io, .{ .sub_path = "driver.c", .data = driver_c });
-        allocator.free(try runChecked(allocator, io, d, &.{ "/usr/bin/cc", "-O2", "-ffp-contract=off", "-c", "ref.c", "-o", "ref.o" }));
-        const ver = try runChecked(allocator, io, d, &.{ "/usr/bin/cc", "--version" });
+        var av: [12][]const u8 = undefined;
+        allocator.free(try runChecked(allocator, io, d, ref.argv(&av, &.{ "-c", "ref.c", "-o", "ref.o" })));
+        const ver = try runChecked(allocator, io, d, &.{ ref.cc, "--version" });
         cc_version_owned = ver;
         cc_version = std.mem.trim(u8, ver[0 .. std.mem.indexOfScalar(u8, ver, '\n') orelse ver.len], " \t\r");
     }
@@ -299,7 +344,7 @@ pub fn main(init: std.process.Init) !void {
 
     const levels = [_]hadron.opt.pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os, .oz };
     var results: [levels.len]LevelResult = undefined;
-    for (levels, 0..) |lvl, li| results[li] = try benchLevel(allocator, io, native_tgt, tf, lvl, dir_opt);
+    for (levels, 0..) |lvl, li| results[li] = try benchLevel(allocator, io, ref, native_tgt, tf, lvl, dir_opt);
 
     var buf: [4096]u8 = undefined;
     var fw: std.Io.File.Writer = .init(.stdout(), io, &buf);
@@ -310,14 +355,15 @@ pub fn main(init: std.process.Init) !void {
         \\  "zig_version": "{s}",
         \\  "hadron_build_mode": "{s}",
         \\  "target": "{s}",
-        \\  "features": "baseline",
+        \\  "cpu": "{s}",
         \\  "reference_compiler": "{s}",
-        \\  "reference_flags": "-O2 -ffp-contract=off",
+        \\  "reference_path": "{s}",
+        \\  "reference_flags": "-O2 -ffp-contract=off{s}{s}",
         \\  "compile_scope": "optimize+emit object (no parse, no link), median of {d}",
         \\  "exec_scope": "N=4099 elements x 4000 reps per kernel, median of {d} process runs, results bit-checked vs reference",
         \\  "levels": [
         \\
-    , .{ builtin.zig_version_string, @tagName(builtin.mode), native_tgt.canonical_triple, cc_version, compile_samples, exec_samples });
+    , .{ builtin.zig_version_string, @tagName(builtin.mode), native_tgt.canonical_triple, cpu_env orelse "baseline", cc_version, ref.cc, if (ref.march != null) " " else "", ref.march orelse "", compile_samples, exec_samples });
     for (results, 0..) |r, ri| {
         try w.print("    {{ \"opt_level\": \"{s}\", \"compile_median_ns\": {d}, \"obj_bytes\": {d}, \"loops_vectorized\": {d}, \"slp_groups\": {d}, \"kernels\": ", .{ r.level.label(), r.compile_median_ns, r.obj_bytes, r.loops_vectorized, r.slp_groups });
         if (r.exec) |ex| {

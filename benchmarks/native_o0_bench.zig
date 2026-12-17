@@ -52,6 +52,7 @@ const OptBenchResult = struct {
 fn benchOptLevel(
     allocator: std.mem.Allocator,
     io: std.Io,
+    cc: []const u8,
     native_tgt: hadron.target.descriptor.Target,
     level: hadron.opt.pipeline.OptLevel,
 ) !OptBenchResult {
@@ -121,7 +122,7 @@ fn benchOptLevel(
         });
 
         const link_res = try std.process.run(allocator, io, .{
-            .argv = &.{ "/usr/bin/cc", "-O2", "driver.c", "bench_mod.o", "-o", "bench_bin" },
+            .argv = &.{ cc, "-O2", "driver.c", "bench_mod.o", "-o", "bench_bin" },
             .cwd = .{ .dir = bench_dir },
         });
         defer allocator.free(link_res.stdout);
@@ -193,10 +194,13 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const native_tgt = hadron.target.descriptor.Target.native() catch hadron.target.descriptor.Target.aarch64_macos;
-    const levels = [_]hadron.opt.pipeline.OptLevel{ .o0, .o1, .o2 };
+    // H08: the driver C compiler (link only; the timed code is Hadron's) is selectable for hosts
+    // without /usr/bin/cc. Development-only.
+    const cc = init.environ_map.get("HADRON_BENCH_CC") orelse "/usr/bin/cc";
+    const levels = [_]hadron.opt.pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os, .oz };
     var level_results: [levels.len]OptBenchResult = undefined;
     for (levels, 0..) |lvl, li| {
-        level_results[li] = try benchOptLevel(allocator, io, native_tgt, lvl);
+        level_results[li] = try benchOptLevel(allocator, io, cc, native_tgt, lvl);
     }
 
     var stdout_buf: [4096]u8 = undefined;
@@ -210,6 +214,7 @@ pub fn main(init: std.process.Init) !void {
         \\  "optimize_mode": "{s}",
         \\  "host_arch": "{s}",
         \\  "host_os": "{s}",
+        \\  "driver_cc": "{s}",
         \\  "samples": {d},
         \\  "workload": "sum_loop(1000000)",
         \\  "compile_o0_matrix": [
@@ -220,6 +225,7 @@ pub fn main(init: std.process.Init) !void {
             @tagName(builtin.mode),
             @tagName(builtin.cpu.arch),
             @tagName(builtin.os.tag),
+            cc,
             sample_count,
         },
     );

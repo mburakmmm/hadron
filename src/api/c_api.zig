@@ -77,6 +77,19 @@ const TargetHandle = struct {
     magic: u32 = MAGIC_TARGET,
     ctx_handle: *ContextHandle,
     target: target_mod.Target,
+    /// Effective ISA features used by `hc_emit_object` (baseline until `hc_target_set_cpu`).
+    features: features_mod.TargetFeatures,
+    /// Canonical `+f1,+f2` spelling of `features`, owned by the handle.
+    feature_buf: [256]u8 = undefined,
+    feature_len: usize = 0,
+
+    fn setFeatures(self: *TargetHandle, tf: features_mod.TargetFeatures) error{NoSpaceLeft}!void {
+        var tmp: [256]u8 = undefined;
+        const text = try features_mod.writeCanonical(tf, &tmp);
+        self.features = tf;
+        @memcpy(self.feature_buf[0..text.len], text);
+        self.feature_len = text.len;
+    }
 };
 
 const ModuleHandle = struct {
@@ -244,6 +257,12 @@ export fn hc_target_create(
     th.* = .{
         .ctx_handle = ch,
         .target = tgt,
+        .features = features_mod.TargetFeatures.baselineFor(tgt),
+    };
+    th.setFeatures(th.features) catch {
+        ch.ctx.releaseChild();
+        c_alloc.destroy(th);
+        return statusCode(.internal_error);
     };
     out_slot.* = th;
     return statusCode(.ok);
@@ -266,6 +285,14 @@ export fn hc_target_canonical_triple(
 const HC_CAP_INTERPRETER: u32 = 1 << 0;
 const HC_CAP_AOT_O0: u32 = 1 << 1;
 const HC_CAP_PIC_BASELINE: u32 = 1 << 2;
+// ABI 0.2 (append-only): per-level AOT pipelines and effective SIMD width.
+const HC_CAP_AOT_O1: u32 = 1 << 6;
+const HC_CAP_AOT_O2: u32 = 1 << 7;
+const HC_CAP_AOT_O3: u32 = 1 << 8;
+const HC_CAP_AOT_OS: u32 = 1 << 9;
+const HC_CAP_AOT_OZ: u32 = 1 << 10;
+const HC_CAP_SIMD128: u32 = 1 << 11;
+const HC_CAP_SIMD256: u32 = 1 << 12;
 
 export fn hc_target_pointer_bits(target: ?*const TargetHandle, out_bits: ?*u32) callconv(.c) i32 {
     const th = target orelse return statusCode(.invalid_argument);
@@ -284,8 +311,59 @@ export fn hc_target_get_capabilities(target: ?*const TargetHandle, out_flags: ?*
         .x86_64 => (th.target.abi == .sysv and th.target.object_format == .elf) or (th.target.abi == .win64 and th.target.object_format == .coff),
     };
     var flags: u32 = HC_CAP_INTERPRETER;
-    if (has_aot_o0) flags |= HC_CAP_AOT_O0 | HC_CAP_PIC_BASELINE;
+    if (has_aot_o0) flags |= HC_CAP_AOT_O0 | HC_CAP_PIC_BASELINE |
+        HC_CAP_AOT_O1 | HC_CAP_AOT_O2 | HC_CAP_AOT_O3 | HC_CAP_AOT_OS | HC_CAP_AOT_OZ;
+    // SIMD bits describe the effective feature set (`hc_target_set_cpu`), not the host.
+    switch (th.features) {
+        .aarch64 => |f| if (f.neon) {
+            flags |= HC_CAP_SIMD128;
+        },
+        .x86_64 => |f| {
+            if (f.sse2) flags |= HC_CAP_SIMD128;
+            // 256-bit integer and FP vectors are both native only with AVX2.
+            if (f.avx2) flags |= HC_CAP_SIMD256;
+        },
+    }
     slot.* = flags;
+    return statusCode(.ok);
+}
+
+/// Selects the target CPU profile and `+f,-f` feature list for later `hc_emit_object` calls.
+/// Either may be NULL/zero length (keep baseline). Validated against the target without host
+/// contamination; on error the previous selection is kept. Not safe to call concurrently with
+/// other calls that use the same target handle.
+export fn hc_target_set_cpu(
+    target: ?*TargetHandle,
+    cpu: ?[*]const u8,
+    cpu_len: u64,
+    feature_list: ?[*]const u8,
+    feature_len: u64,
+) callconv(.c) i32 {
+    const th = target orelse return statusCode(.invalid_argument);
+    if (th.magic != MAGIC_TARGET) return statusCode(.stale_handle);
+    const cpu_s: ?[]const u8 = if (cpu_len == 0) null else (sliceFromC(cpu, cpu_len) orelse return statusCode(.invalid_argument));
+    const feat_s: ?[]const u8 = if (feature_len == 0) null else (sliceFromC(feature_list, feature_len) orelse return statusCode(.invalid_argument));
+    const tf = features_mod.parseCpuAndFeatures(th.target, cpu_s, feat_s) catch |err| return statusCode(switch (err) {
+        error.InvalidCpu, error.InvalidFeature => .invalid_argument,
+        error.UnsupportedFeature => .unsupported,
+    });
+    th.setFeatures(tf) catch return statusCode(.internal_error);
+    return statusCode(.ok);
+}
+
+/// Returns the effective canonical feature list (`+f1,+f2`, not NUL-terminated). The bytes are
+/// owned by the target and stay valid until `hc_target_set_cpu` or `hc_target_destroy`.
+export fn hc_target_get_features(
+    target: ?*const TargetHandle,
+    out_ptr: ?*?[*]const u8,
+    out_len: ?*u64,
+) callconv(.c) i32 {
+    const th = target orelse return statusCode(.invalid_argument);
+    if (th.magic != MAGIC_TARGET) return statusCode(.stale_handle);
+    const p_slot = out_ptr orelse return statusCode(.invalid_argument);
+    const l_slot = out_len orelse return statusCode(.invalid_argument);
+    p_slot.* = &th.feature_buf;
+    l_slot.* = th.feature_len;
     return statusCode(.ok);
 }
 
@@ -873,13 +951,8 @@ export fn hc_emit_object(
         return statusCode(.unsupported);
     };
 
-    const tf: features_mod.TargetFeatures = switch (th.target.arch) {
-        .aarch64 => .{ .aarch64 = if (th.target.os == .macos)
-            features_mod.AArch64Features.appleBaseline()
-        else
-            features_mod.AArch64Features.linuxBaseline() },
-        .x86_64 => features_mod.TargetFeatures.baselineFor(th.target),
-    };
+    // Honor the CPU/feature selection made with `hc_target_set_cpu` (baseline by default).
+    const tf = th.features;
 
     const obj_bytes: []u8 = blk_emit: {
         if (level != .o0) {

@@ -1522,9 +1522,15 @@ test "schemas/capabilities.json agrees with implemented optimization levels and 
         const cm = hadron.target.cost.VectorCostModel.init(tgt, hadron.target.features.TargetFeatures.baselineFor(tgt));
         try std.testing.expectEqual(@as(u16, @intCast(max_bits_expected)), cm.max_vector_bits);
         if (tgt.arch == .x86_64) {
-            // "avx2_256_width": "unsupported" — enabling AVX2 must not silently widen auto-vectorization.
+            // "avx2_256_width": "feature_gated" — AVX2 profiles vectorize at 256 bits (H05), never the baseline.
+            try std.testing.expectEqualStrings("feature_gated", vec.get("avx2_256_width").?.string);
             const avx2 = try hadron.target.features.parseCpuAndFeatures(tgt, null, "+avx,+avx2");
-            try std.testing.expectEqual(@as(u16, 128), hadron.target.cost.VectorCostModel.init(tgt, avx2).max_vector_bits);
+            try std.testing.expectEqual(@as(u16, 256), hadron.target.cost.VectorCostModel.init(tgt, avx2).max_vector_bits);
+            const avx_only = try hadron.target.features.parseCpuAndFeatures(tgt, null, "+avx");
+            try std.testing.expectEqual(@as(u16, 128), hadron.target.cost.VectorCostModel.init(tgt, avx_only).max_vector_bits);
+        } else {
+            // NEON stays 128-bit.
+            try std.testing.expect(vec.get("avx2_256_width") == null);
         }
     }
 }

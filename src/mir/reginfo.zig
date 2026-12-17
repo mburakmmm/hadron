@@ -1,0 +1,128 @@
+//! Target register-file description consumed by the shared MIR register allocator.
+//!
+//! The allocator works on `PReg { bank, index }`; everything that differs between targets
+//! (allocatable set, callee-saved set, call clobbers, reserved scratch registers for spill
+//! reloads and parallel-copy cycles) is described here instead of being hardwired to AArch64.
+const std = @import("std");
+const target_mod = @import("../target/target.zig");
+const a64 = @import("../targets/aarch64/abi.zig");
+
+pub const PReg = a64.PReg;
+
+pub const RegInfo = struct {
+    /// Bit i set = register index i of the bank may hold an allocated virtual register.
+    alloc_gpr: u32,
+    alloc_fp: u32,
+    /// Bit i set = preserved across calls by the callee (must be saved if the function uses it).
+    callee_gpr: u32,
+    callee_fp: u32,
+    /// Registers a call may clobber.
+    caller_saved_gpr: u32,
+    caller_saved_fp: u32,
+    /// Reserved, never allocated: spill reloads/defs use them in order; index 0 also breaks
+    /// parallel-copy cycles.
+    gpr_scratch: [3]PReg,
+    fp_scratch: [3]PReg,
+
+    pub fn forTarget(target: target_mod.Target) RegInfo {
+        return switch (target.arch) {
+            .aarch64 => switch (target.abi) {
+                inline else => |abi_tag| comptime aarch64(abi_tag),
+            },
+            .x86_64 => x86_64(target),
+        };
+    }
+
+    pub fn isAllocatable(self: *const RegInfo, bank: a64.RegBank, idx: u8) bool {
+        if (idx >= 32) return false;
+        const bit = @as(u32, 1) << @intCast(idx);
+        return switch (bank) {
+            .gpr => self.alloc_gpr & bit != 0,
+            .fp => self.alloc_fp & bit != 0,
+            .flags => false,
+        };
+    }
+
+    pub fn isCalleeSaved(self: *const RegInfo, bank: a64.RegBank, idx: u8) bool {
+        if (idx >= 32) return false;
+        const bit = @as(u32, 1) << @intCast(idx);
+        return switch (bank) {
+            .gpr => self.callee_gpr & bit != 0,
+            .fp => self.callee_fp & bit != 0,
+            .flags => false,
+        };
+    }
+};
+
+fn aarch64(abi_tag: target_mod.Abi) RegInfo {
+    var alloc_gpr: u32 = 0;
+    var callee_gpr: u32 = 0;
+    var alloc_fp: u32 = 0;
+    var callee_fp: u32 = 0;
+    var i: u8 = 0;
+    while (i < 32) : (i += 1) {
+        const bit = @as(u32, 1) << @intCast(i);
+        if (i <= 30 and a64.isAllocatableGpr(abi_tag, i)) alloc_gpr |= bit;
+        if (a64.isCalleeSavedGpr(i)) callee_gpr |= bit;
+        if (a64.isAllocatableFp(i)) alloc_fp |= bit;
+        if (a64.isCalleeSavedFp(i)) callee_fp |= bit;
+    }
+    return .{
+        .alloc_gpr = alloc_gpr,
+        .alloc_fp = alloc_fp,
+        .callee_gpr = callee_gpr,
+        .callee_fp = callee_fp,
+        .caller_saved_gpr = a64.caller_saved_gpr_mask,
+        .caller_saved_fp = a64.caller_saved_fp_mask,
+        .gpr_scratch = a64.gpr_scratch_regs,
+        .fp_scratch = a64.fp_scratch_regs,
+    };
+}
+
+fn mask(comptime idxs: []const u8) u32 {
+    var m: u32 = 0;
+    inline for (idxs) |i| m |= @as(u32, 1) << i;
+    return m;
+}
+
+/// x86-64 hardware numbering: rax=0 rcx=1 rdx=2 rbx=3 rsp=4 rbp=5 rsi=6 rdi=7 r8..r15; xmm0..15.
+/// Reserved: rsp, rbp (frame pointer), scratch r11/r10/rbx and xmm15/xmm14/xmm13. Scratch
+/// registers that are callee-saved under the ABI (rbx; xmm13-15 on Win64) are saved by the
+/// x86-64 frame whenever they appear in the allocated MIR.
+fn x86_64(target: target_mod.Target) RegInfo {
+    const win = target.abi == .win64;
+    const all_gpr = mask(&.{ 0, 1, 2, 3, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 });
+    const scratch_gpr = mask(&.{ 3, 10, 11 });
+    const callee_gpr = if (win) mask(&.{ 3, 5, 6, 7, 12, 13, 14, 15 }) else mask(&.{ 3, 5, 12, 13, 14, 15 });
+    const caller_gpr = if (win) mask(&.{ 0, 1, 2, 8, 9, 10, 11 }) else mask(&.{ 0, 1, 2, 6, 7, 8, 9, 10, 11 });
+    const all_fp: u32 = 0xffff;
+    const scratch_fp = mask(&.{ 13, 14, 15 });
+    const callee_fp: u32 = if (win) mask(&.{ 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 }) else 0;
+    return .{
+        .alloc_gpr = all_gpr & ~scratch_gpr,
+        .alloc_fp = all_fp & ~scratch_fp,
+        .callee_gpr = callee_gpr,
+        .callee_fp = callee_fp,
+        .caller_saved_gpr = caller_gpr,
+        .caller_saved_fp = all_fp & ~callee_fp,
+        .gpr_scratch = .{ .{ .bank = .gpr, .index = 11 }, .{ .bank = .gpr, .index = 10 }, .{ .bank = .gpr, .index = 3 } },
+        .fp_scratch = .{ .{ .bank = .fp, .index = 15 }, .{ .bank = .fp, .index = 14 }, .{ .bank = .fp, .index = 13 } },
+    };
+}
+
+test "register info keeps AArch64 sets and describes SysV/Win64 x86-64" {
+    const mac = RegInfo.forTarget(target_mod.Target.aarch64_macos);
+    try std.testing.expect(!mac.isAllocatable(.gpr, 18)); // Apple reserves x18
+    try std.testing.expect(mac.isAllocatable(.gpr, 19) and mac.isCalleeSaved(.gpr, 19));
+    try std.testing.expect(!mac.isAllocatable(.gpr, 16) and !mac.isAllocatable(.fp, 30));
+    try std.testing.expect(PReg.eql(mac.gpr_scratch[0], PReg.ip0));
+
+    const sysv = RegInfo.forTarget(target_mod.Target.x86_64_linux);
+    const win = RegInfo.forTarget(target_mod.Target.x86_64_windows);
+    for ([_]u8{ 4, 5, 3, 10, 11 }) |r| try std.testing.expect(!sysv.isAllocatable(.gpr, r));
+    try std.testing.expect(sysv.isAllocatable(.gpr, 0) and sysv.isAllocatable(.gpr, 15));
+    try std.testing.expect(!sysv.isCalleeSaved(.gpr, 6) and win.isCalleeSaved(.gpr, 6)); // rsi
+    try std.testing.expect(!sysv.isCalleeSaved(.fp, 6) and win.isCalleeSaved(.fp, 6)); // xmm6
+    try std.testing.expect(!sysv.isAllocatable(.fp, 15) and sysv.isAllocatable(.fp, 12));
+    try std.testing.expect(win.caller_saved_fp == 0x3f and sysv.caller_saved_fp == 0xffff);
+}

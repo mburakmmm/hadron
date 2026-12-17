@@ -32,3 +32,13 @@ entry:
     store %o, %s [align(4)]
     ret
 }
+
+func @v8f_fma(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, f32> %p [align(4)]
+    %y = load.vec<8, f32> %q [align(4)]
+    %f = fma %x, %y, %x
+    %g = fma %f, %f, %y
+    store %o, %g [align(4)]
+    ret
+}

@@ -1,0 +1,314 @@
+hir 0.1
+module @conv_edge
+
+func @sat_s8(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptosi.saturating.i8 %x
+    %e = sext.i64 %r
+    ret %e
+}
+
+func @sat_u8(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptoui.saturating.i8 %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @sat_s16(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptosi.saturating.i16 %x
+    %e = sext.i64 %r
+    ret %e
+}
+
+func @sat_u16(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptoui.saturating.i16 %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @sat_s32(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptosi.saturating.i32 %x
+    %e = sext.i64 %r
+    ret %e
+}
+
+func @sat_u32(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptoui.saturating.i32 %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @sat_s64(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptosi.saturating.i64 %x
+    ret %r
+}
+
+func @sat_u64(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptoui.saturating.i64 %x
+    ret %r
+}
+
+func @cvt_s32(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptosi.i32 %x
+    %e = sext.i64 %r
+    ret %e
+}
+
+func @cvt_u64(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptoui.i64 %x
+    ret %r
+}
+
+func @satf_s32(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %r = fptosi.saturating.i32 %x
+    %e = sext.i64 %r
+    ret %e
+}
+
+func @satf_u64(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %r = fptoui.saturating.i64 %x
+    ret %r
+}
+
+func @u64_f32(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %x = uitofp.f32 %a
+    %r = bitcast.i32 %x
+    ret %r
+}
+
+func @u64_f64(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = uitofp.f64 %a
+    %r = bitcast.i64 %x
+    ret %r
+}
+
+func @rotl8(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = trunc.i8 %a
+    %y = trunc.i8 %b
+    %r = rotl %x, %y
+    %e = zext.i32 %r
+    ret %e
+}
+
+func @rotr8(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = trunc.i8 %a
+    %y = trunc.i8 %b
+    %r = rotr %x, %y
+    %e = zext.i32 %r
+    ret %e
+}
+
+func @rotl16(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = trunc.i16 %a
+    %y = trunc.i16 %b
+    %r = rotl %x, %y
+    %e = zext.i32 %r
+    ret %e
+}
+
+func @rotr16(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %x = trunc.i16 %a
+    %y = trunc.i16 %b
+    %r = rotr %x, %y
+    %e = zext.i32 %r
+    ret %e
+}
+
+func @clz8(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.i8 %a
+    %r = clz %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @ctz8(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.i8 %a
+    %r = ctz %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @popcnt8(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.i8 %a
+    %r = popcnt %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @clz16(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.i16 %a
+    %r = clz %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @ctz16(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.i16 %a
+    %r = ctz %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @popcnt16(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.i16 %a
+    %r = popcnt %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @clz32(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.i32 %a
+    %r = clz %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @ctz32(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.i32 %a
+    %r = ctz %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @popcnt32(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.i32 %a
+    %r = popcnt %x
+    %e = zext.i64 %r
+    ret %e
+}
+
+func @clz64(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %r = clz %a
+    ret %r
+}
+
+func @ctz64(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %r = ctz %a
+    ret %r
+}
+
+func @popcnt64(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %r = popcnt %a
+    ret %r
+}
+
+func @s32_f64(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %x = sitofp.f64 %a
+    %r = bitcast.i64 %x
+    ret %r
+}
+
+func @u32_f64(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %x = uitofp.f64 %a
+    %r = bitcast.i64 %x
+    ret %r
+}
+
+func @s64_f32(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %x = sitofp.f32 %a
+    %r = bitcast.i32 %x
+    ret %r
+}
+
+func @u32_f32(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %x = uitofp.f32 %a
+    %r = bitcast.i32 %x
+    ret %r
+}
+
+func @s8_f64(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %n = trunc.i8 %a
+    %x = sitofp.f64 %n
+    %r = bitcast.i64 %x
+    ret %r
+}
+
+func @u16_f32(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %n = trunc.i16 %a
+    %x = uitofp.f32 %n
+    %r = bitcast.i32 %x
+    ret %r
+}
+
+func @isz_zext32(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %x = zext.isize %a
+    %y = zext.i64 %x
+    ret %y
+}
+
+func @isz_sext32(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %x = sext.isize %a
+    %y = sext.i64 %x
+    ret %y
+}
+
+func @isz_trunc64(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %x = trunc.isize %a
+    %y = trunc.i32 %x
+    ret %y
+}
+
+func @isz_sext8(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %n = trunc.i8 %a
+    %x = sext.isize %n
+    %y = sext.i64 %x
+    ret %y
+}
+
+func @isz_round(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = trunc.isize %a
+    %y = sext.i64 %x
+    ret %y
+}

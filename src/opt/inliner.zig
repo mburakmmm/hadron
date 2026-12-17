@@ -14,7 +14,17 @@ pub const InlineConfig = struct {
     single_site_bonus_insts: u32 = 16,
     max_caller_growth_insts: u32 = 128,
     max_inlines_per_module: u32 = 32,
+    /// Os/Oz (H07): size-driven decision. The callee body stays in the module (nothing removes
+    /// unreferenced functions), so inlining shrinks code only when the cloned body is no larger
+    /// than the call sequence it replaces: one instruction per argument, the call and the result.
+    /// The single-call-site bonus does not apply.
+    size_mode: bool = false,
 };
+
+/// Instructions a direct call site costs: argument setup, the call, and result handling.
+pub fn callSequenceInsts(n_args: usize) u32 {
+    return @as(u32, @intCast(@min(n_args, 64))) + 2;
+}
 
 fn cloneOperand(op: module_mod.Operand, val_map: []const ids.ValueId) module_mod.Operand {
     return switch (op) {
@@ -358,7 +368,14 @@ pub fn run(
                         continue;
                     }
 
-                    const single_bonus: u32 = if (callee_sum.direct_call_sites == 1 and !callee.attrs.is_export)
+                    if (cfg_opts.size_mode) {
+                        const n_args = if (caller.instRichOperands(iid)) |r| r.len else if (caller.instOperands(iid)) |o| o.len else 0;
+                        if (callee_sum.inst_count > callSequenceInsts(n_args)) {
+                            if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "size: callee body larger than its call sequence" });
+                            continue;
+                        }
+                    }
+                    const single_bonus: u32 = if (!cfg_opts.size_mode and callee_sum.direct_call_sites == 1 and !callee.attrs.is_export)
                         cfg_opts.single_site_bonus_insts
                     else
                         0;
@@ -473,5 +490,76 @@ test "inliner clones single-block and diamond helpers accurately and skips recur
         var r_o = try interp.runFunction(std.testing.allocator, &mod_opt, "top", &.{.{ .i64_val = @bitCast(xv) }}, .{ .target = tgt });
         defer r_o.deinit();
         try std.testing.expectEqual(r_b.status.returned[0].i64_val, r_o.status.returned[0].i64_val);
+    }
+}
+
+test "H07 size mode inlines only callees no larger than their call sequence; default mode still inlines the larger single-site helper" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const target_mod = @import("../target/target.zig");
+    const interp = @import("../interp/interp.zig");
+    const src =
+        \\hir 0.1
+        \\module @size_inline
+        \\func @tiny(%x: i64, %y: i64) -> i64 {
+        \\entry:
+        \\    %s = add %x, %y
+        \\    ret %s
+        \\}
+        \\func @big(%x: i64, %y: i64) -> i64 {
+        \\entry:
+        \\    %a = mul %x, 31
+        \\    %b = xor %a, %y
+        \\    %c = add %b, 17
+        \\    %d = mul %c, %x
+        \\    %e = sub %d, %y
+        \\    ret %e
+        \\}
+        \\func @main(%p: i64, %q: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %r1 = call @tiny(%p, %q)
+        \\    %r2 = call @big(%r1, %q)
+        \\    ret %r2
+        \\}
+    ;
+    try std.testing.expectEqual(@as(u32, 4), callSequenceInsts(2));
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+
+    for ([_]bool{ true, false }) |size_mode| {
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+        defer diags.deinit();
+        var base = try parser.parse(&ctx, src, &diags);
+        defer base.deinit();
+        try verifier.verify(&base, &diags, .{});
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        var budget = budget_mod.WorkBudget.forOptLevel(2);
+        var rl = budget_mod.RemarkLog.init(std.testing.allocator, 64);
+        defer rl.deinit();
+        try std.testing.expect(try run(std.testing.allocator, &m, .{ .size_mode = size_mode }, &budget, &rl));
+
+        var applied: u32 = 0;
+        var size_missed: u32 = 0;
+        for (rl.items.items) |e| {
+            if (e.kind == .applied) applied += 1;
+            if (e.kind == .missed and std.mem.eql(u8, e.reason, "size: callee body larger than its call sequence")) size_missed += 1;
+        }
+        // size mode: `tiny` (2 insts <= 4) inlined, `big` (6 insts > 4) kept as a call.
+        try std.testing.expectEqual(@as(u32, if (size_mode) 1 else 2), applied);
+        try std.testing.expectEqual(@as(u32, if (size_mode) 1 else 0), size_missed);
+        try verifier.verify(&m, &diags, .{});
+
+        for ([_][2]i64{ .{ 0, 0 }, .{ 3, -5 }, .{ std.math.maxInt(i64), 9 }, .{ -77, std.math.minInt(i64) } }) |pq| {
+            const args = [_]interp.RuntimeValue{ .{ .i64_val = @bitCast(pq[0]) }, .{ .i64_val = @bitCast(pq[1]) } };
+            var rb = try interp.runFunction(std.testing.allocator, &base, "main", &args, .{ .target = target_mod.Target.aarch64_macos });
+            defer rb.deinit();
+            var ro = try interp.runFunction(std.testing.allocator, &m, "main", &args, .{ .target = target_mod.Target.aarch64_macos });
+            defer ro.deinit();
+            try std.testing.expectEqual(rb.status.returned[0].i64_val, ro.status.returned[0].i64_val);
+        }
     }
 }

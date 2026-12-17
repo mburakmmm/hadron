@@ -608,7 +608,9 @@ pub fn runPeepholes(
                     else => null,
                 };
                 if (reflex_bool) |rb| {
-                    if (budget.consumeRewrite(1)) {
+                    // Lane-wise vector comparisons yield `vec<N, bool>`; a scalar bool constant
+                    // would change the result type, so only scalar comparisons fold here.
+                    if (ty_data == .bool and budget.consumeRewrite(1)) {
                         _ = rewriteInstToConst(allocator, func, iid, types.TypePool.bool_id, .{ .bool_val = rb }) catch false;
                         any_changed = true;
                     }
@@ -775,4 +777,51 @@ test "exact folding preserves trapping ops and -0.0, and peepholes simplify inte
     const f = &mod.functions.items[0];
     try std.testing.expectEqual(opcodes.Opcode.sdiv, opcodes.fromId(f.insts.items[2].opcode).?);
     try std.testing.expectEqual(opcodes.Opcode.const_op, opcodes.fromId(f.insts.items[7].opcode).?);
+}
+
+test "reflexive vector comparison keeps its vec<N, bool> type (H02 fuzz regression)" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+
+    // Found by the native differential fuzzer: `icmp.slt %v, %v` on vectors was rewritten to a
+    // scalar `const.bool false`, so `reduce.any` / `vselect` users failed post-opt verification.
+    const src =
+        \\hir 0.1
+        \\module @fold_vec_reflex requires [simd]
+        \\func @f(%a: i32) -> i32 {
+        \\entry:
+        \\    %v = splat.vec<4, i32> %a
+        \\    %lt = icmp.slt %v, %v
+        \\    %le = icmp.sle %v, %v
+        \\    %s = vselect %le, %v, %v
+        \\    %any = reduce.any %lt
+        \\    %all = reduce.all %le
+        \\    %e = extractlane %s, 2
+        \\    %b0 = booltoint.i32 %any
+        \\    %b1 = booltoint.i32 %all
+        \\    %t = add %e, %b0
+        \\    %r = add %t, %b1
+        \\    ret %r
+        \\}
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    var budget = budget_mod.WorkBudget.forOptLevel(1);
+    var rl = budget_mod.RemarkLog.init(std.testing.allocator, 16);
+    defer rl.deinit();
+    _ = try runPeepholes(std.testing.allocator, &mod, @fromBackingInt(0), target_mod.Target.aarch64_macos, &budget, &rl);
+    try verifier.verify(&mod, &diags, .{});
+
+    var out = try interp.runFunction(std.testing.allocator, &mod, "f", &.{.{ .i32_val = 41 }}, .{});
+    defer out.deinit();
+    try std.testing.expectEqual(@as(u32, 42), out.status.returned[0].i32_val);
 }

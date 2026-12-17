@@ -115,12 +115,34 @@ hc_status_t hc_context_destroy(hc_context_t *ctx);
 #define HC_CAP_JIT (1u << 3)
 #define HC_CAP_NFE (1u << 4)
 #define HC_CAP_GPU (1u << 5)
+/* ABI 0.2 (append-only). AOT pipelines per optimization level. */
+#define HC_CAP_AOT_O1 (1u << 6)
+#define HC_CAP_AOT_O2 (1u << 7)
+#define HC_CAP_AOT_O3 (1u << 8)
+#define HC_CAP_AOT_OS (1u << 9)
+#define HC_CAP_AOT_OZ (1u << 10)
+/* Native SIMD width of the effective feature set (see hc_target_set_cpu), not of the host. */
+#define HC_CAP_SIMD128 (1u << 11)
+#define HC_CAP_SIMD256 (1u << 12)
 
 /* Target resolution */
 hc_status_t hc_target_create(hc_context_t *ctx, const uint8_t *triple, uint64_t len, hc_target_t **out);
 hc_status_t hc_target_canonical_triple(const hc_target_t *target, const char **out_ptr, uint64_t *out_len);
 hc_status_t hc_target_pointer_bits(const hc_target_t *target, uint32_t *out_bits);
 hc_status_t hc_target_get_capabilities(const hc_target_t *target, uint32_t *out_flags);
+/* ABI 0.2: select a CPU profile (e.g. "x86-64-v3", "apple-m1") and/or a "+f,-f" feature list for
+ * later hc_emit_object calls on this target. Either may be NULL with length 0 to keep the
+ * baseline. Invalid names: HC_STATUS_INVALID_ARGUMENT; known but unsupported features:
+ * HC_STATUS_UNSUPPORTED; on error the previous selection is kept. Not thread-safe per target. */
+hc_status_t hc_target_set_cpu(
+    hc_target_t *target,
+    const uint8_t *cpu,
+    uint64_t cpu_len,
+    const uint8_t *features,
+    uint64_t features_len);
+/* ABI 0.2: effective canonical feature list "+f1,+f2" (not NUL-terminated), owned by the target
+ * and valid until hc_target_set_cpu or hc_target_destroy. */
+hc_status_t hc_target_get_features(const hc_target_t *target, const char **out_ptr, uint64_t *out_len);
 void hc_target_destroy(hc_target_t *target);
 
 /* Module parsing, builder, verification, printing, and disposal.

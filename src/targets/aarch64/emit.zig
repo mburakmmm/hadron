@@ -30,36 +30,43 @@ pub const EmitError = encoder.EncodeError || error{
     InvalidOperand,
     FrameOverflow,
     OutOfMemory,
+    /// An instruction needs more scratch registers than remain after the register allocator's
+    /// spill reloads claimed some (structured failure instead of a compiler panic).
+    ScratchExhausted,
 };
 
-fn pickFreeTempGpr(avoid: []const abi.PReg) abi.PReg {
+/// Picks a scratch register of the bank that is neither in `avoid` nor any register operand of
+/// the instruction being emitted (`ops`): the register allocator reloads spilled operands into
+/// the same scratch registers, so a temp must never alias them.
+fn pickFreeTempGpr(ops: ?[]const mir.MOperand, avoid: []const abi.PReg) EmitError!abi.PReg {
     const candidates = [_]abi.PReg{ abi.gpr_scratch_regs[2], abi.gpr_scratch_regs[1], abi.gpr_scratch_regs[0] };
-    for (candidates) |cand| {
-        var clash = false;
+    outer: for (candidates) |cand| {
         for (avoid) |a| {
-            if (abi.PReg.eql(cand, a)) {
-                clash = true;
-                break;
-            }
+            if (abi.PReg.eql(cand, a)) continue :outer;
         }
-        if (!clash) return cand;
+        if (ops) |os| for (os) |o| {
+            if (o.kind == .reg and o.kind.reg == .preg and abi.PReg.eql(cand, o.kind.reg.preg)) continue :outer;
+        };
+        return cand;
     }
-    unreachable;
+    return error.ScratchExhausted;
 }
 
-fn pickFreeTempFp(avoid: []const abi.PReg) abi.PReg {
+/// Picks a scratch register of the bank that is neither in `avoid` nor any register operand of
+/// the instruction being emitted (`ops`): the register allocator reloads spilled operands into
+/// the same scratch registers, so a temp must never alias them.
+fn pickFreeTempFp(ops: ?[]const mir.MOperand, avoid: []const abi.PReg) EmitError!abi.PReg {
     const candidates = [_]abi.PReg{ abi.fp_scratch_regs[2], abi.fp_scratch_regs[1], abi.fp_scratch_regs[0] };
-    for (candidates) |cand| {
-        var clash = false;
+    outer: for (candidates) |cand| {
         for (avoid) |a| {
-            if (abi.PReg.eql(cand, a)) {
-                clash = true;
-                break;
-            }
+            if (abi.PReg.eql(cand, a)) continue :outer;
         }
-        if (!clash) return cand;
+        if (ops) |os| for (os) |o| {
+            if (o.kind == .reg and o.kind.reg == .preg and abi.PReg.eql(cand, o.kind.reg.preg)) continue :outer;
+        };
+        return cand;
     }
-    unreachable;
+    return error.ScratchExhausted;
 }
 
 fn emitImm64(cb: *encoder.CodeBuffer, w: encoder.Width, rd: abi.PReg, raw_val: u64) !void {
@@ -111,10 +118,11 @@ fn emitStackLoad(cb: *encoder.CodeBuffer, rc: mir.RegClass, rt: abi.PReg, sp_off
         .gpr32, .fp32 => 4,
         .gpr64, .fp64, .flags => 8,
         .vec128 => 16,
+        .vec256 => return error.UnsupportedOpcode, // x86-64 only
     };
     const max_imm_off = size_bytes * 0xfff;
     const use_sp = (sp_off <= max_imm_off and sp_off % size_bytes == 0);
-    const base_reg = if (use_sp) abi.PReg.sp else pickFreeTempGpr(&.{rt});
+    const base_reg = if (use_sp) abi.PReg.sp else (try pickFreeTempGpr(null, &.{rt}));
     const imm_off: u32 = if (use_sp) sp_off else blk: {
         try emitAddSpOffset(cb, base_reg, abi.PReg.sp, sp_off);
         break :blk 0;
@@ -124,6 +132,7 @@ fn emitStackLoad(cb: *encoder.CodeBuffer, rc: mir.RegClass, rt: abi.PReg, sp_off
         .fp32 => _ = try cb.emit(try encoder.ldrFpUOff(.s32, rt, base_reg, imm_off)),
         .fp64 => _ = try cb.emit(try encoder.ldrFpUOff(.d64, rt, base_reg, imm_off)),
         .vec128 => _ = try cb.emit(try encoder.ldrQRegUOff(rt, base_reg, imm_off)),
+        .vec256 => unreachable, // rejected by the size switch above
         .gpr32 => {
             const ms: encoder.MemSize = switch (size_bytes) {
                 1 => .b8,
@@ -141,10 +150,11 @@ fn emitStackStore(cb: *encoder.CodeBuffer, rc: mir.RegClass, rt: abi.PReg, sp_of
         .gpr32, .fp32 => 4,
         .gpr64, .fp64, .flags => 8,
         .vec128 => 16,
+        .vec256 => return error.UnsupportedOpcode, // x86-64 only
     };
     const max_imm_off = size_bytes * 0xfff;
     const use_sp = (sp_off <= max_imm_off and sp_off % size_bytes == 0);
-    const base_reg = if (use_sp) abi.PReg.sp else pickFreeTempGpr(&.{rt});
+    const base_reg = if (use_sp) abi.PReg.sp else (try pickFreeTempGpr(null, &.{rt}));
     const imm_off: u32 = if (use_sp) sp_off else blk: {
         try emitAddSpOffset(cb, base_reg, abi.PReg.sp, sp_off);
         break :blk 0;
@@ -154,6 +164,7 @@ fn emitStackStore(cb: *encoder.CodeBuffer, rc: mir.RegClass, rt: abi.PReg, sp_of
         .fp32 => _ = try cb.emit(try encoder.strFpUOff(.s32, rt, base_reg, imm_off)),
         .fp64 => _ = try cb.emit(try encoder.strFpUOff(.d64, rt, base_reg, imm_off)),
         .vec128 => _ = try cb.emit(try encoder.strQRegUOff(rt, base_reg, imm_off)),
+        .vec256 => unreachable, // rejected by the size switch above
         .gpr32 => {
             const ms: encoder.MemSize = switch (size_bytes) {
                 1 => .b8,
@@ -242,7 +253,9 @@ fn signExtendSubword(cb: *encoder.CodeBuffer, w: encoder.Width, rd: abi.PReg, rn
 const CheckedKind = enum { add_s, add_u, sub_s, sub_u, mul_s, mul_u };
 
 /// Emits checked arithmetic producing `(val, ovf)` where `val` and `ovf` are guaranteed distinct
-/// (enforced by regalloc) and `lhs`/`rhs` are not clobbered before being read.
+/// (enforced by regalloc) and `lhs`/`rhs` are not clobbered before being read. `t_int` is an
+/// instruction temp the selector requested from the register allocator (an early-clobber def),
+/// distinct from every operand, so no spilled operand can exhaust the scratch pool.
 fn emitCheckedArith(
     cb: *encoder.CodeBuffer,
     kind: CheckedKind,
@@ -251,6 +264,7 @@ fn emitCheckedArith(
     dst_ovf: abi.PReg,
     lhs: abi.PReg,
     rhs: abi.PReg,
+    t_int: abi.PReg,
 ) !void {
     if (bits == 64) {
         switch (kind) {
@@ -271,7 +285,7 @@ fn emitCheckedArith(
                 _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .cc));
             },
             .mul_s => {
-                const t_hi = pickFreeTempGpr(&.{ lhs, rhs, dst_val, dst_ovf });
+                const t_hi = t_int;
                 _ = try cb.emit(try encoder.smulh(t_hi, lhs, rhs));
                 _ = try cb.emit(try encoder.mul(.x64, dst_val, lhs, rhs));
                 _ = try cb.emit(try encoder.movz(.x64, dst_ovf, 63, 0));
@@ -280,7 +294,7 @@ fn emitCheckedArith(
                 _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .ne));
             },
             .mul_u => {
-                const t_hi = pickFreeTempGpr(&.{ lhs, rhs, dst_val, dst_ovf });
+                const t_hi = t_int;
                 _ = try cb.emit(try encoder.umulh(t_hi, lhs, rhs));
                 _ = try cb.emit(try encoder.mul(.x64, dst_val, lhs, rhs));
                 _ = try cb.emit(try encoder.cmpImm(.x64, t_hi, 0));
@@ -309,7 +323,7 @@ fn emitCheckedArith(
                 _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .cc));
             },
             .mul_s => {
-                const t0 = pickFreeTempGpr(&.{ lhs, rhs, dst_val, dst_ovf });
+                const t0 = t_int;
                 _ = try cb.emit(try encoder.sxtw(t0, lhs));
                 _ = try cb.emit(try encoder.sxtw(dst_ovf, rhs));
                 _ = try cb.emit(try encoder.mul(.x64, t0, t0, dst_ovf));
@@ -319,7 +333,7 @@ fn emitCheckedArith(
                 _ = try cb.emit(try encoder.movReg(.w32, dst_val, t0));
             },
             .mul_u => {
-                const t0 = pickFreeTempGpr(&.{ lhs, rhs, dst_val, dst_ovf });
+                const t0 = t_int;
                 _ = try cb.emit(try encoder.movReg(.w32, t0, lhs));
                 _ = try cb.emit(try encoder.movReg(.w32, dst_ovf, rhs));
                 _ = try cb.emit(try encoder.mul(.x64, t0, t0, dst_ovf));
@@ -334,7 +348,7 @@ fn emitCheckedArith(
     }
 
     // Sub-word (bits == 8 or 16): lhs/rhs are canonically zero-extended in [bits..31].
-    const t0 = pickFreeTempGpr(&.{ lhs, rhs, dst_val, dst_ovf });
+    const t0 = t_int;
     const is_signed = (kind == .add_s or kind == .sub_s or kind == .mul_s);
     if (is_signed) {
         try signExtendSubword(cb, .x64, t0, lhs, bits);
@@ -365,8 +379,8 @@ fn emitCheckedArith(
 }
 
 fn emitBf16FromF64Gpr(cb: *encoder.CodeBuffer, dst: abi.PReg, src: abi.PReg) !void {
-    const t_raw = pickFreeTempGpr(&.{dst});
-    const t_exp = pickFreeTempGpr(&.{ dst, t_raw });
+    const t_raw = (try pickFreeTempGpr(null, &.{dst}));
+    const t_exp = (try pickFreeTempGpr(null, &.{ dst, t_raw }));
     const t_u = dst;
 
     _ = try cb.emit(try encoder.fcmp(.d64, src, src));
@@ -534,7 +548,7 @@ fn emitTargetOp(
             try patchLocalCbnz(cb, br_nz, w, rhs, cb.currentOffset());
 
             // Check INT_MIN / -1 signed division overflow trap.
-            const t_min = pickFreeTempGpr(&.{ lhs, rhs });
+            const t_min = (try pickFreeTempGpr(ops, &.{ lhs, rhs }));
             try emitImm64(cb, w, t_min, std.math.maxInt(u64));
             _ = try cb.emit(try encoder.cmpReg(w, rhs, t_min));
             const br_not_neg1 = try cb.emit(try encoder.bCond(.ne, 0));
@@ -584,8 +598,8 @@ fn emitTargetOp(
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
             const t0 = dst;
-            const t1 = pickFreeTempGpr(&.{t0});
-            const t2 = pickFreeTempGpr(&.{ t0, t1 });
+            const t1 = (try pickFreeTempGpr(ops, &.{t0}));
+            const t2 = (try pickFreeTempGpr(ops, &.{ t0, t1 }));
 
             if (aop == .popcnt32) {
                 _ = try cb.emit(try encoder.movReg(.w32, t0, src));
@@ -661,7 +675,7 @@ fn emitTargetOp(
                 .mul_checked_u32, .mul_checked_u64 => .mul_u,
                 else => unreachable,
             };
-            try emitCheckedArith(cb, ck, bits, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, ops[3].kind.reg.preg);
+            try emitCheckedArith(cb, ck, bits, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, ops[3].kind.reg.preg, ops[5].kind.reg.preg);
         },
 
         .add_trap_s32,
@@ -690,10 +704,9 @@ fn emitTargetOp(
                 .mul_trap_u32, .mul_trap_u64 => .mul_u,
                 else => unreachable,
             };
-            const t_ovf = pickFreeTempGpr(&.{ lhs, rhs, dst });
-            // Keep value in scratch first if dst aliases t_ovf? pickFreeTempGpr avoided dst!
-            // Also pick t_val != dst only if dst aliases lhs/rhs and subword reads inputs: emitCheckedArith uses another scratch for subword so dst == lhs/rhs is completely safe!
-            try emitCheckedArith(cb, ck, bits, dst, t_ovf, lhs, rhs);
+            // Temps are allocator-provided early-clobber defs (ops[4], ops[5]).
+            const t_ovf = ops[4].kind.reg.preg;
+            try emitCheckedArith(cb, ck, bits, dst, t_ovf, lhs, rhs, ops[5].kind.reg.preg);
             const br_ok = try cb.emit(try encoder.cbz(.w32, t_ovf, 0));
             _ = try cb.emit(encoder.brk(1));
             try patchLocalCbz(cb, br_ok, .w32, t_ovf, cb.currentOffset());
@@ -727,17 +740,13 @@ fn emitTargetOp(
                 else => unreachable,
             };
             const is_signed = (ck == .add_s or ck == .sub_s or ck == .mul_s);
-            const t_ovf = pickFreeTempGpr(&.{ lhs, rhs, dst });
-            const t_sign = pickFreeTempGpr(&.{ lhs, rhs, dst, t_ovf });
+            // Temps are allocator-provided early-clobber defs (ops[4..7]).
+            const t_ovf = ops[4].kind.reg.preg;
+            const t_sign = ops[5].kind.reg.preg;
 
             if (is_signed) {
                 if (bits == 8 or bits == 16) {
                     try signExtendSubword(cb, .w32, t_sign, lhs, bits);
-                    if (ck == .mul_s) {
-                        // Track sign((lhs ^ rhs) < 0) before dst/lhs gets overwritten.
-                        const t_r = pickFreeTempGpr(&.{ lhs, rhs, dst, t_ovf, t_sign });
-                        _ = t_r;
-                    }
                 }
             }
 
@@ -751,9 +760,7 @@ fn emitTargetOp(
                 try signExtendSubword(cb, .x64, t_sign, t_sign, bits);
             }
 
-            const t_val = pickFreeTempGpr(&.{ lhs, rhs, dst, t_ovf, t_sign });
-            _ = t_val;
-            try emitCheckedArith(cb, ck, bits, dst, t_ovf, lhs, rhs);
+            try emitCheckedArith(cb, ck, bits, dst, t_ovf, lhs, rhs, ops[6].kind.reg.preg);
 
             const br_ok = try cb.emit(try encoder.cbz(.w32, t_ovf, 0));
             if (is_signed) {
@@ -799,7 +806,7 @@ fn emitTargetOp(
             const a = ops[1].kind.reg.preg;
             const b = ops[2].kind.reg.preg;
             const fw: encoder.FpWidth = if (aop == .fminnm64 or aop == .fmaxnm64) .d64 else .s32;
-            const t = pickFreeTempFp(&.{ dst, a, b });
+            const t = (try pickFreeTempFp(ops, &.{ dst, a, b }));
             if (aop == .fminnm32 or aop == .fminnm64) {
                 _ = try cb.emit(try encoder.fminnm(fw, t, a, b));
             } else {
@@ -848,7 +855,7 @@ fn emitTargetOp(
         .fcmp_one32, .fcmp_one64 => {
             const fw: encoder.FpWidth = if (aop == .fcmp_one64) .d64 else .s32;
             const dst = ops[0].kind.reg.preg;
-            const tmp = pickFreeTempGpr(&.{dst});
+            const tmp = (try pickFreeTempGpr(ops, &.{dst}));
             _ = try cb.emit(try encoder.fcmp(fw, ops[1].kind.reg.preg, ops[2].kind.reg.preg));
             _ = try cb.emit(try encoder.cset(.w32, dst, .mi));
             _ = try cb.emit(try encoder.cset(.w32, tmp, .gt));
@@ -858,7 +865,7 @@ fn emitTargetOp(
         .fcmp_ueq32, .fcmp_ueq64 => {
             const fw: encoder.FpWidth = if (aop == .fcmp_ueq64) .d64 else .s32;
             const dst = ops[0].kind.reg.preg;
-            const tmp = pickFreeTempGpr(&.{dst});
+            const tmp = (try pickFreeTempGpr(ops, &.{dst}));
             _ = try cb.emit(try encoder.fcmp(fw, ops[1].kind.reg.preg, ops[2].kind.reg.preg));
             _ = try cb.emit(try encoder.cset(.w32, dst, .eq));
             _ = try cb.emit(try encoder.cset(.w32, tmp, .vs));
@@ -886,7 +893,7 @@ fn emitTargetOp(
             const w: encoder.Width = if (is64) .x64 else .w32;
             const fw: encoder.FpWidth = if (is64) .d64 else .s32;
             const dst = ops[0].kind.reg.preg;
-            const t_sh = pickFreeTempGpr(&.{dst});
+            const t_sh = (try pickFreeTempGpr(ops, &.{dst}));
             _ = try cb.emit(try encoder.fmovToGpr(w, fw, dst, ops[1].kind.reg.preg));
             _ = try cb.emit(try encoder.movz(w, t_sh, if (is64) 63 else 31, 0));
             _ = try cb.emit(try encoder.lsrv(w, dst, dst, t_sh));
@@ -897,8 +904,8 @@ fn emitTargetOp(
             const w: encoder.Width = if (is64) .x64 else .w32;
             const fw: encoder.FpWidth = if (is64) .d64 else .s32;
             const dst = ops[0].kind.reg.preg;
-            const t_bits = pickFreeTempGpr(&.{dst});
-            const t_cmp = pickFreeTempGpr(&.{ dst, t_bits });
+            const t_bits = (try pickFreeTempGpr(ops, &.{dst}));
+            const t_cmp = (try pickFreeTempGpr(ops, &.{ dst, t_bits }));
             const inf_shl1: u64 = if (is64) 0xffe0_0000_0000_0000 else 0xff00_0000;
             _ = try cb.emit(try encoder.fmovToGpr(w, fw, t_bits, ops[1].kind.reg.preg));
             _ = try cb.emit(try encoder.addReg(w, t_bits, t_bits, t_bits)); // strip sign bit via shl 1
@@ -920,6 +927,10 @@ fn emitTargetOp(
         .scvtf64 => _ = try cb.emit(try encoder.scvtf(.d64, .x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .ucvtf32 => _ = try cb.emit(try encoder.ucvtf(.s32, .w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .ucvtf64 => _ = try cb.emit(try encoder.ucvtf(.d64, .x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .scvtf32_x => _ = try cb.emit(try encoder.scvtf(.s32, .x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .ucvtf32_x => _ = try cb.emit(try encoder.ucvtf(.s32, .x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .scvtf64_w => _ = try cb.emit(try encoder.scvtf(.d64, .w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .ucvtf64_w => _ = try cb.emit(try encoder.ucvtf(.d64, .w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
 
         .fcvtzs_sat32, .fcvtzs_sat64, .fcvtzu_sat32, .fcvtzu_sat64 => {
             const dst = ops[0].kind.reg.preg;
@@ -931,9 +942,9 @@ fn emitTargetOp(
             const is_signed = (aop == .fcvtzs_sat32 or aop == .fcvtzs_sat64);
 
             if (dst_bits == 8 or dst_bits == 16) {
-                const t_flt = pickFreeTempFp(&.{src});
-                const t_bnd = pickFreeTempFp(&.{ src, t_flt });
-                const t_g = pickFreeTempGpr(&.{dst});
+                const t_flt = (try pickFreeTempFp(ops, &.{src}));
+                const t_bnd = (try pickFreeTempFp(ops, &.{ src, t_flt }));
+                const t_g = (try pickFreeTempGpr(ops, &.{dst}));
                 // Check NaN -> 0
                 _ = try cb.emit(try encoder.fcmp(fw, src, src));
                 const br_not_nan = try cb.emit(try encoder.bCond(.vc, 0));
@@ -1010,9 +1021,9 @@ fn emitTargetOp(
             const dst_w: encoder.Width = if (aop == .fcvtzs64 or aop == .fcvtzu64) .x64 else .w32;
             const is_signed = (aop == .fcvtzs32 or aop == .fcvtzs64);
 
-            const t_trunc = pickFreeTempFp(&.{src});
-            const t_bnd = pickFreeTempFp(&.{ src, t_trunc });
-            const t_g = pickFreeTempGpr(&.{dst});
+            const t_trunc = (try pickFreeTempFp(ops, &.{src}));
+            const t_bnd = (try pickFreeTempFp(ops, &.{ src, t_trunc }));
+            const t_g = (try pickFreeTempGpr(ops, &.{dst}));
 
             // 1. NaN check
             _ = try cb.emit(try encoder.fcmp(fw, src, src));
@@ -1051,7 +1062,7 @@ fn emitTargetOp(
         .fcvt_h2s_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_g = pickFreeTempGpr(&.{src});
+            const t_g = (try pickFreeTempGpr(ops, &.{src}));
             _ = try cb.emit(try encoder.fmovFromGpr(.s32, .w32, dst, src));
             _ = try cb.emit(try encoder.fcvtH2S(dst, dst));
             _ = try cb.emit(try encoder.fcmp(.s32, dst, dst));
@@ -1063,7 +1074,7 @@ fn emitTargetOp(
         .fcvt_h2d_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_g = pickFreeTempGpr(&.{src});
+            const t_g = (try pickFreeTempGpr(ops, &.{src}));
             _ = try cb.emit(try encoder.fmovFromGpr(.s32, .w32, dst, src));
             _ = try cb.emit(try encoder.fcvtH2D(dst, dst));
             _ = try cb.emit(try encoder.fcmp(.d64, dst, dst));
@@ -1075,7 +1086,7 @@ fn emitTargetOp(
         .fcvt_s2h_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_f = pickFreeTempFp(&.{src});
+            const t_f = (try pickFreeTempFp(ops, &.{src}));
             _ = try cb.emit(try encoder.fcmp(.s32, src, src));
             const br_nan = try cb.emit(try encoder.bCond(.vs, 0));
             _ = try cb.emit(try encoder.fcvtS2H(t_f, src));
@@ -1089,7 +1100,7 @@ fn emitTargetOp(
         .fcvt_d2h_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_f = pickFreeTempFp(&.{src});
+            const t_f = (try pickFreeTempFp(ops, &.{src}));
             _ = try cb.emit(try encoder.fcmp(.d64, src, src));
             const br_nan = try cb.emit(try encoder.bCond(.vs, 0));
             _ = try cb.emit(try encoder.fcvtD2H(t_f, src));
@@ -1103,8 +1114,8 @@ fn emitTargetOp(
         .bf16_to_f32_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_g = pickFreeTempGpr(&.{src});
-            const t_sh = pickFreeTempGpr(&.{ src, t_g });
+            const t_g = (try pickFreeTempGpr(ops, &.{src}));
+            const t_sh = (try pickFreeTempGpr(ops, &.{ src, t_g }));
             _ = try cb.emit(try encoder.uxth(t_g, src));
             _ = try cb.emit(try encoder.movz(.w32, t_sh, 16, 0));
             _ = try cb.emit(try encoder.lslv(.w32, t_g, t_g, t_sh));
@@ -1118,8 +1129,8 @@ fn emitTargetOp(
         .f32_to_bf16_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_g = pickFreeTempGpr(&.{dst});
-            const t_sh = pickFreeTempGpr(&.{ dst, t_g });
+            const t_g = (try pickFreeTempGpr(ops, &.{dst}));
+            const t_sh = (try pickFreeTempGpr(ops, &.{ dst, t_g }));
             _ = try cb.emit(try encoder.fcmp(.s32, src, src));
             const br_nan = try cb.emit(try encoder.bCond(.vs, 0));
             _ = try cb.emit(try encoder.fmovToGpr(.w32, .s32, dst, src));
@@ -1234,8 +1245,8 @@ fn emitTargetOp(
             const src = ops[1].kind.reg.preg;
             const is64 = aop == .fcanon64;
             const fw: encoder.FpWidth = if (is64) .d64 else .s32;
-            const tg = pickFreeTempGpr(&.{});
-            const tf = pickFreeTempFp(&.{ dst, src });
+            const tg = (try pickFreeTempGpr(ops, &.{}));
+            const tf = (try pickFreeTempFp(ops, &.{ dst, src }));
             if (is64) {
                 _ = try cb.emit(try encoder.movz(.x64, tg, 0x7ff8, 48));
                 _ = try cb.emit(try encoder.fmovFromGpr(.d64, .x64, tf, tg));
@@ -1251,9 +1262,9 @@ fn emitTargetOp(
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
             const is64 = aop == .vfcanon64;
-            const tg = pickFreeTempGpr(&.{});
-            const t_mask = pickFreeTempFp(&.{ dst, src });
-            const t_canon = pickFreeTempFp(&.{ dst, src, t_mask });
+            const tg = (try pickFreeTempGpr(ops, &.{}));
+            const t_mask = (try pickFreeTempFp(ops, &.{ dst, src }));
+            const t_canon = (try pickFreeTempFp(ops, &.{ dst, src, t_mask }));
             _ = try cb.emit(try encoder.fcmeqVec(if (is64) .d64 else .s32, t_mask, src, src));
             if (is64) {
                 _ = try cb.emit(try encoder.movz(.x64, tg, 0x7ff8, 48));
@@ -1286,7 +1297,7 @@ fn emitTargetOp(
                 if (!abi.PReg.eql(dst, c)) _ = try cb.emit(try encoder.movVec16B(dst, c));
                 _ = try cb.emit(try encoder.fmlaVec(fw, dst, a, b));
             } else {
-                const t = pickFreeTempFp(&.{ dst, a, b });
+                const t = (try pickFreeTempFp(ops, &.{ dst, a, b }));
                 if (!abi.PReg.eql(t, c)) _ = try cb.emit(try encoder.movVec16B(t, c));
                 _ = try cb.emit(try encoder.fmlaVec(fw, t, a, b));
                 _ = try cb.emit(try encoder.movVec16B(dst, t));
@@ -1317,7 +1328,7 @@ fn emitTargetOp(
             const sz: encoder.VecSize = @fromBackingInt(@intCast(@as(u2, @intCast(ops[3].kind.imm_u64))));
             const lane: u8 = @intCast(ops[4].kind.imm_u64);
             if (abi.PReg.eql(dst, elem) and !abi.PReg.eql(dst, src_v)) {
-                const t = pickFreeTempFp(&.{ dst, src_v });
+                const t = (try pickFreeTempFp(ops, &.{ dst, src_v }));
                 _ = try cb.emit(try encoder.movVec16B(t, src_v));
                 _ = try cb.emit(try encoder.insVecElemToElem(sz, t, lane, elem, 0));
                 _ = try cb.emit(try encoder.movVec16B(dst, t));
@@ -1344,7 +1355,7 @@ fn emitTargetOp(
             const idx_w: encoder.Width = if (ops[2].constraint.any_in_class == .gpr64) .x64 else .w32;
             const sz: encoder.VecSize = @fromBackingInt(@intCast(@as(u2, @intCast(ops[3].kind.imm_u64))));
             const lanes: u32 = @intCast(ops[4].kind.imm_u64);
-            const t_off = if (aop == .vextract_dyn_gpr) pickFreeTempGpr(&.{ dst, idx }) else pickFreeTempGpr(&.{idx});
+            const t_off = if (aop == .vextract_dyn_gpr) (try pickFreeTempGpr(ops, &.{ dst, idx })) else (try pickFreeTempGpr(ops, &.{idx}));
 
             _ = try cb.emit(try encoder.cmpImm(idx_w, idx, lanes));
             const br_ok = try cb.emit(try encoder.bCond(.cc, 0));
@@ -1376,7 +1387,7 @@ fn emitTargetOp(
             const idx_w: encoder.Width = if (ops[3].constraint.any_in_class == .gpr64) .x64 else .w32;
             const sz: encoder.VecSize = @fromBackingInt(@intCast(@as(u2, @intCast(ops[4].kind.imm_u64))));
             const lanes: u32 = @intCast(ops[5].kind.imm_u64);
-            const t_off = if (aop == .vins_dyn_gpr) pickFreeTempGpr(&.{ elem, idx }) else pickFreeTempGpr(&.{idx});
+            const t_off = if (aop == .vins_dyn_gpr) (try pickFreeTempGpr(ops, &.{ elem, idx })) else (try pickFreeTempGpr(ops, &.{idx}));
 
             _ = try cb.emit(try encoder.cmpImm(idx_w, idx, lanes));
             const br_ok = try cb.emit(try encoder.bCond(.cc, 0));
@@ -1415,7 +1426,7 @@ fn emitTargetOp(
                 .d2 => 2,
             };
             const use_tmp = abi.PReg.eql(dst, va) or abi.PReg.eql(dst, vb);
-            const target_r = if (use_tmp) pickFreeTempFp(&.{ dst, va, vb }) else dst;
+            const target_r = if (use_tmp) (try pickFreeTempFp(ops, &.{ dst, va, vb })) else dst;
             var i: u8 = 0;
             while (i < n) : (i += 1) {
                 const idx_val: u8 = if (i < 8)
@@ -1429,6 +1440,142 @@ fn emitTargetOp(
             if (use_tmp) {
                 _ = try cb.emit(try encoder.movVec16B(dst, target_r));
             }
+        },
+
+        .vcmp => {
+            const dst = ops[0].kind.reg.preg;
+            const a = ops[1].kind.reg.preg;
+            const b = ops[2].kind.reg.preg;
+            const imm = ops[3].kind.imm_u64;
+            const kind: selector.VecCmp = @fromBackingInt(@as(u8, @truncate(imm)));
+            const sz: encoder.VecSize = @fromBackingInt(@as(u2, @truncate(imm >> 8)));
+            const fw: encoder.FpWidth = if (sz == .d2) .d64 else .s32;
+            const t1 = (try pickFreeTempFp(ops, &.{ dst, a, b }));
+            const t2 = (try pickFreeTempFp(ops, &.{ dst, a, b, t1 }));
+            switch (kind) {
+                .eq => _ = try cb.emit(try encoder.cmeqVec(sz, dst, a, b)),
+                .ne => {
+                    _ = try cb.emit(try encoder.cmeqVec(sz, t1, a, b));
+                    _ = try cb.emit(try encoder.notVec16B(dst, t1));
+                },
+                .sgt => _ = try cb.emit(try encoder.cmgtVec(sz, dst, a, b)),
+                .sge => _ = try cb.emit(try encoder.cmgeVec(sz, dst, a, b)),
+                .slt => _ = try cb.emit(try encoder.cmgtVec(sz, dst, b, a)),
+                .sle => _ = try cb.emit(try encoder.cmgeVec(sz, dst, b, a)),
+                .ugt => _ = try cb.emit(try encoder.cmhiVec(sz, dst, a, b)),
+                .uge => _ = try cb.emit(try encoder.cmhsVec(sz, dst, a, b)),
+                .ult => _ = try cb.emit(try encoder.cmhiVec(sz, dst, b, a)),
+                .ule => _ = try cb.emit(try encoder.cmhsVec(sz, dst, b, a)),
+                .oeq => _ = try cb.emit(try encoder.fcmeqVec(fw, dst, a, b)),
+                .ogt => _ = try cb.emit(try encoder.fcmgtVec(fw, dst, a, b)),
+                .oge => _ = try cb.emit(try encoder.fcmgeVec(fw, dst, a, b)),
+                .olt => _ = try cb.emit(try encoder.fcmgtVec(fw, dst, b, a)),
+                .ole => _ = try cb.emit(try encoder.fcmgeVec(fw, dst, b, a)),
+                // one = a<b | a>b; ord = a>=b | b>a (false only when a lane is NaN).
+                .one, .ueq, .ord, .uno => {
+                    if (kind == .one or kind == .ueq) {
+                        _ = try cb.emit(try encoder.fcmgtVec(fw, t1, a, b));
+                    } else {
+                        _ = try cb.emit(try encoder.fcmgeVec(fw, t1, a, b));
+                    }
+                    _ = try cb.emit(try encoder.fcmgtVec(fw, t2, b, a));
+                    if (kind == .one or kind == .ord) {
+                        _ = try cb.emit(try encoder.orrVec16B(dst, t1, t2));
+                    } else {
+                        _ = try cb.emit(try encoder.orrVec16B(t1, t1, t2));
+                        _ = try cb.emit(try encoder.notVec16B(dst, t1));
+                    }
+                },
+                // Unordered predicates are the complements of the ordered opposites.
+                .une, .ugt_u, .uge_u, .ult_u, .ule_u => {
+                    switch (kind) {
+                        .une => _ = try cb.emit(try encoder.fcmeqVec(fw, t1, a, b)),
+                        .ugt_u => _ = try cb.emit(try encoder.fcmgeVec(fw, t1, b, a)), // !(a <= b)
+                        .uge_u => _ = try cb.emit(try encoder.fcmgtVec(fw, t1, b, a)), // !(a < b)
+                        .ult_u => _ = try cb.emit(try encoder.fcmgeVec(fw, t1, a, b)), // !(a >= b)
+                        .ule_u => _ = try cb.emit(try encoder.fcmgtVec(fw, t1, a, b)), // !(a > b)
+                        else => unreachable,
+                    }
+                    _ = try cb.emit(try encoder.notVec16B(dst, t1));
+                },
+            }
+        },
+
+        .vbsl => {
+            const dst = ops[0].kind.reg.preg;
+            const m = ops[1].kind.reg.preg;
+            const a = ops[2].kind.reg.preg;
+            const b = ops[3].kind.reg.preg;
+            const t = (try pickFreeTempFp(ops, &.{ dst, m, a, b }));
+            _ = try cb.emit(try encoder.movVec16B(t, m));
+            _ = try cb.emit(try encoder.bslVec16B(t, a, b));
+            _ = try cb.emit(try encoder.movVec16B(dst, t));
+        },
+
+        .vmask_any, .vmask_all => {
+            // Mask lanes are all-ones or zero: any <=> the 128 bits are non-zero,
+            // all <=> both 64-bit halves are all-ones.
+            const dst = ops[0].kind.reg.preg;
+            const src = ops[1].kind.reg.preg;
+            const t0 = (try pickFreeTempGpr(ops, &.{dst}));
+            const t1 = (try pickFreeTempGpr(ops, &.{ dst, t0 }));
+            _ = try cb.emit(try encoder.umovGprFromVec(.d2, t0, src, 0));
+            _ = try cb.emit(try encoder.umovGprFromVec(.d2, t1, src, 1));
+            if (aop == .vmask_any) {
+                _ = try cb.emit(try encoder.orrReg(.x64, t0, t0, t1));
+                _ = try cb.emit(try encoder.cmpImm(.x64, t0, 0));
+                _ = try cb.emit(try encoder.cset(.w32, dst, .ne));
+            } else {
+                _ = try cb.emit(try encoder.andReg(.x64, t0, t0, t1));
+                _ = try cb.emit(try encoder.mvn(.x64, t0, t0));
+                _ = try cb.emit(try encoder.cmpImm(.x64, t0, 0));
+                _ = try cb.emit(try encoder.cset(.w32, dst, .eq));
+            }
+        },
+
+        .vreduce_int => {
+            const dst = ops[0].kind.reg.preg;
+            const src = ops[1].kind.reg.preg;
+            const imm = ops[2].kind.imm_u64;
+            const kind: selector.VecIntReduce = @fromBackingInt(@as(u8, @truncate(imm)));
+            const sz: encoder.VecSize = @fromBackingInt(@as(u2, @truncate(imm >> 8)));
+            const w: encoder.Width = if (sz == .d2) .x64 else .w32;
+            const lanes: u8 = switch (sz) {
+                .b16 => 16,
+                .h8 => 8,
+                .s4 => 4,
+                .d2 => 2,
+            };
+            const signed = kind == .min_s or kind == .max_s;
+            const t = (try pickFreeTempGpr(ops, &.{dst}));
+            var lane: u8 = 0;
+            while (lane < lanes) : (lane += 1) {
+                const r = if (lane == 0) dst else t;
+                _ = try cb.emit(try encoder.umovGprFromVec(sz, r, src, lane));
+                if (signed and sz == .b16) _ = try cb.emit(try encoder.sxtb(.w32, r, r));
+                if (signed and sz == .h8) _ = try cb.emit(try encoder.sxth(.w32, r, r));
+                if (lane == 0) continue;
+                switch (kind) {
+                    .and_ => _ = try cb.emit(try encoder.andReg(w, dst, dst, t)),
+                    .or_ => _ = try cb.emit(try encoder.orrReg(w, dst, dst, t)),
+                    .xor => _ = try cb.emit(try encoder.eorReg(w, dst, dst, t)),
+                    .mul => _ = try cb.emit(try encoder.mul(w, dst, dst, t)),
+                    .min_s, .min_u, .max_s, .max_u => {
+                        _ = try cb.emit(try encoder.cmpReg(w, dst, t));
+                        const keep: encoder.Cond = switch (kind) {
+                            .min_s => .lt,
+                            .min_u => .cc,
+                            .max_s => .gt,
+                            .max_u => .hi,
+                            else => unreachable,
+                        };
+                        _ = try cb.emit(try encoder.csel(w, dst, dst, t, keep));
+                    },
+                }
+            }
+            // Narrow lanes leave a zero-extended canonical value.
+            if (sz == .b16) _ = try cb.emit(try encoder.uxtb(dst, dst));
+            if (sz == .h8) _ = try cb.emit(try encoder.uxth(dst, dst));
         },
 
         .vreduce_add => {
@@ -1454,8 +1601,8 @@ fn emitTargetOp(
             const fw: encoder.FpWidth = if (is64_elem) .d64 else .s32;
             const lanes: u8 = if (is64_elem) 2 else 4;
             const same = abi.PReg.eql(dst, src);
-            const t_acc = if (same) pickFreeTempFp(&.{src}) else dst;
-            const t_lane = pickFreeTempFp(&.{ src, t_acc });
+            const t_acc = if (same) (try pickFreeTempFp(ops, &.{src})) else dst;
+            const t_lane = (try pickFreeTempFp(ops, &.{ src, t_acc }));
 
             _ = try cb.emit(try encoder.dupScalarFromVecElem(sz, t_acc, src, 0));
             var lane: u8 = 1;
@@ -1717,6 +1864,7 @@ pub fn emitFunction(
                             .fp32 => try encoder.fmovReg(.s32, dst, src),
                             .fp64 => try encoder.fmovReg(.d64, dst, src),
                             .vec128 => try encoder.movVec16B(dst, src),
+                            .vec256 => return error.UnsupportedOpcode, // x86-64 only
                         };
                         _ = try cb.emit(word);
                     }

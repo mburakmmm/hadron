@@ -30,7 +30,7 @@ const va = @import("vec_analysis.zig");
 
 const Operand = module_mod.Operand;
 pub const pass_id = "O2-SLP";
-const max_lanes = 16;
+const max_lanes = 32;
 
 pub const Options = struct {
     max_tree_depth: u32 = 8,
@@ -372,94 +372,99 @@ pub fn run(
             std.mem.sort(Candidate, cands.items, {}, lessCandidate);
 
             var ci: usize = 0;
-            while (ci < cands.items.len) : (ci += 1) {
+            cand_loop: while (ci < cands.items.len) : (ci += 1) {
                 if (!budget.consumeVisit(1)) break :block_loop;
                 const c0 = cands.items[ci];
-                const vf: u32 = cm.max_vector_bits / c0.elem.bits;
-                if (vf < 2 or vf > max_lanes or ci + vf > cands.items.len) continue;
-                var group: [max_lanes]Candidate = undefined;
-                group[0] = c0;
-                var ok = true;
-                var k: u32 = 1;
-                while (k < vf) : (k += 1) {
-                    const ck = cands.items[ci + k];
-                    if (!ids.ValueId.eql(ck.root, c0.root) or !ids.TypeId.eql(ck.elem.ty, c0.elem.ty) or
-                        ck.offset != c0.offset + @as(i64, @intCast(k)) * @as(i64, @intCast(c0.size)))
-                    {
-                        ok = false;
-                        break;
+                const widths = cm.widths();
+                width_loop: for (widths, 0..) |w, wi| {
+                    const vf: u32 = w / c0.elem.bits;
+                    if (vf < 2 or vf > max_lanes or ci + vf > cands.items.len) continue;
+                    var group: [max_lanes]Candidate = undefined;
+                    group[0] = c0;
+                    var ok = true;
+                    var k: u32 = 1;
+                    while (k < vf) : (k += 1) {
+                        const ck = cands.items[ci + k];
+                        if (!ids.ValueId.eql(ck.root, c0.root) or !ids.TypeId.eql(ck.elem.ty, c0.elem.ty) or
+                            ck.offset != c0.offset + @as(i64, @intCast(k)) * @as(i64, @intCast(c0.size)))
+                        {
+                            ok = false;
+                            break;
+                        }
+                        group[k] = ck;
                     }
-                    group[k] = ck;
-                }
-                if (!ok) continue;
-                const g = group[0..vf];
+                    if (!ok) continue;
+                    const g = group[0..vf];
 
-                var tb: Builder = .{
-                    .allocator = allocator,
-                    .mod = mod,
-                    .func = func,
-                    .target = target,
-                    .ud = &ud,
-                    .block = bid,
-                    .elem = c0.elem,
-                    .vf = vf,
-                    .opts = opts,
-                };
-                defer tb.deinit();
-                var lanes: [max_lanes]Operand = undefined;
-                for (g, 0..) |c, li| lanes[li] = .{ .value = c.value };
-                const root_node = try tb.build(lanes[0..vf], 0);
-                var insert_pos: u32 = 0;
-                for (g) |c| insert_pos = @max(insert_pos, c.pos);
-                const why: ?Reject = if (root_node == null) .tree else checkLegal(&tb, &aa, g, insert_pos) orelse costCheck(&tb, cm);
-                if (why) |r| {
-                    if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .missed, .reason = r.text() });
-                    for (g) |c| try rejected.put(allocator, @intCast(c.inst.toIndex().?), {});
-                    ci += vf - 1;
-                    continue;
-                }
-                if (!budget.consumeRewrite(1) or !budget.consumeGrowth(tb.nodes.items.len + 1)) {
-                    if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .budget_exhausted, .reason = "budget exhausted before SLP rewrite" });
-                    break :block_loop;
-                }
+                    var tb: Builder = .{
+                        .allocator = allocator,
+                        .mod = mod,
+                        .func = func,
+                        .target = target,
+                        .ud = &ud,
+                        .block = bid,
+                        .elem = c0.elem,
+                        .vf = vf,
+                        .opts = opts,
+                    };
+                    defer tb.deinit();
+                    var lanes: [max_lanes]Operand = undefined;
+                    for (g, 0..) |c, li| lanes[li] = .{ .value = c.value };
+                    const root_node = try tb.build(lanes[0..vf], 0);
+                    var insert_pos: u32 = 0;
+                    for (g) |c| insert_pos = @max(insert_pos, c.pos);
+                    const why: ?Reject = if (root_node == null) .tree else checkLegal(&tb, &aa, g, insert_pos) orelse costCheck(&tb, cm);
+                    if (why) |r| {
+                        // A narrower width may still be legal and profitable (AVX2: 256, then 128 bits).
+                        if (wi + 1 < widths.len) continue :width_loop;
+                        if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .missed, .reason = r.text() });
+                        for (g) |c| try rejected.put(allocator, @intCast(c.inst.toIndex().?), {});
+                        ci += vf - 1;
+                        continue :cand_loop;
+                    }
+                    if (!budget.consumeRewrite(1) or !budget.consumeGrowth(tb.nodes.items.len + 1)) {
+                        if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .budget_exhausted, .reason = "budget exhausted before SLP rewrite" });
+                        break :block_loop;
+                    }
 
-                // Rewrite: vector tree + one vector store before the last group store.
-                const vec_ty = try mod.types.internVec(vf, c0.elem.ty);
-                var ib: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = bid, .cursor = insert_pos };
-                const vals = try allocator.alloc(ids.ValueId, tb.nodes.items.len);
-                defer allocator.free(vals);
-                const vroot = try emitTree(&tb, &ib, vec_ty, root_node.?, vals);
-                var lowest = g[0];
-                for (g) |c| {
-                    if (c.offset < lowest.offset) lowest = c;
-                }
-                var ma = va.memAlign(func, lowest.inst);
-                ma.is_volatile = false;
-                _ = try ib.emit(.store, types.TypePool.void_id, &.{ .{ .value = lowest.ptr }, .{ .value = vroot } }, null, .{ .mem_attrs = ma });
-                for (g) |c| va.eraseInst(func, c.inst);
+                    // Rewrite: vector tree + one vector store before the last group store.
+                    const vec_ty = try mod.types.internVec(vf, c0.elem.ty);
+                    var ib: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = bid, .cursor = insert_pos };
+                    const vals = try allocator.alloc(ids.ValueId, tb.nodes.items.len);
+                    defer allocator.free(vals);
+                    const vroot = try emitTree(&tb, &ib, vec_ty, root_node.?, vals);
+                    var lowest = g[0];
+                    for (g) |c| {
+                        if (c.offset < lowest.offset) lowest = c;
+                    }
+                    var ma = va.memAlign(func, lowest.inst);
+                    ma.is_volatile = false;
+                    _ = try ib.emit(.store, types.TypePool.void_id, &.{ .{ .value = lowest.ptr }, .{ .value = vroot } }, null, .{ .mem_attrs = ma });
+                    for (g) |c| va.eraseInst(func, c.inst);
 
-                // Delete scalar tree instructions that became dead (leaf loads may stay live).
-                var changed = true;
-                while (changed) {
-                    changed = false;
-                    var ud2 = try use_def_mod.UseDefAnalysis.compute(allocator, func);
-                    defer ud2.deinit(allocator);
-                    for (tb.nodes.items) |n| {
-                        if (n.kind == .splat) continue;
-                        for (n.insts[0..vf]) |iid| {
-                            if (!func.insts.items[iid.toIndex().?].alive) continue;
-                            const res = func.instResults(iid).?[0];
-                            if (ud2.hasUses(res)) continue;
-                            va.eraseInst(func, iid);
-                            changed = true;
+                    // Delete scalar tree instructions that became dead (leaf loads may stay live).
+                    var changed = true;
+                    while (changed) {
+                        changed = false;
+                        var ud2 = try use_def_mod.UseDefAnalysis.compute(allocator, func);
+                        defer ud2.deinit(allocator);
+                        for (tb.nodes.items) |n| {
+                            if (n.kind == .splat) continue;
+                            for (n.insts[0..vf]) |iid| {
+                                if (!func.insts.items[iid.toIndex().?].alive) continue;
+                                const res = func.instResults(iid).?[0];
+                                if (ud2.hasUses(res)) continue;
+                                va.eraseInst(func, iid);
+                                changed = true;
+                            }
                         }
                     }
+                    mod.requires_simd = true;
+                    _ = mod.bumpRevision();
+                    vectorized += 1;
+                    if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .applied, .reason = "vectorized consecutive store group" });
+                    continue :block_loop;
                 }
-                mod.requires_simd = true;
-                _ = mod.bumpRevision();
-                vectorized += 1;
-                if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .applied, .reason = "vectorized consecutive store group" });
-                continue :block_loop;
             }
             break;
         }

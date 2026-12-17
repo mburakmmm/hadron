@@ -103,6 +103,101 @@ fn intBitWidth(pool: *const types.TypePool, ty_id: ids.TypeId, target: target_mo
     };
 }
 
+/// `rax` (u64) -> `xmm0` as f32/f64 with round-to-nearest-even. Values with bit 63 set are
+/// halved with the low bit folded in as a sticky bit, converted signed, then doubled: exact
+/// because the halving keeps every bit that influences the final rounding. Clobbers rcx, rdx.
+fn emitU64ToFp(xb: *encoder.X64Buffer, fw: encoder.FpWidth) !void {
+    try emitU64ToFpRegs(xb, fw, .rax, .rdx, .xmm0);
+}
+
+/// dst = (fp) val for an unsigned 64-bit `val` (round to nearest even). Clobbers `val` and `tmp`.
+pub fn emitU64ToFpRegs(xb: *encoder.X64Buffer, fw: encoder.FpWidth, val: abi.Gpr, tmp: abi.Gpr, dst: abi.Xmm) !void {
+    try xb.testGpr(.w64, val, val);
+    const js_big = try xb.jccRel32LocalPlaceholder(.s);
+    try xb.cvtsi2s(fw, .w64, dst, val);
+    const jmp_done = try xb.jmpRel32LocalPlaceholder();
+    xb.patchRel32At(js_big, xb.currentOffset());
+    // Halve with round-to-odd (keep the shifted-out bit sticky), convert, double.
+    try xb.movGpr(.w64, tmp, val);
+    try xb.shrImm(.w64, tmp, 1);
+    try xb.andImm32(.w64, val, 1);
+    try xb.orGpr(.w64, tmp, val);
+    try xb.cvtsi2s(fw, .w64, dst, tmp);
+    try xb.addFp(fw, dst, dst);
+    xb.patchRel32At(jmp_done, xb.currentOffset());
+}
+
+/// `xmm0` (f64; f32 sources are widened exactly first) -> `rax` per HIR `fptosi`/`fptoui`:
+/// truncate toward zero; NaN, infinities and out-of-range results trap (`ud2`) or, for the
+/// saturating forms, clamp (NaN = 0). Range bounds are exact f64 powers of two, so the
+/// checks are exact. Clobbers rcx, xmm1.
+fn emitFpToIntChecked(xb: *encoder.X64Buffer, bits: u8, signed: bool, saturating: bool) !void {
+    try emitFpToIntCheckedRegs(xb, bits, signed, saturating, .xmm0, .xmm1, .rax, .rcx);
+}
+
+/// dst = fptosi/fptoui(.saturating) of the f64 in `src` (HIR §4: trap or clamp, NaN = 0 when
+/// saturating). Clobbers `src`, `tx` and `tg`; `dst` holds the 64-bit sign/zero-extended result.
+pub fn emitFpToIntCheckedRegs(xb: *encoder.X64Buffer, bits: u8, signed: bool, saturating: bool, src: abi.Xmm, tx: abi.Xmm, dst: abi.Gpr, tg: abi.Gpr) !void {
+    const n: u6 = @intCast(bits - 1);
+    // Valid iff lo_excl < x (or lo_incl <= x for i64, whose exclusive bound is not an f64) and x < hi.
+    const lo: f64 = if (!signed) -1.0 else if (bits == 64) -0x1p63 else -@as(f64, @floatFromInt(@as(u64, 1) << n)) - 1.0;
+    const lo_inclusive = signed and bits == 64;
+    const hi: f64 = if (signed) @floatFromInt(@as(u64, 1) << n) else if (bits == 64) 0x1p64 else @floatFromInt(@as(u64, 1) << @as(u6, @intCast(bits)));
+    const min_val: u64 = if (signed) (@as(u64, std.math.maxInt(u64)) << n) else 0;
+    const max_val: u64 = if (signed) (@as(u64, 1) << n) - 1 else if (bits == 64) std.math.maxInt(u64) else (@as(u64, 1) << @as(u6, @intCast(bits))) - 1;
+
+    try xb.ucomis(.f64, src, src);
+    const jp_nan = try xb.jccRel32LocalPlaceholder(.p);
+    try xb.movImm64(tg, @bitCast(lo));
+    try xb.movGprToXmm(.w64, tx, tg);
+    try xb.ucomis(.f64, src, tx);
+    const j_low = try xb.jccRel32LocalPlaceholder(if (lo_inclusive) .b else .be);
+    try xb.movImm64(tg, @bitCast(hi));
+    try xb.movGprToXmm(.w64, tx, tg);
+    try xb.ucomis(.f64, src, tx);
+    const j_high = try xb.jccRel32LocalPlaceholder(.ae);
+
+    if (!signed and bits == 64) {
+        // [2^63, 2^64): subtract 2^63 exactly, convert, then set bit 63.
+        try xb.movImm64(tg, @bitCast(@as(f64, 0x1p63)));
+        try xb.movGprToXmm(.w64, tx, tg);
+        try xb.ucomis(.f64, src, tx);
+        const jb_small = try xb.jccRel32LocalPlaceholder(.b);
+        try xb.subFp(.f64, src, tx);
+        try xb.cvttfp2si(.w64, .f64, dst, src);
+        try xb.movImm64(tg, 0x8000_0000_0000_0000);
+        try xb.xorGpr(.w64, dst, tg);
+        const jmp_conv_done = try xb.jmpRel32LocalPlaceholder();
+        xb.patchRel32At(jb_small, xb.currentOffset());
+        try xb.cvttfp2si(.w64, .f64, dst, src);
+        xb.patchRel32At(jmp_conv_done, xb.currentOffset());
+    } else {
+        try xb.cvttfp2si(.w64, .f64, dst, src);
+    }
+
+    if (!saturating) {
+        const jmp_ok = try xb.jmpRel32LocalPlaceholder();
+        xb.patchRel32At(jp_nan, xb.currentOffset());
+        xb.patchRel32At(j_low, xb.currentOffset());
+        xb.patchRel32At(j_high, xb.currentOffset());
+        try xb.ud2();
+        xb.patchRel32At(jmp_ok, xb.currentOffset());
+        return;
+    }
+    const jmp_done0 = try xb.jmpRel32LocalPlaceholder();
+    xb.patchRel32At(jp_nan, xb.currentOffset());
+    try xb.movImm64(dst, 0);
+    const jmp_done1 = try xb.jmpRel32LocalPlaceholder();
+    xb.patchRel32At(j_low, xb.currentOffset());
+    try xb.movImm64(dst, min_val);
+    const jmp_done2 = try xb.jmpRel32LocalPlaceholder();
+    xb.patchRel32At(j_high, xb.currentOffset());
+    try xb.movImm64(dst, max_val);
+    xb.patchRel32At(jmp_done0, xb.currentOffset());
+    xb.patchRel32At(jmp_done1, xb.currentOffset());
+    xb.patchRel32At(jmp_done2, xb.currentOffset());
+}
+
 fn widthForBits(bits: u8) encoder.Width {
     return if (bits == 64) .w64 else .w32;
 }
@@ -514,46 +609,51 @@ fn canonicalizeNanSlot(xb: *encoder.X64Buffer, mod: *const module_mod.Module, ty
 }
 
 fn emitStrictScalarFminMax(xb: *encoder.X64Buffer, fw: encoder.FpWidth, is_max: bool) !void {
+    try emitStrictScalarFminMaxRegs(xb, fw, is_max, .xmm0, .xmm1, .rax, .rcx);
+}
+
+/// a = fmin/fmax(a, b) with HIR semantics (NaN -> canonical NaN, -0 < +0). Clobbers g1, g2.
+pub fn emitStrictScalarFminMaxRegs(xb: *encoder.X64Buffer, fw: encoder.FpWidth, is_max: bool, a: abi.Xmm, b: abi.Xmm, g1: abi.Gpr, g2: abi.Gpr) !void {
     const w: encoder.Width = if (fw == .f64) .w64 else .w32;
     const canon_nan: u64 = if (fw == .f64) 0x7ff8_0000_0000_0000 else 0x7fc0_0000;
 
-    try xb.ucomis(fw, .xmm0, .xmm1);
+    try xb.ucomis(fw, a, b);
     const j_nan = try xb.jccRel32LocalPlaceholder(.p);
     const j_eq = try xb.jccRel32LocalPlaceholder(.e);
     if (is_max) {
         const j_keep = try xb.jccRel32LocalPlaceholder(.a);
-        try xb.movFp(fw, .xmm0, .xmm1);
+        try xb.movFp(fw, a, b);
         const j_done1 = try xb.jmpRel32LocalPlaceholder();
         xb.patchRel32At(j_keep, xb.currentOffset());
         const j_done2 = try xb.jmpRel32LocalPlaceholder();
         xb.patchRel32At(j_eq, xb.currentOffset());
-        try xb.movXmmToGpr(w, .rax, .xmm0);
-        try xb.movXmmToGpr(w, .rcx, .xmm1);
-        try xb.andGpr(w, .rax, .rcx);
-        try xb.movGprToXmm(w, .xmm0, .rax);
+        try xb.movXmmToGpr(w, g1, a);
+        try xb.movXmmToGpr(w, g2, b);
+        try xb.andGpr(w, g1, g2);
+        try xb.movGprToXmm(w, a, g1);
         const j_done3 = try xb.jmpRel32LocalPlaceholder();
         xb.patchRel32At(j_nan, xb.currentOffset());
-        try xb.movImm64(.r10, canon_nan);
-        try xb.movGprToXmm(w, .xmm0, .r10);
+        try xb.movImm64(g1, canon_nan);
+        try xb.movGprToXmm(w, a, g1);
         const end_off = xb.currentOffset();
         xb.patchRel32At(j_done1, end_off);
         xb.patchRel32At(j_done2, end_off);
         xb.patchRel32At(j_done3, end_off);
     } else {
         const j_keep = try xb.jccRel32LocalPlaceholder(.b);
-        try xb.movFp(fw, .xmm0, .xmm1);
+        try xb.movFp(fw, a, b);
         const j_done1 = try xb.jmpRel32LocalPlaceholder();
         xb.patchRel32At(j_keep, xb.currentOffset());
         const j_done2 = try xb.jmpRel32LocalPlaceholder();
         xb.patchRel32At(j_eq, xb.currentOffset());
-        try xb.movXmmToGpr(w, .rax, .xmm0);
-        try xb.movXmmToGpr(w, .rcx, .xmm1);
-        try xb.orGpr(w, .rax, .rcx);
-        try xb.movGprToXmm(w, .xmm0, .rax);
+        try xb.movXmmToGpr(w, g1, a);
+        try xb.movXmmToGpr(w, g2, b);
+        try xb.orGpr(w, g1, g2);
+        try xb.movGprToXmm(w, a, g1);
         const j_done3 = try xb.jmpRel32LocalPlaceholder();
         xb.patchRel32At(j_nan, xb.currentOffset());
-        try xb.movImm64(.r10, canon_nan);
-        try xb.movGprToXmm(w, .xmm0, .r10);
+        try xb.movImm64(g1, canon_nan);
+        try xb.movGprToXmm(w, a, g1);
         const end_off = xb.currentOffset();
         xb.patchRel32At(j_done1, end_off);
         xb.patchRel32At(j_done2, end_off);
@@ -1065,8 +1165,9 @@ pub fn compileFunction(
                         .shl => try xb.shlCl(w, .rax),
                         .lshr => try xb.shrCl(w, .rax),
                         .ashr => try xb.sarCl(w, .rax),
-                        .rotl => try xb.rolCl(w, .rax),
-                        .rotr => try xb.rorCl(w, .rax),
+                        // 8/16-bit rotates must use the operand-sized form (H02 fuzz regression).
+                        .rotl => if (bits < 32) try xb.rotNarrowRaxCl(if (bits == 8) .b8 else .b16, false) else try xb.rolCl(w, .rax),
+                        .rotr => if (bits < 32) try xb.rotNarrowRaxCl(if (bits == 8) .b8 else .b16, true) else try xb.rorCl(w, .rax),
                         else => unreachable,
                     }
                     try storeGprResult(&xb, slot_off, dst_val, bits, .rax);
@@ -1079,10 +1180,67 @@ pub fn compileFunction(
                     const w = widthForBits(bits);
                     // Use volatile `r10` (avoid `rsi` which is callee-saved on Win64).
                     try loadGprOperand(&xb, mod, slot_off, ops[0], res_ty, .r10, bits);
+                    // Narrow operands are counted on their zero-extended value; LZCNT/TZCNT/POPCNT
+                    // are used only when the CPU profile has them (on CPUs without LZCNT the
+                    // encoding silently executes as BSR), else baseline BSR/BSF/SWAR sequences.
+                    if (bits == 8) try xb.movzx8(.r10, .r10) else if (bits == 16) try xb.movzx16(.r10, .r10);
                     switch (hop) {
-                        .clz => try xb.lzcnt(w, .rax, .r10),
-                        .ctz => try xb.tzcnt(w, .rax, .r10),
-                        .popcnt => try xb.popcnt(w, .rax, .r10),
+                        .clz => if (features.lzcnt) {
+                            try xb.lzcnt(w, .rax, .r10);
+                            if (bits < 32) try xb.subImm32(.w32, .rax, 32 - @as(i32, bits));
+                        } else {
+                            try xb.movImm32(.rax, bits);
+                            try xb.testGpr(w, .r10, .r10);
+                            const jz_done = try xb.jccRel32LocalPlaceholder(.e);
+                            try xb.bsr(w, .rax, .r10);
+                            try xb.movImm32(.rcx, bits - 1);
+                            try xb.subGpr(.w32, .rcx, .rax);
+                            try xb.movGpr(.w32, .rax, .rcx);
+                            xb.patchRel32At(jz_done, xb.currentOffset());
+                        },
+                        .ctz => if (bits < 32) {
+                            // A sentinel bit at position `bits` makes ctz(0) = bits and the source nonzero.
+                            try xb.movImm32(.rcx, @as(u32, 1) << @intCast(bits));
+                            try xb.orGpr(.w32, .r10, .rcx);
+                            if (features.bmi1) try xb.tzcnt(.w32, .rax, .r10) else try xb.bsf(.w32, .rax, .r10);
+                        } else if (features.bmi1) {
+                            try xb.tzcnt(w, .rax, .r10);
+                        } else {
+                            try xb.movImm32(.rax, bits);
+                            try xb.testGpr(w, .r10, .r10);
+                            const jz_done = try xb.jccRel32LocalPlaceholder(.e);
+                            try xb.bsf(w, .rax, .r10);
+                            xb.patchRel32At(jz_done, xb.currentOffset());
+                        },
+                        .popcnt => if (features.popcnt) {
+                            try xb.popcnt(w, .rax, .r10);
+                        } else {
+                            // 64-bit SWAR popcount of the zero-extended value (clobbers rcx, rdx, r9).
+                            try xb.movGpr(.w64, .rax, .r10);
+                            try xb.movGpr(.w64, .rdx, .rax);
+                            try xb.movImm32(.rcx, 1);
+                            try xb.shrCl(.w64, .rdx);
+                            try xb.movImm64(.r9, 0x5555_5555_5555_5555);
+                            try xb.andGpr(.w64, .rdx, .r9);
+                            try xb.subGpr(.w64, .rax, .rdx);
+                            try xb.movGpr(.w64, .rdx, .rax);
+                            try xb.movImm64(.r9, 0x3333_3333_3333_3333);
+                            try xb.andGpr(.w64, .rax, .r9);
+                            try xb.movImm32(.rcx, 2);
+                            try xb.shrCl(.w64, .rdx);
+                            try xb.andGpr(.w64, .rdx, .r9);
+                            try xb.addGpr(.w64, .rax, .rdx);
+                            try xb.movGpr(.w64, .rdx, .rax);
+                            try xb.movImm32(.rcx, 4);
+                            try xb.shrCl(.w64, .rdx);
+                            try xb.addGpr(.w64, .rax, .rdx);
+                            try xb.movImm64(.r9, 0x0f0f_0f0f_0f0f_0f0f);
+                            try xb.andGpr(.w64, .rax, .r9);
+                            try xb.movImm64(.r9, 0x0101_0101_0101_0101);
+                            try xb.imulGpr(.w64, .rax, .r9);
+                            try xb.movImm32(.rcx, 56);
+                            try xb.shrCl(.w64, .rax);
+                        },
                         .bitrev => {
                             // Software bit-reverse loop over `bits` iterations (`r9` = counter, `rcx` = 1).
                             try xb.movImm32(.rax, 0);
@@ -1472,7 +1630,8 @@ pub fn compileFunction(
                     const dst_bits = intBitWidth(&mod.types, dst_ty, target);
                     const src_val = ops[0].value;
                     const src_ty = func.values.items[src_val.toIndex().?].ty;
-                    const src_data = mod.types.get(src_ty).?;
+                    // `isize` converts like the fixed-width integer of the target pointer width.
+                    const src_data = if (mod.types.get(src_ty).? == .isize) @as(types.TypeData, if (target.pointer_bits == 64) .i64 else .i32) else mod.types.get(src_ty).?;
                     const src_bits = intBitWidth(&mod.types, src_ty, target);
 
                     if (dst_data == .i128 or src_data == .i128) {
@@ -1524,7 +1683,8 @@ pub fn compileFunction(
                             switch (src_data) {
                                 .i8 => try xb.movsx8(widthForBits(dst_bits), .rax, .rax),
                                 .i16 => try xb.movsx16(widthForBits(dst_bits), .rax, .rax),
-                                .i32 => try xb.movsxd(.rax, .rax),
+                                .i32 => if (dst_bits == 64) try xb.movsxd(.rax, .rax),
+                                .i64 => if (dst_bits != 64) return error.UnsupportedInstruction,
                                 else => return error.UnsupportedInstruction,
                             }
                             try storeGprResult(&xb, slot_off, dst_val, dst_bits, .rax);
@@ -1543,18 +1703,31 @@ pub fn compileFunction(
                                 }
                                 return error.UnsupportedInstruction;
                             }
+                            if (dst_data != .f32 and dst_data != .f64) return error.UnsupportedInstruction;
                             try loadGprOperand(&xb, mod, slot_off, ops[0], src_ty, .rax, src_bits);
                             if (hop == .sitofp) {
                                 if (src_bits == 8) try xb.movsx8(.w64, .rax, .rax) else if (src_bits == 16) try xb.movsx16(.w64, .rax, .rax) else if (src_bits == 32) try xb.movsxd(.rax, .rax);
                             }
                             const fw: encoder.FpWidth = if (dst_data == .f64) .f64 else .f32;
-                            try xb.cvtsi2s(fw, .w64, .xmm0, .rax);
+                            if (hop == .uitofp and src_bits == 64) {
+                                try emitU64ToFp(&xb, fw);
+                            } else {
+                                try xb.cvtsi2s(fw, .w64, .xmm0, .rax);
+                            }
                             try storeXmmResult(&xb, mod, func, slot_off, dst_val, .xmm0);
                         },
                         .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating => {
-                            const fw: encoder.FpWidth = if (src_data == .f64) .f64 else .f32;
+                            if (src_data != .f32 and src_data != .f64) return error.UnsupportedInstruction;
+                            if (vecInfo(&mod.types, dst_ty) != null) return error.UnsupportedInstruction;
+                            if (dst_bits != 8 and dst_bits != 16 and dst_bits != 32 and dst_bits != 64) return error.UnsupportedInstruction;
                             try loadXmmOperand(&xb, mod, slot_off, ops[0], src_ty, .xmm0);
-                            try xb.cvttfp2si(.w64, fw, .rax, .xmm0);
+                            if (src_data == .f32) try xb.cvtss2sd(.xmm0, .xmm0);
+                            try emitFpToIntChecked(
+                                &xb,
+                                dst_bits,
+                                hop == .fptosi or hop == .fptosi_saturating,
+                                hop == .fptosi_saturating or hop == .fptoui_saturating,
+                            );
                             try storeGprResult(&xb, slot_off, dst_val, dst_bits, .rax);
                         },
                         .fpext, .fptrunc, .fpconvert => {

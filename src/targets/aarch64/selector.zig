@@ -118,6 +118,11 @@ pub const AArch64Op = enum(u16) {
     scvtf64,
     ucvtf32,
     ucvtf64,
+    // Mixed widths: f32 from a 64-bit integer, f64 from a 32-bit integer.
+    scvtf32_x,
+    ucvtf32_x,
+    scvtf64_w,
+    ucvtf64_w,
     fcvtzs32,
     fcvtzs64,
     fcvtzu32,
@@ -243,6 +248,14 @@ pub const AArch64Op = enum(u16) {
     vshuffle128,
     vreduce_add,
     vreduce_fstrict,
+    /// Lane-mask compare: dst, a, b, imm = `VecCmp` | VecSize << 8.
+    vcmp,
+    /// dst = mask ? a : b (lane-wise), operands dst, mask, a, b.
+    vbsl,
+    vmask_any,
+    vmask_all,
+    /// Integer horizontal reduction: dst, src, imm = `VecIntReduce` | VecSize << 8.
+    vreduce_int,
     vscvtf32,
     vucvtf32,
     vscvtf64,
@@ -276,6 +289,33 @@ fn vecSizeForElemData(data: types.TypeData) ?encoder.VecSize {
     };
 }
 
+/// Compare kinds of `.vcmp` (lane masks); `*_u` FP kinds are the unordered predicates.
+pub const VecCmp = enum(u8) { eq, ne, sgt, sge, slt, sle, ugt, uge, ult, ule, oeq, one, ogt, oge, olt, ole, ord, ueq, une, ugt_u, uge_u, ult_u, ule_u, uno };
+pub const VecIntReduce = enum(u8) { and_, or_, xor, mul, min_s, min_u, max_s, max_u };
+
+/// `vec<N, bool>` is held in a vec128 register as N all-ones/zero lanes of 128/N bits, the form
+/// NEON compares produce. Returns that lane size, or null for other types.
+fn maskVecSize(pool: *const types.TypePool, ty_id: ids.TypeId) ?encoder.VecSize {
+    const td = pool.get(ty_id) orelse return null;
+    if (td != .vec) return null;
+    const e = pool.get(td.vec.elem) orelse return null;
+    if (e != .bool) return null;
+    return switch (td.vec.lanes) {
+        16 => .b16,
+        8 => .h8,
+        4 => .s4,
+        2 => .d2,
+        else => null,
+    };
+}
+
+fn isMaskValue(func: *const module_mod.Function, pool: *const types.TypePool, op: module_mod.Operand) bool {
+    return switch (op) {
+        .value => |v| maskVecSize(pool, func.values.items[v.toIndex().?].ty) != null,
+        .literal => false,
+    };
+}
+
 fn regClassForType(pool: *const types.TypePool, ty_id: ids.TypeId) ?mir.RegClass {
     const data = pool.get(ty_id) orelse return null;
     return switch (data) {
@@ -290,6 +330,8 @@ fn regClassForType(pool: *const types.TypePool, ty_id: ids.TypeId) ?mir.RegClass
                 .i16 => 16,
                 .i32, .f32 => 32,
                 .i64, .f64 => 64,
+                // Lane masks: each lane all-ones/zero at the width of the compared lanes.
+                .bool => if (maskVecSize(pool, ty_id) != null) 128 / v.lanes else break :blk null,
                 else => break :blk null,
             };
             if (elem_bits * v.lanes == 128) break :blk .vec128;
@@ -412,6 +454,10 @@ fn is64BitClass(class: mir.RegClass) bool {
     return class == .gpr64 or class == .fp64;
 }
 
+fn isizeAsFixed(data: types.TypeData, target: target_mod.Target) types.TypeData {
+    return if (data == .isize) (if (target.pointer_bits == 64) .i64 else .i32) else data;
+}
+
 fn intBitWidth(pool: *const types.TypePool, ty_id: ids.TypeId, target: target_mod.Target) u8 {
     const data = pool.get(ty_id) orelse return 64;
     return switch (data) {
@@ -485,6 +531,34 @@ fn fcmpToCond(op: opcodes.Opcode) ?encoder.Cond {
         .fcmp_one, .fcmp_ueq => null, // require two condition tests on NZCV
         else => unreachable,
     };
+}
+
+fn selectVecCompare(
+    mfunc: *mir.MFunction,
+    blk: mir.MBlockId,
+    kind: VecCmp,
+    func: *const module_mod.Function,
+    pool: *const types.TypePool,
+    ops: []const module_mod.Operand,
+    results: []const ids.ValueId,
+    val_to_vreg: []const mir.VReg,
+) !void {
+    if (ops.len != 2 or ops[0] != .value or ops[1] != .value) return error.UnsupportedInstruction;
+    const op_ty = func.values.items[ops[0].value.toIndex().?].ty;
+    const elem = pool.get(pool.get(op_ty).?.vec.elem).?;
+    const is_fp = elem == .f32 or elem == .f64;
+    if (is_fp != (@backingInt(kind) >= @backingInt(VecCmp.oeq))) return error.UnsupportedInstruction;
+    const sz = vecSizeForElemData(elem) orelse return error.UnsupportedInstruction;
+    const dst = val_to_vreg[results[0].toIndex().?];
+    const a = val_to_vreg[ops[0].value.toIndex().?];
+    const b = val_to_vreg[ops[1].value.toIndex().?];
+    if (mfunc.vregs.items[a.toIndex().?] != .vec128 or mfunc.vregs.items[dst.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+    _ = try mfunc.appendInst(blk, targetInst(.vcmp, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+        .{ .kind = .{ .reg = .{ .vreg = a } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+        .{ .kind = .{ .reg = .{ .vreg = b } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+        .{ .kind = .{ .imm_u64 = @as(u64, @backingInt(kind)) | (@as(u64, @backingInt(sz)) << 8) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+    });
 }
 
 fn targetInst(aop: AArch64Op, has_side_effects: bool) mir.MInst {
@@ -889,6 +963,21 @@ pub fn selectFunction(
                 if (decision.action == .unsupported) return error.UnsupportedInstruction;
             }
 
+            // Lane masks have no memory/ABI representation here (HIR bool-vector storage is not the
+            // register mask layout), so they may only flow between compares and their consumers.
+            {
+                const mask_result = results.len == 1 and maskVecSize(&mod.types, func.values.items[results[0].toIndex().?].ty) != null;
+                var mask_operand = false;
+                for (ops) |o| mask_operand = mask_operand or isMaskValue(func, &mod.types, o);
+                const is_cmp = switch (hir_op) {
+                    .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => true,
+                    .fcmp_oeq, .fcmp_one, .fcmp_olt, .fcmp_ole, .fcmp_ogt, .fcmp_oge, .fcmp_ord, .fcmp_ueq, .fcmp_une, .fcmp_ult, .fcmp_ule, .fcmp_ugt, .fcmp_uge, .fcmp_uno => true,
+                    else => false,
+                };
+                if (mask_result and !is_cmp) return error.UnsupportedInstruction;
+                if (mask_operand and !(hir_op == .vselect or hir_op == .reduce_any or hir_op == .reduce_all)) return error.UnsupportedInstruction;
+            }
+
             switch (hir_op) {
                 .const_op => {
                     const res_idx = results[0].toIndex().?;
@@ -1200,6 +1289,7 @@ pub fn selectFunction(
                         .{ .kind = .{ .reg = .{ .vreg = lhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
                         .{ .kind = .{ .reg = .{ .vreg = rhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
                         .{ .kind = .{ .imm_u64 = bits }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        .{ .kind = .{ .reg = .{ .vreg = try mfunc.newVReg(.gpr64) } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = .gpr64 } },
                     });
                 },
 
@@ -1241,12 +1331,27 @@ pub fn selectFunction(
                     };
                     var mi = targetInst(aop, is_trap);
                     mi.clobbers_flags = true;
-                    _ = try mfunc.appendInst(cur_mblk, mi, &.{
+                    // Instruction temps come from the allocator as early-clobber defs (trap: overflow
+                    // flag + internal; saturate: flag + sign + internal), never from the scratch pool
+                    // that spilled operands are reloaded into.
+                    const t0 = try mfunc.newVReg(.gpr64);
+                    const t1 = try mfunc.newVReg(.gpr64);
+                    const ec: mir.OperandRole = .early_clobber_def;
+                    const any64: mir.OperandConstraint = .{ .any_in_class = .gpr64 };
+                    const base_ops = [_]mir.MOperand{
                         .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = rc } },
                         .{ .kind = .{ .reg = .{ .vreg = lhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
                         .{ .kind = .{ .reg = .{ .vreg = rhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
                         .{ .kind = .{ .imm_u64 = bits }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
-                    });
+                        .{ .kind = .{ .reg = .{ .vreg = t0 } }, .role = ec, .constraint = any64 },
+                        .{ .kind = .{ .reg = .{ .vreg = t1 } }, .role = ec, .constraint = any64 },
+                    };
+                    if (is_trap) {
+                        _ = try mfunc.appendInst(cur_mblk, mi, &base_ops);
+                    } else {
+                        const t2 = try mfunc.newVReg(.gpr64);
+                        _ = try mfunc.appendInst(cur_mblk, mi, &(base_ops ++ [_]mir.MOperand{.{ .kind = .{ .reg = .{ .vreg = t2 } }, .role = ec, .constraint = any64 }}));
+                    }
                 },
 
                 .srem, .urem => {
@@ -1442,6 +1547,23 @@ pub fn selectFunction(
                 .ptrcmp_gt,
                 .ptrcmp_ge,
                 => {
+                    if (maskVecSize(&mod.types, func.values.items[results[0].toIndex().?].ty) != null) {
+                        const kind: VecCmp = switch (hir_op) {
+                            .icmp_eq => .eq,
+                            .icmp_ne => .ne,
+                            .icmp_slt => .slt,
+                            .icmp_sle => .sle,
+                            .icmp_sgt => .sgt,
+                            .icmp_sge => .sge,
+                            .icmp_ult => .ult,
+                            .icmp_ule => .ule,
+                            .icmp_ugt => .ugt,
+                            .icmp_uge => .uge,
+                            else => return error.UnsupportedInstruction,
+                        };
+                        try selectVecCompare(&mfunc, cur_mblk, kind, func, &mod.types, ops, results, val_to_vreg);
+                        continue;
+                    }
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const cmp_ty = if (ops[0] == .value)
                         func.values.items[ops[0].value.toIndex().?].ty
@@ -1777,6 +1899,27 @@ pub fn selectFunction(
                 .fcmp_uge,
                 .fcmp_uno,
                 => {
+                    if (maskVecSize(&mod.types, func.values.items[results[0].toIndex().?].ty) != null) {
+                        const kind: VecCmp = switch (hir_op) {
+                            .fcmp_oeq => .oeq,
+                            .fcmp_one => .one,
+                            .fcmp_olt => .olt,
+                            .fcmp_ole => .ole,
+                            .fcmp_ogt => .ogt,
+                            .fcmp_oge => .oge,
+                            .fcmp_ord => .ord,
+                            .fcmp_ueq => .ueq,
+                            .fcmp_une => .une,
+                            .fcmp_ult => .ult_u,
+                            .fcmp_ule => .ule_u,
+                            .fcmp_ugt => .ugt_u,
+                            .fcmp_uge => .uge_u,
+                            .fcmp_uno => .uno,
+                            else => unreachable,
+                        };
+                        try selectVecCompare(&mfunc, cur_mblk, kind, func, &mod.types, ops, results, val_to_vreg);
+                        continue;
+                    }
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const cmp_ty = func.values.items[ops[0].value.toIndex().?].ty;
                     const cmp_rc = regClassForType(&mod.types, cmp_ty).?;
@@ -1807,7 +1950,8 @@ pub fn selectFunction(
                     const dst_ty = func.values.items[dst_idx].ty;
                     const dst_data = mod.types.get(dst_ty).?;
                     const src_ty = func.values.items[src_idx].ty;
-                    const src_data = mod.types.get(src_ty).?;
+                    // `isize` converts like the fixed-width integer of the target pointer width.
+                    const src_data = isizeAsFixed(mod.types.get(src_ty).?, target);
 
                     if (dst_data == .i128 or src_data == .i128) {
                         switch (hir_op) {
@@ -1939,6 +2083,14 @@ pub fn selectFunction(
                         },
                         .zext => {
                             if (dst_rc == .vec128 or src_rc == .vec128) return error.UnsupportedInstruction;
+                            if (intBitWidth(&mod.types, src_ty, target) == intBitWidth(&mod.types, dst_ty, target)) {
+                                // Equal widths only arise with `isize` (HIR.md §4): identity.
+                                _ = try mfunc.appendInst(cur_mblk, .{ .op = .copy }, &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                                    .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = src_rc } },
+                                });
+                                continue;
+                            }
                             const aop: AArch64Op = switch (src_data) {
                                 .i8 => .uxtb32,
                                 .i16 => .uxth32,
@@ -1952,6 +2104,14 @@ pub fn selectFunction(
                         },
                         .sext => {
                             if (dst_rc == .vec128 or src_rc == .vec128) return error.UnsupportedInstruction;
+                            if (intBitWidth(&mod.types, src_ty, target) == intBitWidth(&mod.types, dst_ty, target)) {
+                                // Equal widths only arise with `isize` (HIR.md §4): identity.
+                                _ = try mfunc.appendInst(cur_mblk, .{ .op = .copy }, &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                                    .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = src_rc } },
+                                });
+                                continue;
+                            }
                             const aop: AArch64Op = switch (src_data) {
                                 .i8 => if (dst_rc == .gpr64) .sxtb64 else .sxtb32,
                                 .i16 => if (dst_rc == .gpr64) .sxth64 else .sxth32,
@@ -1988,11 +2148,15 @@ pub fn selectFunction(
                                 });
                                 continue;
                             }
-                            const conv_src = if (is_signed) try emitSignExtendForOp(&mfunc, cur_mblk, src, src_bits, src_rc) else src;
+                            // The integer operand width follows the source type, not the FP result:
+                            // i32 -> f64 must not read the upper half of an X register, and
+                            // i64 -> f32 must not drop it (H02 fuzz regression).
+                            const conv_src = if (is_signed) try emitSignExtendForOp(&mfunc, cur_mblk, src, src_bits, src_rc) else try emitZeroMaskIfSubword(&mfunc, cur_mblk, src, src_bits);
+                            const src64 = is64BitClass(src_rc);
                             const aop: AArch64Op = if (dst_rc == .fp64)
-                                (if (is_signed) .scvtf64 else .ucvtf64)
+                                (if (src64) (if (is_signed) AArch64Op.scvtf64 else .ucvtf64) else (if (is_signed) AArch64Op.scvtf64_w else .ucvtf64_w))
                             else
-                                (if (is_signed) .scvtf32 else .ucvtf32);
+                                (if (src64) (if (is_signed) AArch64Op.scvtf32_x else .ucvtf32_x) else (if (is_signed) AArch64Op.scvtf32 else .ucvtf32));
                             _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
                                 .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
                                 .{ .kind = .{ .reg = .{ .vreg = conv_src } }, .role = .use, .constraint = .{ .any_in_class = src_rc } },
@@ -2575,6 +2739,62 @@ pub fn selectFunction(
                         .{ .kind = .{ .imm_u64 = @backingInt(vec_sz) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
                         .{ .kind = .{ .imm_u64 = pack_lo }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
                         .{ .kind = .{ .imm_u64 = pack_hi }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                    });
+                },
+
+                .vselect => {
+                    if (ops.len != 3 or ops[0] != .value or ops[1] != .value or ops[2] != .value) return error.UnsupportedInstruction;
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const m = val_to_vreg[ops[0].value.toIndex().?];
+                    const a = val_to_vreg[ops[1].value.toIndex().?];
+                    const b = val_to_vreg[ops[2].value.toIndex().?];
+                    if (mfunc.vregs.items[dst.toIndex().?] != .vec128 or mfunc.vregs.items[m.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.vbsl, false), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .reg = .{ .vreg = m } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .reg = .{ .vreg = a } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .reg = .{ .vreg = b } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                    });
+                },
+
+                .reduce_any, .reduce_all => {
+                    if (!isMaskValue(func, &mod.types, ops[0])) return error.UnsupportedInstruction;
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const src = val_to_vreg[ops[0].value.toIndex().?];
+                    var mi = targetInst(if (hir_op == .reduce_any) .vmask_any else .vmask_all, false);
+                    mi.clobbers_flags = true;
+                    _ = try mfunc.appendInst(cur_mblk, mi, &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                    });
+                },
+
+                .reduce_and, .reduce_or, .reduce_xor, .reduce_mul, .reduce_min_s, .reduce_min_u, .reduce_max_s, .reduce_max_u => {
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const dst_rc = mfunc.vregs.items[dst.toIndex().?];
+                    const src = val_to_vreg[ops[0].value.toIndex().?];
+                    const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    if (mfunc.vregs.items[src.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+                    const elem_data = mod.types.get(mod.types.get(src_ty).?.vec.elem).?;
+                    if (elem_data != .i8 and elem_data != .i16 and elem_data != .i32 and elem_data != .i64) return error.UnsupportedInstruction;
+                    const vec_sz = vecSizeForElemData(elem_data) orelse return error.UnsupportedInstruction;
+                    const kind: VecIntReduce = switch (hir_op) {
+                        .reduce_and => .and_,
+                        .reduce_or => .or_,
+                        .reduce_xor => .xor,
+                        .reduce_mul => .mul,
+                        .reduce_min_s => .min_s,
+                        .reduce_min_u => .min_u,
+                        .reduce_max_s => .max_s,
+                        .reduce_max_u => .max_u,
+                        else => unreachable,
+                    };
+                    var mi = targetInst(.vreduce_int, false);
+                    mi.clobbers_flags = true;
+                    _ = try mfunc.appendInst(cur_mblk, mi, &.{
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                        .{ .kind = .{ .imm_u64 = @as(u64, @backingInt(kind)) | (@as(u64, @backingInt(vec_sz)) << 8) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
                     });
                 },
 

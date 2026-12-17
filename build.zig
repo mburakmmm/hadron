@@ -235,4 +235,10 @@ pub fn build(b: *std.Build) void {
     });
     const bench_vec_step = b.step("bench-vec", "Run M05 SIMD kernel suite: Hadron O0..Oz vs host LLVM-based cc -O2 (optional reference)");
     bench_vec_step.dependOn(&b.addRunArtifact(bench_vec_exe).step);
+
+    // H08: install the timed benchmarks without running them, so they can be cross-compiled
+    // (`-Dtarget=x86_64-linux-gnu`) and executed on a host that has no Zig toolchain.
+    const bench_install_step = b.step("bench-install", "Install bench-vec and bench-native executables without running them (cross-host benchmarking)");
+    bench_install_step.dependOn(&b.addInstallArtifact(bench_vec_exe, .{}).step);
+    bench_install_step.dependOn(&b.addInstallArtifact(bench_native_exe, .{}).step);
 }

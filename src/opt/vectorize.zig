@@ -411,6 +411,51 @@ fn parseVerified(ctx: anytype, src: []const u8) !module_mod.Module {
     return mod;
 }
 
+/// Runs every fixture driver on the scalar and vectorized modules and compares results; vectorized
+/// code must also execute fewer interpreter steps once a full vector iteration fits.
+fn checkDifferential(base: *module_mod.Module, vec: *module_mod.Module, tgt: target_mod.Target) !void {
+    const interp = @import("../interp/interp.zig");
+    const ovls = [_]i64{ 0, 1, 2, 3, 4, 5, 9 };
+    var n: i64 = 0;
+    while (n <= 37) : (n += 1) {
+        for (ovls) |ovl| {
+            const args_i = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .i32_val = 0x9E3779B1 }, .{ .isize_val = @bitCast(ovl) } };
+            var r_base = try interp.runFunction(testing.allocator, base, "drive_int", &args_i, .{ .target = tgt });
+            defer r_base.deinit();
+            var r_vec = try interp.runFunction(testing.allocator, vec, "drive_int", &args_i, .{ .target = tgt });
+            defer r_vec.deinit();
+            try testing.expect(r_base.status == .returned);
+            try testing.expect(r_vec.status == .returned);
+            try testing.expectEqual(r_base.status.returned[0].i32_val, r_vec.status.returned[0].i32_val);
+            if (n >= 16 and ovl == 9) try testing.expect(r_vec.steps_executed < r_base.steps_executed);
+
+            const args_f = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .isize_val = @bitCast(ovl) } };
+            var f_base = try interp.runFunction(testing.allocator, base, "drive_fp", &args_f, .{ .target = tgt });
+            defer f_base.deinit();
+            var f_vec = try interp.runFunction(testing.allocator, vec, "drive_fp", &args_f, .{ .target = tgt });
+            defer f_vec.deinit();
+            try testing.expect(f_base.status == .returned);
+            try testing.expectEqual(f_base.status.returned[0].i32_val, f_vec.status.returned[0].i32_val);
+        }
+        const args_d = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .i32_val = 12345 } };
+        var d_base = try interp.runFunction(testing.allocator, base, "local_dot", &args_d, .{ .target = tgt });
+        defer d_base.deinit();
+        var d_vec = try interp.runFunction(testing.allocator, vec, "local_dot", &args_d, .{ .target = tgt });
+        defer d_vec.deinit();
+        try testing.expectEqual(d_base.status.returned[0].i32_val, d_vec.status.returned[0].i32_val);
+        if (n >= 16) try testing.expect(d_vec.steps_executed < d_base.steps_executed);
+
+        const args_w = [_]interp.RuntimeValue{.{ .isize_val = @bitCast(n) }};
+        var w_base = try interp.runFunction(testing.allocator, base, "drive_wide", &args_w, .{ .target = tgt });
+        defer w_base.deinit();
+        var w_vec = try interp.runFunction(testing.allocator, vec, "drive_wide", &args_w, .{ .target = tgt });
+        defer w_vec.deinit();
+        try testing.expect(w_base.status == .returned);
+        try testing.expectEqual(w_base.status.returned[0].i32_val, w_vec.status.returned[0].i32_val);
+        if (n >= 16) try testing.expect(w_vec.steps_executed < w_base.steps_executed);
+    }
+}
+
 fn countRemarks(rl: *const budget_mod.RemarkLog, pass: []const u8, kind: budget_mod.RemarkKind, reason: ?[]const u8) u32 {
     var n: u32 = 0;
     for (rl.items.items) |r| {
@@ -423,7 +468,6 @@ fn countRemarks(rl: *const budget_mod.RemarkLog, pass: []const u8, kind: budget_
 
 test "V05 loop + SLP vectorizer: interpreter differential across trip counts, aliasing guards and strict FP" {
     const context = @import("../core/context.zig");
-    const interp = @import("../interp/interp.zig");
     const printer = @import("../hir/printer.zig");
 
     var ctx = context.Context.init(testing.allocator, .{});
@@ -468,45 +512,7 @@ test "V05 loop + SLP vectorizer: interpreter differential across trip counts, al
     var rt = try parseVerified(&ctx, text);
     defer rt.deinit();
 
-    const ovls = [_]i64{ 0, 1, 2, 3, 4, 5, 9 };
-    var n: i64 = 0;
-    while (n <= 37) : (n += 1) {
-        for (ovls) |ovl| {
-            const args_i = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .i32_val = 0x9E3779B1 }, .{ .isize_val = @bitCast(ovl) } };
-            var r_base = try interp.runFunction(testing.allocator, &base, "drive_int", &args_i, .{ .target = tgt });
-            defer r_base.deinit();
-            var r_vec = try interp.runFunction(testing.allocator, &vec, "drive_int", &args_i, .{ .target = tgt });
-            defer r_vec.deinit();
-            try testing.expect(r_base.status == .returned);
-            try testing.expect(r_vec.status == .returned);
-            try testing.expectEqual(r_base.status.returned[0].i32_val, r_vec.status.returned[0].i32_val);
-            if (n >= 16 and ovl == 9) try testing.expect(r_vec.steps_executed < r_base.steps_executed);
-
-            const args_f = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .isize_val = @bitCast(ovl) } };
-            var f_base = try interp.runFunction(testing.allocator, &base, "drive_fp", &args_f, .{ .target = tgt });
-            defer f_base.deinit();
-            var f_vec = try interp.runFunction(testing.allocator, &vec, "drive_fp", &args_f, .{ .target = tgt });
-            defer f_vec.deinit();
-            try testing.expect(f_base.status == .returned);
-            try testing.expectEqual(f_base.status.returned[0].i32_val, f_vec.status.returned[0].i32_val);
-        }
-        const args_d = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .i32_val = 12345 } };
-        var d_base = try interp.runFunction(testing.allocator, &base, "local_dot", &args_d, .{ .target = tgt });
-        defer d_base.deinit();
-        var d_vec = try interp.runFunction(testing.allocator, &vec, "local_dot", &args_d, .{ .target = tgt });
-        defer d_vec.deinit();
-        try testing.expectEqual(d_base.status.returned[0].i32_val, d_vec.status.returned[0].i32_val);
-        if (n >= 16) try testing.expect(d_vec.steps_executed < d_base.steps_executed);
-
-        const args_w = [_]interp.RuntimeValue{.{ .isize_val = @bitCast(n) }};
-        var w_base = try interp.runFunction(testing.allocator, &base, "drive_wide", &args_w, .{ .target = tgt });
-        defer w_base.deinit();
-        var w_vec = try interp.runFunction(testing.allocator, &vec, "drive_wide", &args_w, .{ .target = tgt });
-        defer w_vec.deinit();
-        try testing.expect(w_base.status == .returned);
-        try testing.expectEqual(w_base.status.returned[0].i32_val, w_vec.status.returned[0].i32_val);
-        if (n >= 16) try testing.expect(w_vec.steps_executed < w_base.steps_executed);
-    }
+    try checkDifferential(&base, &vec, tgt);
 }
 
 test "V05 vectorizer rejects illegal loops and SLP groups without mutating IR" {
@@ -714,4 +720,170 @@ test "V05 VectorCostModel prices backend expansions and rejects missing native l
     var no_sse = sse41;
     no_sse.x86_64.sse2 = false;
     try testing.expectEqual(@as(u16, 0), cost_mod.VectorCostModel.init(target_mod.Target.x86_64_linux, no_sse).max_vector_bits);
+}
+
+test "H05 AVX2 vectorizes at 256 bits with interpreter parity; narrower width when 256 is rejected; NEON stays 128" {
+    const context = @import("../core/context.zig");
+    const printer = @import("../hir/printer.zig");
+    var ctx = context.Context.init(testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+
+    const tgt = target_mod.Target.x86_64_linux;
+    const v3 = try features_mod.parseCpuAndFeatures(tgt, "x86-64-v3", null);
+    var base = try parseVerified(&ctx, fixture_src);
+    defer base.deinit();
+    var vec = try parseVerified(&ctx, fixture_src);
+    defer vec.deinit();
+    var budget = budget_mod.WorkBudget.forOptLevel(2);
+    const stats = try run(testing.allocator, &vec, tgt, v3, .{}, &budget, null);
+    try testing.expectEqual(@as(u32, 5), stats.loops_vectorized);
+    try testing.expectEqual(@as(u32, 1), stats.slp_groups);
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try printer.printModule(&vec, &aw.writer);
+    const text = aw.written();
+    for ([_][]const u8{ "load.vec<8, i32>", "load.vec<8, f32>", "load.vec<32, i8>", "load.vec<4, f64>" }) |want| {
+        if (std.mem.indexOf(u8, text, want) == null) {
+            std.debug.print("missing {s}\n", .{want});
+            return error.TestUnexpectedResult;
+        }
+    }
+    try checkDifferential(&base, &vec, tgt);
+
+    // 256 bits rejected, 128 accepted: a constant trip count of 6 fits one vec<4, i32> iteration but
+    // not a vec<8, i32> one; a 4-store SLP group only forms a 128-bit vector.
+    const narrow_src =
+        \\hir 0.1
+        \\module @narrow
+        \\func @six(%a: ptr<host>, %c: ptr<host>) -> void {
+        \\entry:
+        \\    jump lp(0)
+        \\lp(%i: isize):
+        \\    %cond = icmp.slt %i, 6
+        \\    branch %cond, body, done
+        \\body:
+        \\    %pa = ptrindex.i32 %a, %i
+        \\    %pc = ptrindex.i32 %c, %i
+        \\    %x = load.i32 %pa [align(4)]
+        \\    %s = add %x, 5
+        \\    store %pc, %s [align(4)]
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1)
+        \\done:
+        \\    ret
+        \\}
+        \\func @four(%p: ptr<host>, %q: ptr<host>) -> void {
+        \\entry:
+        \\    %q1 = ptradd %q, 4
+        \\    %q2 = ptradd %q, 8
+        \\    %q3 = ptradd %q, 12
+        \\    %p1 = ptradd %p, 4
+        \\    %p2 = ptradd %p, 8
+        \\    %p3 = ptradd %p, 12
+        \\    %x0 = load.i32 %p [align(4)]
+        \\    %x1 = load.i32 %p1 [align(4)]
+        \\    %x2 = load.i32 %p2 [align(4)]
+        \\    %x3 = load.i32 %p3 [align(4)]
+        \\    %y0 = xor %x0, 3
+        \\    %y1 = xor %x1, 3
+        \\    %y2 = xor %x2, 3
+        \\    %y3 = xor %x3, 3
+        \\    store %q, %y0 [align(4)]
+        \\    store %q1, %y1 [align(4)]
+        \\    store %q2, %y2 [align(4)]
+        \\    store %q3, %y3 [align(4)]
+        \\    ret
+        \\}
+    ;
+    for ([_]struct { t: target_mod.Target, f: features_mod.TargetFeatures }{
+        .{ .t = tgt, .f = v3 },
+        .{ .t = target_mod.Target.aarch64_macos, .f = features_mod.TargetFeatures.baselineFor(target_mod.Target.aarch64_macos) },
+    }) |cfg| {
+        var nm = try parseVerified(&ctx, narrow_src);
+        defer nm.deinit();
+        var nb = budget_mod.WorkBudget.forOptLevel(2);
+        var rl = budget_mod.RemarkLog.init(testing.allocator, 64);
+        defer rl.deinit();
+        const ns = try run(testing.allocator, &nm, cfg.t, cfg.f, .{}, &nb, &rl);
+        try testing.expectEqual(@as(u32, 1), ns.loops_vectorized);
+        try testing.expectEqual(@as(u32, 1), ns.slp_groups);
+        // The 256-bit attempt is not reported as a miss once 128 bits succeed.
+        try testing.expectEqual(@as(u32, 0), countRemarks(&rl, loop_vec.pass_id, .missed, null));
+        var nw: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer nw.deinit();
+        try printer.printModule(&nm, &nw.writer);
+        try testing.expect(std.mem.indexOf(u8, nw.written(), "vec<4, i32>") != null);
+        try testing.expect(std.mem.indexOf(u8, nw.written(), "vec<8, i32>") == null);
+    }
+}
+
+test "H05 VectorCostModel: 256-bit AVX2 pricing follows the ymm lowering" {
+    const tgt = target_mod.Target.x86_64_linux;
+    const v3 = cost_mod.VectorCostModel.init(tgt, try features_mod.parseCpuAndFeatures(tgt, "x86-64-v3", null));
+    try testing.expectEqual(@as(u16, 256), v3.max_vector_bits);
+    try testing.expectEqualSlices(u16, &.{ 256, 128 }, v3.widths());
+    // Native VEX.256 forms cost what their 128-bit forms cost.
+    try testing.expectEqual(v3.vectorCost(.fp_alu, 32, true, 4).?, v3.vectorCost(.fp_alu, 32, true, 8).?);
+    try testing.expectEqual(v3.vectorCost(.int_alu, 32, false, 4).?, v3.vectorCost(.int_alu, 32, false, 8).?);
+    try testing.expectEqual(v3.vectorCost(.int_mul, 32, false, 4).?, v3.vectorCost(.int_mul, 32, false, 8).?);
+    // i8/i16 lane arithmetic has no VEX.256 form in the backend: split + join costs more than twice.
+    try testing.expect(v3.vectorCost(.int_alu, 16, false, 16).? > 2 * v3.vectorCost(.int_alu, 16, false, 8).?);
+    try testing.expect(v3.vectorCost(.int_mul, 64, false, 4).? > 2 * v3.vectorCost(.int_mul, 64, false, 2).?);
+    // Widths other than 128/256 and FP reductions stay unsupported.
+    try testing.expectEqual(@as(?u32, null), v3.vectorCost(.int_alu, 32, false, 16));
+    try testing.expectEqual(@as(?u32, null), v3.vectorCost(.reduce_add, 32, true, 8));
+    // AVX without AVX2, and every AArch64 profile, stay at 128 bits.
+    const avx = cost_mod.VectorCostModel.init(tgt, try features_mod.parseCpuAndFeatures(tgt, null, "+avx"));
+    try testing.expectEqual(@as(?u32, null), avx.vectorCost(.fp_alu, 32, true, 8));
+    const arm = cost_mod.VectorCostModel.init(target_mod.Target.aarch64_macos, features_mod.TargetFeatures.baselineFor(target_mod.Target.aarch64_macos));
+    try testing.expectEqualSlices(u16, &.{128}, arm.widths());
+}
+
+test "H06 interleaved vector loops (IC=2) keep interpreter parity and split reduction accumulators" {
+    const context = @import("../core/context.zig");
+    const printer = @import("../hir/printer.zig");
+    var ctx = context.Context.init(testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+
+    for ([_]target_mod.Target{ .x86_64_linux, .aarch64_linux }) |tgt| {
+        const feats = if (tgt.arch == .x86_64) try features_mod.parseCpuAndFeatures(tgt, "x86-64-v3", null) else features_mod.TargetFeatures.baselineFor(tgt);
+        var base = try parseVerified(&ctx, fixture_src);
+        defer base.deinit();
+        var vec = try parseVerified(&ctx, fixture_src);
+        defer vec.deinit();
+        var budget = budget_mod.WorkBudget.forOptLevel(3);
+        const stats = try run(testing.allocator, &vec, tgt, feats, .{ .loop = .{ .interleave = 2 } }, &budget, null);
+        try testing.expectEqual(@as(u32, 5), stats.loops_vectorized);
+        var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer aw.deinit();
+        try printer.printModule(&vec, &aw.writer);
+        // Each reduction carries two vector accumulators combined at exit.
+        if (std.mem.indexOf(u8, aw.written(), "reduce.add") == null) return error.TestUnexpectedResult;
+        try checkDifferential(&base, &vec, tgt);
+    }
+}
+
+test "H06 O3 pipeline: interleaving + unrolling keep interpreter parity; O2 neither interleaves nor unrolls; vector epilogues stay rolled" {
+    const context = @import("../core/context.zig");
+    const pipeline = @import("pipeline.zig");
+    var ctx = context.Context.init(testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+
+    for ([_]target_mod.Target{ .x86_64_linux, .aarch64_linux }) |tgt| {
+        const feats = if (tgt.arch == .x86_64) try features_mod.parseCpuAndFeatures(tgt, "x86-64-v3", null) else features_mod.TargetFeatures.baselineFor(tgt);
+        var base = try parseVerified(&ctx, fixture_src);
+        defer base.deinit();
+        var o2 = try parseVerified(&ctx, fixture_src);
+        defer o2.deinit();
+        var o3 = try parseVerified(&ctx, fixture_src);
+        defer o3.deinit();
+        const m2 = try pipeline.runWithFeatures(testing.allocator, &o2, tgt, feats, .o2, null);
+        const m3 = try pipeline.runWithFeatures(testing.allocator, &o3, tgt, feats, .o3, null);
+        try testing.expectEqual(@as(u32, 0), m2.loops_unrolled);
+        try testing.expect(m3.loops_vectorized > 0);
+        // Only the fixture's scalar init loops (not vectorized epilogues) are unrolled at O3.
+        try testing.expect(m3.loops_unrolled > 0);
+        try checkDifferential(&base, &o2, tgt);
+        try checkDifferential(&base, &o3, tgt);
+    }
 }

@@ -368,6 +368,40 @@ pub const X64Buffer = struct {
     pub fn cmpImm32(self: *X64Buffer, w: Width, dst: abi.Gpr, imm: i32) !void {
         try self.emitAluImm32(w, 7, dst, imm);
     }
+    pub fn andImm32(self: *X64Buffer, w: Width, dst: abi.Gpr, imm: i32) !void {
+        try self.emitAluImm32(w, 4, dst, imm);
+    }
+    pub fn orImm32(self: *X64Buffer, w: Width, dst: abi.Gpr, imm: i32) !void {
+        try self.emitAluImm32(w, 1, dst, imm);
+    }
+    pub fn xorImm32(self: *X64Buffer, w: Width, dst: abi.Gpr, imm: i32) !void {
+        try self.emitAluImm32(w, 6, dst, imm);
+    }
+
+    fn emitShiftImm(self: *X64Buffer, w: Width, subop: u4, dst: abi.Gpr, amount: u6) !void {
+        const d = @backingInt(dst);
+        try self.emitRex(w == .w64, 0, 0, d, false);
+        try self.emitByte(0xc1);
+        try self.emitModRmReg(subop, d);
+        try self.emitByte(amount);
+    }
+    pub fn shlImm(self: *X64Buffer, w: Width, dst: abi.Gpr, amount: u6) !void {
+        try self.emitShiftImm(w, 4, dst, amount);
+    }
+    pub fn shrImm(self: *X64Buffer, w: Width, dst: abi.Gpr, amount: u6) !void {
+        try self.emitShiftImm(w, 5, dst, amount);
+    }
+    pub fn sarImm(self: *X64Buffer, w: Width, dst: abi.Gpr, amount: u6) !void {
+        try self.emitShiftImm(w, 7, dst, amount);
+    }
+
+    /// Unsigned `mul r/m`: rdx:rax = rax * src (CF = OF = high half nonzero).
+    pub fn mulGpr(self: *X64Buffer, w: Width, src: abi.Gpr) !void {
+        const d = @backingInt(src);
+        try self.emitRex(w == .w64, 0, 0, d, false);
+        try self.emitByte(0xf7);
+        try self.emitModRmReg(4, d);
+    }
 
     pub fn imulGpr(self: *X64Buffer, w: Width, dst: abi.Gpr, src: abi.Gpr) !void {
         const d = @backingInt(dst);
@@ -413,6 +447,57 @@ pub const X64Buffer = struct {
     }
     pub fn rorCl(self: *X64Buffer, w: Width, dst: abi.Gpr) !void {
         try self.emitShiftCl(w, 1, dst);
+    }
+
+    /// `rol/ror ax|al, cl`: 8/16-bit rotates need the operand-sized form, a 32-bit rotate
+    /// would carry bits through positions [bits, 32). Only `rax` is accepted (no REX needed).
+    pub const NarrowWidth = enum { b8, b16 };
+    pub fn rotNarrowRaxCl(self: *X64Buffer, nw: NarrowWidth, right: bool) !void {
+        const subop: u8 = if (right) 1 else 0;
+        switch (nw) {
+            .b16 => {
+                try self.emitByte(0x66);
+                try self.emitByte(0xd3);
+            },
+            .b8 => try self.emitByte(0xd2),
+        }
+        try self.emitByte(0xc0 | (subop << 3));
+    }
+
+    /// `rol/ror r8|r16, cl` on any GPR (REX forced for spl/bpl/sil/dil byte forms).
+    pub fn rotNarrowCl(self: *X64Buffer, nw: NarrowWidth, right: bool, dst: abi.Gpr) !void {
+        const d = @backingInt(dst);
+        const subop: u4 = if (right) 1 else 0;
+        switch (nw) {
+            .b16 => {
+                try self.emitByte(0x66);
+                try self.emitRex(false, 0, 0, d, false);
+                try self.emitByte(0xd3);
+            },
+            .b8 => {
+                try self.emitRex(false, 0, 0, d, d >= 4);
+                try self.emitByte(0xd2);
+            },
+        }
+        try self.emitModRmReg(subop, d);
+    }
+
+    /// `cmp r/m8, r8` / `cmp r/m16, r16`: operand-sized compare for 8/16-bit values.
+    pub fn cmpGprNarrow(self: *X64Buffer, nw: NarrowWidth, lhs: abi.Gpr, rhs: abi.Gpr) !void {
+        const l = @backingInt(lhs);
+        const r = @backingInt(rhs);
+        switch (nw) {
+            .b16 => {
+                try self.emitByte(0x66);
+                try self.emitRex(false, r, 0, l, false);
+                try self.emitByte(0x39);
+            },
+            .b8 => {
+                try self.emitRex(false, r, 0, l, l >= 4 or r >= 4);
+                try self.emitByte(0x38);
+            },
+        }
+        try self.emitModRmReg(r, l);
     }
 
     pub fn cdq(self: *X64Buffer) !void {
@@ -468,6 +553,26 @@ pub const X64Buffer = struct {
         try self.emitRex(w == .w64, d, 0, s, false);
         try self.emitByte(0x0f);
         try self.emitByte(0xbd);
+        try self.emitModRmReg(d, s);
+    }
+
+    /// `bsr dst, src` (baseline, no LZCNT): index of the highest set bit; dst undefined if src = 0.
+    pub fn bsr(self: *X64Buffer, w: Width, dst: abi.Gpr, src: abi.Gpr) !void {
+        const d = @backingInt(dst);
+        const s = @backingInt(src);
+        try self.emitRex(w == .w64, d, 0, s, false);
+        try self.emitByte(0x0f);
+        try self.emitByte(0xbd);
+        try self.emitModRmReg(d, s);
+    }
+
+    /// `bsf dst, src` (baseline, no BMI1): index of the lowest set bit; dst undefined if src = 0.
+    pub fn bsf(self: *X64Buffer, w: Width, dst: abi.Gpr, src: abi.Gpr) !void {
+        const d = @backingInt(dst);
+        const s = @backingInt(src);
+        try self.emitRex(w == .w64, d, 0, s, false);
+        try self.emitByte(0x0f);
+        try self.emitByte(0xbc);
         try self.emitModRmReg(d, s);
     }
 
@@ -720,6 +825,61 @@ pub const X64Buffer = struct {
     }
 
     // --- SSE2 / SSE4.1 128-bit ---
+
+    fn emitSseRegRm(self: *X64Buffer, pp: ?u8, map_byte2: ?u8, opcode: u8, reg: u4, rm: u4) !void {
+        if (pp) |p| try self.emitByte(p);
+        try self.emitRex(false, reg, 0, rm, false);
+        try self.emitByte(0x0f);
+        if (map_byte2) |m2| try self.emitByte(m2);
+        try self.emitByte(opcode);
+        try self.emitModRmReg(reg, rm);
+    }
+
+    /// Any 66-prefixed packed-integer or packed-FP reg,reg operation (`map_byte2` 0x38 for SSSE3/SSE4).
+    pub fn sse66(self: *X64Buffer, map_byte2: ?u8, opcode: u8, dst: abi.Xmm, src: abi.Xmm) !void {
+        try self.emitSseRegRm(0x66, map_byte2, opcode, @backingInt(dst), @backingInt(src));
+    }
+    /// Unprefixed packed-single reg,reg operation (0F opcode).
+    pub fn ssePs(self: *X64Buffer, opcode: u8, dst: abi.Xmm, src: abi.Xmm) !void {
+        try self.emitSseRegRm(null, null, opcode, @backingInt(dst), @backingInt(src));
+    }
+    /// PEXTRW r32, xmm, imm8 (SSE2): zero-extended 16-bit lane.
+    pub fn pextrw(self: *X64Buffer, dst: abi.Gpr, src: abi.Xmm, lane: u8) !void {
+        try self.emitSseRegRm(0x66, null, 0xc5, @backingInt(dst), @backingInt(src));
+        try self.emitByte(lane);
+    }
+    /// PINSRW xmm, r32, imm8 (SSE2).
+    pub fn pinsrw(self: *X64Buffer, dst: abi.Xmm, src: abi.Gpr, lane: u8) !void {
+        try self.emitSseRegRm(0x66, null, 0xc4, @backingInt(dst), @backingInt(src));
+        try self.emitByte(lane);
+    }
+    /// PMOVMSKB r32, xmm (SSE2).
+    pub fn pmovmskb(self: *X64Buffer, dst: abi.Gpr, src: abi.Xmm) !void {
+        try self.emitSseRegRm(0x66, null, 0xd7, @backingInt(dst), @backingInt(src));
+    }
+    pub const PackedShift = enum { srlw, sraw, sllw, srld, srad, slld, srlq, sllq, srldq, slldq };
+    /// Packed shift by immediate (SSE2 66 0F 71/72/73 /n ib).
+    pub fn psImm(self: *X64Buffer, kind: PackedShift, dst: abi.Xmm, amount: u8) !void {
+        const op: u8, const sub: u4 = switch (kind) {
+            .srlw => .{ 0x71, 2 },
+            .sraw => .{ 0x71, 4 },
+            .sllw => .{ 0x71, 6 },
+            .srld => .{ 0x72, 2 },
+            .srad => .{ 0x72, 4 },
+            .slld => .{ 0x72, 6 },
+            .srlq => .{ 0x73, 2 },
+            .sllq => .{ 0x73, 6 },
+            .srldq => .{ 0x73, 3 },
+            .slldq => .{ 0x73, 7 },
+        };
+        try self.emitSseRegRm(0x66, null, op, sub, @backingInt(dst));
+        try self.emitByte(amount);
+    }
+    /// CMPPS/CMPPD with an explicit predicate (0 eq, 1 lt, 2 le, 3 unord, 4 neq, 5 nlt, 6 nle, 7 ord).
+    pub fn cmpPacked(self: *X64Buffer, fw: FpWidth, dst: abi.Xmm, src: abi.Xmm, pred: u8) !void {
+        try self.emitSseRegRm(if (fw == .f64) 0x66 else null, null, 0xc2, @backingInt(dst), @backingInt(src));
+        try self.emitByte(pred);
+    }
 
     fn emitSsePacked(self: *X64Buffer, pp: ?u8, map_byte2: ?u8, opcode: u8, dst: abi.Xmm, src: abi.Xmm) !void {
         const d = @backingInt(dst);
@@ -985,6 +1145,10 @@ pub const X64Buffer = struct {
     }
     pub fn vfmadd213pd(self: *X64Buffer, l_256: bool, dst: abi.Xmm, s1: abi.Xmm, s2: abi.Xmm) !void {
         try self.emitVexReg3(true, l_256, 1, 2, 0xa8, dst, s1, s2);
+    }
+    /// dst = s1 * s2 + dst (VFMADD231PS/PD).
+    pub fn vfmadd231(self: *X64Buffer, is64: bool, l_256: bool, dst: abi.Xmm, s1: abi.Xmm, s2: abi.Xmm) !void {
+        try self.emitVexReg3(is64, l_256, 1, 2, 0xb8, dst, s1, s2);
     }
 
     pub fn vbroadcastss256(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {
@@ -1315,4 +1479,95 @@ test "x86-64 NaN canonicalization SSE goldens verified against clang/objdump" {
         0xc1, 0x0b,
     };
     try std.testing.expectEqualSlices(u8, &expected, xb.bytes.items);
+}
+
+test "x86-64 narrow rotate goldens verified against clang/objdump (H02 fuzz regression)" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.rotNarrowRaxCl(.b16, false); // rolw %cl, %ax: 66 d3 c0
+    try xb.rotNarrowRaxCl(.b16, true); // rorw %cl, %ax: 66 d3 c8
+    try xb.rotNarrowRaxCl(.b8, false); // rolb %cl, %al: d2 c0
+    try xb.rotNarrowRaxCl(.b8, true); // rorb %cl, %al: d2 c8
+    try std.testing.expectEqualSlices(u8, &.{ 0x66, 0xd3, 0xc0, 0x66, 0xd3, 0xc8, 0xd2, 0xc0, 0xd2, 0xc8 }, xb.bytes.items);
+}
+
+test "x86-64 bsr/bsf goldens verified against clang/objdump (baseline clz/ctz)" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.bsr(.w32, .rax, .r10); // bsr %r10d, %eax: 41 0f bd c2
+    try xb.bsr(.w64, .rax, .r10); // bsr %r10, %rax: 49 0f bd c2
+    try xb.bsf(.w32, .rax, .r10); // bsf %r10d, %eax: 41 0f bc c2
+    try xb.bsf(.w64, .rax, .r10); // bsf %r10, %rax: 49 0f bc c2
+    try xb.bsr(.w32, .r9, .rax); // bsr %eax, %r9d: 44 0f bd c8
+    try std.testing.expectEqualSlices(u8, &.{
+        0x41, 0x0f, 0xbd, 0xc2, 0x49, 0x0f, 0xbd, 0xc2, 0x41, 0x0f, 0xbc, 0xc2, 0x49, 0x0f, 0xbc, 0xc2, 0x44, 0x0f, 0xbd, 0xc8,
+    }, xb.bytes.items);
+}
+
+test "x86-64 narrow compare and any-register narrow rotate goldens verified against clang/objdump" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.cmpGprNarrow(.b8, .rsi, .rdi); // cmpb %dil, %sil: 40 38 fe
+    try xb.cmpGprNarrow(.b8, .r8, .rax); // cmpb %al, %r8b: 41 38 c0
+    try xb.cmpGprNarrow(.b16, .rcx, .rdx); // cmpw %dx, %cx: 66 39 d1
+    try xb.rotNarrowCl(.b8, false, .r9); // rolb %cl, %r9b: 41 d2 c1
+    try xb.rotNarrowCl(.b16, true, .rsi); // rorw %cl, %si: 66 d3 ce
+    try xb.rotNarrowCl(.b8, false, .rdi); // rolb %cl, %dil: 40 d2 c7
+    try xb.cmpGprNarrow(.b16, .r9, .r12); // cmpw %r12w, %r9w: 66 45 39 e1
+    try xb.rotNarrowCl(.b8, true, .rbx); // rorb %cl, %bl: d2 cb
+    try std.testing.expectEqualSlices(u8, &.{
+        0x40, 0x38, 0xfe, 0x41, 0x38, 0xc0, 0x66, 0x39, 0xd1, 0x41, 0xd2, 0xc1, 0x66, 0xd3, 0xce,
+        0x40, 0xd2, 0xc7, 0x66, 0x45, 0x39, 0xe1, 0xd2, 0xcb,
+    }, xb.bytes.items);
+}
+
+test "x86-64 SSE2 lane, mask, packed-shift and compare goldens verified against clang/objdump" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.pextrw(.rax, .xmm1, 3); // pextrw eax, xmm1, 3
+    try xb.pextrw(.r9, .xmm12, 7); // pextrw r9d, xmm12, 7
+    try xb.pinsrw(.xmm2, .rcx, 5); // pinsrw xmm2, ecx, 5
+    try xb.pinsrw(.xmm13, .r10, 0); // pinsrw xmm13, r10d, 0
+    try xb.pmovmskb(.rdx, .xmm9); // pmovmskb edx, xmm9
+    try xb.psImm(.srlw, .xmm3, 8); // psrlw xmm3, 8
+    try xb.psImm(.sllq, .xmm11, 32); // psllq xmm11, 32
+    try xb.psImm(.srad, .xmm0, 31); // psrad xmm0, 31
+    try xb.psImm(.srldq, .xmm8, 4); // psrldq xmm8, 4
+    try xb.cmpPacked(.f32, .xmm1, .xmm2, 1); // cmpltps xmm1, xmm2
+    try xb.cmpPacked(.f64, .xmm10, .xmm4, 7); // cmpordpd xmm10, xmm4
+    try xb.sse66(null, 0x66, .xmm5, .xmm14); // pcmpgtd xmm5, xmm14
+    try xb.sse66(0x38, 0x29, .xmm1, .xmm2); // pcmpeqq xmm1, xmm2
+    try xb.sse66(null, 0xf4, .xmm9, .xmm1); // pmuludq xmm9, xmm1
+    try xb.ssePs(0x5d, .xmm2, .xmm3); // minps xmm2, xmm3
+    try xb.vfmadd231(false, false, .xmm1, .xmm2, .xmm3); // vfmadd231ps xmm1, xmm2, xmm3
+    try xb.vfmadd231(true, false, .xmm9, .xmm12, .xmm4); // vfmadd231pd xmm9, xmm12, xmm4
+    try std.testing.expectEqualSlices(u8, &.{
+        0x66, 0x0f, 0xc5, 0xc1, 0x03, 0x66, 0x45, 0x0f, 0xc5, 0xcc, 0x07, 0x66, 0x0f, 0xc4, 0xd1, 0x05,
+        0x66, 0x45, 0x0f, 0xc4, 0xea, 0x00, 0x66, 0x41, 0x0f, 0xd7, 0xd1, 0x66, 0x0f, 0x71, 0xd3, 0x08,
+        0x66, 0x41, 0x0f, 0x73, 0xf3, 0x20, 0x66, 0x0f, 0x72, 0xe0, 0x1f, 0x66, 0x41, 0x0f, 0x73, 0xd8,
+        0x04, 0x0f, 0xc2, 0xca, 0x01, 0x66, 0x44, 0x0f, 0xc2, 0xd4, 0x07, 0x66, 0x41, 0x0f, 0x66, 0xee,
+        0x66, 0x0f, 0x38, 0x29, 0xca, 0x66, 0x44, 0x0f, 0xf4, 0xc9, 0x0f, 0x5d, 0xd3, 0xc4, 0xe2, 0x69,
+        0xb8, 0xcb, 0xc4, 0x62, 0x99, 0xb8, 0xcc,
+    }, xb.bytes.items);
+}
+
+test "x86-64 immediate ALU, immediate shift and unsigned mul goldens verified against clang/objdump" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.andImm32(.w32, .rax, 1); // andl $1, %eax: 83 e0 01
+    try xb.andImm32(.w64, .r9, 0x7fffffff); // andq $0x7fffffff, %r9: 49 81 e1 ff ff ff 7f
+    try xb.orImm32(.w32, .r10, 0x100); // orl $0x100, %r10d: 41 81 ca 00 01 00 00
+    try xb.xorImm32(.w32, .rsi, 1); // xorl $1, %esi: 83 f6 01
+    try xb.shrImm(.w64, .r11, 32); // shrq $32, %r11: 49 c1 eb 20
+    try xb.shlImm(.w64, .rdi, 3); // shlq $3, %rdi: 48 c1 e7 03
+    try xb.sarImm(.w32, .rcx, 16); // sarl $16, %ecx: c1 f9 10
+    try xb.shrImm(.w32, .r8, 16); // shrl $16, %r8d: 41 c1 e8 10
+    try xb.mulGpr(.w64, .rcx); // mulq %rcx: 48 f7 e1
+    try xb.mulGpr(.w64, .r12); // mulq %r12: 49 f7 e4
+    try xb.adcGpr(.w64, .rax, .rax); // adcq %rax, %rax: 48 11 c0
+    try std.testing.expectEqualSlices(u8, &.{
+        0x83, 0xe0, 0x01, 0x49, 0x81, 0xe1, 0xff, 0xff, 0xff, 0x7f, 0x41, 0x81, 0xca, 0x00, 0x01, 0x00, 0x00,
+        0x83, 0xf6, 0x01, 0x49, 0xc1, 0xeb, 0x20, 0x48, 0xc1, 0xe7, 0x03, 0xc1, 0xf9, 0x10, 0x41, 0xc1, 0xe8,
+        0x10, 0x48, 0xf7, 0xe1, 0x49, 0xf7, 0xe4, 0x48, 0x11, 0xc0,
+    }, xb.bytes.items);
 }

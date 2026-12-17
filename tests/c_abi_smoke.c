@@ -24,7 +24,7 @@ static int check_status_name(hc_status_t code, const char *expected) {
 int main(void) {
     /* 1. ABI version & status names */
     const uint32_t abi = hc_get_abi_version();
-    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 1);
+    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 2);
     if (check_status_name(HC_STATUS_OK, "ok") != 0) return 1;
     if (check_status_name(HC_STATUS_INVALID_ARGUMENT, "invalid_argument") != 0) return 1;
     if (check_status_name(HC_STATUS_VERIFICATION_FAILED, "verification_failed") != 0) return 1;
@@ -76,7 +76,8 @@ int main(void) {
     CHECK(ptr_bits == 64u);
 
     uint32_t cap_flags = 0;
-    const uint32_t expected_caps = HC_CAP_INTERPRETER | HC_CAP_AOT_O0 | HC_CAP_PIC_BASELINE;
+    const uint32_t expected_caps = HC_CAP_INTERPRETER | HC_CAP_AOT_O0 | HC_CAP_PIC_BASELINE | HC_CAP_AOT_O1 |
+        HC_CAP_AOT_O2 | HC_CAP_AOT_O3 | HC_CAP_AOT_OS | HC_CAP_AOT_OZ | HC_CAP_SIMD128;
     CHECK(hc_target_get_capabilities(tgt, &cap_flags) == HC_STATUS_OK);
     CHECK(cap_flags == expected_caps);
     CHECK((cap_flags & (HC_CAP_JIT | HC_CAP_NFE | HC_CAP_GPU)) == 0u);
@@ -266,6 +267,56 @@ int main(void) {
     hc_buffer_destroy(obj_buf);
     obj_buf = NULL;
     hc_target_destroy(win_x64);
+
+    /* ABI 0.2: CPU/feature negotiation is reported and honored by hc_emit_object. */
+    {
+        hc_target_t *x64 = NULL;
+        CHECK(hc_target_create(ctx, (const uint8_t *)x64_triple, strlen(x64_triple), &x64) == HC_STATUS_OK);
+        const char *feat = NULL;
+        uint64_t feat_len = 0;
+        uint32_t caps = 0;
+        CHECK(hc_target_get_features(x64, &feat, &feat_len) == HC_STATUS_OK);
+        CHECK(feat_len == 5u && memcmp(feat, "+sse2", 5) == 0);
+        CHECK(hc_target_get_capabilities(x64, &caps) == HC_STATUS_OK);
+        CHECK((caps & HC_CAP_SIMD128) != 0u && (caps & HC_CAP_SIMD256) == 0u);
+
+        /* ffloor needs SSE4.1 roundsd: rejected at baseline, emitted for x86-64-v2. */
+        const char *floor_hir =
+            "hir 0.1\nmodule @fl\n"
+            "func @fl(%x: f64) -> f64 [cc(c), export] {\nentry:\n    %r = ffloor %x\n    ret %r\n}\n";
+        hc_module_t *fmod = NULL;
+        CHECK(hc_module_parse(ctx, (const uint8_t *)floor_hir, strlen(floor_hir), &fmod, &diag) == HC_STATUS_OK);
+        CHECK(hc_module_verify(fmod, &diag) == HC_STATUS_OK);
+        CHECK(hc_emit_object(fmod, x64, HC_OPT_O0, &obj_buf, &diag) == HC_STATUS_UNSUPPORTED);
+        CHECK(obj_buf == NULL && diag != NULL);
+        hc_diagnostics_destroy(diag);
+        diag = NULL;
+
+        /* Invalid names keep the previous selection. */
+        CHECK(hc_target_set_cpu(x64, (const uint8_t *)"pentium", 7u, NULL, 0u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_target_set_cpu(x64, NULL, 0u, (const uint8_t *)"sse4.1", 6u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_target_set_cpu(NULL, NULL, 0u, NULL, 0u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_target_get_features(x64, &feat, &feat_len) == HC_STATUS_OK);
+        CHECK(feat_len == 5u && memcmp(feat, "+sse2", 5) == 0);
+
+        CHECK(hc_target_set_cpu(x64, (const uint8_t *)"x86-64-v2", 9u, NULL, 0u) == HC_STATUS_OK);
+        CHECK(hc_target_get_features(x64, &feat, &feat_len) == HC_STATUS_OK);
+        CHECK(feat_len == strlen("+sse2,+sse4.1,+popcnt") && memcmp(feat, "+sse2,+sse4.1,+popcnt", (size_t)feat_len) == 0);
+        CHECK(hc_emit_object(fmod, x64, HC_OPT_O0, &obj_buf, &diag) == HC_STATUS_OK);
+        CHECK(diag == NULL && obj_buf != NULL);
+        hc_buffer_destroy(obj_buf);
+        obj_buf = NULL;
+
+        CHECK(hc_target_set_cpu(x64, (const uint8_t *)"x86-64-v3", 9u, NULL, 0u) == HC_STATUS_OK);
+        CHECK(hc_target_get_capabilities(x64, &caps) == HC_STATUS_OK);
+        CHECK((caps & HC_CAP_SIMD256) != 0u);
+        CHECK(hc_target_set_cpu(x64, (const uint8_t *)"x86-64-v3", 9u, (const uint8_t *)"-avx2", 5u) == HC_STATUS_OK);
+        CHECK(hc_target_get_capabilities(x64, &caps) == HC_STATUS_OK);
+        CHECK((caps & HC_CAP_SIMD256) == 0u);
+
+        CHECK(hc_module_destroy(fmod) == HC_STATUS_OK);
+        hc_target_destroy(x64);
+    }
 
     CHECK(hc_emit_object(mod, tgt, HC_OPT_O0, &obj_buf, &diag) == HC_STATUS_OK);
     CHECK(diag == NULL && obj_buf != NULL);

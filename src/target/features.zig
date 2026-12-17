@@ -61,6 +61,29 @@ pub const TargetFeatures = union(target_mod.Arch) {
     }
 };
 
+/// Writes the effective feature set as a canonical, deterministic `+f1,+f2` list in the same
+/// spelling `parseCpuAndFeatures` accepts (declaration order; `sse4_1` is spelled `sse4.1`).
+/// Returns the written slice, or `error.NoSpaceLeft` if `buf` is too small.
+pub fn writeCanonical(tf: TargetFeatures, buf: []u8) error{NoSpaceLeft}![]const u8 {
+    var len: usize = 0;
+    switch (tf) {
+        inline else => |f| {
+            inline for (@typeInfo(@TypeOf(f)).@"struct".field_names) |fname| {
+                if (@field(f, fname)) {
+                    const name = comptime if (std.mem.eql(u8, fname, "sse4_1")) "sse4.1" else fname;
+                    const sep: []const u8 = if (len == 0) "+" else ",+";
+                    if (len + sep.len + name.len > buf.len) return error.NoSpaceLeft;
+                    @memcpy(buf[len..][0..sep.len], sep);
+                    len += sep.len;
+                    @memcpy(buf[len..][0..name.len], name);
+                    len += name.len;
+                }
+            }
+        },
+    }
+    return buf[0..len];
+}
+
 pub const FeatureParseError = error{
     InvalidCpu,
     InvalidFeature,
@@ -698,4 +721,18 @@ test "M05-V04 atomic capability legalization accepts i8..i64 system scope and re
         try std.testing.expectEqual(LegalizationAction.unsupported, legalizeAtomicOp(tgt, .atomic_rmw_add, .i32, .workgroup).action);
         try std.testing.expectEqual(LegalizationAction.unsupported, legalizeAtomicOp(tgt, .fence, .void, .device).action);
     }
+}
+
+test "canonical feature list round-trips through parseCpuAndFeatures" {
+    var buf: [256]u8 = undefined;
+    const x64 = target_mod.Target.x86_64_linux;
+    try std.testing.expectEqualStrings("+sse2", try writeCanonical(TargetFeatures.baselineFor(x64), &buf));
+    const v3 = try parseCpuAndFeatures(x64, "x86-64-v3", null);
+    const v3_str = try writeCanonical(v3, &buf);
+    try std.testing.expectEqualStrings("+sse2,+sse4.1,+popcnt,+bmi1,+lzcnt,+avx,+avx2,+fma", v3_str);
+    const again = try parseCpuAndFeatures(x64, null, v3_str);
+    try std.testing.expectEqualDeep(v3, again);
+    try std.testing.expectEqualStrings("+fp,+neon", try writeCanonical(TargetFeatures.baselineFor(target_mod.Target.aarch64_macos), &buf));
+    var tiny: [4]u8 = undefined;
+    try std.testing.expectError(error.NoSpaceLeft, writeCanonical(v3, &tiny));
 }

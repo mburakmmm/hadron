@@ -12,6 +12,7 @@ const inliner_mod = @import("inliner.zig");
 const analysis_mod = @import("analysis_manager.zig");
 const dce_mod = @import("dce.zig");
 const vectorize_mod = @import("vectorize.zig");
+const unroll_mod = @import("loop_unroll.zig");
 
 /// Optimization levels. Numeric values are the stable `HC_OPT_*` / CLI `-O` encoding.
 pub const OptLevel = enum(u8) {
@@ -63,6 +64,10 @@ pub const LevelPolicy = struct {
     slp_vectorize: bool,
     max_guard_pairs: u32,
     max_loop_body_insts: u32,
+    /// O3 only (H06): vector iterations per vector-loop trip with split reduction accumulators.
+    interleave: u32 = 1,
+    /// O3 only (H06): bounded unrolling of counted scalar loops (factor 2-4, scalar remainder).
+    unroll: bool = false,
 
     pub fn forLevel(level: OptLevel) LevelPolicy {
         return switch (level) {
@@ -119,6 +124,8 @@ pub const LevelPolicy = struct {
                 .slp_vectorize = true,
                 .max_guard_pairs = 16,
                 .max_loop_body_insts = 512,
+                .interleave = 2,
+                .unroll = true,
             },
             .os => .{
                 .o1_rounds = 2,
@@ -130,6 +137,7 @@ pub const LevelPolicy = struct {
                     .single_site_bonus_insts = 8,
                     .max_caller_growth_insts = 16,
                     .max_inlines_per_module = 16,
+                    .size_mode = true,
                 },
                 .egraph = true,
                 .egraph_limits = .{},
@@ -148,6 +156,7 @@ pub const LevelPolicy = struct {
                     .single_site_bonus_insts = 0,
                     .max_caller_growth_insts = 4,
                     .max_inlines_per_module = 8,
+                    .size_mode = true,
                 },
                 .egraph = true,
                 .egraph_limits = .{ .max_enodes = 2048, .max_eclasses = 1024, .max_iterations = 6 },
@@ -169,6 +178,7 @@ pub const PassMetrics = struct {
     egraph_applied: u32 = 0,
     loops_vectorized: u32 = 0,
     slp_groups: u32 = 0,
+    loops_unrolled: u32 = 0,
     remarks_applied: u32 = 0,
     remarks_missed: u32 = 0,
 };
@@ -244,13 +254,22 @@ pub fn runWithFeatures(
         }
     }
 
+    // Headers of vectorized loops (their scalar epilogues): never unrolled.
+    var vec_headers: unroll_mod.SkipSet = .empty;
+    defer vec_headers.deinit(allocator);
     if (policy.loop_vectorize or policy.slp_vectorize) {
         if (!mod.isVerified()) try verifyOrFail(allocator, mod);
         var vb = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
         const vs = vectorize_mod.run(allocator, mod, target, features, .{
             .enable_loop = policy.loop_vectorize,
             .enable_slp = policy.slp_vectorize,
-            .loop = .{ .max_guard_pairs = policy.max_guard_pairs, .allow_runtime_alias_guards = policy.max_guard_pairs > 0, .max_body_insts = policy.max_loop_body_insts },
+            .loop = .{
+                .max_guard_pairs = policy.max_guard_pairs,
+                .allow_runtime_alias_guards = policy.max_guard_pairs > 0,
+                .max_body_insts = policy.max_loop_body_insts,
+                .interleave = policy.interleave,
+                .vectorized_headers = &vec_headers,
+            },
         }, &vb, remarks) catch |err| switch (err) {
             error.ModuleNotVerified, error.PostOptVerifyFailed => return error.PostOptVerifyFailed,
             else => |e| return e,
@@ -269,6 +288,21 @@ pub fn runWithFeatures(
                 if (func.is_declaration) continue;
                 _ = try dce_mod.run(allocator, &am, mod, @fromBackingInt(@intCast(f_idx)), &db, remarks);
             }
+        }
+    }
+
+    if (policy.unroll) {
+        if (!mod.isVerified()) try verifyOrFail(allocator, mod);
+        var ub = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+        for (mod.functions.items, 0..) |func, f_idx| {
+            if (func.is_declaration or ub.exhausted) continue;
+            metrics.loops_unrolled += try unroll_mod.run(allocator, mod, f_idx, .{}, &vec_headers, &ub, remarks);
+        }
+        metrics.total_rewrites += ub.rewrites;
+        if (ub.exhausted) metrics.budget_exhausted = true;
+        if (metrics.loops_unrolled > 0) {
+            metrics.any_changed = true;
+            try verifyOrFail(allocator, mod);
         }
     }
 

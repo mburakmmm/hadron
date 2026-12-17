@@ -1,19 +1,66 @@
-//! `zig build xcheck -- <out-dir>`: writes native objects of the shared M05 fixtures for every P0
+//! `zig build xcheck -- [out-dir] [fuzz-seed]`: writes native objects of the shared M05 fixtures for every P0
 //! target and optimization level, plus the C drivers, so they can be linked and executed on real
 //! hosts (x86-64 Linux/Windows, AArch64 Linux) that are not the build machine.
 //!
 //! Outputs: `vec_driver.c` (interpreter-derived expectations), `nan_canon_driver.c`,
 //! `atomics_litmus_driver.c` (pthread) and `avx2_vec_driver.c` (copied oracles; AVX2 objects only for `x86-64-v3`), and `<fixture>-<triple>-<cpu>-<level>.{o,obj}` for each combination.
+//! `fuzz*` are seeded random modules (`hadron.codegen.fuzz_gen`, H02) whose drivers hold
+//! interpreter results, all with the full operation profile: `fuzz` for AArch64, `fuzz_x86` and
+//! `fuzz_x86_sse2` (no FP rounding, so the SSE2 baseline runs too) for x86-64. The modules are also
+//! written as `<name>.hir` for reproduction.
+//! `manifest.tsv` lists `object<TAB>driver<TAB>triple<TAB>cpu` for `tools/xcheck_run.sh`.
+//!
+//! Every combination must compile, except the entries of `expected_unsupported`, which must be
+//! rejected with exactly the listed error. Any other outcome makes the tool exit non-zero.
 const std = @import("std");
 const hadron = @import("hadron");
 
 const Cpu = struct { name: []const u8, cpu: ?[]const u8 };
+
+const ExpectedUnsupported = struct {
+    fixture: []const u8,
+    arch: hadron.target.descriptor.Arch,
+    cpu: []const u8,
+    err: anyerror,
+    reason: []const u8,
+};
+
+/// Combinations rejected by design (at every optimization level). Keep this list exact: an entry
+/// that starts compiling fails the run just like an unexpected rejection does.
+const expected_unsupported = [_]ExpectedUnsupported{
+    .{ .fixture = "nan_canon", .arch = .x86_64, .cpu = "baseline", .err = error.UnsupportedInstruction, .reason = "ffloor/fceil/ftrunc/froundeven need SSE4.1 roundss/roundsd" },
+    .{ .fixture = "fuzz_x86", .arch = .x86_64, .cpu = "baseline", .err = error.UnsupportedInstruction, .reason = "ffloor/fceil/ftrunc/froundeven need SSE4.1 roundss/roundsd" },
+};
+
+fn expectedFor(fixture: []const u8, arch: hadron.target.descriptor.Arch, cpu: []const u8) ?ExpectedUnsupported {
+    for (expected_unsupported) |e| {
+        if (e.arch == arch and std.mem.eql(u8, e.fixture, fixture) and std.mem.eql(u8, e.cpu, cpu)) return e;
+    }
+    return null;
+}
+
+fn driverFor(fixture: []const u8) []const u8 {
+    if (std.mem.eql(u8, fixture, "vec")) return "vec_driver.c";
+    if (std.mem.eql(u8, fixture, "nan_canon")) return "nan_canon_driver.c";
+    if (std.mem.eql(u8, fixture, "atomics_litmus")) return "atomics_litmus_driver.c";
+    if (std.mem.eql(u8, fixture, "avx2_vec")) return "avx2_vec_driver.c";
+    if (std.mem.eql(u8, fixture, "conv_edge")) return "conv_edge_driver.c";
+    if (std.mem.eql(u8, fixture, "int_edge")) return "int_edge_driver.c";
+    if (std.mem.eql(u8, fixture, "wide_ops")) return "wide_ops_driver.c";
+    if (std.mem.eql(u8, fixture, "fuzz")) return "fuzz_driver.c";
+    if (std.mem.eql(u8, fixture, "fuzz_x86")) return "fuzz_x86_driver.c";
+    if (std.mem.eql(u8, fixture, "fuzz_x86_sse2")) return "fuzz_x86_sse2_driver.c";
+    unreachable;
+}
 
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const out_path = if (args.len > 1) args[1] else "zig-out/xcheck";
+    const fuzz_seed: u64 = if (args.len > 2) try std.fmt.parseInt(u64, args[2], 0) else 0x4844_524e_4832;
+    // Optional third argument `x86-stack`: compile x86-64 with the stack-slot backend (H04 baseline).
+    x86_stack_backend = args.len > 3 and std.mem.eql(u8, args[3], "x86-stack");
 
     const cwd = std.Io.Dir.cwd();
     var out = try cwd.createDirPathOpen(io, out_path, .{});
@@ -35,6 +82,21 @@ pub fn main(init: std.process.Init) !void {
     const atomics_driver = try cwd.readFileAlloc(io, "tests/fixtures/atomics_litmus_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(atomics_driver);
     try out.writeFile(io, .{ .sub_path = "atomics_litmus_driver.c", .data = atomics_driver });
+    const conv_src = try cwd.readFileAlloc(io, "tests/fixtures/conv_edge.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(conv_src);
+    const conv_driver = try cwd.readFileAlloc(io, "tests/fixtures/conv_edge_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(conv_driver);
+    try out.writeFile(io, .{ .sub_path = "conv_edge_driver.c", .data = conv_driver });
+    const int_src = try cwd.readFileAlloc(io, "tests/fixtures/int_edge.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(int_src);
+    const int_driver = try cwd.readFileAlloc(io, "tests/fixtures/int_edge_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(int_driver);
+    try out.writeFile(io, .{ .sub_path = "int_edge_driver.c", .data = int_driver });
+    const wide_src = try cwd.readFileAlloc(io, "tests/fixtures/wide_ops.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(wide_src);
+    const wide_driver = try cwd.readFileAlloc(io, "tests/fixtures/wide_ops_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(wide_driver);
+    try out.writeFile(io, .{ .sub_path = "wide_ops_driver.c", .data = wide_driver });
 
     const Target = hadron.target.descriptor.Target;
     const targets = [_]Target{ Target.x86_64_linux, Target.x86_64_windows, Target.aarch64_linux, Target.aarch64_macos };
@@ -45,7 +107,30 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(vec_driver);
     try out.writeFile(io, .{ .sub_path = "vec_driver.c", .data = vec_driver });
 
+    const FuzzVariant = struct { name: []const u8, opts: hadron.codegen.fuzz_gen.Options };
+    const fuzz_variants = [_]FuzzVariant{
+        .{ .name = "fuzz", .opts = .{ .seed = fuzz_seed, .rounding = true } },
+        .{ .name = "fuzz_x86", .opts = .{ .seed = fuzz_seed, .rounding = true } },
+        .{ .name = "fuzz_x86_sse2", .opts = .{ .seed = fuzz_seed, .rounding = false } },
+    };
+    var fuzz_srcs: [fuzz_variants.len][]u8 = undefined;
+    for (fuzz_variants, &fuzz_srcs) |fv, *fs| {
+        fs.* = try hadron.codegen.fuzz_gen.generateModule(allocator, fv.opts);
+        const hir_name = try std.fmt.allocPrint(allocator, "{s}.hir", .{fv.name});
+        defer allocator.free(hir_name);
+        try out.writeFile(io, .{ .sub_path = hir_name, .data = fs.* });
+        const drv = try hadron.codegen.fuzz_gen.driverC(allocator, fs.*, fv.opts, Target.x86_64_linux);
+        defer allocator.free(drv);
+        try out.writeFile(io, .{ .sub_path = driverFor(fv.name), .data = drv });
+    }
+    defer for (fuzz_srcs) |fs| allocator.free(fs);
+    std.debug.print("xcheck: fuzz seed 0x{x}\n", .{fuzz_seed});
+
+    var manifest: std.ArrayList(u8) = .empty;
+    defer manifest.deinit(allocator);
     var count: usize = 0;
+    var expected_rejections: usize = 0;
+    var failures: usize = 0;
     for (targets) |tgt| {
         const cpus: []const Cpu = if (tgt.arch == .x86_64)
             &.{ .{ .name = "baseline", .cpu = null }, .{ .name = "v2", .cpu = "x86-64-v2" }, .{ .name = "v3", .cpu = "x86-64-v3" } }
@@ -55,17 +140,25 @@ pub fn main(init: std.process.Init) !void {
         for (cpus) |c| {
             const feats = try hadron.target.features.parseCpuAndFeatures(tgt, c.cpu, null);
             for (levels) |lvl| {
-                const Fixture = struct { name: []const u8, src: []const u8 };
+                const Fixture = struct { name: []const u8, src: []const u8, arch: ?hadron.target.descriptor.Arch = null };
                 const all = [_]Fixture{
                     .{ .name = "vec", .src = hadron.opt.vectorize.fixture_src },
                     .{ .name = "nan_canon", .src = nan_src },
                     .{ .name = "atomics_litmus", .src = atomics_src },
+                    .{ .name = "conv_edge", .src = conv_src },
+                    .{ .name = "int_edge", .src = int_src },
+                    .{ .name = "fuzz", .src = fuzz_srcs[0], .arch = .aarch64 },
+                    .{ .name = "fuzz_x86", .src = fuzz_srcs[1], .arch = .x86_64 },
+                    .{ .name = "fuzz_x86_sse2", .src = fuzz_srcs[2], .arch = .x86_64 },
+                    // i128 pairs, f16/bf16 patterns and 256-bit vectors (SSE2 halves / AVX2 ymm).
+                    .{ .name = "wide_ops", .src = wide_src, .arch = .x86_64 },
                     .{ .name = "avx2_vec", .src = avx2_src },
                 };
                 // 256-bit HIR vectors are emitted only where the CPU profile enables AVX2.
                 const with_avx2 = tgt.arch == .x86_64 and c.cpu != null and std.mem.eql(u8, c.cpu.?, "x86-64-v3");
-                const fixtures: []const Fixture = if (with_avx2) &all else all[0..3];
+                const fixtures: []const Fixture = if (with_avx2) &all else all[0 .. all.len - 1];
                 for (fixtures) |fx| {
+                    if (fx.arch) |a| if (a != tgt.arch) continue;
                     var ctx = hadron.context.Context.init(allocator, limits);
                     defer ctx.deinit() catch {};
                     var diags = hadron.diag.DiagnosticBag.init(allocator, 32);
@@ -73,20 +166,55 @@ pub fn main(init: std.process.Init) !void {
                     var mod = try hadron.hir.parser.parse(&ctx, fx.src, &diags);
                     defer mod.deinit();
                     try hadron.hir.verifier.verify(&mod, &diags, .{});
-                    _ = try hadron.opt.pipeline.runWithFeatures(allocator, &mod, tgt, feats, lvl, null);
-                    const obj = hadron.codegen.aot.compileModuleToObjectWithOptions(allocator, tgt, feats, &mod, .{ .opt_level = @backingInt(lvl) }) catch |err| {
-                        // Structured rejection (e.g. ffloor without SSE4.1) is recorded, not hidden.
-                        std.debug.print("skip {s} {s} {s} {s}: {s}\n", .{ fx.name, tgt.canonical_triple, c.name, lvl.label(), @errorName(err) });
+                    const expected = expectedFor(fx.name, tgt.arch, c.name);
+                    const compiled = compile(allocator, tgt, feats, &mod, lvl);
+                    if (expected) |e| {
+                        if (compiled) |obj| {
+                            allocator.free(obj);
+                            std.debug.print("FAIL {s} {s} {s} {s}: expected {s} ({s}) but it compiled\n", .{ fx.name, tgt.canonical_triple, c.name, lvl.label(), @errorName(e.err), e.reason });
+                            failures += 1;
+                        } else |err| if (err == e.err) {
+                            std.debug.print("expected-unsupported {s} {s} {s} {s}: {s} ({s})\n", .{ fx.name, tgt.canonical_triple, c.name, lvl.label(), @errorName(err), e.reason });
+                            expected_rejections += 1;
+                        } else {
+                            std.debug.print("FAIL {s} {s} {s} {s}: expected {s}, got {s}\n", .{ fx.name, tgt.canonical_triple, c.name, lvl.label(), @errorName(e.err), @errorName(err) });
+                            failures += 1;
+                        }
+                        continue;
+                    }
+                    const obj = compiled catch |err| {
+                        std.debug.print("FAIL {s} {s} {s} {s}: {s}\n", .{ fx.name, tgt.canonical_triple, c.name, lvl.label(), @errorName(err) });
+                        failures += 1;
                         continue;
                     };
                     defer allocator.free(obj);
                     const name = try std.fmt.allocPrint(allocator, "{s}-{s}-{s}-{s}.{s}", .{ fx.name, tgt.canonical_triple, c.name, lvl.label(), ext });
                     defer allocator.free(name);
                     try out.writeFile(io, .{ .sub_path = name, .data = obj });
+                    try manifest.print(allocator, "{s}\t{s}\t{s}\t{s}\n", .{ name, driverFor(fx.name), tgt.canonical_triple, c.name });
                     count += 1;
                 }
             }
         }
     }
-    std.debug.print("xcheck: wrote {d} objects + drivers to {s}\n", .{ count, out_path });
+    try out.writeFile(io, .{ .sub_path = "manifest.tsv", .data = manifest.items });
+    std.debug.print("xcheck: x86-64 functions via MIR regalloc={d} via stack-slot fallback={d}; spill stores={d} reloads={d}\n", .{ x86_stats.mir_functions, x86_stats.stack_functions, x86_stats.spill_stores, x86_stats.spill_reloads });
+    std.debug.print("xcheck: wrote {d} objects + drivers to {s}; {d} expected rejections; {d} failures\n", .{ count, out_path, expected_rejections, failures });
+    if (failures != 0) std.process.exit(1);
+}
+
+/// x86-64 backend coverage across every compiled x86-64 object (H04 evidence).
+var x86_stats: hadron.codegen.aot.X86MirStats = .{};
+var x86_stack_backend = false;
+
+fn compile(
+    allocator: std.mem.Allocator,
+    tgt: hadron.target.descriptor.Target,
+    feats: hadron.target.features.TargetFeatures,
+    mod: *hadron.hir.module.Module,
+    lvl: hadron.opt.pipeline.OptLevel,
+) ![]u8 {
+    _ = try hadron.opt.pipeline.runWithFeatures(allocator, mod, tgt, feats, lvl, null);
+    const stats: ?*hadron.codegen.aot.X86MirStats = if (tgt.arch == .x86_64) &x86_stats else null;
+    return hadron.codegen.aot.compileModuleToObjectWithOptions(allocator, tgt, feats, mod, .{ .opt_level = @backingInt(lvl), .x86_stats = stats, .x86_stack_backend = x86_stack_backend });
 }

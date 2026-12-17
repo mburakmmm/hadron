@@ -2,7 +2,7 @@
   "schema_version": "0.1",
   "compiler_version": "0.1.0-dev",
   "hir_format_version": "0.1",
-  "c_abi_version": "0.1",
+  "c_abi_version": "0.2",
   "milestone": "M05",
   "targets": [
     {
@@ -122,7 +122,7 @@
         "max_vector_bits": 128,
         "runtime_alias_guards": "supported",
         "fp_reductions": "unsupported_strict_order",
-        "avx2_256_width": "unsupported"
+        "avx2_256_width": "feature_gated"
       },
       "numerics": {
         "i128": "legalized_subset",
@@ -174,7 +174,7 @@
         "max_vector_bits": 128,
         "runtime_alias_guards": "supported",
         "fp_reductions": "unsupported_strict_order",
-        "avx2_256_width": "unsupported"
+        "avx2_256_width": "feature_gated"
       },
       "numerics": {
         "i128": "legalized_subset",

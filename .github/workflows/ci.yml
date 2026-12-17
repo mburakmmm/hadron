@@ -133,6 +133,13 @@ jobs:
           ${{ matrix.cc }} driver.c "$OBJ" -o "$EXE"
           "$EXE"
 
+      - name: Cross-host execution matrix (xcheck fixtures, all levels and CPU profiles)
+        shell: bash
+        run: |
+          set -euo pipefail
+          zig build xcheck -Doptimize=ReleaseSafe
+          bash tools/xcheck_run.sh zig-out/xcheck "${{ matrix.target }}" ${{ matrix.cc }}
+
   macos-suite:
     name: macOS ARM64 Full Suite (Build, Test, Execute, SDK)
     runs-on: macos-latest
@@ -184,6 +191,13 @@ jobs:
           ./zig-out/bin/hadron build --emit=obj --target=aarch64-apple-darwin -o sum_mac.o sum_mac.hir
           cc driver_mac.c sum_mac.o -o ci_mac
           ./ci_mac
+
+      - name: Cross-host execution matrix (xcheck fixtures, all levels)
+        shell: bash
+        run: |
+          set -euo pipefail
+          zig build xcheck -Doptimize=ReleaseSafe
+          bash tools/xcheck_run.sh zig-out/xcheck aarch64-apple-darwin cc
 
       - name: Verify standalone C11 SDK static and shared consumers
         shell: bash

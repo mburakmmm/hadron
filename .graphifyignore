@@ -1,0 +1,14 @@
+# Graphify navigation cache: exclude build output, caches, binaries and machine-local notes.
+.zig-cache/
+zig-out/
+graphify-out/
+interoperabilityclaude.md
+*.o
+*.obj
+*.a
+*.lib
+*.dylib
+*.so
+*.dll
+*.exe
+*.pdb

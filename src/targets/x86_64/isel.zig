@@ -1,0 +1,2510 @@
+//! x86-64 instruction selection: verified HIR -> shared register-allocatable MIR (H04).
+//!
+//! Every SSA value gets a virtual register; the shared allocator (`mir/regalloc.zig`, described by
+//! `mir/reginfo.zig`) assigns GPR/XMM registers and inserts spills, and `mir_emit.zig` encodes the
+//! result. Integer values keep the legacy invariant: 8/16-bit and bool values are zero-extended to
+//! 32 bits; 32-bit values live in the low half of the register.
+//!
+//! A function using an operation this selector does not yet cover is rejected with
+//! `error.MirUnsupported`; the AOT driver then uses the stack-slot backend in `codegen.zig`
+//! for that function. Coverage grows until the stack-slot path is gone (ROADMAP H04).
+const std = @import("std");
+const ids = @import("../../core/ids.zig");
+const types = @import("../../hir/types.zig");
+const opcodes = @import("../../hir/opcodes.zig");
+const module_mod = @import("../../hir/module.zig");
+const target_mod = @import("../../target/target.zig");
+const layout_mod = @import("../../target/layout.zig");
+const fp_canon = @import("../../target/fp_canon.zig");
+const math_helpers = @import("../../target/math_helpers.zig");
+const features_mod = @import("../../target/features.zig");
+const mir = @import("../../mir/mir.zig");
+const RegInfo = @import("../../mir/reginfo.zig").RegInfo;
+const abi = @import("abi.zig");
+
+pub const SelectError = error{
+    ModuleNotVerified,
+    UnsupportedTarget,
+    FunctionIsDeclaration,
+    /// The function needs an operation the MIR path does not cover yet (not a HIR error).
+    MirUnsupported,
+    /// The signature has no representation in the target calling convention.
+    UnsupportedAbiSignature,
+    LayoutOverflow,
+    IdOverflow,
+    OutOfMemory,
+};
+
+/// x86-64 target opcodes carried in `MInst.target_opcode` (with `op = .target_op`).
+pub const X86Op = enum(u16) {
+    /// [def dst, use a, use b, imm AluKind, imm bits]
+    alu,
+    /// [early_clobber_def dst, use a, use count, imm ShiftKind, imm bits]; clobbers rcx.
+    shift,
+    /// [def dst(gpr32), use a, use b, imm Cond, imm bits, imm signed]
+    cmp_set,
+    /// [def dst, use cond(gpr32), use t, use f, imm bits]
+    select,
+    /// [def dst, use src, imm ExtKind]
+    ext,
+    /// [early_clobber_def dst, use a, use b, imm DivKind, imm bits]; clobbers rax, rdx.
+    divrem,
+    /// [def dst, use a, imm UnaryKind, imm bits]
+    unary,
+    /// [early_clobber_def dst, use a, early_clobber_def t1, early_clobber_def t2, imm BitKind, imm bits, imm feature bits]
+    bitcount,
+    /// [use cond]: trap unless cond.
+    guard,
+    /// [early_clobber_def dst, early_clobber_def flag, use a, use b, early_clobber_def t, imm OvfKind, imm bits,
+    ///  imm signed, imm trap]; clobbers rax, rdx for unsigned 64-bit mul.
+    ovf,
+    /// [def dst, use ptr, imm MemSize]
+    load,
+    /// [use ptr, use value, imm MemSize]
+    store,
+    /// [def dst, frame_slot]: address of a frame object.
+    lea_frame,
+    /// [def dst, symbol]: RIP-relative symbol address.
+    lea_sym,
+    /// [def dst, imm caller offset, imm MemSize]: incoming stack argument at [rbp + 16 + offset].
+    load_in_stack,
+    /// [use value, imm offset, imm MemSize]: outgoing stack argument at [rsp + offset].
+    store_out_stack,
+    /// [def dst(fp), early_clobber_def t(gpr64), imm bits, imm is64]
+    fconst,
+    /// [def|early_clobber_def dst, use a, use b, imm FBinKind, imm is64] (sub/div: early-clobber)
+    fbin,
+    /// [early_clobber_def dst, use a, early_clobber_def t(gpr64), early_clobber_def tx(fp), imm FUnaryKind, imm is64]
+    funary,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def g1, early_clobber_def g2, imm FMinMaxKind, imm is64]
+    fminmax,
+    /// [def dst, use a, imm SSE4.1 rounding immediate, imm is64]
+    fround,
+    /// [def dst, use a, use b, use c, imm is64]: dst = a * b + c (single rounding)
+    fma,
+    /// [def dst(gpr32), use a, use b, early_clobber_def t(gpr32), imm FCmpKind, imm is64]
+    fcmp,
+    /// [early_clobber_def dst(fp), use cond(gpr32), use t, use f]
+    fselect,
+    /// [def dst, use raw, early_clobber_def t(gpr64), imm is64]: HIR §5.2 NaN canonicalization
+    fcanon,
+    /// [def dst(fp), use src(gpr), early_clobber_def t(gpr64), imm src bits, imm is64]
+    sitofp,
+    /// [def dst(fp), use src(gpr), early_clobber_def t(gpr64), early_clobber_def t2(gpr64), imm src bits, imm is64]
+    uitofp,
+    /// [early_clobber_def dst(gpr), use src(fp), early_clobber_def tx, early_clobber_def tx2, early_clobber_def tg(gpr64),
+    ///  imm bits, imm signed, imm saturating, imm src is64]
+    fptoint,
+    /// [def dst, use src, imm 1 = f32->f64 | 0 = f64->f32]
+    fcvt,
+    /// [def dst(fp), use src(gpr), imm is64] / [def dst(gpr), use src(fp), imm is64]: raw bit moves
+    int_to_fp_bits,
+    fp_to_int_bits,
+    /// [def|early_clobber_def dst, use a, use b, imm 0x66 prefix?, imm 0x38 map?, imm opcode, imm commutative]
+    vbin,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def g1, g2 (gpr64), early_clobber_def tx]: i64 lanes
+    vmul64,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2, early_clobber_def g(gpr64)]: i8 lanes
+    vmul8,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2]: i32 lanes without SSE4.1
+    vmul32,
+    /// [early_clobber_def dst, use a, imm psub opcode]: dst = 0 - a
+    vneg,
+    /// [early_clobber_def dst, use a, early_clobber_def g(gpr64), imm VMaskKind, imm is64]
+    vmask,
+    /// [def dst, use a, imm is64]
+    vsqrt,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2, early_clobber_def g, imm is_max, imm is64]
+    vfminmax,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2, t3, early_clobber_def g, imm ICmpKind,
+    ///  imm lane bytes, imm sse4.1, imm sse4.2]: lane mask (all ones / zero)
+    vicmp,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def t, imm FCmpKind, imm is64]
+    vfcmp,
+    /// [def dst, use mask, use a, use b, early_clobber_def t]
+    vselect,
+    /// [def dst(gpr32), use mask, imm 1 = any | 0 = all]
+    vmask_reduce,
+    /// [def dst, use src (gpr or fp), imm lane bytes, imm is_fp]
+    vsplat,
+    /// [def dst, use src, early_clobber_def tx, imm lane, imm lane bytes, imm is_fp]
+    vextract,
+    /// [early_clobber_def dst, use vec, use val, early_clobber_def g, g2, imm lane, imm lane bytes, imm is_fp]
+    vinsert,
+    /// [def dst, use src, use idx, early_clobber_def g, t, frame_slot, imm lane bytes, imm is_fp, imm lanes, imm idx bits]
+    vextract_dyn,
+    /// [early_clobber_def dst, use vec, use val, use idx, early_clobber_def g, t, frame_slot, imm lane bytes, imm is_fp,
+    ///  imm lanes, imm idx bits]
+    vinsert_dyn,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def tx, g, g2, imm lanes 0-7, imm lanes 8-15, imm lane bytes,
+    ///  imm lanes]: one source lane index per byte
+    vshuffle,
+    /// [early_clobber_def dst(gpr), use src, early_clobber_def g, tx, imm VRedKind, imm lane bytes, imm lanes]
+    vreduce,
+    /// [early_clobber_def dst(fp), use src, early_clobber_def tx, g1, g2, imm VFRedKind, imm is64]
+    vfreduce,
+    /// [def dst, use raw, early_clobber_def t1, t2, early_clobber_def g, imm is64]: lane-wise §5.2 canonical NaN
+    vcanon,
+    /// [def dst, use src]: v4i32 -> v4f32
+    vcvtdq2ps,
+    /// [def dst, use prev, use src, early_clobber_def tx, g, g2, imm dst lane, imm src lane, imm lane bytes]:
+    /// dst = prev with lane `dst lane` replaced by lane `src lane` of src (256-bit shuffles)
+    vlanecopy,
+    /// [def dst(fp), use src(gpr32 bf16 bits), early_clobber_def t1, t2 (gpr64), imm is64]: bf16 -> f32/f64
+    bf16_ext,
+    /// [def dst(gpr32), use src(fp32), early_clobber_def t(gpr64)]: f32 -> bf16 (RNE, NaN -> 0x7fc0)
+    bf16_trunc,
+    /// [def dst(vec256), use a, use b, imm YBinKind]: VEX.256 lane-wise binary operation
+    ybin,
+    /// [def dst(vec256), use src, imm is64]: VEX.256 VSQRTPS/PD
+    ysqrt,
+    /// [def dst(vec256), use a, use b, use c, imm is64]: VEX.256 FMA (dst = a * b + c)
+    yfma,
+    /// [def lo(vec128), def hi(vec128), use src(vec256)]: split a ymm value into its halves
+    ysplit,
+    /// [def dst(vec256), use lo(vec128), use hi(vec128)]: VINSERTF128 join
+    yjoin,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2, imm SatKind, imm signed, imm bits]
+    /// (u64 mul clobbers rax/rdx)
+    sat,
+    /// [early_clobber_def dst, use magnitude, use sign, early_clobber_def g, t1, t2, imm is64, imm is_vec]
+    fcopysign,
+    /// [def dst(gpr32), use a, early_clobber_def t(gpr64), imm FClassKind, imm is64]
+    fclass,
+    /// []: mfence (seq_cst fence)
+    mfence,
+    /// [use ptr, use value, early_clobber_def t, imm MemSize]: seq_cst store via xchg
+    xchg_store,
+    /// [early_clobber_def dst, use ptr, use value, imm RmwKind, imm MemSize, imm bits]: xchg / lock xadd
+    rmw_simple,
+    /// [early_clobber_def dst, use ptr, use value, early_clobber_def tnew, tp, tv, t1, imm RmwKind, imm MemSize, imm bits];
+    /// lock cmpxchg loop, clobbers rax.
+    rmw_cas,
+    /// [def old, def ok, use ptr, use expected, use new, early_clobber_def tp, tn,
+    ///  imm MemSize, imm bits]; clobbers rax.
+    cmpxchg,
+};
+
+pub const VMaskKind = enum(u8) { not, fneg, fabs };
+pub const ICmpKind = enum(u8) { eq, ne, slt, sle, sgt, sge, ult, ule, ugt, uge };
+pub const VRedKind = enum(u8) { add, mul, @"and", @"or", xor, min_s, min_u, max_s, max_u };
+pub const VFRedKind = enum(u8) { fadd, fmul, fmin, fmax };
+pub const SatKind = enum(u8) { add, sub, mul };
+pub const FClassKind = enum(u8) { nan, inf, finite, signbit };
+pub const RmwKind = enum(u8) { xchg, add, sub, @"and", @"or", xor, min_s, min_u, max_s, max_u };
+
+pub const FBinKind = enum(u8) { add, sub, mul, div };
+pub const FUnaryKind = enum(u8) { sqrt, neg, abs };
+pub const FMinMaxKind = enum(u8) { min, max, minnum, maxnum };
+pub const FCmpKind = enum(u8) { oeq, one, olt, ole, ogt, oge, ord, ueq, une, ult, ule, ugt, uge, uno };
+
+pub const DivKind = enum(u8) { sdiv, udiv, srem, urem };
+pub const UnaryKind = enum(u8) { neg, not, bswap };
+pub const BitKind = enum(u8) { clz, ctz, popcnt, bitrev };
+pub const OvfKind = enum(u8) { add, sub, mul };
+/// Feature bits carried by `bitcount`.
+pub const feat_lzcnt: u64 = 1;
+pub const feat_bmi1: u64 = 2;
+pub const feat_popcnt: u64 = 4;
+
+/// `MInst.target_opcode` values on `.call` instructions.
+pub const CallKind = enum(u16) { plain, varargs, memcpy, memmove, memset };
+
+/// Byte size of an integer memory access (`encoder.MemSize` numbering: b8, b16, b32, b64).
+pub fn memSizeForBits(bits: u8) u64 {
+    return switch (bits) {
+        1, 8 => 0,
+        16 => 1,
+        32 => 2,
+        else => 3,
+    };
+}
+
+pub const AluKind = enum(u8) { add, sub, mul, @"and", @"or", xor };
+pub const ShiftKind = enum(u8) { shl, lshr, ashr, rotl, rotr };
+pub const ExtKind = enum(u8) {
+    /// movzx r32, r8 / r16
+    zx8,
+    zx16,
+    /// mov r32, r32 (zero-extends) / mov r64, r64
+    mov32,
+    mov64,
+    /// movsx into 32 bits (then re-zero-extended to 16 bits for sx8_16)
+    sx8_16,
+    sx8_32,
+    sx8_64,
+    sx16_32,
+    sx16_64,
+    sx32_64,
+    /// test src, src; setne; movzx — width 32 or 64 source
+    to_bool32,
+    to_bool64,
+};
+
+/// Signed/unsigned x86 condition codes for icmp (`encoder.Cond` numbering).
+pub const Cond = enum(u8) { b = 0x2, ae = 0x3, e = 0x4, ne = 0x5, be = 0x6, a = 0x7, l = 0xc, ge = 0xd, le = 0xe, g = 0xf };
+
+fn gprPreg(r: abi.Gpr) mir.Reg {
+    return .{ .preg = .{ .bank = .gpr, .index = @backingInt(r) } };
+}
+
+pub fn intBits(pool: *const types.TypePool, ty: ids.TypeId, target: target_mod.Target) ?u8 {
+    return switch (pool.get(ty) orelse return null) {
+        .bool => 1,
+        .i8 => 8,
+        .i16 => 16,
+        .i32 => 32,
+        .i64 => 64,
+        .isize, .ptr, .fnptr => @intCast(target.pointer_bits),
+        else => null,
+    };
+}
+
+fn classForBits(bits: u8) mir.RegClass {
+    return if (bits == 64) .gpr64 else .gpr32;
+}
+
+/// A 128-bit vector held in one xmm register. `vec<N, bool>` masks use 128/N-bit lanes of all ones or
+/// zero (the layout SSE compares produce); they have no memory or ABI form here.
+pub const VecInfo = struct { eb: u8, lanes: u8, fp: bool, mask: bool };
+
+pub fn vecInfo(pool: *const types.TypePool, ty: ids.TypeId) ?VecInfo {
+    const d = pool.get(ty) orelse return null;
+    if (d != .vec) return null;
+    const e = pool.get(d.vec.elem) orelse return null;
+    if (e == .bool) return switch (d.vec.lanes) {
+        2, 4, 8, 16 => .{ .eb = @intCast(16 / d.vec.lanes), .lanes = @intCast(d.vec.lanes), .fp = false, .mask = true },
+        else => null,
+    };
+    const eb: u8 = switch (e) {
+        .i8 => 1,
+        .i16 => 2,
+        .i32, .f32 => 4,
+        .i64, .f64 => 8,
+        else => return null,
+    };
+    if (@as(u32, eb) * d.vec.lanes != 16) return null;
+    return .{ .eb = eb, .lanes = @intCast(d.vec.lanes), .fp = e == .f32 or e == .f64, .mask = false };
+}
+
+/// MIR register class of a HIR value type (integers, pointers, bool, f32, f64, 128-bit vectors).
+fn classForType(pool: *const types.TypePool, ty: ids.TypeId, target: target_mod.Target) ?mir.RegClass {
+    if (intBits(pool, ty, target)) |bits| return classForBits(bits);
+    if (vecInfo(pool, ty) != null) return .vec128;
+    return switch (pool.get(ty) orelse return null) {
+        .f32 => .fp32,
+        .f64 => .fp64,
+        .f16, .bf16 => .gpr32, // raw 16-bit pattern, zero-extended like i16
+        else => null,
+    };
+}
+
+fn isHalf(pool: *const types.TypePool, ty: ids.TypeId) bool {
+    const d = pool.get(ty) orelse return false;
+    return d == .f16 or d == .bf16;
+}
+
+fn halfLiteralBits(pool: *const types.TypePool, lit: module_mod.Literal, ty: ids.TypeId) SelectError!u64 {
+    return switch (lit) {
+        .float_f64 => |f| if (pool.get(ty).? == .f16) math_helpers.f64BitsToF16(@bitCast(f)) else math_helpers.f64BitsToBf16(@bitCast(f)),
+        .float_bits => |fb| fb.bits & 0xffff,
+        .int => |v| @as(u64, @truncate(@as(u128, @bitCast(v)))) & 0xffff,
+        else => error.MirUnsupported,
+    };
+}
+
+pub const YBinKind = enum(u8) { addps, subps, mulps, divps, addpd, subpd, mulpd, divpd, paddd, psubd, pmulld, paddq, psubq, pand, por, pxor };
+
+/// Values held in two vregs: `i128` as a GPR pair, 256-bit vectors as two xmm halves.
+pub const WideKind = enum { none, int128, vec256 };
+
+fn wideKind(pool: *const types.TypePool, ty: ids.TypeId) WideKind {
+    const d = pool.get(ty) orelse return .none;
+    if (d == .i128) return .int128;
+    if (vecInfoHalf(pool, ty) != null) return .vec256;
+    return .none;
+}
+
+/// The 128-bit half view of a 256-bit non-mask vector.
+fn vecInfoHalf(pool: *const types.TypePool, ty: ids.TypeId) ?VecInfo {
+    const d = pool.get(ty) orelse return null;
+    if (d != .vec) return null;
+    const e = pool.get(d.vec.elem) orelse return null;
+    const eb: u8 = switch (e) {
+        .i8 => 1,
+        .i16 => 2,
+        .i32, .f32 => 4,
+        .i64, .f64 => 8,
+        else => return null,
+    };
+    if (@as(u32, eb) * d.vec.lanes != 32) return null;
+    return .{ .eb = eb, .lanes = @intCast(d.vec.lanes / 2), .fp = e == .f32 or e == .f64, .mask = false };
+}
+
+fn isFpClass(rc: mir.RegClass) bool {
+    return rc == .fp32 or rc == .fp64;
+}
+
+fn isXmmClass(rc: mir.RegClass) bool {
+    return rc == .fp32 or rc == .fp64 or rc == .vec128;
+}
+
+/// Memory-size immediate of an xmm-class value: 2 = 32-bit, 3 = 64-bit, 4 = 128-bit.
+fn xmmMemSize(rc: mir.RegClass) u64 {
+    return switch (rc) {
+        .fp32 => 2,
+        .fp64 => 3,
+        else => 4,
+    };
+}
+
+fn fpLiteralBits(lit: module_mod.Literal, is64: bool) SelectError!u64 {
+    return switch (lit) {
+        .float_f64 => |f| if (is64) @bitCast(f) else @as(u32, @bitCast(@as(f32, @floatCast(f)))),
+        .float_bits => |fb| fb.bits,
+        else => error.MirUnsupported,
+    };
+}
+
+fn fpPreg(x: abi.Xmm) mir.Reg {
+    return .{ .preg = .{ .bank = .fp, .index = @backingInt(x) } };
+}
+
+fn literalBits(lit: module_mod.Literal, bits: u8) SelectError!u64 {
+    const raw: u64 = switch (lit) {
+        .boolean => |b| @intFromBool(b),
+        .null_ptr => 0,
+        .int => |v| @truncate(@as(u128, @bitCast(v))),
+        else => return error.MirUnsupported,
+    };
+    return switch (bits) {
+        1 => raw & 1,
+        8 => raw & 0xff,
+        16 => raw & 0xffff,
+        32 => raw & 0xffff_ffff,
+        else => raw,
+    };
+}
+
+fn imm(v: u64) mir.MOperand {
+    return .{ .kind = .{ .imm_u64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+}
+
+fn def(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
+    return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .def, .constraint = .{ .any_in_class = rc } };
+}
+
+fn use(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
+    return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .use, .constraint = .{ .any_in_class = rc } };
+}
+
+fn targetInst(op: X86Op) mir.MInst {
+    return .{ .op = .target_op, .target_opcode = @backingInt(op) };
+}
+
+fn ecDef(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
+    return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = rc } };
+}
+
+const rax_rdx_mask: u32 = (@as(u32, 1) << @backingInt(abi.Gpr.rax)) | (@as(u32, 1) << @backingInt(abi.Gpr.rdx));
+
+const Ctx = struct {
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    mf: *mir.MFunction,
+    val_to_vreg: []mir.VReg,
+    /// High half of wide values (`WideKind`); invalid for everything else.
+    val_hi: []mir.VReg,
+    /// While set, 256-bit vector types read as their 128-bit half (lane-wise split selection).
+    half_view: bool = false,
+    /// AVX2 targets hold 256-bit vectors in one ymm (`vec256`) register instead of two xmm halves.
+    ymm: bool = false,
+
+    /// Whether values of `ty` are held as two vregs (`val_hi` valid).
+    fn isSplitTy(self: *const Ctx, ty: ids.TypeId) bool {
+        return switch (wideKind(&self.mod.types, ty)) {
+            .none => false,
+            .int128 => true,
+            .vec256 => !self.ymm,
+        };
+    }
+
+    fn valBits(self: *const Ctx, v: ids.ValueId) SelectError!u8 {
+        return self.tyBits(self.func.values.items[v.toIndex().?].ty);
+    }
+
+    /// Bit width of a value held in one GPR (integers, bool, pointers; f16/bf16 as 16).
+    fn tyBits(self: *const Ctx, ty: ids.TypeId) SelectError!u8 {
+        if (intBits(&self.mod.types, ty, self.target)) |b| return b;
+        if (isHalf(&self.mod.types, ty)) return 16;
+        return error.MirUnsupported;
+    }
+
+    fn vinfo(self: *const Ctx, ty: ids.TypeId) ?VecInfo {
+        if (vecInfo(&self.mod.types, ty)) |vi| return vi;
+        return if (self.half_view) vecInfoHalf(&self.mod.types, ty) else null;
+    }
+
+    fn constInt(self: *Ctx, blk: mir.MBlockId, rc: mir.RegClass, v: u64) SelectError!mir.VReg {
+        const vr = try self.mf.newVReg(rc);
+        _ = try self.mf.appendInst(blk, .{ .op = .const_int }, &.{
+            def(vr, rc),
+            .{ .kind = .{ .imm_i64 = @bitCast(v) }, .role = .use, .constraint = .{ .any_in_class = rc } },
+        });
+        return vr;
+    }
+
+    /// Both halves of a wide operand (an `i128` literal is materialized).
+    fn wideOperand(self: *Ctx, blk: mir.MBlockId, op: module_mod.Operand) SelectError![2]mir.VReg {
+        return switch (op) {
+            .value => |v| .{ self.val_to_vreg[v.toIndex().?], self.val_hi[v.toIndex().?] },
+            .literal => |lit| blk2: {
+                if (lit != .int) return error.MirUnsupported;
+                const u: u128 = @bitCast(lit.int);
+                break :blk2 .{ try self.constInt(blk, .gpr64, @truncate(u)), try self.constInt(blk, .gpr64, @truncate(u >> 64)) };
+            },
+        };
+    }
+
+    /// Returns a vreg holding `op` (a value or a canonical literal of `bits`).
+    fn operand(self: *Ctx, blk: mir.MBlockId, op: module_mod.Operand, bits: u8) SelectError!mir.VReg {
+        switch (op) {
+            .value => |v| return self.val_to_vreg[v.toIndex().?],
+            .literal => |lit| {
+                const rc = classForBits(bits);
+                const vr = try self.mf.newVReg(rc);
+                const raw = try literalBits(lit, bits);
+                _ = try self.mf.appendInst(blk, .{ .op = .const_int }, &.{
+                    def(vr, rc),
+                    .{ .kind = .{ .imm_i64 = @bitCast(raw) }, .role = .use, .constraint = .{ .any_in_class = rc } },
+                });
+                return vr;
+            },
+        }
+    }
+
+    /// Returns a vreg holding an f32/f64 operand.
+    fn fpOperand(self: *Ctx, blk: mir.MBlockId, op: module_mod.Operand, is64: bool) SelectError!mir.VReg {
+        switch (op) {
+            .value => |v| return self.val_to_vreg[v.toIndex().?],
+            .literal => |lit| {
+                const rc: mir.RegClass = if (is64) .fp64 else .fp32;
+                const vr = try self.mf.newVReg(rc);
+                const t = try self.mf.newVReg(.gpr64);
+                _ = try self.mf.appendInst(blk, targetInst(.fconst), &.{ def(vr, rc), ecDef(t, .gpr64), imm(try fpLiteralBits(lit, is64)), imm(@intFromBool(is64)) });
+                return vr;
+            },
+        }
+    }
+
+    /// Returns a vreg for an operand of any supported scalar type.
+    fn anyOperand(self: *Ctx, blk: mir.MBlockId, op: module_mod.Operand, ty: ids.TypeId) SelectError!mir.VReg {
+        if (intBits(&self.mod.types, ty, self.target)) |bits| return self.operand(blk, op, bits);
+        if (isHalf(&self.mod.types, ty)) return switch (op) {
+            .value => |v| self.val_to_vreg[v.toIndex().?],
+            .literal => |lit| self.constInt(blk, .gpr32, try halfLiteralBits(&self.mod.types, lit, ty)),
+        };
+        return switch (self.mod.types.get(ty) orelse return error.MirUnsupported) {
+            .f32 => self.fpOperand(blk, op, false),
+            .f64 => self.fpOperand(blk, op, true),
+            .vec => if (op == .value and (vecInfo(&self.mod.types, ty) != null or (self.ymm and wideKind(&self.mod.types, ty) == .vec256))) self.val_to_vreg[op.value.toIndex().?] else error.MirUnsupported,
+            else => error.MirUnsupported,
+        };
+    }
+
+    fn vecOf(self: *const Ctx, op: module_mod.Operand) ?VecInfo {
+        return switch (op) {
+            .value => |v| self.vinfo(self.valTy(v)),
+            .literal => null,
+        };
+    }
+
+    fn vreg(self: *const Ctx, op: module_mod.Operand) SelectError!mir.VReg {
+        return switch (op) {
+            .value => |v| self.val_to_vreg[v.toIndex().?],
+            .literal => error.MirUnsupported,
+        };
+    }
+
+    fn valTy(self: *const Ctx, v: ids.ValueId) ids.TypeId {
+        return self.func.values.items[v.toIndex().?].ty;
+    }
+
+    fn edgeArgs(self: *Ctx, blk: mir.MBlockId, edge: module_mod.Edge, out: *std.ArrayList(mir.VReg)) SelectError!void {
+        out.clearRetainingCapacity();
+        const dst_params = self.func.blocks.items[edge.target.toIndex().?].params.items;
+        const args = edge.args.slice(module_mod.Operand, self.func.edge_arg_pool.items);
+        for (args, dst_params) |a, p| {
+            if (self.isSplitTy(self.valTy(p))) {
+                const halves = try self.wideOperand(blk, a);
+                try out.append(self.allocator, halves[0]);
+                try out.append(self.allocator, halves[1]);
+            } else {
+                try out.append(self.allocator, try self.anyOperand(blk, a, self.valTy(p)));
+            }
+        }
+    }
+};
+
+fn icmpCond(op: opcodes.Opcode) ?struct { cond: Cond, signed: bool } {
+    return switch (op) {
+        .icmp_eq, .ptrcmp_eq => .{ .cond = .e, .signed = false },
+        .icmp_ne, .ptrcmp_ne => .{ .cond = .ne, .signed = false },
+        .icmp_ult, .ptrcmp_lt => .{ .cond = .b, .signed = false },
+        .icmp_ule, .ptrcmp_le => .{ .cond = .be, .signed = false },
+        .icmp_ugt, .ptrcmp_gt => .{ .cond = .a, .signed = false },
+        .icmp_uge, .ptrcmp_ge => .{ .cond = .ae, .signed = false },
+        .icmp_slt => .{ .cond = .l, .signed = true },
+        .icmp_sle => .{ .cond = .le, .signed = true },
+        .icmp_sgt => .{ .cond = .g, .signed = true },
+        .icmp_sge => .{ .cond = .ge, .signed = true },
+        else => null,
+    };
+}
+
+fn selectCall(
+    ctx: *Ctx,
+    blk: mir.MBlockId,
+    is_indirect: bool,
+    ops: []const module_mod.Operand,
+    results: []const ids.ValueId,
+    extra: module_mod.InstExtra,
+) SelectError!void {
+    const mod = ctx.mod;
+    const func = ctx.func;
+    const mf = ctx.mf;
+    const allocator = ctx.allocator;
+    var p_tys: std.ArrayList(ids.TypeId) = .empty;
+    defer p_tys.deinit(allocator);
+    var r_tys: std.ArrayList(ids.TypeId) = .empty;
+    defer r_tys.deinit(allocator);
+    var cc: types.CallingConv = .internal;
+    if (is_indirect) {
+        const fn_ty = mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?.fnptr;
+        cc = fn_ty.cc;
+        try p_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.params));
+        try r_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.results));
+    } else {
+        const callee = for (mod.functions.items) |*f| {
+            if (ids.SymbolId.eql(f.name, extra.symbol)) break f;
+        } else return error.MirUnsupported;
+        cc = callee.cc;
+        for (callee.params.items) |pv| try p_tys.append(allocator, callee.values.items[pv.toIndex().?].ty);
+        try r_tys.appendSlice(allocator, callee.result_types.items);
+    }
+    var csig = abi.classifySignature(allocator, ctx.target, &mod.types, p_tys.items, r_tys.items, cc) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.UnsupportedAbiSignature,
+    };
+    defer csig.deinit();
+    for (csig.results) |loc| if (loc == .stack) return error.MirUnsupported;
+
+    var mops: std.ArrayList(mir.MOperand) = .empty;
+    defer mops.deinit(allocator);
+    if (is_indirect) {
+        try mops.append(allocator, use(ctx.val_to_vreg[ops[0].value.toIndex().?], .gpr64));
+    } else {
+        try mops.append(allocator, .{ .kind = .{ .symbol = extra.symbol }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } });
+    }
+    const arg_ops = if (is_indirect) ops[1..] else ops;
+    for (arg_ops, p_tys.items, csig.params) |ao, p_ty, loc| {
+        const rc = classForType(&mod.types, p_ty, ctx.target) orelse return error.MirUnsupported;
+        const vr = try ctx.anyOperand(blk, ao, p_ty);
+        switch (loc) {
+            .gpr => |g| try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = vr } }, .role = .use, .constraint = .{ .fixed = gprPreg(g).preg } }),
+            .xmm => |x| try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = vr } }, .role = .use, .constraint = .{ .fixed = fpPreg(x).preg } }),
+            .stack => |st| {
+                var mi = targetInst(.store_out_stack);
+                mi.has_side_effects = true;
+                _ = try mf.appendInst(blk, mi, &.{ use(vr, rc), imm(st.offset), imm(if (isXmmClass(rc)) xmmMemSize(rc) else 3) });
+            },
+        }
+    }
+    // Callee-defined narrow results only have their low 8/16 bits specified: re-zero-extend.
+    var fixups: [4]struct { tmp: mir.VReg, dst: mir.VReg, kind: ExtKind } = undefined;
+    var n_fix: usize = 0;
+    for (results, csig.results) |rv, loc| {
+        const dst = ctx.val_to_vreg[rv.toIndex().?];
+        if (loc == .xmm) {
+            try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .fixed = fpPreg(loc.xmm).preg } });
+            continue;
+        }
+        const bits = try ctx.valBits(rv);
+        var target_vr = dst;
+        if (bits < 32) {
+            if (n_fix == fixups.len) return error.MirUnsupported;
+            target_vr = try mf.newVReg(.gpr64);
+            fixups[n_fix] = .{ .tmp = target_vr, .dst = dst, .kind = if (bits == 16) .zx16 else .zx8 };
+            n_fix += 1;
+        }
+        try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = target_vr } }, .role = .def, .constraint = .{ .fixed = gprPreg(loc.gpr).preg } });
+    }
+    const ri = RegInfo.forTarget(ctx.target);
+    mf.has_calls = true;
+    mf.outgoing_arg_bytes = @max(mf.outgoing_arg_bytes, csig.stack_bytes);
+    if (ctx.target.abi == .win64) mf.outgoing_arg_bytes = @max(mf.outgoing_arg_bytes, 32); // home space
+    const kind: CallKind = if (csig.needs_varargs_al) .varargs else .plain;
+    _ = try mf.appendInst(blk, .{
+        .op = .call,
+        .target_opcode = @backingInt(kind),
+        .clobber_gpr_mask = ri.caller_saved_gpr,
+        .clobber_fp_mask = ri.caller_saved_fp,
+        .clobbers_flags = true,
+        .is_call = true,
+        .has_side_effects = true,
+    }, mops.items);
+    for (fixups[0..n_fix]) |fx| {
+        _ = try mf.appendInst(blk, targetInst(.ext), &.{ def(fx.dst, .gpr32), use(fx.tmp, .gpr64), imm(@backingInt(fx.kind)) });
+    }
+}
+
+pub fn selectFunction(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    features: features_mod.X86_64Features,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+) SelectError!mir.MFunction {
+    if (!mod.isVerified()) return error.ModuleNotVerified;
+    if (target.arch != .x86_64 or (target.abi != .sysv and target.abi != .win64)) return error.UnsupportedTarget;
+    if (func.is_declaration) return error.FunctionIsDeclaration;
+
+    var mf = mir.MFunction.init(allocator, func.name);
+    errdefer mf.deinit();
+
+    const val_to_vreg = try allocator.alloc(mir.VReg, func.values.items.len);
+    defer allocator.free(val_to_vreg);
+    @memset(val_to_vreg, mir.VReg.invalid);
+    const val_hi = try allocator.alloc(mir.VReg, func.values.items.len);
+    defer allocator.free(val_hi);
+    @memset(val_hi, mir.VReg.invalid);
+    const block_map = try allocator.alloc(mir.MBlockId, func.blocks.items.len);
+    defer allocator.free(block_map);
+    @memset(block_map, mir.MBlockId.invalid);
+
+    for (func.block_order.items) |bid| {
+        const b_idx = bid.toIndex().?;
+        if (!func.blocks.items[b_idx].alive) continue;
+        const mblk = try mf.createBlock();
+        block_map[b_idx] = mblk;
+        for (func.blocks.items[b_idx].params.items) |bp| {
+            const bty = func.values.items[bp.toIndex().?].ty;
+            switch (wideKind(&mod.types, bty)) {
+                .none => {
+                    const rc = classForType(&mod.types, bty, target) orelse return error.MirUnsupported;
+                    val_to_vreg[bp.toIndex().?] = try mf.addBlockParam(mblk, rc);
+                },
+                .vec256 => if (features.avx2) {
+                    val_to_vreg[bp.toIndex().?] = try mf.addBlockParam(mblk, .vec256);
+                } else {
+                    val_to_vreg[bp.toIndex().?] = try mf.addBlockParam(mblk, .vec128);
+                    val_hi[bp.toIndex().?] = try mf.addBlockParam(mblk, .vec128);
+                },
+                .int128 => {
+                    val_to_vreg[bp.toIndex().?] = try mf.addBlockParam(mblk, .gpr64);
+                    val_hi[bp.toIndex().?] = try mf.addBlockParam(mblk, .gpr64);
+                },
+            }
+        }
+    }
+    for (func.values.items, 0..) |val, v_idx| {
+        if (val_to_vreg[v_idx].isValid()) continue;
+        switch (wideKind(&mod.types, val.ty)) {
+            .none => {
+                const rc = classForType(&mod.types, val.ty, target) orelse return error.MirUnsupported;
+                val_to_vreg[v_idx] = try mf.newVReg(rc);
+            },
+            .vec256 => if (features.avx2) {
+                val_to_vreg[v_idx] = try mf.newVReg(.vec256);
+            } else {
+                val_to_vreg[v_idx] = try mf.newVReg(.vec128);
+                val_hi[v_idx] = try mf.newVReg(.vec128);
+            },
+            .int128 => {
+                val_to_vreg[v_idx] = try mf.newVReg(.gpr64);
+                val_hi[v_idx] = try mf.newVReg(.gpr64);
+            },
+        }
+    }
+
+    var ctx: Ctx = .{
+        .allocator = allocator,
+        .target = target,
+        .mod = mod,
+        .func = func,
+        .mf = &mf,
+        .val_to_vreg = val_to_vreg,
+        .val_hi = val_hi,
+        .ymm = features.avx2,
+    };
+
+    // Entry: copy register parameters out of their ABI registers; narrow values are re-zero-extended
+    // because callers only define the low 8/16 bits.
+    var p_tys: std.ArrayList(ids.TypeId) = .empty;
+    defer p_tys.deinit(allocator);
+    for (func.params.items) |pv| try p_tys.append(allocator, func.values.items[pv.toIndex().?].ty);
+    var sig = abi.classifySignature(allocator, target, &mod.types, p_tys.items, func.result_types.items, func.cc) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.UnsupportedAbiSignature,
+    };
+    defer sig.deinit();
+
+    const entry = mf.block_order.items[0];
+    for (func.params.items, sig.params) |pv, loc| {
+        const dst = val_to_vreg[pv.toIndex().?];
+        const rc = mf.vregs.items[dst.toIndex().?];
+        if (isXmmClass(rc)) {
+            switch (loc) {
+                .xmm => |x| _ = try mf.appendInst(entry, .{ .op = .copy }, &.{
+                    def(dst, rc),
+                    .{ .kind = .{ .reg = fpPreg(x) }, .role = .use, .constraint = .{ .fixed = fpPreg(x).preg } },
+                }),
+                .stack => |st| _ = try mf.appendInst(entry, targetInst(.load_in_stack), &.{ def(dst, rc), imm(st.offset), imm(xmmMemSize(rc)) }),
+                .gpr => return error.MirUnsupported,
+            }
+            continue;
+        }
+        const bits = try ctx.valBits(pv);
+        const reg = switch (loc) {
+            .gpr => |g| g,
+            .stack => |st| {
+                _ = try mf.appendInst(entry, targetInst(.load_in_stack), &.{ def(dst, classForBits(bits)), imm(st.offset), imm(memSizeForBits(bits)) });
+                continue;
+            },
+            else => return error.MirUnsupported,
+        };
+        const narrow = bits < 32;
+        const tmp = if (narrow) try mf.newVReg(.gpr64) else dst;
+        _ = try mf.appendInst(entry, .{ .op = .copy }, &.{
+            def(tmp, mf.vregs.items[tmp.toIndex().?]),
+            .{ .kind = .{ .reg = gprPreg(reg) }, .role = .use, .constraint = .{ .fixed = gprPreg(reg).preg } },
+        });
+        if (narrow) {
+            const kind: ExtKind = if (bits == 16) .zx16 else .zx8;
+            _ = try mf.appendInst(entry, targetInst(.ext), &.{ def(dst, .gpr32), use(tmp, .gpr64), imm(@backingInt(kind)) });
+        }
+    }
+    for (sig.results) |loc| if (loc == .stack) return error.MirUnsupported;
+
+    // HIR §5.2: NaN-producing FP results with bit-observing uses are computed into a raw vreg and
+    // canonicalized into the value's vreg before the next instruction of the block.
+    const nan_plan = fp_canon.plan(allocator, mod, func) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.MirUnsupported,
+    };
+    defer allocator.free(nan_plan);
+    const PendingCanon = struct { value: usize, raw: mir.VReg, dst: mir.VReg, is64: bool, vec: bool, raw_hi: mir.VReg = .invalid, dst_hi: mir.VReg = .invalid };
+    var pending_canon: ?PendingCanon = null;
+
+    var scratch_ops: std.ArrayList(module_mod.Operand) = .empty;
+    defer scratch_ops.deinit(allocator);
+    var edge_a: std.ArrayList(mir.VReg) = .empty;
+    defer edge_a.deinit(allocator);
+    var edge_b: std.ArrayList(mir.VReg) = .empty;
+    defer edge_b.deinit(allocator);
+
+    for (func.block_order.items) |bid| {
+        const b_idx = bid.toIndex().?;
+        const hblk = &func.blocks.items[b_idx];
+        if (!hblk.alive) continue;
+        const blk = block_map[b_idx];
+
+        for (hblk.insts.items) |iid| {
+            const inst = func.insts.items[iid.toIndex().?];
+            if (!inst.alive) continue;
+            const hop = opcodes.fromId(inst.opcode).?;
+            const results = func.instResults(iid) orelse &.{};
+            const extra = func.instExtra(iid) orelse .none;
+            if (pending_canon) |pc| {
+                if (pc.vec) {
+                    if (mf.vregs.items[pc.dst.toIndex().?] == .vec256) {
+                        // Canonicalize both halves and join them again.
+                        var halves: [2]mir.VReg = undefined;
+                        const lo = try mf.newVReg(.vec128);
+                        const hi = try mf.newVReg(.vec128);
+                        _ = try mf.appendInst(blk, targetInst(.ysplit), &.{ def(lo, .vec128), def(hi, .vec128), use(pc.raw, .vec256) });
+                        for ([_]mir.VReg{ lo, hi }, &halves) |r, *d| {
+                            d.* = try mf.newVReg(.vec128);
+                            const t1 = try mf.newVReg(.vec128);
+                            const t2 = try mf.newVReg(.vec128);
+                            const g = try mf.newVReg(.gpr64);
+                            _ = try mf.appendInst(blk, targetInst(.vcanon), &.{ def(d.*, .vec128), use(r, .vec128), ecDef(t1, .vec128), ecDef(t2, .vec128), ecDef(g, .gpr64), imm(@intFromBool(pc.is64)) });
+                        }
+                        _ = try mf.appendInst(blk, targetInst(.yjoin), &.{ def(pc.dst, .vec256), use(halves[0], .vec128), use(halves[1], .vec128) });
+                    } else for ([_]mir.VReg{ pc.dst, pc.dst_hi }, [_]mir.VReg{ pc.raw, pc.raw_hi }) |d, r| {
+                        if (!d.isValid()) continue;
+                        const t1 = try mf.newVReg(.vec128);
+                        const t2 = try mf.newVReg(.vec128);
+                        const g = try mf.newVReg(.gpr64);
+                        _ = try mf.appendInst(blk, targetInst(.vcanon), &.{ def(d, .vec128), use(r, .vec128), ecDef(t1, .vec128), ecDef(t2, .vec128), ecDef(g, .gpr64), imm(@intFromBool(pc.is64)) });
+                    }
+                    if (pc.dst_hi.isValid()) val_hi[pc.value] = pc.dst_hi;
+                } else {
+                    const rc: mir.RegClass = if (pc.is64) .fp64 else .fp32;
+                    const t = try mf.newVReg(.gpr64);
+                    _ = try mf.appendInst(blk, targetInst(.fcanon), &.{ def(pc.dst, rc), use(pc.raw, rc), ecDef(t, .gpr64), imm(@intFromBool(pc.is64)) });
+                }
+                val_to_vreg[pc.value] = pc.dst;
+                pending_canon = null;
+            }
+            if (results.len == 1 and nan_plan[results[0].toIndex().?]) {
+                const ri = results[0].toIndex().?;
+                const dst = val_to_vreg[ri];
+                const rc = mf.vregs.items[dst.toIndex().?];
+                var is64 = rc == .fp64;
+                if (rc == .vec128 or rc == .vec256) {
+                    const vi = vecInfo(&mod.types, func.values.items[ri].ty) orelse vecInfoHalf(&mod.types, func.values.items[ri].ty) orelse return error.MirUnsupported;
+                    if (!vi.fp) return error.MirUnsupported;
+                    is64 = vi.eb == 8;
+                } else if (!isFpClass(rc)) return error.MirUnsupported;
+                const raw = try mf.newVReg(rc);
+                val_to_vreg[ri] = raw;
+                pending_canon = .{ .value = ri, .raw = raw, .dst = dst, .is64 = is64, .vec = rc == .vec128 or rc == .vec256 };
+                if (val_hi[ri].isValid()) {
+                    const raw_hi = try mf.newVReg(rc);
+                    pending_canon.?.dst_hi = val_hi[ri];
+                    pending_canon.?.raw_hi = raw_hi;
+                    val_hi[ri] = raw_hi;
+                }
+            }
+            scratch_ops.clearRetainingCapacity();
+            const ops: []const module_mod.Operand = if (func.instRichOperands(iid)) |rich| rich else blk2: {
+                const v_ops = func.instOperands(iid) orelse &.{};
+                try scratch_ops.ensureUnusedCapacity(allocator, v_ops.len);
+                for (v_ops) |v| scratch_ops.appendAssumeCapacity(.{ .value = v });
+                break :blk2 scratch_ops.items;
+            };
+
+            if (try selectWide(&ctx, blk, features, hop, inst.ty, ops, results, extra)) continue;
+            if (try selectVectorOrGap(&ctx, blk, features, hop, inst.ty, ops, results, extra)) continue;
+
+            switch (hop) {
+                .const_op => {
+                    const dst = val_to_vreg[results[0].toIndex().?];
+                    const crc = mf.vregs.items[dst.toIndex().?];
+                    if (isFpClass(crc)) {
+                        const t = try mf.newVReg(.gpr64);
+                        _ = try mf.appendInst(blk, targetInst(.fconst), &.{ def(dst, crc), ecDef(t, .gpr64), imm(try fpLiteralBits(ops[0].literal, crc == .fp64)), imm(@intFromBool(crc == .fp64)) });
+                        continue;
+                    }
+                    if (isHalf(&mod.types, ctx.valTy(results[0]))) {
+                        _ = try mf.appendInst(blk, .{ .op = .const_int }, &.{
+                            def(dst, .gpr32),
+                            .{ .kind = .{ .imm_i64 = @bitCast(try halfLiteralBits(&mod.types, ops[0].literal, ctx.valTy(results[0]))) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        });
+                        continue;
+                    }
+                    const bits = try ctx.valBits(results[0]);
+                    const rc = classForBits(bits);
+                    _ = try mf.appendInst(blk, .{ .op = .const_int }, &.{
+                        def(dst, rc),
+                        .{ .kind = .{ .imm_i64 = @bitCast(try literalBits(ops[0].literal, bits)) }, .role = .use, .constraint = .{ .any_in_class = rc } },
+                    });
+                },
+                .add, .sub, .mul, .bit_and, .bit_or, .bit_xor => {
+                    const bits = try ctx.valBits(results[0]);
+                    const kind: AluKind = switch (hop) {
+                        .add => .add,
+                        .sub => .sub,
+                        .mul => .mul,
+                        .bit_and => .@"and",
+                        .bit_or => .@"or",
+                        .bit_xor => .xor,
+                        else => unreachable,
+                    };
+                    if (bits == 1 and (kind == .add or kind == .sub or kind == .mul)) return error.MirUnsupported;
+                    const rc = classForBits(bits);
+                    const a = try ctx.operand(blk, ops[0], bits);
+                    const b = try ctx.operand(blk, ops[1], bits);
+                    _ = try mf.appendInst(blk, targetInst(.alu), &.{
+                        def(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(b, rc), imm(@backingInt(kind)), imm(bits),
+                    });
+                },
+                .shl, .lshr, .ashr, .rotl, .rotr => {
+                    const bits = try ctx.valBits(results[0]);
+                    if (bits == 1) return error.MirUnsupported;
+                    const kind: ShiftKind = switch (hop) {
+                        .shl => .shl,
+                        .lshr => .lshr,
+                        .ashr => .ashr,
+                        .rotl => .rotl,
+                        .rotr => .rotr,
+                        else => unreachable,
+                    };
+                    const rc = classForBits(bits);
+                    const a = try ctx.operand(blk, ops[0], bits);
+                    const c = try ctx.operand(blk, ops[1], bits);
+                    var mi = targetInst(.shift);
+                    mi.clobber_gpr_mask = @as(u32, 1) << @backingInt(abi.Gpr.rcx);
+                    mi.clobbers_flags = true;
+                    mi.has_side_effects = kind != .rotl and kind != .rotr; // out-of-range shift traps
+                    _ = try mf.appendInst(blk, mi, &.{
+                        .{ .kind = .{ .reg = .{ .vreg = val_to_vreg[results[0].toIndex().?] } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = rc } },
+                        use(a, rc),
+                        use(c, rc),
+                        imm(@backingInt(kind)),
+                        imm(bits),
+                    });
+                },
+                .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge, .ptrcmp_eq, .ptrcmp_ne, .ptrcmp_lt, .ptrcmp_le, .ptrcmp_gt, .ptrcmp_ge => {
+                    const cc = icmpCond(hop).?;
+                    const cmp_val = if (ops[0] == .value) ops[0].value else if (ops[1] == .value) ops[1].value else return error.MirUnsupported;
+                    const bits = try ctx.valBits(cmp_val);
+                    if (bits == 1 and cc.signed) return error.MirUnsupported;
+                    const rc = classForBits(bits);
+                    const a = try ctx.operand(blk, ops[0], bits);
+                    const b = try ctx.operand(blk, ops[1], bits);
+                    _ = try mf.appendInst(blk, targetInst(.cmp_set), &.{
+                        def(val_to_vreg[results[0].toIndex().?], .gpr32), use(a, rc), use(b, rc), imm(@backingInt(cc.cond)), imm(bits), imm(@intFromBool(cc.signed)),
+                    });
+                },
+                .select => {
+                    const src = mf.vregs.items[val_to_vreg[results[0].toIndex().?].toIndex().?];
+                    if (isXmmClass(src)) {
+                        const is64 = src == .fp64;
+                        const c = try ctx.operand(blk, ops[0], 1);
+                        const t = if (src == .vec128) ctx.val_to_vreg[ops[1].value.toIndex().?] else try ctx.fpOperand(blk, ops[1], is64);
+                        const f = if (src == .vec128) ctx.val_to_vreg[ops[2].value.toIndex().?] else try ctx.fpOperand(blk, ops[2], is64);
+                        _ = try mf.appendInst(blk, targetInst(.fselect), &.{ ecDef(val_to_vreg[results[0].toIndex().?], src), use(c, .gpr32), use(t, src), use(f, src) });
+                        continue;
+                    }
+                    const bits = try ctx.valBits(results[0]);
+                    const rc = classForBits(bits);
+                    const c = try ctx.operand(blk, ops[0], 1);
+                    const t = try ctx.anyOperand(blk, ops[1], ctx.valTy(results[0]));
+                    const f = try ctx.anyOperand(blk, ops[2], ctx.valTy(results[0]));
+                    _ = try mf.appendInst(blk, targetInst(.select), &.{
+                        def(val_to_vreg[results[0].toIndex().?], rc), use(c, .gpr32), use(t, rc), use(f, rc), imm(bits),
+                    });
+                },
+                .fadd, .fsub, .fmul, .fdiv => {
+                    const rc = mf.vregs.items[val_to_vreg[results[0].toIndex().?].toIndex().?];
+                    if (!isFpClass(rc)) return error.MirUnsupported;
+                    const is64 = rc == .fp64;
+                    const kind: FBinKind = switch (hop) {
+                        .fadd => .add,
+                        .fsub => .sub,
+                        .fmul => .mul,
+                        else => .div,
+                    };
+                    const a = try ctx.fpOperand(blk, ops[0], is64);
+                    const b = try ctx.fpOperand(blk, ops[1], is64);
+                    const d = val_to_vreg[results[0].toIndex().?];
+                    const dop = if (kind == .sub or kind == .div) ecDef(d, rc) else def(d, rc);
+                    _ = try mf.appendInst(blk, targetInst(.fbin), &.{ dop, use(a, rc), use(b, rc), imm(@backingInt(kind)), imm(@intFromBool(is64)) });
+                },
+                .fsqrt, .fneg, .fabs => {
+                    const rc = mf.vregs.items[val_to_vreg[results[0].toIndex().?].toIndex().?];
+                    if (!isFpClass(rc)) return error.MirUnsupported;
+                    const is64 = rc == .fp64;
+                    const kind: FUnaryKind = switch (hop) {
+                        .fsqrt => .sqrt,
+                        .fneg => .neg,
+                        else => .abs,
+                    };
+                    const a = try ctx.fpOperand(blk, ops[0], is64);
+                    const t = try mf.newVReg(.gpr64);
+                    const tx = try mf.newVReg(rc);
+                    _ = try mf.appendInst(blk, targetInst(.funary), &.{ ecDef(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), ecDef(t, .gpr64), ecDef(tx, rc), imm(@backingInt(kind)), imm(@intFromBool(is64)) });
+                },
+                .fmin, .fmax, .fminnum, .fmaxnum => {
+                    const rc = mf.vregs.items[val_to_vreg[results[0].toIndex().?].toIndex().?];
+                    if (!isFpClass(rc)) return error.MirUnsupported;
+                    const is64 = rc == .fp64;
+                    const kind: FMinMaxKind = switch (hop) {
+                        .fmin => .min,
+                        .fmax => .max,
+                        .fminnum => .minnum,
+                        else => .maxnum,
+                    };
+                    const a = try ctx.fpOperand(blk, ops[0], is64);
+                    const b = try ctx.fpOperand(blk, ops[1], is64);
+                    const g1 = try mf.newVReg(.gpr64);
+                    const g2 = try mf.newVReg(.gpr64);
+                    var mi = targetInst(.fminmax);
+                    mi.clobbers_flags = true;
+                    _ = try mf.appendInst(blk, mi, &.{ ecDef(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(b, rc), ecDef(g1, .gpr64), ecDef(g2, .gpr64), imm(@backingInt(kind)), imm(@intFromBool(is64)) });
+                },
+                .ffloor, .fceil, .ftrunc, .froundeven => {
+                    const rc = mf.vregs.items[val_to_vreg[results[0].toIndex().?].toIndex().?];
+                    // Exact integral rounding needs SSE4.1 ROUNDSS/SD; baseline falls back (and is rejected there).
+                    if (!isFpClass(rc) or !features.sse4_1) return error.MirUnsupported;
+                    const mode: u64 = switch (hop) {
+                        .froundeven => 0x8,
+                        .ffloor => 0x9,
+                        .fceil => 0xa,
+                        else => 0xb,
+                    };
+                    const a = try ctx.fpOperand(blk, ops[0], rc == .fp64);
+                    _ = try mf.appendInst(blk, targetInst(.fround), &.{ def(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), imm(mode), imm(@intFromBool(rc == .fp64)) });
+                },
+                .fma => {
+                    const rc = mf.vregs.items[val_to_vreg[results[0].toIndex().?].toIndex().?];
+                    if (!isFpClass(rc) or !features.fma) return error.MirUnsupported;
+                    const is64 = rc == .fp64;
+                    const a = try ctx.fpOperand(blk, ops[0], is64);
+                    const b = try ctx.fpOperand(blk, ops[1], is64);
+                    const c = try ctx.fpOperand(blk, ops[2], is64);
+                    _ = try mf.appendInst(blk, targetInst(.fma), &.{ def(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(b, rc), use(c, rc), imm(@intFromBool(is64)) });
+                },
+                .fcmp_oeq, .fcmp_one, .fcmp_olt, .fcmp_ole, .fcmp_ogt, .fcmp_oge, .fcmp_ord, .fcmp_ueq, .fcmp_une, .fcmp_ult, .fcmp_ule, .fcmp_ugt, .fcmp_uge, .fcmp_uno => {
+                    const cmp_ty = if (ops[0] == .value) ctx.valTy(ops[0].value) else if (ops[1] == .value) ctx.valTy(ops[1].value) else return error.MirUnsupported;
+                    const rc = classForType(&mod.types, cmp_ty, target) orelse return error.MirUnsupported;
+                    if (!isFpClass(rc)) return error.MirUnsupported;
+                    const is64 = rc == .fp64;
+                    const kind: FCmpKind = switch (hop) {
+                        .fcmp_oeq => .oeq,
+                        .fcmp_one => .one,
+                        .fcmp_olt => .olt,
+                        .fcmp_ole => .ole,
+                        .fcmp_ogt => .ogt,
+                        .fcmp_oge => .oge,
+                        .fcmp_ord => .ord,
+                        .fcmp_ueq => .ueq,
+                        .fcmp_une => .une,
+                        .fcmp_ult => .ult,
+                        .fcmp_ule => .ule,
+                        .fcmp_ugt => .ugt,
+                        .fcmp_uge => .uge,
+                        else => .uno,
+                    };
+                    const a = try ctx.fpOperand(blk, ops[0], is64);
+                    const b = try ctx.fpOperand(blk, ops[1], is64);
+                    const t = try mf.newVReg(.gpr32);
+                    var mi = targetInst(.fcmp);
+                    mi.clobbers_flags = true;
+                    _ = try mf.appendInst(blk, mi, &.{ def(val_to_vreg[results[0].toIndex().?], .gpr32), use(a, rc), use(b, rc), ecDef(t, .gpr32), imm(@backingInt(kind)), imm(@intFromBool(is64)) });
+                },
+                .sitofp, .uitofp, .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating, .fpext, .fptrunc, .bitcast => {
+                    if (ops[0] != .value) return error.MirUnsupported;
+                    const d = val_to_vreg[results[0].toIndex().?];
+                    const s_v = val_to_vreg[ops[0].value.toIndex().?];
+                    const drc = mf.vregs.items[d.toIndex().?];
+                    const src = mf.vregs.items[s_v.toIndex().?];
+                    switch (hop) {
+                        .sitofp, .uitofp => {
+                            if (!isFpClass(drc) or isFpClass(src)) return error.MirUnsupported;
+                            const sb = try ctx.valBits(ops[0].value);
+                            if (sb == 1) return error.MirUnsupported;
+                            const t = try mf.newVReg(.gpr64);
+                            if (hop == .sitofp) {
+                                _ = try mf.appendInst(blk, targetInst(.sitofp), &.{ def(d, drc), use(s_v, src), ecDef(t, .gpr64), imm(sb), imm(@intFromBool(drc == .fp64)) });
+                            } else {
+                                const t2 = try mf.newVReg(.gpr64);
+                                _ = try mf.appendInst(blk, targetInst(.uitofp), &.{ def(d, drc), use(s_v, src), ecDef(t, .gpr64), ecDef(t2, .gpr64), imm(sb), imm(@intFromBool(drc == .fp64)) });
+                            }
+                        },
+                        .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating => {
+                            if (isFpClass(drc) or !isFpClass(src)) return error.MirUnsupported;
+                            const db = try ctx.valBits(results[0]);
+                            if (db == 1) return error.MirUnsupported;
+                            const tx = try mf.newVReg(.fp64);
+                            const tx2 = try mf.newVReg(.fp64);
+                            const tg = try mf.newVReg(.gpr64);
+                            var mi = targetInst(.fptoint);
+                            mi.clobbers_flags = true;
+                            mi.has_side_effects = hop == .fptosi or hop == .fptoui; // NaN/out-of-range traps
+                            _ = try mf.appendInst(blk, mi, &.{
+                                ecDef(d, drc),                                                  use(s_v, src),                                                             ecDef(tx, .fp64),                ecDef(tx2, .fp64), ecDef(tg, .gpr64), imm(db),
+                                imm(@intFromBool(hop == .fptosi or hop == .fptosi_saturating)), imm(@intFromBool(hop == .fptosi_saturating or hop == .fptoui_saturating)), imm(@intFromBool(src == .fp64)),
+                            });
+                        },
+                        .fpext, .fptrunc => {
+                            if (!isFpClass(drc) or !isFpClass(src) or drc == src) return error.MirUnsupported;
+                            _ = try mf.appendInst(blk, targetInst(.fcvt), &.{ def(d, drc), use(s_v, src), imm(@intFromBool(drc == .fp64)) });
+                        },
+                        .bitcast => {
+                            if (drc == .vec128 or src == .vec128) {
+                                if (drc != src or vecInfo(&mod.types, inst.ty).?.mask or vecInfo(&mod.types, ctx.valTy(ops[0].value)).?.mask) return error.MirUnsupported;
+                                _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(d, drc), use(s_v, src) });
+                            } else if (isFpClass(drc) and isFpClass(src)) {
+                                if (drc != src) return error.MirUnsupported;
+                                _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(d, drc), use(s_v, src) });
+                            } else if (isFpClass(drc)) {
+                                if ((drc == .fp64) != (src == .gpr64)) return error.MirUnsupported;
+                                _ = try mf.appendInst(blk, targetInst(.int_to_fp_bits), &.{ def(d, drc), use(s_v, src), imm(@intFromBool(drc == .fp64)) });
+                            } else if (isFpClass(src)) {
+                                if ((src == .fp64) != (drc == .gpr64)) return error.MirUnsupported;
+                                _ = try mf.appendInst(blk, targetInst(.fp_to_int_bits), &.{ def(d, drc), use(s_v, src), imm(@intFromBool(src == .fp64)) });
+                            } else {
+                                const db = try ctx.valBits(results[0]);
+                                const sb = try ctx.valBits(ops[0].value);
+                                if (db != sb) return error.MirUnsupported;
+                                _ = try mf.appendInst(blk, targetInst(.ext), &.{ def(d, drc), use(s_v, src), imm(@backingInt(if (db == 64) ExtKind.mov64 else ExtKind.mov32)) });
+                            }
+                        },
+                        else => unreachable,
+                    }
+                },
+                .trunc, .zext, .sext, .booltoint, .inttobool, .ptrtoint, .inttoptr => {
+                    if (ops[0] != .value) return error.MirUnsupported;
+                    const db = try ctx.valBits(results[0]);
+                    const sb = try ctx.valBits(ops[0].value);
+                    const kind: ExtKind = switch (hop) {
+                        .inttobool => if (sb == 64) .to_bool64 else .to_bool32,
+                        .sext => switch (sb) {
+                            8 => if (db == 16) .sx8_16 else if (db == 64) .sx8_64 else if (db == 32) .sx8_32 else if (db == 8) .mov32 else return error.MirUnsupported,
+                            16 => if (db == 64) .sx16_64 else if (db == 32) .sx16_32 else if (db == 16) .mov32 else return error.MirUnsupported,
+                            32 => if (db == 64) .sx32_64 else if (db == 32) .mov32 else return error.MirUnsupported,
+                            64 => if (db == 64) .mov64 else return error.MirUnsupported,
+                            else => return error.MirUnsupported,
+                        },
+                        else => if (db == 1)
+                            (if (sb == 1) ExtKind.mov32 else return error.MirUnsupported)
+                        else if (db < sb and db == 8)
+                            .zx8
+                        else if (db < sb and db == 16)
+                            .zx16
+                        else if (db == 64 and sb == 64)
+                            .mov64
+                        else
+                            .mov32,
+                    };
+                    _ = try mf.appendInst(blk, targetInst(.ext), &.{
+                        def(val_to_vreg[results[0].toIndex().?], classForBits(db)), use(val_to_vreg[ops[0].value.toIndex().?], classForBits(sb)), imm(@backingInt(kind)),
+                    });
+                },
+                .sdiv, .udiv, .srem, .urem => {
+                    const bits = try ctx.valBits(results[0]);
+                    if (bits == 1) return error.MirUnsupported;
+                    const rc = classForBits(bits);
+                    const kind: DivKind = switch (hop) {
+                        .sdiv => .sdiv,
+                        .udiv => .udiv,
+                        .srem => .srem,
+                        .urem => .urem,
+                        else => unreachable,
+                    };
+                    const a = try ctx.operand(blk, ops[0], bits);
+                    const b = try ctx.operand(blk, ops[1], bits);
+                    var mi = targetInst(.divrem);
+                    mi.clobber_gpr_mask = rax_rdx_mask;
+                    mi.clobbers_flags = true;
+                    mi.has_side_effects = true; // division by zero / MIN / -1 trap
+                    _ = try mf.appendInst(blk, mi, &.{ ecDef(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(b, rc), imm(@backingInt(kind)), imm(bits) });
+                },
+                .neg, .bit_not, .bswap => {
+                    const bits = try ctx.valBits(results[0]);
+                    if (bits == 1 and hop != .bit_not) return error.MirUnsupported;
+                    if (hop == .bswap and bits == 8) return error.MirUnsupported;
+                    const rc = classForBits(bits);
+                    const kind: UnaryKind = switch (hop) {
+                        .neg => .neg,
+                        .bit_not => .not,
+                        .bswap => .bswap,
+                        else => unreachable,
+                    };
+                    const a = try ctx.operand(blk, ops[0], bits);
+                    _ = try mf.appendInst(blk, targetInst(.unary), &.{ def(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), imm(@backingInt(kind)), imm(bits) });
+                },
+                .clz, .ctz, .popcnt, .bitrev => {
+                    const bits = try ctx.valBits(results[0]);
+                    if (bits == 1) return error.MirUnsupported;
+                    const rc = classForBits(bits);
+                    const kind: BitKind = switch (hop) {
+                        .clz => .clz,
+                        .ctz => .ctz,
+                        .popcnt => .popcnt,
+                        .bitrev => .bitrev,
+                        else => unreachable,
+                    };
+                    var feats: u64 = 0;
+                    if (features.lzcnt) feats |= feat_lzcnt;
+                    if (features.bmi1) feats |= feat_bmi1;
+                    if (features.popcnt) feats |= feat_popcnt;
+                    const a = try ctx.operand(blk, ops[0], bits);
+                    const t1 = try mf.newVReg(.gpr64);
+                    const t2 = try mf.newVReg(.gpr64);
+                    var mi = targetInst(.bitcount);
+                    mi.clobbers_flags = true;
+                    _ = try mf.appendInst(blk, mi, &.{
+                        ecDef(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), ecDef(t1, .gpr64), ecDef(t2, .gpr64), imm(@backingInt(kind)), imm(bits), imm(feats),
+                    });
+                },
+                .guard => {
+                    const c = try ctx.operand(blk, ops[0], 1);
+                    var mi = targetInst(.guard);
+                    mi.has_side_effects = true;
+                    mi.clobbers_flags = true;
+                    _ = try mf.appendInst(blk, mi, &.{use(c, .gpr32)});
+                },
+                .add_checked_s, .add_checked_u, .sub_checked_s, .sub_checked_u, .mul_checked_s, .mul_checked_u, .add_trap_s, .add_trap_u, .sub_trap_s, .sub_trap_u, .mul_trap_s, .mul_trap_u => {
+                    const bits = try ctx.valBits(results[0]);
+                    if (bits == 1) return error.MirUnsupported;
+                    const rc = classForBits(bits);
+                    const kind: OvfKind = switch (hop) {
+                        .add_checked_s, .add_checked_u, .add_trap_s, .add_trap_u => .add,
+                        .sub_checked_s, .sub_checked_u, .sub_trap_s, .sub_trap_u => .sub,
+                        else => .mul,
+                    };
+                    const signed = switch (hop) {
+                        .add_checked_s, .sub_checked_s, .mul_checked_s, .add_trap_s, .sub_trap_s, .mul_trap_s => true,
+                        else => false,
+                    };
+                    const trap = switch (hop) {
+                        .add_trap_s, .add_trap_u, .sub_trap_s, .sub_trap_u, .mul_trap_s, .mul_trap_u => true,
+                        else => false,
+                    };
+                    const a = try ctx.operand(blk, ops[0], bits);
+                    const b = try ctx.operand(blk, ops[1], bits);
+                    const flag = if (trap) try mf.newVReg(.gpr32) else val_to_vreg[results[1].toIndex().?];
+                    const t = try mf.newVReg(.gpr64);
+                    var mi = targetInst(.ovf);
+                    mi.clobbers_flags = true;
+                    mi.has_side_effects = trap;
+                    if (kind == .mul and !signed and bits == 64) mi.clobber_gpr_mask = rax_rdx_mask;
+                    _ = try mf.appendInst(blk, mi, &.{
+                        ecDef(val_to_vreg[results[0].toIndex().?], rc), ecDef(flag, .gpr32), use(a, rc),                use(b, rc),              ecDef(t, .gpr64),
+                        imm(@backingInt(kind)),                         imm(bits),           imm(@intFromBool(signed)), imm(@intFromBool(trap)),
+                    });
+                },
+                .load => {
+                    const lrc = classForType(&mod.types, inst.ty, target) orelse return error.MirUnsupported;
+                    if (isXmmClass(lrc)) {
+                        if (lrc == .vec128 and vecInfo(&mod.types, inst.ty).?.mask) return error.MirUnsupported;
+                        const p = try ctx.operand(blk, ops[0], 64);
+                        _ = try mf.appendInst(blk, targetInst(.load), &.{ def(val_to_vreg[results[0].toIndex().?], lrc), use(p, .gpr64), imm(xmmMemSize(lrc)) });
+                        continue;
+                    }
+                    const bits = try ctx.tyBits(inst.ty);
+                    const p = try ctx.operand(blk, ops[0], 64);
+                    _ = try mf.appendInst(blk, targetInst(.load), &.{ def(val_to_vreg[results[0].toIndex().?], classForBits(bits)), use(p, .gpr64), imm(memSizeForBits(bits)) });
+                },
+                .store => {
+                    const v_ty = if (ops[1] == .value) func.values.items[ops[1].value.toIndex().?].ty else inst.ty;
+                    const src = classForType(&mod.types, v_ty, target) orelse return error.MirUnsupported;
+                    if (isXmmClass(src)) {
+                        if (src == .vec128 and vecInfo(&mod.types, v_ty).?.mask) return error.MirUnsupported;
+                        const p = try ctx.operand(blk, ops[0], 64);
+                        const v = if (src == .vec128) ctx.val_to_vreg[ops[1].value.toIndex().?] else try ctx.fpOperand(blk, ops[1], src == .fp64);
+                        var mi = targetInst(.store);
+                        mi.has_side_effects = true;
+                        _ = try mf.appendInst(blk, mi, &.{ use(p, .gpr64), use(v, src), imm(xmmMemSize(src)) });
+                        continue;
+                    }
+                    const bits = try ctx.tyBits(v_ty);
+                    const p = try ctx.operand(blk, ops[0], 64);
+                    const v = try ctx.anyOperand(blk, ops[1], v_ty);
+                    var mi = targetInst(.store);
+                    mi.has_side_effects = true;
+                    _ = try mf.appendInst(blk, mi, &.{ use(p, .gpr64), use(v, classForBits(bits)), imm(memSizeForBits(bits)) });
+                },
+                .stackalloc => {
+                    if (ops[0] != .literal) return error.MirUnsupported;
+                    const count: u64 = std.math.cast(u64, ops[0].literal.int) orelse return error.MirUnsupported;
+                    const tl = layout_mod.layoutOf(target, &mod.types, inst.ty) catch return error.LayoutOverflow;
+                    const total = std.math.mul(u64, tl.size, count) catch return error.LayoutOverflow;
+                    const sz = std.math.cast(u32, @max(@as(u64, 1), total)) orelse return error.LayoutOverflow;
+                    const algn: u32 = if (extra == .mem_attrs and extra.mem_attrs.align_bytes != null) extra.mem_attrs.align_bytes.? else tl.@"align";
+                    if (algn > 16) return error.MirUnsupported;
+                    const slot = try mf.addFrameSlot(std.mem.alignForward(u32, sz, 8), @max(@as(u32, 8), algn));
+                    _ = try mf.appendInst(blk, targetInst(.lea_frame), &.{
+                        def(val_to_vreg[results[0].toIndex().?], .gpr64),
+                        .{ .kind = .{ .frame_slot = slot }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                    });
+                },
+                .addr => {
+                    _ = try mf.appendInst(blk, targetInst(.lea_sym), &.{
+                        def(val_to_vreg[results[0].toIndex().?], .gpr64),
+                        .{ .kind = .{ .symbol = extra.symbol }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                    });
+                },
+                .ptradd, .ptrindex, .fieldaddr => {
+                    const base = try ctx.operand(blk, ops[0], 64);
+                    const offset: mir.VReg = switch (hop) {
+                        .ptradd => try ctx.operand(blk, ops[1], 64),
+                        .fieldaddr => blk_f: {
+                            const f_off = layout_mod.fieldOffset(target, &mod.types, inst.ty, extra.field_index) catch return error.LayoutOverflow;
+                            break :blk_f try ctx.operand(blk, .{ .literal = .{ .int = f_off } }, 64);
+                        },
+                        .ptrindex => blk_i: {
+                            const tl = layout_mod.layoutOf(target, &mod.types, inst.ty) catch return error.LayoutOverflow;
+                            const idx = try ctx.operand(blk, ops[1], 64);
+                            const size_v = try ctx.operand(blk, .{ .literal = .{ .int = tl.size } }, 64);
+                            const scaled = try mf.newVReg(.gpr64);
+                            _ = try mf.appendInst(blk, targetInst(.alu), &.{ def(scaled, .gpr64), use(idx, .gpr64), use(size_v, .gpr64), imm(@backingInt(AluKind.mul)), imm(64) });
+                            break :blk_i scaled;
+                        },
+                        else => unreachable,
+                    };
+                    _ = try mf.appendInst(blk, targetInst(.alu), &.{ def(val_to_vreg[results[0].toIndex().?], .gpr64), use(base, .gpr64), use(offset, .gpr64), imm(@backingInt(AluKind.add)), imm(64) });
+                },
+                .memcpy, .memmove, .memset => {
+                    const ri = RegInfo.forTarget(target);
+                    const regs: [3]abi.Gpr = if (target.abi == .win64) .{ .rcx, .rdx, .r8 } else .{ .rdi, .rsi, .rdx };
+                    const a0 = try ctx.operand(blk, ops[0], 64);
+                    const a1 = try ctx.operand(blk, ops[1], if (hop == .memset) 8 else 64);
+                    const a2 = try ctx.operand(blk, ops[2], 64);
+                    const kind: CallKind = switch (hop) {
+                        .memcpy => .memcpy,
+                        .memmove => .memmove,
+                        .memset => .memset,
+                        else => unreachable,
+                    };
+                    mf.has_calls = true;
+                    if (target.abi == .win64) mf.outgoing_arg_bytes = @max(mf.outgoing_arg_bytes, 32);
+                    _ = try mf.appendInst(blk, .{
+                        .op = .call,
+                        .target_opcode = @backingInt(kind),
+                        .clobber_gpr_mask = ri.caller_saved_gpr,
+                        .clobber_fp_mask = ri.caller_saved_fp,
+                        .clobbers_flags = true,
+                        .is_call = true,
+                        .has_side_effects = true,
+                    }, &.{
+                        imm(0),
+                        .{ .kind = .{ .reg = .{ .vreg = a0 } }, .role = .use, .constraint = .{ .fixed = gprPreg(regs[0]).preg } },
+                        .{ .kind = .{ .reg = .{ .vreg = a1 } }, .role = .use, .constraint = .{ .fixed = gprPreg(regs[1]).preg } },
+                        .{ .kind = .{ .reg = .{ .vreg = a2 } }, .role = .use, .constraint = .{ .fixed = gprPreg(regs[2]).preg } },
+                    });
+                },
+                .call, .call_indirect => try selectCall(&ctx, blk, hop == .call_indirect, ops, results, extra),
+                .switch_term => {
+                    const scr = ops[0].value;
+                    const bits = try ctx.valBits(scr);
+                    const rc = classForBits(bits);
+                    const scr_vr = val_to_vreg[scr.toIndex().?];
+                    const cases = extra.switch_data.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
+                    const def_edge = extra.switch_data.default_edge;
+                    var chain = blk;
+                    for (cases) |c| {
+                        try ctx.edgeArgs(chain, c.edge, &edge_a);
+                        const lit = try ctx.operand(chain, .{ .literal = c.value }, bits);
+                        const eq = try mf.newVReg(.gpr32);
+                        _ = try mf.appendInst(chain, targetInst(.cmp_set), &.{ def(eq, .gpr32), use(scr_vr, rc), use(lit, rc), imm(@backingInt(Cond.e)), imm(bits), imm(0) });
+                        const case_blk = block_map[c.edge.target.toIndex().?];
+                        const next_blk = try mf.createBlock();
+                        _ = try mf.appendInst(chain, .{ .op = .branch_cond, .is_terminator = true }, &.{
+                            use(eq, .gpr32),
+                            .{ .kind = .{ .block = case_blk }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                            .{ .kind = .{ .block = next_blk }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        });
+                        try mf.addEdge(chain, case_blk, edge_a.items);
+                        try mf.addEdge(chain, next_blk, &.{});
+                        chain = next_blk;
+                    }
+                    try ctx.edgeArgs(chain, def_edge, &edge_a);
+                    const def_blk = block_map[def_edge.target.toIndex().?];
+                    _ = try mf.appendInst(chain, .{ .op = .jump, .is_terminator = true }, &.{
+                        .{ .kind = .{ .block = def_blk }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                    });
+                    try mf.addEdge(chain, def_blk, edge_a.items);
+                },
+                .fence => {
+                    if (extra != .atomic_attrs) return error.MirUnsupported;
+                    if (features_mod.legalizeAtomicOp(target, hop, .void, extra.atomic_attrs.scope).action == .unsupported) return error.MirUnsupported;
+                    if (extra.atomic_attrs.order == .seq_cst) {
+                        var mi = targetInst(.mfence);
+                        mi.has_side_effects = true;
+                        _ = try mf.appendInst(blk, mi, &.{});
+                    }
+                },
+                .atomic_load => {
+                    if (extra != .atomic_attrs) return error.MirUnsupported;
+                    if (features_mod.legalizeAtomicOp(target, hop, mod.types.get(inst.ty) orelse .void, extra.atomic_attrs.scope).action == .unsupported) return error.MirUnsupported;
+                    const bits = intBits(&mod.types, inst.ty, target) orelse return error.MirUnsupported;
+                    const p = try ctx.operand(blk, ops[0], 64);
+                    var mi = targetInst(.load); // x86-64 TSO: aligned loads are acquire
+                    mi.has_side_effects = true;
+                    _ = try mf.appendInst(blk, mi, &.{ def(val_to_vreg[results[0].toIndex().?], classForBits(bits)), use(p, .gpr64), imm(memSizeForBits(bits)) });
+                },
+                .atomic_store => {
+                    if (extra != .atomic_attrs or ops[1] != .value) return error.MirUnsupported;
+                    const v_ty = ctx.valTy(ops[1].value);
+                    if (features_mod.legalizeAtomicOp(target, hop, mod.types.get(v_ty) orelse .void, extra.atomic_attrs.scope).action == .unsupported) return error.MirUnsupported;
+                    const bits = intBits(&mod.types, v_ty, target) orelse return error.MirUnsupported;
+                    const rc = classForBits(bits);
+                    const p = try ctx.operand(blk, ops[0], 64);
+                    const v = val_to_vreg[ops[1].value.toIndex().?];
+                    if (extra.atomic_attrs.order == .seq_cst) {
+                        const t = try mf.newVReg(.gpr64);
+                        var mi = targetInst(.xchg_store);
+                        mi.has_side_effects = true;
+                        _ = try mf.appendInst(blk, mi, &.{ use(p, .gpr64), use(v, rc), ecDef(t, .gpr64), imm(memSizeForBits(bits)) });
+                    } else {
+                        var mi = targetInst(.store); // release on TSO
+                        mi.has_side_effects = true;
+                        _ = try mf.appendInst(blk, mi, &.{ use(p, .gpr64), use(v, rc), imm(memSizeForBits(bits)) });
+                    }
+                },
+                .atomic_rmw_xchg, .atomic_rmw_add, .atomic_rmw_sub, .atomic_rmw_and, .atomic_rmw_or, .atomic_rmw_xor, .atomic_rmw_min_s, .atomic_rmw_min_u, .atomic_rmw_max_s, .atomic_rmw_max_u => {
+                    if (extra != .atomic_attrs or ops[1] != .value) return error.MirUnsupported;
+                    const v_ty = ctx.valTy(ops[1].value);
+                    if (features_mod.legalizeAtomicOp(target, hop, mod.types.get(v_ty) orelse .void, extra.atomic_attrs.scope).action == .unsupported) return error.MirUnsupported;
+                    const bits = intBits(&mod.types, v_ty, target) orelse return error.MirUnsupported;
+                    if (bits == 1) return error.MirUnsupported;
+                    const rc = classForBits(bits);
+                    const kind: RmwKind = switch (hop) {
+                        .atomic_rmw_xchg => .xchg,
+                        .atomic_rmw_add => .add,
+                        .atomic_rmw_sub => .sub,
+                        .atomic_rmw_and => .@"and",
+                        .atomic_rmw_or => .@"or",
+                        .atomic_rmw_xor => .xor,
+                        .atomic_rmw_min_s => .min_s,
+                        .atomic_rmw_min_u => .min_u,
+                        .atomic_rmw_max_s => .max_s,
+                        else => .max_u,
+                    };
+                    const p = try ctx.operand(blk, ops[0], 64);
+                    const v = val_to_vreg[ops[1].value.toIndex().?];
+                    const d = val_to_vreg[results[0].toIndex().?];
+                    if (kind == .xchg or kind == .add or kind == .sub) {
+                        var mi = targetInst(.rmw_simple);
+                        mi.has_side_effects = true;
+                        mi.clobbers_flags = true;
+                        _ = try mf.appendInst(blk, mi, &.{ ecDef(d, rc), use(p, .gpr64), use(v, rc), imm(@backingInt(kind)), imm(memSizeForBits(bits)), imm(bits) });
+                    } else {
+                        var temps: [4]mir.VReg = undefined;
+                        for (&temps) |*t| t.* = try mf.newVReg(.gpr64);
+                        var mi = targetInst(.rmw_cas);
+                        mi.has_side_effects = true;
+                        mi.clobbers_flags = true;
+                        mi.clobber_gpr_mask = @as(u32, 1) << @backingInt(abi.Gpr.rax);
+                        _ = try mf.appendInst(blk, mi, &.{
+                            ecDef(d, rc),           use(p, .gpr64),            use(v, rc), ecDef(temps[0], .gpr64), ecDef(temps[1], .gpr64), ecDef(temps[2], .gpr64), ecDef(temps[3], .gpr64),
+                            imm(@backingInt(kind)), imm(memSizeForBits(bits)), imm(bits),
+                        });
+                    }
+                },
+                .atomic_cmpxchg, .atomic_cmpxchg_weak => {
+                    if (extra != .atomic_attrs) return error.MirUnsupported;
+                    const v_ty = if (ops[1] == .value) ctx.valTy(ops[1].value) else if (ops[2] == .value) ctx.valTy(ops[2].value) else return error.MirUnsupported;
+                    if (features_mod.legalizeAtomicOp(target, hop, mod.types.get(v_ty) orelse .void, extra.atomic_attrs.scope).action == .unsupported) return error.MirUnsupported;
+                    const bits = intBits(&mod.types, v_ty, target) orelse return error.MirUnsupported;
+                    if (bits == 1) return error.MirUnsupported;
+                    const rc = classForBits(bits);
+                    const p = try ctx.operand(blk, ops[0], 64);
+                    const e = try ctx.operand(blk, ops[1], bits);
+                    const n = try ctx.operand(blk, ops[2], bits);
+                    const tp = try mf.newVReg(.gpr64);
+                    const tn = try mf.newVReg(.gpr64);
+                    var mi = targetInst(.cmpxchg);
+                    mi.has_side_effects = true;
+                    mi.clobbers_flags = true;
+                    mi.clobber_gpr_mask = @as(u32, 1) << @backingInt(abi.Gpr.rax);
+                    _ = try mf.appendInst(blk, mi, &.{
+                        def(val_to_vreg[results[0].toIndex().?], rc), def(val_to_vreg[results[1].toIndex().?], .gpr32), use(p, .gpr64),            use(e, rc), use(n, rc),
+                        ecDef(tp, .gpr64),                            ecDef(tn, .gpr64),                                imm(memSizeForBits(bits)), imm(bits),
+                    });
+                },
+                .jump => {
+                    try ctx.edgeArgs(blk, extra.jump, &edge_a);
+                    const dst = block_map[extra.jump.target.toIndex().?];
+                    _ = try mf.appendInst(blk, .{ .op = .jump, .is_terminator = true }, &.{
+                        .{ .kind = .{ .block = dst }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                    });
+                    try mf.addEdge(blk, dst, edge_a.items);
+                },
+                .branch => {
+                    const c = try ctx.operand(blk, ops[0], 1);
+                    const te = extra.branch.then_edge;
+                    const ee = extra.branch.else_edge;
+                    try ctx.edgeArgs(blk, te, &edge_a);
+                    try ctx.edgeArgs(blk, ee, &edge_b);
+                    const tb = block_map[te.target.toIndex().?];
+                    const eb = block_map[ee.target.toIndex().?];
+                    _ = try mf.appendInst(blk, .{ .op = .branch_cond, .is_terminator = true }, &.{
+                        use(c, .gpr32),
+                        .{ .kind = .{ .block = tb }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .block = eb }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                    });
+                    try mf.addEdge(blk, tb, edge_a.items);
+                    try mf.addEdge(blk, eb, edge_b.items);
+                },
+                .ret => {
+                    var rops: std.ArrayList(mir.MOperand) = .empty;
+                    defer rops.deinit(allocator);
+                    for (ops, func.result_types.items, sig.results) |rv, r_ty, loc| {
+                        const vr = try ctx.anyOperand(blk, rv, r_ty);
+                        const preg = switch (loc) {
+                            .gpr => |g| gprPreg(g).preg,
+                            .xmm => |x| fpPreg(x).preg,
+                            .stack => return error.MirUnsupported,
+                        };
+                        try rops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = vr } }, .role = .use, .constraint = .{ .fixed = preg } });
+                    }
+                    _ = try mf.appendInst(blk, .{ .op = .ret, .is_terminator = true }, rops.items);
+                },
+                .trap => {
+                    _ = try mf.appendInst(blk, .{ .op = .trap, .is_terminator = true, .has_side_effects = true }, &.{});
+                },
+                else => return error.MirUnsupported,
+            }
+        }
+    }
+    return mf;
+}
+
+fn vbinEnc(hop: opcodes.Opcode, vi: VecInfo, features: features_mod.X86_64Features) ?struct { p66: bool, map38: bool, opc: u8, comm: bool } {
+    if (vi.fp) {
+        const p66 = vi.eb == 8;
+        return switch (hop) {
+            .fadd => .{ .p66 = p66, .map38 = false, .opc = 0x58, .comm = true },
+            .fmul => .{ .p66 = p66, .map38 = false, .opc = 0x59, .comm = true },
+            .fsub => .{ .p66 = p66, .map38 = false, .opc = 0x5c, .comm = false },
+            .fdiv => .{ .p66 = p66, .map38 = false, .opc = 0x5e, .comm = false },
+            else => null,
+        };
+    }
+    const lane: usize = switch (vi.eb) {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        else => 3,
+    };
+    return switch (hop) {
+        .add => .{ .p66 = true, .map38 = false, .opc = ([_]u8{ 0xfc, 0xfd, 0xfe, 0xd4 })[lane], .comm = true },
+        .sub => .{ .p66 = true, .map38 = false, .opc = ([_]u8{ 0xf8, 0xf9, 0xfa, 0xfb })[lane], .comm = false },
+        .bit_and => .{ .p66 = true, .map38 = false, .opc = 0xdb, .comm = true },
+        .bit_or => .{ .p66 = true, .map38 = false, .opc = 0xeb, .comm = true },
+        .bit_xor => .{ .p66 = true, .map38 = false, .opc = 0xef, .comm = true },
+        .mul => if (vi.eb == 2)
+            .{ .p66 = true, .map38 = false, .opc = 0xd5, .comm = true }
+        else if (vi.eb == 4 and features.sse4_1)
+            .{ .p66 = true, .map38 = true, .opc = 0x40, .comm = true }
+        else
+            null,
+        else => null,
+    };
+}
+
+fn fcmpKind(hop: opcodes.Opcode) ?FCmpKind {
+    return switch (hop) {
+        .fcmp_oeq => .oeq,
+        .fcmp_one => .one,
+        .fcmp_olt => .olt,
+        .fcmp_ole => .ole,
+        .fcmp_ogt => .ogt,
+        .fcmp_oge => .oge,
+        .fcmp_ord => .ord,
+        .fcmp_ueq => .ueq,
+        .fcmp_une => .une,
+        .fcmp_ult => .ult,
+        .fcmp_ule => .ule,
+        .fcmp_ugt => .ugt,
+        .fcmp_uge => .uge,
+        .fcmp_uno => .uno,
+        else => null,
+    };
+}
+
+fn icmpKind(hop: opcodes.Opcode) ?ICmpKind {
+    return switch (hop) {
+        .icmp_eq => .eq,
+        .icmp_ne => .ne,
+        .icmp_slt => .slt,
+        .icmp_sle => .sle,
+        .icmp_sgt => .sgt,
+        .icmp_sge => .sge,
+        .icmp_ult => .ult,
+        .icmp_ule => .ule,
+        .icmp_ugt => .ugt,
+        .icmp_uge => .uge,
+        else => null,
+    };
+}
+
+/// Selects 128-bit vector operations and the scalar operations only the MIR path implements
+/// (saturating arithmetic, fcopysign, FP classification). Returns false for everything else.
+fn selectVectorOrGap(
+    ctx: *Ctx,
+    blk: mir.MBlockId,
+    features: features_mod.X86_64Features,
+    hop: opcodes.Opcode,
+    inst_ty: ids.TypeId,
+    ops: []const module_mod.Operand,
+    results: []const ids.ValueId,
+    extra: module_mod.InstExtra,
+) SelectError!bool {
+    const mf = ctx.mf;
+    const pool = &ctx.mod.types;
+    switch (hop) {
+        // Generic paths in the main switch handle xmm-class values (masks are checked there).
+        .load, .store, .select, .bitcast, .call, .call_indirect, .ret, .jump, .branch, .switch_term, .trap, .guard => return false,
+        else => {},
+    }
+    const res_vi: ?VecInfo = if (results.len == 1) ctx.vinfo(ctx.valTy(results[0])) else null;
+    const op_vi: ?VecInfo = if (ops.len > 0) ctx.vecOf(ops[0]) else null;
+
+    if (res_vi == null and op_vi == null) {
+        // f16/bf16 live as raw 16-bit patterns: sign operations are bit operations; only bf16 <-> f32/f64
+        // conversions have a lowering (f16 arithmetic and conversions are not supported on x86-64 yet).
+        const res_half = results.len == 1 and isHalf(pool, ctx.valTy(results[0]));
+        const op_half = ops.len > 0 and ops[0] == .value and isHalf(pool, ctx.valTy(ops[0].value));
+        if (res_half or op_half) switch (hop) {
+            .fneg, .fabs => {
+                if (!res_half or ops[0] != .value) return error.MirUnsupported;
+                const m = try ctx.constInt(blk, .gpr32, if (hop == .fneg) 0x8000 else 0x7fff);
+                _ = try mf.appendInst(blk, targetInst(.alu), &.{ def(ctx.val_to_vreg[results[0].toIndex().?], .gpr32), use(ctx.val_to_vreg[ops[0].value.toIndex().?], .gpr32), use(m, .gpr32), imm(@backingInt(if (hop == .fneg) AluKind.xor else AluKind.@"and")), imm(16) });
+                return true;
+            },
+            .fpext, .fptrunc, .fpconvert => {
+                if (ops[0] != .value) return error.MirUnsupported;
+                const src_d = pool.get(ctx.valTy(ops[0].value)).?;
+                const dst_d = pool.get(ctx.valTy(results[0])).?;
+                const d = ctx.val_to_vreg[results[0].toIndex().?];
+                const sv = ctx.val_to_vreg[ops[0].value.toIndex().?];
+                if (src_d == .bf16 and (dst_d == .f32 or dst_d == .f64)) {
+                    const t1 = try mf.newVReg(.gpr64);
+                    const t2 = try mf.newVReg(.gpr64);
+                    var mi = targetInst(.bf16_ext);
+                    mi.clobbers_flags = true;
+                    _ = try mf.appendInst(blk, mi, &.{ def(d, if (dst_d == .f64) .fp64 else .fp32), use(sv, .gpr32), ecDef(t1, .gpr64), ecDef(t2, .gpr64), imm(@intFromBool(dst_d == .f64)) });
+                    return true;
+                }
+                if (src_d == .f32 and dst_d == .bf16) {
+                    const t = try mf.newVReg(.gpr64);
+                    var mi = targetInst(.bf16_trunc);
+                    mi.clobbers_flags = true;
+                    _ = try mf.appendInst(blk, mi, &.{ def(d, .gpr32), use(sv, .fp32), ecDef(t, .gpr64) });
+                    return true;
+                }
+                return error.MirUnsupported;
+            },
+            // Moves of the raw pattern go through the generic paths.
+            .const_op, .bitcast => return false,
+            else => return error.MirUnsupported,
+        };
+        // Scalar operations without a stack-slot implementation.
+        switch (hop) {
+            .add_saturating_s, .add_saturating_u, .sub_saturating_s, .sub_saturating_u, .mul_saturating_s, .mul_saturating_u => {
+                const bits = try ctx.valBits(results[0]);
+                if (bits == 1) return error.MirUnsupported;
+                const rc = classForBits(bits);
+                const a = try ctx.operand(blk, ops[0], bits);
+                const b = try ctx.operand(blk, ops[1], bits);
+                const t1 = try mf.newVReg(.gpr64);
+                const t2 = try mf.newVReg(.gpr64);
+                const kind: SatKind = switch (hop) {
+                    .add_saturating_s, .add_saturating_u => .add,
+                    .sub_saturating_s, .sub_saturating_u => .sub,
+                    else => .mul,
+                };
+                const signed = hop == .add_saturating_s or hop == .sub_saturating_s or hop == .mul_saturating_s;
+                var mi = targetInst(.sat);
+                mi.clobbers_flags = true;
+                if (kind == .mul and !signed and bits == 64) mi.clobber_gpr_mask = rax_rdx_mask;
+                _ = try mf.appendInst(blk, mi, &.{ ecDef(ctx.val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(b, rc), ecDef(t1, .gpr64), ecDef(t2, .gpr64), imm(@backingInt(kind)), imm(@intFromBool(signed)), imm(bits) });
+                return true;
+            },
+            .fcopysign => {
+                const rc = mf.vregs.items[ctx.val_to_vreg[results[0].toIndex().?].toIndex().?];
+                if (!isFpClass(rc)) return error.MirUnsupported;
+                const is64 = rc == .fp64;
+                const a = try ctx.fpOperand(blk, ops[0], is64);
+                const b = try ctx.fpOperand(blk, ops[1], is64);
+                const g = try mf.newVReg(.gpr64);
+                const t1 = try mf.newVReg(rc);
+                const t2 = try mf.newVReg(rc);
+                _ = try mf.appendInst(blk, targetInst(.fcopysign), &.{ ecDef(ctx.val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(b, rc), ecDef(g, .gpr64), ecDef(t1, rc), ecDef(t2, rc), imm(@intFromBool(is64)), imm(0) });
+                return true;
+            },
+            .fisnan, .fisinf, .fisfinite, .fsignbit => {
+                const src_ty = if (ops[0] == .value) ctx.valTy(ops[0].value) else return error.MirUnsupported;
+                const rc = classForType(pool, src_ty, ctx.target) orelse return error.MirUnsupported;
+                if (!isFpClass(rc)) return error.MirUnsupported;
+                const kind: FClassKind = switch (hop) {
+                    .fisnan => .nan,
+                    .fisinf => .inf,
+                    .fisfinite => .finite,
+                    else => .signbit,
+                };
+                const t = try mf.newVReg(.gpr64);
+                var mi = targetInst(.fclass);
+                mi.clobbers_flags = true;
+                _ = try mf.appendInst(blk, mi, &.{ def(ctx.val_to_vreg[results[0].toIndex().?], .gpr32), use(ctx.val_to_vreg[ops[0].value.toIndex().?], rc), ecDef(t, .gpr64), imm(@backingInt(kind)), imm(@intFromBool(rc == .fp64)) });
+                return true;
+            },
+            else => return false,
+        }
+    }
+
+    // Mask values only flow between compares and vselect / reduce.any / reduce.all (and edges).
+    var mask_operand = false;
+    for (ops) |o| {
+        if (ctx.vecOf(o)) |vi| mask_operand = mask_operand or vi.mask;
+    }
+    const is_cmp = icmpKind(hop) != null or fcmpKind(hop) != null;
+    if (res_vi != null and res_vi.?.mask and !is_cmp) return error.MirUnsupported;
+    if (mask_operand and hop != .vselect and hop != .reduce_any and hop != .reduce_all) return error.MirUnsupported;
+
+    const dst: mir.VReg = if (results.len == 1) ctx.val_to_vreg[results[0].toIndex().?] else return error.MirUnsupported;
+    switch (hop) {
+        .add, .sub, .mul, .bit_and, .bit_or, .bit_xor, .fadd, .fsub, .fmul, .fdiv => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            if (ops.len != 2) return error.MirUnsupported;
+            const a = try ctx.vreg(ops[0]);
+            const b = try ctx.vreg(ops[1]);
+            if (vbinEnc(hop, vi, features)) |e| {
+                const dop = if (e.comm) def(dst, .vec128) else ecDef(dst, .vec128);
+                _ = try mf.appendInst(blk, targetInst(.vbin), &.{ dop, use(a, .vec128), use(b, .vec128), imm(@intFromBool(e.p66)), imm(@intFromBool(e.map38)), imm(e.opc), imm(@intFromBool(e.comm)) });
+                return true;
+            }
+            if (hop != .mul) return error.MirUnsupported;
+            switch (vi.eb) {
+                8 => {
+                    const g1 = try mf.newVReg(.gpr64);
+                    const g2 = try mf.newVReg(.gpr64);
+                    const tx = try mf.newVReg(.vec128);
+                    _ = try mf.appendInst(blk, targetInst(.vmul64), &.{ ecDef(dst, .vec128), use(a, .vec128), use(b, .vec128), ecDef(g1, .gpr64), ecDef(g2, .gpr64), ecDef(tx, .vec128) });
+                },
+                1 => {
+                    const t1 = try mf.newVReg(.vec128);
+                    const t2 = try mf.newVReg(.vec128);
+                    const g = try mf.newVReg(.gpr64);
+                    _ = try mf.appendInst(blk, targetInst(.vmul8), &.{ ecDef(dst, .vec128), use(a, .vec128), use(b, .vec128), ecDef(t1, .vec128), ecDef(t2, .vec128), ecDef(g, .gpr64) });
+                },
+                4 => {
+                    const t1 = try mf.newVReg(.vec128);
+                    const t2 = try mf.newVReg(.vec128);
+                    _ = try mf.appendInst(blk, targetInst(.vmul32), &.{ ecDef(dst, .vec128), use(a, .vec128), use(b, .vec128), ecDef(t1, .vec128), ecDef(t2, .vec128) });
+                },
+                else => return error.MirUnsupported,
+            }
+        },
+        .neg => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            if (vi.fp) return error.MirUnsupported;
+            const psub = ([_]u8{ 0xf8, 0xf9, 0, 0xfa, 0, 0, 0, 0xfb })[vi.eb - 1];
+            _ = try mf.appendInst(blk, targetInst(.vneg), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), imm(psub) });
+        },
+        .bit_not, .fneg, .fabs => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            if (vi.fp == (hop == .bit_not)) return error.MirUnsupported;
+            const kind: VMaskKind = switch (hop) {
+                .bit_not => .not,
+                .fneg => .fneg,
+                else => .fabs,
+            };
+            const g = try mf.newVReg(.gpr64);
+            _ = try mf.appendInst(blk, targetInst(.vmask), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), ecDef(g, .gpr64), imm(@backingInt(kind)), imm(@intFromBool(vi.eb == 8)) });
+        },
+        .fsqrt => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            if (!vi.fp) return error.MirUnsupported;
+            _ = try mf.appendInst(blk, targetInst(.vsqrt), &.{ def(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), imm(@intFromBool(vi.eb == 8)) });
+        },
+        .fma => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            if (!vi.fp or !features.fma) return error.MirUnsupported;
+            _ = try mf.appendInst(blk, targetInst(.fma), &.{ def(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), use(try ctx.vreg(ops[2]), .vec128), imm(@intFromBool(vi.eb == 8)) });
+        },
+        .fmin, .fmax => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            if (!vi.fp) return error.MirUnsupported;
+            const t1 = try mf.newVReg(.vec128);
+            const t2 = try mf.newVReg(.vec128);
+            const g = try mf.newVReg(.gpr64);
+            _ = try mf.appendInst(blk, targetInst(.vfminmax), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), ecDef(t1, .vec128), ecDef(t2, .vec128), ecDef(g, .gpr64), imm(@intFromBool(hop == .fmax)), imm(@intFromBool(vi.eb == 8)) });
+        },
+        .fcopysign => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            if (!vi.fp) return error.MirUnsupported;
+            const g = try mf.newVReg(.gpr64);
+            const t1 = try mf.newVReg(.vec128);
+            const t2 = try mf.newVReg(.vec128);
+            _ = try mf.appendInst(blk, targetInst(.fcopysign), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), ecDef(g, .gpr64), ecDef(t1, .vec128), ecDef(t2, .vec128), imm(@intFromBool(vi.eb == 8)), imm(1) });
+        },
+        .sitofp => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            const si = op_vi orelse return error.MirUnsupported;
+            if (!vi.fp or vi.eb != 4 or si.fp or si.mask or si.eb != 4) return error.MirUnsupported;
+            _ = try mf.appendInst(blk, targetInst(.vcvtdq2ps), &.{ def(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128) });
+        },
+        .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => {
+            const vi = op_vi orelse return error.MirUnsupported;
+            if (vi.fp or vi.mask) return error.MirUnsupported;
+            var temps: [3]mir.VReg = undefined;
+            for (&temps) |*t| t.* = try mf.newVReg(.vec128);
+            const g = try mf.newVReg(.gpr64);
+            _ = try mf.appendInst(blk, targetInst(.vicmp), &.{
+                ecDef(dst, .vec128),               use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), ecDef(temps[0], .vec128), ecDef(temps[1], .vec128), ecDef(temps[2], .vec128), ecDef(g, .gpr64),
+                imm(@backingInt(icmpKind(hop).?)), imm(vi.eb),                         imm(@intFromBool(features.sse4_1)), imm(0),
+            });
+        },
+        .fcmp_oeq, .fcmp_one, .fcmp_olt, .fcmp_ole, .fcmp_ogt, .fcmp_oge, .fcmp_ord, .fcmp_ueq, .fcmp_une, .fcmp_ult, .fcmp_ule, .fcmp_ugt, .fcmp_uge, .fcmp_uno => {
+            const vi = op_vi orelse return error.MirUnsupported;
+            if (!vi.fp) return error.MirUnsupported;
+            const t = try mf.newVReg(.vec128);
+            _ = try mf.appendInst(blk, targetInst(.vfcmp), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), ecDef(t, .vec128), imm(@backingInt(fcmpKind(hop).?)), imm(@intFromBool(vi.eb == 8)) });
+        },
+        .vselect => {
+            const mi = op_vi orelse return error.MirUnsupported;
+            if (!mi.mask or res_vi == null or res_vi.?.mask) return error.MirUnsupported;
+            const t = try mf.newVReg(.vec128);
+            _ = try mf.appendInst(blk, targetInst(.vselect), &.{ def(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), use(try ctx.vreg(ops[2]), .vec128), ecDef(t, .vec128) });
+        },
+        .reduce_any, .reduce_all => {
+            const vi = op_vi orelse return error.MirUnsupported;
+            if (!vi.mask) return error.MirUnsupported;
+            var mi = targetInst(.vmask_reduce);
+            mi.clobbers_flags = true;
+            _ = try mf.appendInst(blk, mi, &.{ def(dst, .gpr32), use(try ctx.vreg(ops[0]), .vec128), imm(@intFromBool(hop == .reduce_any)) });
+        },
+        .splat => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            const elem_ty = pool.get(ctx.valTy(results[0])).?.vec.elem;
+            const src = try ctx.anyOperand(blk, ops[0], elem_ty);
+            const src_rc = mf.vregs.items[src.toIndex().?];
+            _ = try mf.appendInst(blk, targetInst(.vsplat), &.{ def(dst, .vec128), use(src, src_rc), imm(vi.eb), imm(@intFromBool(vi.fp)) });
+        },
+        .extractlane => {
+            const vi = op_vi orelse return error.MirUnsupported;
+            const drc = mf.vregs.items[dst.toIndex().?];
+            const src = try ctx.vreg(ops[0]);
+            switch (ops[1]) {
+                .literal => |lit| {
+                    if (lit != .int) return error.MirUnsupported;
+                    if (lit.int < 0 or lit.int >= vi.lanes) {
+                        // Out-of-range constant lane: the extract traps (HIR shuffle/lane bounds).
+                        _ = try mf.appendInst(blk, .{ .op = .trap, .has_side_effects = true }, &.{});
+                        _ = try mf.appendInst(blk, targetInst(.vsplat), &.{ def(dst, drc), use(src, .vec128), imm(0), imm(2) });
+                        return true;
+                    }
+                    const tx = try mf.newVReg(.vec128);
+                    _ = try mf.appendInst(blk, targetInst(.vextract), &.{ def(dst, drc), use(src, .vec128), ecDef(tx, .vec128), imm(@intCast(lit.int)), imm(vi.eb), imm(@intFromBool(vi.fp)) });
+                },
+                .value => |iv| {
+                    const ib = try ctx.valBits(iv);
+                    const idx = ctx.val_to_vreg[iv.toIndex().?];
+                    const g = try mf.newVReg(.gpr64);
+                    const t = try mf.newVReg(.gpr64);
+                    const slot = try mf.addFrameSlot(16, 16);
+                    var mi = targetInst(.vextract_dyn);
+                    mi.clobbers_flags = true;
+                    mi.has_side_effects = true; // bounds trap
+                    _ = try mf.appendInst(blk, mi, &.{
+                        def(dst, drc),                                                                                 use(src, .vec128), use(idx, classForBits(ib)), ecDef(g, .gpr64), ecDef(t, .gpr64),
+                        .{ .kind = .{ .frame_slot = slot }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } }, imm(vi.eb),        imm(@intFromBool(vi.fp)),   imm(vi.lanes),    imm(ib),
+                    });
+                },
+            }
+        },
+        .insertlane => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            const elem_ty = pool.get(ctx.valTy(results[0])).?.vec.elem;
+            const vec = try ctx.vreg(ops[0]);
+            const val = try ctx.anyOperand(blk, ops[1], elem_ty);
+            const val_rc = mf.vregs.items[val.toIndex().?];
+            const g = try mf.newVReg(.gpr64);
+            const g2 = try mf.newVReg(.gpr64);
+            switch (ops[2]) {
+                .literal => |lit| {
+                    if (lit != .int) return error.MirUnsupported;
+                    if (lit.int < 0 or lit.int >= vi.lanes) {
+                        _ = try mf.appendInst(blk, .{ .op = .trap, .has_side_effects = true }, &.{});
+                        _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst, .vec128), use(vec, .vec128) });
+                        return true;
+                    }
+                    _ = try mf.appendInst(blk, targetInst(.vinsert), &.{ ecDef(dst, .vec128), use(vec, .vec128), use(val, val_rc), ecDef(g, .gpr64), ecDef(g2, .gpr64), imm(@intCast(lit.int)), imm(vi.eb), imm(@intFromBool(vi.fp)) });
+                },
+                .value => |iv| {
+                    const ib = try ctx.valBits(iv);
+                    const slot = try mf.addFrameSlot(16, 16);
+                    var mi = targetInst(.vinsert_dyn);
+                    mi.clobbers_flags = true;
+                    mi.has_side_effects = true;
+                    _ = try mf.appendInst(blk, mi, &.{
+                        ecDef(dst, .vec128),                                                                           use(vec, .vec128), use(val, val_rc),         use(ctx.val_to_vreg[iv.toIndex().?], classForBits(ib)), ecDef(g, .gpr64), ecDef(g2, .gpr64),
+                        .{ .kind = .{ .frame_slot = slot }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } }, imm(vi.eb),        imm(@intFromBool(vi.fp)), imm(vi.lanes),                                          imm(ib),
+                    });
+                },
+            }
+        },
+        .shuffle => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            const si = op_vi orelse return error.MirUnsupported;
+            if (si.eb != vi.eb or si.lanes != vi.lanes or extra != .shuffle_mask) return error.MirUnsupported;
+            const mask = extra.shuffle_mask.slice(u32, ctx.func.shuffle_indices.items);
+            if (mask.len != vi.lanes) return error.MirUnsupported;
+            var packed_idx = [2]u64{ 0, 0 };
+            for (mask, 0..) |m, i| {
+                if (m >= 2 * @as(u32, vi.lanes)) return error.MirUnsupported;
+                packed_idx[i / 8] |= @as(u64, m) << @intCast(8 * (i % 8));
+            }
+            const tx = try mf.newVReg(.vec128);
+            const g = try mf.newVReg(.gpr64);
+            const g2 = try mf.newVReg(.gpr64);
+            _ = try mf.appendInst(blk, targetInst(.vshuffle), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), ecDef(tx, .vec128), ecDef(g, .gpr64), ecDef(g2, .gpr64), imm(packed_idx[0]), imm(packed_idx[1]), imm(vi.eb), imm(vi.lanes) });
+        },
+        .reduce_add, .reduce_mul, .reduce_and, .reduce_or, .reduce_xor, .reduce_min_s, .reduce_min_u, .reduce_max_s, .reduce_max_u => {
+            const vi = op_vi orelse return error.MirUnsupported;
+            if (vi.fp or vi.mask) return error.MirUnsupported;
+            const kind: VRedKind = switch (hop) {
+                .reduce_add => .add,
+                .reduce_mul => .mul,
+                .reduce_and => .@"and",
+                .reduce_or => .@"or",
+                .reduce_xor => .xor,
+                .reduce_min_s => .min_s,
+                .reduce_min_u => .min_u,
+                .reduce_max_s => .max_s,
+                else => .max_u,
+            };
+            const g = try mf.newVReg(.gpr64);
+            const tx = try mf.newVReg(.vec128);
+            var mi = targetInst(.vreduce);
+            mi.clobbers_flags = true;
+            _ = try mf.appendInst(blk, mi, &.{ ecDef(dst, mf.vregs.items[dst.toIndex().?]), use(try ctx.vreg(ops[0]), .vec128), ecDef(g, .gpr64), ecDef(tx, .vec128), imm(@backingInt(kind)), imm(vi.eb), imm(vi.lanes) });
+        },
+        .reduce_fadd, .reduce_fmul, .reduce_fmin, .reduce_fmax => {
+            const vi = op_vi orelse return error.MirUnsupported;
+            if (!vi.fp) return error.MirUnsupported;
+            const kind: VFRedKind = switch (hop) {
+                .reduce_fadd => .fadd,
+                .reduce_fmul => .fmul,
+                .reduce_fmin => .fmin,
+                else => .fmax,
+            };
+            const rc: mir.RegClass = if (vi.eb == 8) .fp64 else .fp32;
+            const tx = try mf.newVReg(.vec128);
+            const g1 = try mf.newVReg(.gpr64);
+            const g2 = try mf.newVReg(.gpr64);
+            var mi = targetInst(.vfreduce);
+            mi.clobbers_flags = true;
+            _ = try mf.appendInst(blk, mi, &.{ ecDef(dst, rc), use(try ctx.vreg(ops[0]), .vec128), ecDef(tx, .vec128), ecDef(g1, .gpr64), ecDef(g2, .gpr64), imm(@backingInt(kind)), imm(@intFromBool(vi.eb == 8)) });
+        },
+        else => return error.MirUnsupported,
+    }
+    _ = inst_ty;
+    return true;
+}
+
+/// Selects operations on wide values (`i128` GPR pairs, 256-bit vectors as two xmm halves).
+/// Returns false when no operand or result is wide.
+fn selectWide(
+    ctx: *Ctx,
+    blk: mir.MBlockId,
+    features: features_mod.X86_64Features,
+    hop: opcodes.Opcode,
+    inst_ty: ids.TypeId,
+    ops: []const module_mod.Operand,
+    results: []const ids.ValueId,
+    extra: module_mod.InstExtra,
+) SelectError!bool {
+    const mf = ctx.mf;
+    const pool = &ctx.mod.types;
+    var kind: WideKind = .none;
+    for (results) |r| {
+        const k = wideKind(pool, ctx.valTy(r));
+        if (k != .none) kind = k;
+    }
+    for (ops) |o| if (o == .value) {
+        const k = wideKind(pool, ctx.valTy(o.value));
+        if (k != .none) kind = k;
+    };
+    if (kind == .none) return false;
+    if (kind == .vec256 and ctx.ymm) return selectYmm(ctx, blk, features, hop, inst_ty, ops, results, extra);
+    switch (hop) {
+        .call, .call_indirect, .ret => return error.MirUnsupported, // no ABI form (classification rejects them)
+        .jump, .branch, .switch_term => return false, // edges carry both halves
+        else => {},
+    }
+    const dst_lo: mir.VReg = if (results.len == 1) ctx.val_to_vreg[results[0].toIndex().?] else mir.VReg.invalid;
+    const dst_hi: mir.VReg = if (results.len == 1) ctx.val_hi[results[0].toIndex().?] else mir.VReg.invalid;
+    const rc: mir.RegClass = if (kind == .int128) .gpr64 else .vec128;
+
+    // Memory and moves are the same for both kinds.
+    switch (hop) {
+        .load => {
+            if (!dst_hi.isValid()) return error.MirUnsupported;
+            const p = try ctx.operand(blk, ops[0], 64);
+            const half: u64 = if (kind == .int128) 8 else 16;
+            const ms: u64 = if (kind == .int128) 3 else 4;
+            _ = try mf.appendInst(blk, targetInst(.load), &.{ def(dst_lo, rc), use(p, .gpr64), imm(ms), imm(0) });
+            _ = try mf.appendInst(blk, targetInst(.load), &.{ def(dst_hi, rc), use(p, .gpr64), imm(ms), imm(half) });
+            return true;
+        },
+        .store => {
+            const p = try ctx.operand(blk, ops[0], 64);
+            const v = try ctx.wideOperand(blk, ops[1]);
+            const half: u64 = if (kind == .int128) 8 else 16;
+            const ms: u64 = if (kind == .int128) 3 else 4;
+            for (v, [_]u64{ 0, half }) |vr, off| {
+                var mi = targetInst(.store);
+                mi.has_side_effects = true;
+                _ = try mf.appendInst(blk, mi, &.{ use(p, .gpr64), use(vr, rc), imm(ms), imm(off) });
+            }
+            return true;
+        },
+        .select => {
+            if (!dst_hi.isValid()) return error.MirUnsupported;
+            const c = try ctx.operand(blk, ops[0], 1);
+            const t = try ctx.wideOperand(blk, ops[1]);
+            const f = try ctx.wideOperand(blk, ops[2]);
+            for ([_]mir.VReg{ dst_lo, dst_hi }, t, f) |d, tv, fv| {
+                if (kind == .int128) {
+                    _ = try mf.appendInst(blk, targetInst(.select), &.{ def(d, .gpr64), use(c, .gpr32), use(tv, .gpr64), use(fv, .gpr64), imm(64) });
+                } else {
+                    _ = try mf.appendInst(blk, targetInst(.fselect), &.{ ecDef(d, .vec128), use(c, .gpr32), use(tv, .vec128), use(fv, .vec128) });
+                }
+            }
+            return true;
+        },
+        .const_op => {
+            if (kind != .int128 or ops[0] != .literal or ops[0].literal != .int) return error.MirUnsupported;
+            const u: u128 = @bitCast(ops[0].literal.int);
+            for ([_]mir.VReg{ dst_lo, dst_hi }, [_]u64{ @truncate(u), @truncate(u >> 64) }) |d, v| {
+                _ = try mf.appendInst(blk, .{ .op = .const_int }, &.{ def(d, .gpr64), .{ .kind = .{ .imm_i64 = @bitCast(v) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
+            }
+            return true;
+        },
+        .bitcast => {
+            if (ops[0] != .value or !dst_hi.isValid()) return error.MirUnsupported;
+            if (wideKind(pool, ctx.valTy(ops[0].value)) != kind or wideKind(pool, ctx.valTy(results[0])) != kind) return error.MirUnsupported;
+            const s = try ctx.wideOperand(blk, ops[0]);
+            _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst_lo, rc), use(s[0], rc) });
+            _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst_hi, rc), use(s[1], rc) });
+            return true;
+        },
+        else => {},
+    }
+    if (kind == .int128) return selectInt128(ctx, blk, hop, ops, results, dst_lo, dst_hi);
+
+    // 256-bit vectors.
+    switch (hop) {
+        .add, .sub, .mul, .bit_and, .bit_or, .bit_xor, .neg, .bit_not, .fadd, .fsub, .fmul, .fdiv, .fsqrt, .fneg, .fabs, .fma, .fmin, .fmax, .fcopysign, .sitofp => {
+            // Lane-wise: select the 128-bit operation once per half.
+            if (results.len != 1 or !dst_hi.isValid()) return error.MirUnsupported;
+            for (ops) |o| if (o != .value or !ctx.val_hi[o.value.toIndex().?].isValid()) return error.MirUnsupported;
+            const r = results[0].toIndex().?;
+            if (ops.len > 3) return error.MirUnsupported;
+            var saved_lo: [3]mir.VReg = undefined;
+            for (ops, saved_lo[0..ops.len]) |o, *lo| lo.* = ctx.val_to_vreg[o.value.toIndex().?];
+            ctx.half_view = true;
+            defer ctx.half_view = false;
+            for (0..2) |h| {
+                if (h == 1) {
+                    for (ops) |o| ctx.val_to_vreg[o.value.toIndex().?] = ctx.val_hi[o.value.toIndex().?];
+                    ctx.val_to_vreg[r] = dst_hi;
+                }
+                defer if (h == 1) {
+                    ctx.val_to_vreg[r] = dst_lo;
+                };
+                const ok = selectVectorOrGap(ctx, blk, features, hop, inst_ty, ops, results, extra);
+                if (h == 1) {
+                    // Restore the low halves of the operands (the result was restored above).
+                    for (ops, saved_lo[0..ops.len]) |o, lo| ctx.val_to_vreg[o.value.toIndex().?] = lo;
+                }
+                if (!(try ok)) return error.MirUnsupported;
+            }
+            return true;
+        },
+        else => {},
+    }
+    const vi = vecInfoHalf(pool, ctx.valTy(if (results.len == 1 and wideKind(pool, ctx.valTy(results[0])) == .vec256) results[0] else ops[0].value)) orelse return error.MirUnsupported;
+    const half_lanes: u32 = vi.lanes;
+    switch (hop) {
+        .splat => {
+            ctx.half_view = true;
+            defer ctx.half_view = false;
+            if (!(try selectVectorOrGap(ctx, blk, features, hop, inst_ty, ops, results, extra))) return error.MirUnsupported;
+            _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst_hi, .vec128), use(dst_lo, .vec128) });
+        },
+        .extractlane => {
+            const s = try ctx.wideOperand(blk, ops[0]);
+            const drc = mf.vregs.items[dst_lo.toIndex().?];
+            switch (ops[1]) {
+                .literal => |lit| {
+                    if (lit != .int) return error.MirUnsupported;
+                    if (lit.int < 0 or lit.int >= 2 * half_lanes) {
+                        _ = try mf.appendInst(blk, .{ .op = .trap, .has_side_effects = true }, &.{});
+                        _ = try mf.appendInst(blk, targetInst(.vsplat), &.{ def(dst_lo, drc), use(s[0], .vec128), imm(0), imm(2) });
+                        return true;
+                    }
+                    const idx: u32 = @intCast(lit.int);
+                    const tx = try mf.newVReg(.vec128);
+                    _ = try mf.appendInst(blk, targetInst(.vextract), &.{ def(dst_lo, drc), use(s[idx / half_lanes], .vec128), ecDef(tx, .vec128), imm(idx % half_lanes), imm(vi.eb), imm(@intFromBool(vi.fp)) });
+                },
+                .value => |iv| {
+                    const ib = try ctx.valBits(iv);
+                    const g = try mf.newVReg(.gpr64);
+                    const t = try mf.newVReg(.gpr64);
+                    const slot = try mf.addFrameSlot(32, 16);
+                    var mi = targetInst(.vextract_dyn);
+                    mi.clobbers_flags = true;
+                    mi.has_side_effects = true;
+                    _ = try mf.appendInst(blk, mi, &.{
+                        def(dst_lo, drc),                                                                              use(s[0], .vec128), use(ctx.val_to_vreg[iv.toIndex().?], classForBits(ib)), ecDef(g, .gpr64),    ecDef(t, .gpr64),
+                        .{ .kind = .{ .frame_slot = slot }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } }, imm(vi.eb),         imm(@intFromBool(vi.fp)),                               imm(2 * half_lanes), imm(ib),
+                        use(s[1], .vec128),
+                    });
+                },
+            }
+        },
+        .insertlane => {
+            if (!dst_hi.isValid()) return error.MirUnsupported;
+            const elem_ty = pool.get(ctx.valTy(results[0])).?.vec.elem;
+            const s = try ctx.wideOperand(blk, ops[0]);
+            const val = try ctx.anyOperand(blk, ops[1], elem_ty);
+            const val_rc = mf.vregs.items[val.toIndex().?];
+            const g = try mf.newVReg(.gpr64);
+            const g2 = try mf.newVReg(.gpr64);
+            switch (ops[2]) {
+                .literal => |lit| {
+                    if (lit != .int) return error.MirUnsupported;
+                    if (lit.int < 0 or lit.int >= 2 * half_lanes) {
+                        _ = try mf.appendInst(blk, .{ .op = .trap, .has_side_effects = true }, &.{});
+                        _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst_lo, .vec128), use(s[0], .vec128) });
+                        _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst_hi, .vec128), use(s[1], .vec128) });
+                        return true;
+                    }
+                    const idx: u32 = @intCast(lit.int);
+                    const h = idx / half_lanes;
+                    const dsts = [2]mir.VReg{ dst_lo, dst_hi };
+                    _ = try mf.appendInst(blk, targetInst(.vinsert), &.{ ecDef(dsts[h], .vec128), use(s[h], .vec128), use(val, val_rc), ecDef(g, .gpr64), ecDef(g2, .gpr64), imm(idx % half_lanes), imm(vi.eb), imm(@intFromBool(vi.fp)) });
+                    _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dsts[1 - h], .vec128), use(s[1 - h], .vec128) });
+                },
+                .value => |iv| {
+                    const ib = try ctx.valBits(iv);
+                    const slot = try mf.addFrameSlot(32, 16);
+                    var mi = targetInst(.vinsert_dyn);
+                    mi.clobbers_flags = true;
+                    mi.has_side_effects = true;
+                    _ = try mf.appendInst(blk, mi, &.{
+                        def(dst_lo, .vec128),                                                                          use(s[0], .vec128), use(val, val_rc),         use(ctx.val_to_vreg[iv.toIndex().?], classForBits(ib)), ecDef(g, .gpr64), ecDef(g2, .gpr64),
+                        .{ .kind = .{ .frame_slot = slot }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } }, imm(vi.eb),         imm(@intFromBool(vi.fp)), imm(2 * half_lanes),                                    imm(ib),          use(s[1], .vec128),
+                        def(dst_hi, .vec128),
+                    });
+                },
+            }
+        },
+        .shuffle => {
+            if (!dst_hi.isValid() or extra != .shuffle_mask) return error.MirUnsupported;
+            const mask = extra.shuffle_mask.slice(u32, ctx.func.shuffle_indices.items);
+            if (mask.len != 2 * half_lanes or ops[0] != .value or ops[1] != .value) return error.MirUnsupported;
+            const a = try ctx.wideOperand(blk, ops[0]);
+            const b = try ctx.wideOperand(blk, ops[1]);
+            const srcs = [4]mir.VReg{ a[0], a[1], b[0], b[1] };
+            // Each output half is built lane by lane from a copy of the first source half.
+            for ([_]mir.VReg{ dst_lo, dst_hi }, 0..) |d, h| {
+                var cur = try mf.newVReg(.vec128);
+                _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(cur, .vec128), use(a[0], .vec128) });
+                for (0..half_lanes) |l| {
+                    const m = mask[h * half_lanes + l];
+                    if (m >= 4 * half_lanes) return error.MirUnsupported;
+                    const next = if (l + 1 == half_lanes) d else try mf.newVReg(.vec128);
+                    const tx = try mf.newVReg(.vec128);
+                    const g = try mf.newVReg(.gpr64);
+                    const g2 = try mf.newVReg(.gpr64);
+                    _ = try mf.appendInst(blk, targetInst(.vlanecopy), &.{ def(next, .vec128), use(cur, .vec128), use(srcs[m / half_lanes], .vec128), ecDef(tx, .vec128), ecDef(g, .gpr64), ecDef(g2, .gpr64), imm(l), imm(m % half_lanes), imm(vi.eb) });
+                    cur = next;
+                }
+            }
+        },
+        .reduce_add, .reduce_mul, .reduce_and, .reduce_or, .reduce_xor, .reduce_min_s, .reduce_min_u, .reduce_max_s, .reduce_max_u => {
+            if (vi.fp) return error.MirUnsupported;
+            const rk: VRedKind = switch (hop) {
+                .reduce_add => .add,
+                .reduce_mul => .mul,
+                .reduce_and => .@"and",
+                .reduce_or => .@"or",
+                .reduce_xor => .xor,
+                .reduce_min_s => .min_s,
+                .reduce_min_u => .min_u,
+                .reduce_max_s => .max_s,
+                else => .max_u,
+            };
+            const s = try ctx.wideOperand(blk, ops[0]);
+            const g = try mf.newVReg(.gpr64);
+            const tx = try mf.newVReg(.vec128);
+            var mi = targetInst(.vreduce);
+            mi.clobbers_flags = true;
+            _ = try mf.appendInst(blk, mi, &.{ ecDef(dst_lo, mf.vregs.items[dst_lo.toIndex().?]), use(s[0], .vec128), ecDef(g, .gpr64), ecDef(tx, .vec128), imm(@backingInt(rk)), imm(vi.eb), imm(half_lanes), use(s[1], .vec128) });
+        },
+        .reduce_fadd, .reduce_fmul, .reduce_fmin, .reduce_fmax => {
+            if (!vi.fp) return error.MirUnsupported;
+            const fk: VFRedKind = switch (hop) {
+                .reduce_fadd => .fadd,
+                .reduce_fmul => .fmul,
+                .reduce_fmin => .fmin,
+                else => .fmax,
+            };
+            const s = try ctx.wideOperand(blk, ops[0]);
+            const frc: mir.RegClass = if (vi.eb == 8) .fp64 else .fp32;
+            const acc = try mf.newVReg(.vec128);
+            const tx = try mf.newVReg(.vec128);
+            const g1 = try mf.newVReg(.gpr64);
+            const g2 = try mf.newVReg(.gpr64);
+            var mi = targetInst(.vfreduce);
+            mi.clobbers_flags = true;
+            _ = try mf.appendInst(blk, mi, &.{ def(dst_lo, frc), use(s[0], .vec128), ecDef(tx, .vec128), ecDef(g1, .gpr64), ecDef(g2, .gpr64), imm(@backingInt(fk)), imm(@intFromBool(vi.eb == 8)), ecDef(acc, .vec128), use(s[1], .vec128) });
+        },
+        else => return error.MirUnsupported,
+    }
+    return true;
+}
+
+fn selectInt128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const module_mod.Operand, results: []const ids.ValueId, dst_lo: mir.VReg, dst_hi: mir.VReg) SelectError!bool {
+    const mf = ctx.mf;
+    const pool = &ctx.mod.types;
+    const alu = struct {
+        fn f(m: *mir.MFunction, b: mir.MBlockId, k: AluKind, d: mir.VReg, x: mir.VReg, y: mir.VReg) SelectError!void {
+            _ = try m.appendInst(b, targetInst(.alu), &.{ def(d, .gpr64), use(x, .gpr64), use(y, .gpr64), imm(@backingInt(k)), imm(64) });
+        }
+    }.f;
+    const ultBit = struct {
+        /// gpr64 0/1 = (x <u y) (or x != y when `ne`).
+        fn f(c: *Ctx, b: mir.MBlockId, cond: Cond, x: mir.VReg, y: mir.VReg) SelectError!mir.VReg {
+            const c32 = try c.mf.newVReg(.gpr32);
+            _ = try c.mf.appendInst(b, targetInst(.cmp_set), &.{ def(c32, .gpr32), use(x, .gpr64), use(y, .gpr64), imm(@backingInt(cond)), imm(64), imm(0) });
+            const c64 = try c.mf.newVReg(.gpr64);
+            _ = try c.mf.appendInst(b, targetInst(.ext), &.{ def(c64, .gpr64), use(c32, .gpr32), imm(@backingInt(ExtKind.mov32)) });
+            return c64;
+        }
+    }.f;
+    switch (hop) {
+        .add, .sub => {
+            const a = try ctx.wideOperand(blk, ops[0]);
+            const b = try ctx.wideOperand(blk, ops[1]);
+            // Carry / borrow out of the low half: (a_lo + b_lo) <u a_lo, or a_lo <u b_lo.
+            const lo = try mf.newVReg(.gpr64);
+            try alu(mf, blk, if (hop == .add) .add else .sub, lo, a[0], b[0]);
+            const carry = if (hop == .add) try ultBit(ctx, blk, .b, lo, a[0]) else try ultBit(ctx, blk, .b, a[0], b[0]);
+            const hi1 = try mf.newVReg(.gpr64);
+            try alu(mf, blk, if (hop == .add) .add else .sub, hi1, a[1], b[1]);
+            try alu(mf, blk, if (hop == .add) .add else .sub, dst_hi, hi1, carry);
+            _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst_lo, .gpr64), use(lo, .gpr64) });
+        },
+        .bit_and, .bit_or, .bit_xor => {
+            const a = try ctx.wideOperand(blk, ops[0]);
+            const b = try ctx.wideOperand(blk, ops[1]);
+            const k: AluKind = switch (hop) {
+                .bit_and => .@"and",
+                .bit_or => .@"or",
+                else => .xor,
+            };
+            try alu(mf, blk, k, dst_lo, a[0], b[0]);
+            try alu(mf, blk, k, dst_hi, a[1], b[1]);
+        },
+        .bit_not => {
+            const a = try ctx.wideOperand(blk, ops[0]);
+            for ([_]mir.VReg{ dst_lo, dst_hi }, a) |d, x| {
+                _ = try mf.appendInst(blk, targetInst(.unary), &.{ def(d, .gpr64), use(x, .gpr64), imm(@backingInt(UnaryKind.not)), imm(64) });
+            }
+        },
+        .neg => {
+            // -(hi:lo) = (-hi - (lo != 0)) : -lo
+            const a = try ctx.wideOperand(blk, ops[0]);
+            const zero = try ctx.constInt(blk, .gpr64, 0);
+            const borrow = try ultBit(ctx, blk, .ne, a[0], zero);
+            _ = try mf.appendInst(blk, targetInst(.unary), &.{ def(dst_lo, .gpr64), use(a[0], .gpr64), imm(@backingInt(UnaryKind.neg)), imm(64) });
+            const hi1 = try mf.newVReg(.gpr64);
+            _ = try mf.appendInst(blk, targetInst(.unary), &.{ def(hi1, .gpr64), use(a[1], .gpr64), imm(@backingInt(UnaryKind.neg)), imm(64) });
+            try alu(mf, blk, .sub, dst_hi, hi1, borrow);
+        },
+        .icmp_eq, .icmp_ne => {
+            const a = try ctx.wideOperand(blk, ops[0]);
+            const b = try ctx.wideOperand(blk, ops[1]);
+            const x = try mf.newVReg(.gpr64);
+            const y = try mf.newVReg(.gpr64);
+            const z = try mf.newVReg(.gpr64);
+            try alu(mf, blk, .xor, x, a[0], b[0]);
+            try alu(mf, blk, .xor, y, a[1], b[1]);
+            try alu(mf, blk, .@"or", z, x, y);
+            const zero = try ctx.constInt(blk, .gpr64, 0);
+            _ = try mf.appendInst(blk, targetInst(.cmp_set), &.{ def(ctx.val_to_vreg[results[0].toIndex().?], .gpr32), use(z, .gpr64), use(zero, .gpr64), imm(@backingInt(if (hop == .icmp_eq) Cond.e else Cond.ne)), imm(64), imm(0) });
+        },
+        .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => {
+            // (a_hi <strict> b_hi) | (a_hi == b_hi & a_lo <unsigned, same strictness> b_lo)
+            const a = try ctx.wideOperand(blk, ops[0]);
+            const b = try ctx.wideOperand(blk, ops[1]);
+            const hi_c: Cond, const lo_c: Cond = switch (hop) {
+                .icmp_slt => .{ .l, .b },
+                .icmp_sle => .{ .l, .be },
+                .icmp_sgt => .{ .g, .a },
+                .icmp_sge => .{ .g, .ae },
+                .icmp_ult => .{ .b, .b },
+                .icmp_ule => .{ .b, .be },
+                .icmp_ugt => .{ .a, .a },
+                else => .{ .a, .ae },
+            };
+            var bits: [3]mir.VReg = undefined;
+            for (&bits, [_]Cond{ hi_c, .e, lo_c }, [_]usize{ 1, 1, 0 }) |*bv, cc, half| {
+                bv.* = try mf.newVReg(.gpr32);
+                _ = try mf.appendInst(blk, targetInst(.cmp_set), &.{ def(bv.*, .gpr32), use(a[half], .gpr64), use(b[half], .gpr64), imm(@backingInt(cc)), imm(64), imm(0) });
+            }
+            const both = try mf.newVReg(.gpr32);
+            _ = try mf.appendInst(blk, targetInst(.alu), &.{ def(both, .gpr32), use(bits[1], .gpr32), use(bits[2], .gpr32), imm(@backingInt(AluKind.@"and")), imm(32) });
+            _ = try mf.appendInst(blk, targetInst(.alu), &.{ def(ctx.val_to_vreg[results[0].toIndex().?], .gpr32), use(bits[0], .gpr32), use(both, .gpr32), imm(@backingInt(AluKind.@"or")), imm(32) });
+        },
+        .trunc => {
+            if (ops[0] != .value) return error.MirUnsupported;
+            const db = try ctx.valBits(results[0]);
+            const k: ExtKind = switch (db) {
+                64 => .mov64,
+                32 => .mov32,
+                16 => .zx16,
+                8 => .zx8,
+                else => return error.MirUnsupported,
+            };
+            _ = try mf.appendInst(blk, targetInst(.ext), &.{ def(ctx.val_to_vreg[results[0].toIndex().?], classForBits(db)), use(ctx.val_to_vreg[ops[0].value.toIndex().?], .gpr64), imm(@backingInt(k)) });
+        },
+        .zext, .sext => {
+            if (ops[0] != .value or !dst_hi.isValid()) return error.MirUnsupported;
+            if (wideKind(pool, ctx.valTy(ops[0].value)) != .none) return error.MirUnsupported;
+            const sb = try ctx.valBits(ops[0].value);
+            const src = ctx.val_to_vreg[ops[0].value.toIndex().?];
+            const k: ExtKind = if (hop == .zext)
+                (if (sb == 64) .mov64 else .mov32)
+            else switch (sb) {
+                8 => .sx8_64,
+                16 => .sx16_64,
+                32 => .sx32_64,
+                64 => .mov64,
+                else => return error.MirUnsupported,
+            };
+            _ = try mf.appendInst(blk, targetInst(.ext), &.{ def(dst_lo, .gpr64), use(src, classForBits(sb)), imm(@backingInt(k)) });
+            if (hop == .zext) {
+                _ = try mf.appendInst(blk, .{ .op = .const_int }, &.{ def(dst_hi, .gpr64), .{ .kind = .{ .imm_i64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
+            } else {
+                const c63 = try ctx.constInt(blk, .gpr64, 63);
+                var mi = targetInst(.shift);
+                mi.clobber_gpr_mask = @as(u32, 1) << @backingInt(abi.Gpr.rcx);
+                mi.clobbers_flags = true;
+                mi.has_side_effects = true;
+                _ = try mf.appendInst(blk, mi, &.{ ecDef(dst_hi, .gpr64), use(dst_lo, .gpr64), use(c63, .gpr64), imm(@backingInt(ShiftKind.ashr)), imm(64) });
+            }
+        },
+        else => return error.MirUnsupported,
+    }
+    return true;
+}
+
+fn isYmmValue(ctx: *const Ctx, v: ids.ValueId) bool {
+    return ctx.ymm and wideKind(&ctx.mod.types, ctx.valTy(v)) == .vec256;
+}
+
+/// 256-bit vectors on AVX2 targets: native VEX.256 forms for loads, stores, moves and the common
+/// lane-wise arithmetic; every other operation splits its ymm operands into xmm halves, reuses the
+/// 128-bit selection and joins a 256-bit result again.
+fn selectYmm(
+    ctx: *Ctx,
+    blk: mir.MBlockId,
+    features: features_mod.X86_64Features,
+    hop: opcodes.Opcode,
+    inst_ty: ids.TypeId,
+    ops: []const module_mod.Operand,
+    results: []const ids.ValueId,
+    extra: module_mod.InstExtra,
+) SelectError!bool {
+    const mf = ctx.mf;
+    const pool = &ctx.mod.types;
+    switch (hop) {
+        .call, .call_indirect, .ret => return error.MirUnsupported,
+        .jump, .branch, .switch_term => return false,
+        else => {},
+    }
+    const res_y = results.len == 1 and isYmmValue(ctx, results[0]);
+    const dst: mir.VReg = if (res_y) ctx.val_to_vreg[results[0].toIndex().?] else mir.VReg.invalid;
+    var all_values = true;
+    for (ops) |o| if (o != .value) {
+        all_values = false;
+    };
+    const yv = struct {
+        fn f(c: *const Ctx, o: module_mod.Operand) mir.VReg {
+            return c.val_to_vreg[o.value.toIndex().?];
+        }
+    }.f;
+    native: {
+        switch (hop) {
+            .load => {
+                if (!res_y) break :native;
+                const p = try ctx.operand(blk, ops[0], 64);
+                _ = try mf.appendInst(blk, targetInst(.load), &.{ def(dst, .vec256), use(p, .gpr64), imm(5) });
+                return true;
+            },
+            .store => {
+                if (ops[1] != .value) break :native;
+                const p = try ctx.operand(blk, ops[0], 64);
+                var mi = targetInst(.store);
+                mi.has_side_effects = true;
+                _ = try mf.appendInst(blk, mi, &.{ use(p, .gpr64), use(yv(ctx, ops[1]), .vec256), imm(5) });
+                return true;
+            },
+            .bitcast => {
+                if (!res_y or ops[0] != .value or !isYmmValue(ctx, ops[0].value)) break :native;
+                _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256) });
+                return true;
+            },
+            .fadd, .fsub, .fmul, .fdiv, .add, .sub, .mul, .bit_and, .bit_or, .bit_xor => {
+                if (!res_y or !all_values) break :native;
+                const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
+                const k: YBinKind = if (vi.fp) switch (hop) {
+                    .fadd => if (vi.eb == 8) .addpd else .addps,
+                    .fsub => if (vi.eb == 8) .subpd else .subps,
+                    .fmul => if (vi.eb == 8) .mulpd else .mulps,
+                    .fdiv => if (vi.eb == 8) .divpd else .divps,
+                    else => break :native,
+                } else switch (hop) {
+                    .add => if (vi.eb == 4) .paddd else if (vi.eb == 8) .paddq else break :native,
+                    .sub => if (vi.eb == 4) .psubd else if (vi.eb == 8) .psubq else break :native,
+                    .mul => if (vi.eb == 4) .pmulld else break :native,
+                    .bit_and => .pand,
+                    .bit_or => .por,
+                    .bit_xor => .pxor,
+                    else => break :native,
+                };
+                _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), use(yv(ctx, ops[1]), .vec256), imm(@backingInt(k)) });
+                return true;
+            },
+            .fsqrt => {
+                if (!res_y or !all_values) break :native;
+                const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
+                _ = try mf.appendInst(blk, targetInst(.ysqrt), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), imm(@intFromBool(vi.eb == 8)) });
+                return true;
+            },
+            .fma => {
+                if (!res_y or !all_values or !features.fma) break :native;
+                const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
+                _ = try mf.appendInst(blk, targetInst(.yfma), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), use(yv(ctx, ops[1]), .vec256), use(yv(ctx, ops[2]), .vec256), imm(@intFromBool(vi.eb == 8)) });
+                return true;
+            },
+            else => {},
+        }
+    }
+
+    // Split fallback.
+    var saved: [4]struct { v: usize, y: mir.VReg } = undefined;
+    var n: usize = 0;
+    for (ops) |o| {
+        if (o != .value or !isYmmValue(ctx, o.value)) continue;
+        const vi = o.value.toIndex().?;
+        if (ctx.val_hi[vi].isValid()) continue; // repeated operand, already split
+        if (n == saved.len) return error.MirUnsupported;
+        const lo = try mf.newVReg(.vec128);
+        const hi = try mf.newVReg(.vec128);
+        _ = try mf.appendInst(blk, targetInst(.ysplit), &.{ def(lo, .vec128), def(hi, .vec128), use(ctx.val_to_vreg[vi], .vec256) });
+        saved[n] = .{ .v = vi, .y = ctx.val_to_vreg[vi] };
+        n += 1;
+        ctx.val_to_vreg[vi] = lo;
+        ctx.val_hi[vi] = hi;
+    }
+    var res_lo: mir.VReg = .invalid;
+    var res_hi: mir.VReg = .invalid;
+    if (res_y) {
+        res_lo = try mf.newVReg(.vec128);
+        res_hi = try mf.newVReg(.vec128);
+        const r = results[0].toIndex().?;
+        ctx.val_to_vreg[r] = res_lo;
+        ctx.val_hi[r] = res_hi;
+    }
+    ctx.ymm = false;
+    const ok = selectWide(ctx, blk, features, hop, inst_ty, ops, results, extra);
+    ctx.ymm = true;
+    for (saved[0..n]) |sv| {
+        ctx.val_to_vreg[sv.v] = sv.y;
+        ctx.val_hi[sv.v] = .invalid;
+    }
+    if (res_y) {
+        const r = results[0].toIndex().?;
+        ctx.val_to_vreg[r] = dst;
+        ctx.val_hi[r] = .invalid;
+    }
+    if (!(try ok)) return error.MirUnsupported;
+    if (res_y) _ = try mf.appendInst(blk, targetInst(.yjoin), &.{ def(dst, .vec256), use(res_lo, .vec128), use(res_hi, .vec128) });
+    return true;
+}

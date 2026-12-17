@@ -9,6 +9,8 @@ pub const RegClass = enum(u8) {
     fp32,
     fp64,
     vec128,
+    /// 256-bit AVX register (x86-64 ymm); never produced for AArch64.
+    vec256,
     flags,
 };
 

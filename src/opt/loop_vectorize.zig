@@ -38,11 +38,19 @@ const effects_mod = @import("effects.zig");
 
 const Operand = module_mod.Operand;
 pub const pass_id = "O2-LOOPVEC";
+const unroll_mod = @import("loop_unroll.zig");
 
 pub const Options = struct {
     allow_runtime_alias_guards: bool = true,
     max_guard_pairs: u32 = 8,
     max_body_insts: u32 = 256,
+    /// Vector iterations per vector-loop trip (O3: 2). Each interleaved copy keeps its own
+    /// reduction accumulators, combined lane-wise at loop exit; only exact wrapping integer
+    /// reductions are vectorized, so the regrouping cannot change any result.
+    interleave: u32 = 1,
+    /// When set, receives the header of every vectorized loop (now its scalar epilogue), keyed by
+    /// `loop_unroll.skipKey`, so later loop passes leave those short loops alone.
+    vectorized_headers: ?*unroll_mod.SkipSet = null,
 };
 
 pub const Error = module_mod.ModuleError || error{OutOfMemory};
@@ -152,6 +160,8 @@ const Plan = struct {
     pre_args: []const Operand,
     elem_bits: u16 = 0,
     vf: u32 = 0,
+    /// Interleave count chosen for this loop (1 = no interleaving).
+    ic: u32 = 1,
 
     fn deinit(self: *Plan, allocator: std.mem.Allocator) void {
         self.reductions.deinit(allocator);
@@ -201,6 +211,8 @@ const Ctx = struct {
     func_id: ids.FuncId,
     target: target_mod.Target,
     cm: cost_mod.VectorCostModel,
+    /// Vector width tried by `analyze` (one of `cm.widths()`).
+    vec_bits: u16 = 0,
     opts: Options,
     ud: *const use_def_mod.UseDefAnalysis,
     aa: *const alias_mod.AliasAnalysis,
@@ -209,7 +221,7 @@ const Ctx = struct {
 fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     const func = ctx.func;
     const mod = ctx.mod;
-    if (ctx.cm.max_vector_bits == 0) return .no_simd;
+    if (ctx.cm.max_vector_bits == 0 or ctx.vec_bits == 0) return .no_simd;
     const pre = lp.preheader orelse return .no_preheader;
     if (lp.latches.len != 1) return .shape;
     if (lp.body_blocks.len != 2) return .multi_block_body;
@@ -445,7 +457,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     if (elem_bits == 0) return .unsupported_inst;
     if (plan.reductions.items.len == 0 and plan.accesses.items.len == 0) return .unsupported_inst;
 
-    const vf: u32 = ctx.cm.max_vector_bits / elem_bits;
+    const vf: u32 = ctx.vec_bits / elem_bits;
     if (vf < 2) return .no_native_vector_op;
     plan.elem_bits = elem_bits;
     plan.vf = vf;
@@ -473,6 +485,13 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         if (va.constIntOperand(func, plan.iv.bound)) |nc| {
             const trip: i128 = @as(i128, nc) - @as(i128, ic);
             if (trip < vf) return .trip_count_too_small;
+        }
+    }
+    plan.ic = @max(1, @min(ctx.opts.interleave, 4));
+    if (va.constIntOperand(func, init_op)) |ic| {
+        if (va.constIntOperand(func, plan.iv.bound)) |nc| {
+            // A constant trip count shorter than one interleaved trip keeps a single copy.
+            if (@as(i128, nc) - @as(i128, ic) < @as(i128, vf) * plan.ic) plan.ic = 1;
         }
     }
 
@@ -559,6 +578,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     const h = plan.header;
     const b = plan.body;
     const vf = plan.vf;
+    const ic = plan.ic;
     const iv_ty = plan.iv.ty;
 
     const vpre_id = try func.createBlock(allocator, limits);
@@ -569,9 +589,10 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     const vi = try func.addBlockParam(allocator, vh_id, iv_ty, &mod.types, limits);
     var vaccs: std.ArrayList(ids.ValueId) = .empty;
     defer vaccs.deinit(allocator);
+    // One accumulator per (reduction, interleaved copy), reduction-major.
     for (plan.reductions.items) |r| {
         const vt = try mod.types.internVec(vf, r.elem.ty);
-        try vaccs.append(allocator, try func.addBlockParam(allocator, vh_id, vt, &mod.types, limits));
+        for (0..ic) |_| try vaccs.append(allocator, try func.addBlockParam(allocator, vh_id, vt, &mod.types, limits));
     }
 
     // `plan.pre_args` aliases `func.edge_arg_pool`, which grows while emitting edges: copy it.
@@ -594,8 +615,8 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     for (plan.reductions.items) |r| {
         const vt = try mod.types.internVec(vf, r.elem.ty);
         const idc = try vpre.constant(r.elem.ty, va.reductionIdentity(r.op).?);
-        try acc_init.append(allocator, .{ .value = try vpre.splat(vt, idc) });
-        try vmap.put(allocator, @intCast(r.param.toIndex().?), vaccs.items[acc_init.items.len - 1]);
+        const ident = try vpre.splat(vt, idc);
+        for (0..ic) |_| try acc_init.append(allocator, .{ .value = ident });
     }
 
     // Vector header: run while `i < n` and `n - i >= VF` (no wrap: `i < n` holds first).
@@ -605,7 +626,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     };
     const rem = try vh.binop(.sub, bound, .{ .value = vi }, iv_ty);
     const c_lt = try vh.binop(if (plan.iv.signed) .icmp_slt else .icmp_ult, .{ .value = vi }, bound, types.TypePool.bool_id);
-    const c_ge = try vh.binop(.icmp_uge, .{ .value = rem }, .{ .literal = .{ .int = vf } }, types.TypePool.bool_id);
+    const c_ge = try vh.binop(.icmp_uge, .{ .value = rem }, .{ .literal = .{ .int = @as(i64, vf) * ic } }, types.TypePool.bool_id);
     const c_run = try vh.binop(.bit_and, .{ .value = c_lt }, .{ .value = c_ge }, types.TypePool.bool_id);
     try vh.branch(c_run, vb_id, &.{}, vx_id, &.{});
 
@@ -614,67 +635,74 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     const n_body = b_insts.len - 1;
     var acc_next: std.ArrayList(Operand) = .empty;
     defer acc_next.deinit(allocator);
-    try acc_next.resize(allocator, plan.reductions.items.len);
+    try acc_next.resize(allocator, plan.reductions.items.len * ic);
 
-    var k: usize = 0;
-    while (k < n_body) : (k += 1) {
-        // `b_insts` is not mutated while emitting into other blocks.
-        const iid = func.blocks.items[b.toIndex().?].insts.items[k];
-        const ii: u32 = @intCast(iid.toIndex().?);
-        if (ids.InstId.eql(iid, plan.iv.inc_inst) or plan.index_off.contains(ii)) continue;
-        const op = va.opcodeOf(func, iid).?;
-        var os: [4]Operand = undefined;
-        const ops_src = va.instOps(func, iid, &os).?;
-        var ops_buf: [4]Operand = undefined;
-        @memcpy(ops_buf[0..ops_src.len], ops_src);
-        const ops = ops_buf[0..ops_src.len];
-        switch (op) {
-            .const_op, .ptrindex => {},
-            .load, .store => {
-                const ai = va.defInst(func, ops[0].value).?;
-                const info = plan.addr_info.get(@intCast(ai.toIndex().?)).?;
-                const idx: ids.ValueId = if (info.offset == 0) vi else try vb.binop(.add, .{ .value = vi }, .{ .literal = .{ .int = info.offset } }, iv_ty);
-                const addr = try vb.value(.ptrindex, info.elem_ty, &.{ .{ .value = info.base }, .{ .value = idx } }, va.valueType(func, ops[0].value), .none);
-                const vt = try mod.types.internVec(vf, info.elem_ty);
-                const ma = va.memAlign(func, iid);
-                if (op == .load) {
-                    const res = func.instResults(iid).?[0];
-                    const vl = try vb.value(.load, vt, &.{.{ .value = addr }}, vt, .{ .mem_attrs = ma });
-                    try vmap.put(allocator, @intCast(res.toIndex().?), vl);
-                } else {
-                    const sv = ops[1].value;
-                    const vec_val = vmap.get(@intCast(sv.toIndex().?)) orelse try invariantVector(ctx, &vpre, &inv_cache, liftBodyConst(func, ops[1], b), info.elem_ty, vt);
-                    _ = try vb.emit(.store, types.TypePool.void_id, &.{ .{ .value = addr }, .{ .value = vec_val } }, null, .{ .mem_attrs = ma });
-                }
-            },
-            else => {
-                const lane_op = va.LaneOp.fromOpcode(op).?;
-                const res = func.instResults(iid).?[0];
-                const res_ty = va.valueType(func, res);
-                const vt = try mod.types.internVec(vf, res_ty);
-                var vops: [2]Operand = undefined;
-                for (ops, 0..) |o, oi| {
-                    const mapped: ?ids.ValueId = if (o == .value) vmap.get(@intCast(o.value.toIndex().?)) else null;
-                    if (mapped) |m| {
-                        vops[oi] = .{ .value = m };
-                        continue;
+    // Copy `u` performs vector iteration `vi + u*VF`; copies run in order, exactly like `ic`
+    // consecutive trips of a non-interleaved vector loop.
+    for (0..ic) |u| {
+        for (plan.reductions.items, 0..) |r, ri| try vmap.put(allocator, @intCast(r.param.toIndex().?), vaccs.items[ri * ic + u]);
+        const lane_base: i64 = @as(i64, @intCast(u)) * vf;
+        var k: usize = 0;
+        while (k < n_body) : (k += 1) {
+            // `b_insts` is not mutated while emitting into other blocks.
+            const iid = func.blocks.items[b.toIndex().?].insts.items[k];
+            const ii: u32 = @intCast(iid.toIndex().?);
+            if (ids.InstId.eql(iid, plan.iv.inc_inst) or plan.index_off.contains(ii)) continue;
+            const op = va.opcodeOf(func, iid).?;
+            var os: [4]Operand = undefined;
+            const ops_src = va.instOps(func, iid, &os).?;
+            var ops_buf: [4]Operand = undefined;
+            @memcpy(ops_buf[0..ops_src.len], ops_src);
+            const ops = ops_buf[0..ops_src.len];
+            switch (op) {
+                .const_op, .ptrindex => {},
+                .load, .store => {
+                    const ai = va.defInst(func, ops[0].value).?;
+                    const info = plan.addr_info.get(@intCast(ai.toIndex().?)).?;
+                    const off = info.offset + lane_base;
+                    const idx: ids.ValueId = if (off == 0) vi else try vb.binop(.add, .{ .value = vi }, .{ .literal = .{ .int = off } }, iv_ty);
+                    const addr = try vb.value(.ptrindex, info.elem_ty, &.{ .{ .value = info.base }, .{ .value = idx } }, va.valueType(func, ops[0].value), .none);
+                    const vt = try mod.types.internVec(vf, info.elem_ty);
+                    const ma = va.memAlign(func, iid);
+                    if (op == .load) {
+                        const res = func.instResults(iid).?[0];
+                        const vl = try vb.value(.load, vt, &.{.{ .value = addr }}, vt, .{ .mem_attrs = ma });
+                        try vmap.put(allocator, @intCast(res.toIndex().?), vl);
+                    } else {
+                        const sv = ops[1].value;
+                        const vec_val = vmap.get(@intCast(sv.toIndex().?)) orelse try invariantVector(ctx, &vpre, &inv_cache, liftBodyConst(func, ops[1], b), info.elem_ty, vt);
+                        _ = try vb.emit(.store, types.TypePool.void_id, &.{ .{ .value = addr }, .{ .value = vec_val } }, null, .{ .mem_attrs = ma });
                     }
-                    vops[oi] = .{ .value = try invariantVector(ctx, &vpre, &inv_cache, liftBodyConst(func, o, b), res_ty, vt) };
-                }
-                const vres = try vb.binop(lane_op.opcode(), vops[0], vops[1], vt);
-                var red_idx: ?usize = null;
-                for (plan.reductions.items, 0..) |r, ri| {
-                    if (ids.InstId.eql(r.inst, iid)) red_idx = ri;
-                }
-                if (red_idx) |ri| {
-                    acc_next.items[ri] = .{ .value = vres };
-                } else {
-                    try vmap.put(allocator, @intCast(res.toIndex().?), vres);
-                }
-            },
+                },
+                else => {
+                    const lane_op = va.LaneOp.fromOpcode(op).?;
+                    const res = func.instResults(iid).?[0];
+                    const res_ty = va.valueType(func, res);
+                    const vt = try mod.types.internVec(vf, res_ty);
+                    var vops: [2]Operand = undefined;
+                    for (ops, 0..) |o, oi| {
+                        const mapped: ?ids.ValueId = if (o == .value) vmap.get(@intCast(o.value.toIndex().?)) else null;
+                        if (mapped) |m| {
+                            vops[oi] = .{ .value = m };
+                            continue;
+                        }
+                        vops[oi] = .{ .value = try invariantVector(ctx, &vpre, &inv_cache, liftBodyConst(func, o, b), res_ty, vt) };
+                    }
+                    const vres = try vb.binop(lane_op.opcode(), vops[0], vops[1], vt);
+                    var red_idx: ?usize = null;
+                    for (plan.reductions.items, 0..) |r, ri| {
+                        if (ids.InstId.eql(r.inst, iid)) red_idx = ri;
+                    }
+                    if (red_idx) |ri| {
+                        acc_next.items[ri * ic + u] = .{ .value = vres };
+                    } else {
+                        try vmap.put(allocator, @intCast(res.toIndex().?), vres);
+                    }
+                },
+            }
         }
     }
-    const vni = try vb.binop(.add, .{ .value = vi }, .{ .literal = .{ .int = vf } }, iv_ty);
+    const vni = try vb.binop(.add, .{ .value = vi }, .{ .literal = .{ .int = @as(i64, vf) * ic } }, iv_ty);
     var vb_args: std.ArrayList(Operand) = .empty;
     defer vb_args.deinit(allocator);
     try vb_args.append(allocator, .{ .value = vni });
@@ -688,7 +716,9 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     try h_args.resize(allocator, func.blocks.items[h.toIndex().?].params.items.len);
     h_args.items[plan.iv.param_idx] = .{ .value = vi };
     for (plan.reductions.items, 0..) |r, ri| {
-        const vacc = vaccs.items[ri];
+        // Combine the interleaved accumulators lane-wise (exact: wrapping integer ops only).
+        var vacc = vaccs.items[ri * ic];
+        for (1..ic) |u| vacc = try vx.binop(r.op.opcode(), .{ .value = vacc }, .{ .value = vaccs.items[ri * ic + u] }, va.valueType(func, vacc));
         const folded: ids.ValueId = if (r.op == .add)
             try vx.value(.reduce_add, types.TypePool.void_id, &.{.{ .value = vacc }}, r.elem.ty, .none)
         else blk: {
@@ -813,18 +843,34 @@ pub fn run(
                 .ud = &ud,
                 .aa = &aa,
             };
+            // Widest legal and profitable width first (AVX2: 256, then 128 bits); the reported miss
+            // is the reason at the widest width.
             var plan: Plan = .{ .header = lp.header, .body = lp.header, .pre = lp.header, .pre_term = .invalid, .iv = undefined, .pre_args = &.{} };
             defer plan.deinit(allocator);
-            if (try analyze(&ctx, lp, &plan)) |why| {
-                if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .missed, .reason = why.text() });
+            var first_why: ?Reject = if (cm.widths().len == 0) .no_simd else null;
+            var found = false;
+            for (cm.widths()) |w| {
+                plan.deinit(allocator);
+                plan = .{ .header = lp.header, .body = lp.header, .pre = lp.header, .pre_term = .invalid, .iv = undefined, .pre_args = &.{} };
+                ctx.vec_bits = w;
+                if (try analyze(&ctx, lp, &plan)) |why| {
+                    if (first_why == null) first_why = why;
+                    continue;
+                }
+                found = true;
+                break;
+            }
+            if (!found) {
+                if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .missed, .reason = first_why.?.text() });
                 continue;
             }
-            if (!budget.consumeRewrite(1) or !budget.consumeGrowth(4 + plan.accesses.items.len * 3 + plan.guards.items.len * 16)) {
+            if (!budget.consumeRewrite(1) or !budget.consumeGrowth(4 + plan.accesses.items.len * 3 * plan.ic + plan.guards.items.len * 16)) {
                 if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .budget_exhausted, .reason = "budget exhausted before loop vectorization" });
                 break :outer;
             }
             const first_new_block = func.blocks.items.len;
             try emit(&ctx, &plan);
+            if (opts.vectorized_headers) |set| try set.put(allocator, unroll_mod.skipKey(f_idx, lp.header), {});
             // New vector loop headers are never re-vectorized.
             var nb = first_new_block;
             while (nb < mod.functions.items[f_idx].blocks.items.len) : (nb += 1) try done_headers.put(allocator, @intCast(nb), {});

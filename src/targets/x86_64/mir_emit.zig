@@ -1,0 +1,1738 @@
+//! x86-64 machine-code emission from register-allocated MIR (H04).
+//!
+//! Frame (rbp-based, rbp is 16-byte aligned after `push rbp`):
+//!   [rbp+8] return address, [rbp] saved rbp,
+//!   [rbp-8*n ..] pushed callee-saved GPRs (every callee-saved GPR the allocated MIR names,
+//!                including the reserved scratch `rbx`),
+//!   then Win64 callee-saved XMM saves (16 bytes each), then spill/local frame slots;
+//!   rsp is 16-byte aligned after the prologue.
+const std = @import("std");
+const module_mod = @import("../../hir/module.zig");
+const target_mod = @import("../../target/target.zig");
+const mir = @import("../../mir/mir.zig");
+const RegInfo = @import("../../mir/reginfo.zig").RegInfo;
+const abi = @import("abi.zig");
+const encoder = @import("encoder.zig");
+const isel = @import("isel.zig");
+const fp_canon = @import("../../target/fp_canon.zig");
+const codegen = @import("codegen.zig");
+
+pub const EmitError = error{
+    UnsupportedInstruction,
+    LayoutOverflow,
+    OutOfMemory,
+};
+
+fn gpr(op: mir.MOperand) EmitError!abi.Gpr {
+    if (op.kind != .reg or op.kind.reg != .preg or op.kind.reg.preg.bank != .gpr) return error.UnsupportedInstruction;
+    const idx = op.kind.reg.preg.index;
+    if (idx >= 16) return error.UnsupportedInstruction;
+    return @fromBackingInt(@intCast(@as(u4, @intCast(idx))));
+}
+
+fn xmm(op: mir.MOperand) EmitError!abi.Xmm {
+    if (op.kind != .reg or op.kind.reg != .preg or op.kind.reg.preg.bank != .fp) return error.UnsupportedInstruction;
+    const idx = op.kind.reg.preg.index;
+    if (idx >= 16) return error.UnsupportedInstruction;
+    return @fromBackingInt(@intCast(@as(u4, @intCast(idx))));
+}
+
+fn isFp(op: mir.MOperand) bool {
+    return op.kind == .reg and op.kind.reg == .preg and op.kind.reg.preg.bank == .fp;
+}
+
+fn fpw(is64: u64) encoder.FpWidth {
+    return if (is64 != 0) .f64 else .f32;
+}
+
+fn immOf(op: mir.MOperand) u64 {
+    return switch (op.kind) {
+        .imm_u64 => |v| v,
+        .imm_i64 => |v| @bitCast(v),
+        else => 0,
+    };
+}
+
+fn classOf(op: mir.MOperand) mir.RegClass {
+    return switch (op.constraint) {
+        .any_in_class => |rc| rc,
+        else => .gpr64,
+    };
+}
+
+fn alignUp(v: u32, a: u32) u32 {
+    return (v + a - 1) / a * a;
+}
+
+fn width(bits: u64) encoder.Width {
+    return if (bits == 64) .w64 else .w32;
+}
+
+/// Re-establishes the narrow-integer invariant (8/16-bit values zero-extended to 32 bits).
+fn canon(xb: *encoder.X64Buffer, bits: u64, r: abi.Gpr) !void {
+    if (bits == 8) try xb.movzx8(r, r) else if (bits == 16) try xb.movzx16(r, r);
+}
+
+const Frame = struct {
+    saved_gprs: [16]abi.Gpr = undefined,
+    n_saved_gprs: u32 = 0,
+    saved_xmms: [16]u8 = undefined,
+    n_saved_xmms: u32 = 0,
+    xmm_save_off: i32 = 0,
+    slot_off: []i32,
+    sub_bytes: u32 = 0,
+};
+
+fn emitAlu(xb: *encoder.X64Buffer, kind: isel.AluKind, w: encoder.Width, dst: abi.Gpr, src: abi.Gpr) !void {
+    switch (kind) {
+        .add => try xb.addGpr(w, dst, src),
+        .sub => try xb.subGpr(w, dst, src),
+        .mul => try xb.imulGpr(w, dst, src),
+        .@"and" => try xb.andGpr(w, dst, src),
+        .@"or" => try xb.orGpr(w, dst, src),
+        .xor => try xb.xorGpr(w, dst, src),
+    }
+}
+
+fn memSize(v: u64) encoder.MemSize {
+    return switch (v) {
+        0 => .b8,
+        1 => .b16,
+        2 => .b32,
+        else => .b64,
+    };
+}
+
+fn invert(c: encoder.Cond) encoder.Cond {
+    return @fromBackingInt(@intCast(@backingInt(c) ^ 1));
+}
+
+/// Jumps over a `ud2` when `ok` holds.
+fn trapUnless(xb: *encoder.X64Buffer, ok: encoder.Cond) !void {
+    const j = try xb.jccRel32LocalPlaceholder(ok);
+    try xb.ud2();
+    xb.patchRel32At(j, xb.currentOffset());
+}
+
+fn sseOp(xb: *encoder.X64Buffer, p66: bool, map38: bool, opc: u8, dst: abi.Xmm, src: abi.Xmm) !void {
+    if (p66) try xb.sse66(if (map38) 0x38 else null, opc, dst, src) else try xb.ssePs(opc, dst, src);
+}
+
+/// dst = the 64-bit `word` in both halves. Clobbers g.
+fn broadcastConst(xb: *encoder.X64Buffer, dst: abi.Xmm, g: abi.Gpr, word: u64) !void {
+    try xb.movImm64(g, word);
+    try xb.movGprToXmm(.w64, dst, g);
+    try xb.punpcklqdq(dst, dst);
+}
+
+fn log2Bytes(eb: u64) u6 {
+    return switch (eb) {
+        1 => 0,
+        2 => 1,
+        4 => 2,
+        else => 3,
+    };
+}
+
+/// g = lane `lane` of src, zero-extended (32-bit lanes and narrower into the low 32 bits). Clobbers tx.
+fn extractLaneGpr(xb: *encoder.X64Buffer, g: abi.Gpr, src: abi.Xmm, tx: abi.Xmm, lane: u8, eb: u64) !void {
+    switch (eb) {
+        1 => {
+            try xb.pextrw(g, src, lane / 2);
+            if (lane % 2 == 1) try xb.shrImm(.w32, g, 8) else try xb.movzx8(g, g);
+        },
+        2 => try xb.pextrw(g, src, lane),
+        4 => if (lane == 0) try xb.movXmmToGpr(.w32, g, src) else {
+            try xb.pshufd(tx, src, lane);
+            try xb.movXmmToGpr(.w32, g, tx);
+        },
+        else => if (lane == 0) try xb.movXmmToGpr(.w64, g, src) else {
+            try xb.pshufd(tx, src, 0xee);
+            try xb.movXmmToGpr(.w64, g, tx);
+        },
+    }
+}
+
+/// Lane `lane` of dst = low `eb` bytes of g (SSE2 PINSRW only). Clobbers g and g2.
+fn insertLaneGpr(xb: *encoder.X64Buffer, dst: abi.Xmm, g: abi.Gpr, g2: abi.Gpr, lane: u8, eb: u64) !void {
+    switch (eb) {
+        1 => {
+            try xb.pextrw(g2, dst, lane / 2);
+            try xb.movzx8(g, g);
+            if (lane % 2 == 0) {
+                try xb.andImm32(.w32, g2, 0xff00);
+            } else {
+                try xb.andImm32(.w32, g2, 0x00ff);
+                try xb.shlImm(.w32, g, 8);
+            }
+            try xb.orGpr(.w32, g2, g);
+            try xb.pinsrw(dst, g2, lane / 2);
+        },
+        2 => try xb.pinsrw(dst, g, lane),
+        4 => {
+            try xb.pinsrw(dst, g, 2 * lane);
+            try xb.shrImm(.w32, g, 16);
+            try xb.pinsrw(dst, g, 2 * lane + 1);
+        },
+        else => for (0..4) |k| {
+            try xb.pinsrw(dst, g, @intCast(4 * lane + k));
+            if (k < 3) try xb.shrImm(.w64, g, 16);
+        },
+    }
+}
+
+/// Bounds-checks `idx` against `lanes` (trap when out of range) and leaves t = slot address of the lane.
+fn dynLaneAddr(xb: *encoder.X64Buffer, idx: abi.Gpr, g: abi.Gpr, t: abi.Gpr, off: i32, eb: u64, lanes: u64, ib: u64) !void {
+    try xb.cmpImm32(width(ib), idx, @intCast(lanes));
+    try trapUnless(xb, .b);
+    try xb.movGpr(width(ib), g, idx);
+    if (eb > 1) try xb.shlImm(.w64, g, log2Bytes(eb));
+    try xb.leaDisp(t, .rbp, off);
+    try xb.addGpr(.w64, t, g);
+}
+
+const canon_pair_f32: u64 = (@as(u64, fp_canon.canonical_f32) << 32) | fp_canon.canonical_f32;
+
+fn vcanonEmit(xb: *encoder.X64Buffer, dst: abi.Xmm, raw: abi.Xmm, t1: abi.Xmm, t2: abi.Xmm, g: abi.Gpr, is64: bool) !void {
+    try xb.movdqaReg(t1, raw);
+    try xb.cmpPacked(if (is64) .f64 else .f32, t1, raw, 3); // NaN lanes
+    try broadcastConst(xb, t2, g, if (is64) fp_canon.canonical_f64 else canon_pair_f32);
+    try xb.pand(t2, t1);
+    try xb.pandn(t1, raw);
+    try xb.por(t1, t2);
+    try xb.movdqaReg(dst, t1);
+}
+
+const EmitCtx = struct {
+    mod: *const module_mod.Module,
+    slot_off: []const i32,
+};
+
+fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperand, ec: *const EmitCtx) !void {
+    switch (op) {
+        .alu => {
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const b = try gpr(ops[2]);
+            const kind: isel.AluKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3])))));
+            const bits = immOf(ops[4]);
+            const w = width(bits);
+            if (dst == a) {
+                try emitAlu(xb, kind, w, dst, b);
+            } else if (dst == b) {
+                if (kind == .sub) {
+                    // dst = a - dst  ==  -dst + a
+                    try xb.negGpr(w, dst);
+                    try xb.addGpr(w, dst, a);
+                } else {
+                    try emitAlu(xb, kind, w, dst, a);
+                }
+            } else {
+                try xb.movGpr(.w64, dst, a);
+                try emitAlu(xb, kind, w, dst, b);
+            }
+            try canon(xb, bits, dst);
+        },
+        .shift => {
+            // dst is an early-clobber def and rcx is clobbered, so dst != a, dst != count, dst != rcx;
+            // `a` may sit in rcx only if this is its last use, so it is read before rcx is written.
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const cnt = try gpr(ops[2]);
+            const kind: isel.ShiftKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3])))));
+            const bits = immOf(ops[4]);
+            const w = width(bits);
+            if (dst == .rcx or dst == a or dst == cnt) return error.UnsupportedInstruction;
+            if (kind == .shl or kind == .lshr or kind == .ashr) {
+                // HIR: shift amounts >= bit width trap.
+                try xb.cmpImm32(w, cnt, @intCast(bits));
+                const ok = try xb.jccRel32LocalPlaceholder(.b);
+                try xb.ud2();
+                xb.patchRel32At(ok, xb.currentOffset());
+            }
+            if (kind == .ashr and bits == 8) {
+                try xb.movsx8(.w32, dst, a);
+            } else if (kind == .ashr and bits == 16) {
+                try xb.movsx16(.w32, dst, a);
+            } else {
+                try xb.movGpr(.w64, dst, a);
+            }
+            if (cnt != .rcx) try xb.movGpr(.w64, .rcx, cnt);
+            switch (kind) {
+                .shl => try xb.shlCl(w, dst),
+                .lshr => try xb.shrCl(w, dst),
+                .ashr => try xb.sarCl(w, dst),
+                .rotl => if (bits < 32) try xb.rotNarrowCl(if (bits == 8) .b8 else .b16, false, dst) else try xb.rolCl(w, dst),
+                .rotr => if (bits < 32) try xb.rotNarrowCl(if (bits == 8) .b8 else .b16, true, dst) else try xb.rorCl(w, dst),
+            }
+            try canon(xb, bits, dst);
+        },
+        .cmp_set => {
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const b = try gpr(ops[2]);
+            const cond: encoder.Cond = @fromBackingInt(@intCast(@as(u4, @intCast(immOf(ops[3])))));
+            const bits = immOf(ops[4]);
+            const signed = immOf(ops[5]) != 0;
+            if (signed and bits == 8) {
+                try xb.cmpGprNarrow(.b8, a, b);
+            } else if (signed and bits == 16) {
+                try xb.cmpGprNarrow(.b16, a, b);
+            } else {
+                try xb.cmpGpr(width(bits), a, b);
+            }
+            try xb.setcc(cond, dst);
+            try xb.movzx8(dst, dst);
+        },
+        .select => {
+            const dst = try gpr(ops[0]);
+            const c = try gpr(ops[1]);
+            const t = try gpr(ops[2]);
+            const f = try gpr(ops[3]);
+            const w = width(immOf(ops[4]));
+            try xb.testGpr(.w32, c, c);
+            if (dst == t and dst == f) {
+                // both arms already in dst
+            } else if (dst == t) {
+                try xb.cmovcc(w, .e, dst, f);
+            } else if (dst == f) {
+                try xb.cmovcc(w, .ne, dst, t);
+            } else {
+                try xb.movGpr(.w64, dst, f); // mov leaves flags intact
+                try xb.cmovcc(w, .ne, dst, t);
+            }
+        },
+        .ext => {
+            const dst = try gpr(ops[0]);
+            const src = try gpr(ops[1]);
+            const kind: isel.ExtKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[2])))));
+            switch (kind) {
+                .zx8 => try xb.movzx8(dst, src),
+                .zx16 => try xb.movzx16(dst, src),
+                .mov32 => try xb.movGpr(.w32, dst, src),
+                .mov64 => if (dst != src) try xb.movGpr(.w64, dst, src),
+                .sx8_16 => {
+                    try xb.movsx8(.w32, dst, src);
+                    try xb.movzx16(dst, dst);
+                },
+                .sx8_32 => try xb.movsx8(.w32, dst, src),
+                .sx8_64 => try xb.movsx8(.w64, dst, src),
+                .sx16_32 => try xb.movsx16(.w32, dst, src),
+                .sx16_64 => try xb.movsx16(.w64, dst, src),
+                .sx32_64 => try xb.movsxd(dst, src),
+                .to_bool32, .to_bool64 => {
+                    try xb.testGpr(if (kind == .to_bool64) .w64 else .w32, src, src);
+                    try xb.setcc(.ne, dst);
+                    try xb.movzx8(dst, dst);
+                },
+            }
+        },
+        .divrem => {
+            // dst is early-clobber and rax/rdx are clobbered: dst is none of a, b, rax, rdx.
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const b = try gpr(ops[2]);
+            const kind: isel.DivKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3])))));
+            const bits = immOf(ops[4]);
+            const w = width(bits);
+            const signed = kind == .sdiv or kind == .srem;
+            if (dst == a or dst == b or dst == .rax or dst == .rdx) return error.UnsupportedInstruction;
+            var d = b;
+            if (signed and bits < 32) {
+                if (bits == 8) try xb.movsx8(.w32, dst, b) else try xb.movsx16(.w32, dst, b);
+                d = dst;
+            } else if (b == .rax or b == .rdx) {
+                try xb.movGpr(.w64, dst, b);
+                d = dst;
+            }
+            if (a != .rax) try xb.movGpr(.w64, .rax, a);
+            if (signed and bits == 8) try xb.movsx8(.w32, .rax, .rax);
+            if (signed and bits == 16) try xb.movsx16(.w32, .rax, .rax);
+            try xb.testGpr(w, d, d);
+            try trapUnless(xb, .ne); // division by zero
+            if (signed) {
+                try xb.cmpImm32(w, d, -1);
+                const not_m1 = try xb.jccRel32LocalPlaceholder(.ne);
+                switch (bits) {
+                    64 => {
+                        try xb.movImm64(.rdx, @bitCast(@as(i64, std.math.minInt(i64))));
+                        try xb.cmpGpr(.w64, .rax, .rdx);
+                    },
+                    32 => try xb.cmpImm32(.w32, .rax, std.math.minInt(i32)),
+                    16 => try xb.cmpImm32(.w32, .rax, std.math.minInt(i16)),
+                    else => try xb.cmpImm32(.w32, .rax, std.math.minInt(i8)),
+                }
+                const not_min = try xb.jccRel32LocalPlaceholder(.ne);
+                try xb.ud2(); // MIN / -1 overflows
+                xb.patchRel32At(not_m1, xb.currentOffset());
+                xb.patchRel32At(not_min, xb.currentOffset());
+                if (w == .w64) try xb.cqo() else try xb.cdq();
+                try xb.idivGpr(w, d);
+            } else {
+                try xb.xorGpr(.w32, .rdx, .rdx);
+                try xb.divGpr(w, d);
+            }
+            try xb.movGpr(.w64, dst, if (kind == .srem or kind == .urem) .rdx else .rax);
+            try canon(xb, bits, dst);
+        },
+        .unary => {
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const kind: isel.UnaryKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[2])))));
+            const bits = immOf(ops[3]);
+            const w = width(bits);
+            if (dst != a) try xb.movGpr(.w64, dst, a);
+            switch (kind) {
+                .neg => try xb.negGpr(w, dst),
+                .not => if (bits == 1) try xb.xorImm32(.w32, dst, 1) else try xb.notGpr(w, dst),
+                .bswap => if (bits == 16) {
+                    try xb.bswap(.w32, dst);
+                    try xb.shrImm(.w32, dst, 16);
+                } else try xb.bswap(w, dst),
+            }
+            try canon(xb, bits, dst);
+        },
+        .bitcount => {
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const t1 = try gpr(ops[2]);
+            const t2 = try gpr(ops[3]);
+            const kind: isel.BitKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[4])))));
+            const bits = immOf(ops[5]);
+            const feats = immOf(ops[6]);
+            const w = width(bits);
+            const b32: u32 = @intCast(bits);
+            switch (kind) {
+                .clz => if (feats & isel.feat_lzcnt != 0) {
+                    try xb.lzcnt(w, dst, a);
+                    if (bits < 32) try xb.subImm32(.w32, dst, @intCast(32 - bits));
+                } else {
+                    try xb.movImm32(dst, b32);
+                    try xb.testGpr(w, a, a);
+                    const zero = try xb.jccRel32LocalPlaceholder(.e);
+                    try xb.bsr(w, t1, a);
+                    try xb.movImm32(dst, b32 - 1);
+                    try xb.subGpr(.w32, dst, t1);
+                    xb.patchRel32At(zero, xb.currentOffset());
+                },
+                .ctz => if (bits < 32) {
+                    // A sentinel bit at position `bits` makes ctz(0) = bits.
+                    try xb.movGpr(.w32, t1, a);
+                    try xb.orImm32(.w32, t1, @as(i32, 1) << @intCast(bits));
+                    if (feats & isel.feat_bmi1 != 0) try xb.tzcnt(.w32, dst, t1) else try xb.bsf(.w32, dst, t1);
+                } else if (feats & isel.feat_bmi1 != 0) {
+                    try xb.tzcnt(w, dst, a);
+                } else {
+                    try xb.movImm32(dst, b32);
+                    try xb.testGpr(w, a, a);
+                    const zero = try xb.jccRel32LocalPlaceholder(.e);
+                    try xb.bsf(w, dst, a);
+                    xb.patchRel32At(zero, xb.currentOffset());
+                },
+                .popcnt => if (feats & isel.feat_popcnt != 0) {
+                    try xb.popcnt(w, dst, a);
+                } else {
+                    // 64-bit SWAR popcount of the zero-extended value.
+                    try xb.movGpr(w, dst, a);
+                    try xb.movGpr(.w64, t1, dst);
+                    try xb.shrImm(.w64, t1, 1);
+                    try xb.movImm64(t2, 0x5555_5555_5555_5555);
+                    try xb.andGpr(.w64, t1, t2);
+                    try xb.subGpr(.w64, dst, t1);
+                    try xb.movGpr(.w64, t1, dst);
+                    try xb.movImm64(t2, 0x3333_3333_3333_3333);
+                    try xb.andGpr(.w64, dst, t2);
+                    try xb.shrImm(.w64, t1, 2);
+                    try xb.andGpr(.w64, t1, t2);
+                    try xb.addGpr(.w64, dst, t1);
+                    try xb.movGpr(.w64, t1, dst);
+                    try xb.shrImm(.w64, t1, 4);
+                    try xb.addGpr(.w64, dst, t1);
+                    try xb.movImm64(t2, 0x0f0f_0f0f_0f0f_0f0f);
+                    try xb.andGpr(.w64, dst, t2);
+                    try xb.movImm64(t2, 0x0101_0101_0101_0101);
+                    try xb.imulGpr(.w64, dst, t2);
+                    try xb.shrImm(.w64, dst, 56);
+                },
+                .bitrev => {
+                    // dst = dst * 2 + (next low bit of t1), `bits` times.
+                    try xb.movGpr(w, t1, a);
+                    try xb.xorGpr(.w32, dst, dst);
+                    try xb.movImm32(t2, b32);
+                    const loop = xb.currentOffset();
+                    try xb.shrImm(.w64, t1, 1);
+                    try xb.adcGpr(.w64, dst, dst);
+                    try xb.subImm32(.w32, t2, 1);
+                    const back = try xb.jccRel32LocalPlaceholder(.ne);
+                    xb.patchRel32At(back, loop);
+                },
+            }
+        },
+        .guard => {
+            const c = try gpr(ops[0]);
+            try xb.testGpr(.w32, c, c);
+            try trapUnless(xb, .ne);
+        },
+        .ovf => {
+            const dst = try gpr(ops[0]);
+            const flag = try gpr(ops[1]);
+            const a = try gpr(ops[2]);
+            const b = try gpr(ops[3]);
+            const t = try gpr(ops[4]);
+            const kind: isel.OvfKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[5])))));
+            const bits = immOf(ops[6]);
+            const signed = immOf(ops[7]) != 0;
+            const trap = immOf(ops[8]) != 0;
+            const w = width(bits);
+            var cond: encoder.Cond = undefined;
+            if (bits >= 32 and kind == .mul and !signed) {
+                if (bits == 64) {
+                    if (a == .rax) {
+                        try xb.mulGpr(.w64, b);
+                    } else if (b == .rax) {
+                        try xb.mulGpr(.w64, a);
+                    } else {
+                        try xb.movGpr(.w64, .rax, a);
+                        try xb.mulGpr(.w64, b);
+                    }
+                    try xb.movGpr(.w64, dst, .rax);
+                    cond = .o;
+                } else {
+                    // Exact 64-bit product of the zero-extended operands; overflow iff high half != 0.
+                    try xb.movGpr(.w32, dst, a);
+                    try xb.movGpr(.w32, t, b);
+                    try xb.imulGpr(.w64, dst, t);
+                    try xb.movGpr(.w64, t, dst);
+                    try xb.shrImm(.w64, t, 32);
+                    try xb.testGpr(.w64, t, t);
+                    cond = .ne;
+                }
+            } else if (bits >= 32) {
+                try xb.movGpr(.w64, dst, a);
+                switch (kind) {
+                    .add => try xb.addGpr(w, dst, b),
+                    .sub => try xb.subGpr(w, dst, b),
+                    .mul => try xb.imulGpr(w, dst, b),
+                }
+                cond = if (signed) .o else .b;
+            } else {
+                // 8/16-bit: exact 32-bit arithmetic on the extended operands, then a range check.
+                if (signed) {
+                    if (bits == 8) try xb.movsx8(.w32, dst, a) else try xb.movsx16(.w32, dst, a);
+                    if (bits == 8) try xb.movsx8(.w32, t, b) else try xb.movsx16(.w32, t, b);
+                } else {
+                    try xb.movGpr(.w32, dst, a);
+                    try xb.movGpr(.w32, t, b);
+                }
+                switch (kind) {
+                    .add => try xb.addGpr(.w32, dst, t),
+                    .sub => try xb.subGpr(.w32, dst, t),
+                    .mul => try xb.imulGpr(.w32, dst, t),
+                }
+                if (signed) {
+                    if (bits == 8) try xb.movsx8(.w32, t, dst) else try xb.movsx16(.w32, t, dst);
+                    try xb.cmpGpr(.w32, t, dst);
+                    cond = .ne;
+                } else {
+                    try xb.cmpImm32(.w32, dst, if (bits == 8) 0xff else 0xffff);
+                    cond = .a;
+                }
+            }
+            if (trap) {
+                try trapUnless(xb, invert(cond));
+            } else {
+                try xb.setcc(cond, flag);
+                try xb.movzx8(flag, flag);
+            }
+            if (bits == 32) try xb.movGpr(.w32, dst, dst);
+            try canon(xb, bits, dst);
+        },
+        .load => {
+            const disp: i32 = if (ops.len > 3) @intCast(immOf(ops[3])) else 0;
+            if (isFp(ops[0]) and immOf(ops[2]) == 5)
+                try xb.vmovdquLoad256(try xmm(ops[0]), try gpr(ops[1]), disp)
+            else if (isFp(ops[0]) and immOf(ops[2]) == 4)
+                try xb.movdquLoad(try xmm(ops[0]), try gpr(ops[1]), disp)
+            else if (isFp(ops[0]))
+                try xb.loadXmm(if (immOf(ops[2]) == 3) .f64 else .f32, try xmm(ops[0]), try gpr(ops[1]), disp)
+            else
+                try xb.loadGpr(memSize(immOf(ops[2])), try gpr(ops[0]), try gpr(ops[1]), disp);
+        },
+        .store => {
+            const disp: i32 = if (ops.len > 3) @intCast(immOf(ops[3])) else 0;
+            if (isFp(ops[1]) and immOf(ops[2]) == 5)
+                try xb.vmovdquStore256(try gpr(ops[0]), disp, try xmm(ops[1]))
+            else if (isFp(ops[1]) and immOf(ops[2]) == 4)
+                try xb.movdquStore(try gpr(ops[0]), disp, try xmm(ops[1]))
+            else if (isFp(ops[1]))
+                try xb.storeXmm(if (immOf(ops[2]) == 3) .f64 else .f32, try gpr(ops[0]), disp, try xmm(ops[1]))
+            else
+                try xb.storeGpr(memSize(immOf(ops[2])), try gpr(ops[0]), disp, try gpr(ops[1]));
+        },
+        .lea_frame => try xb.leaDisp(try gpr(ops[0]), .rbp, ec.slot_off[ops[1].kind.frame_slot]),
+        .lea_sym => {
+            const name = ec.mod.symbols.resolve(ops[1].kind.symbol) orelse return error.UnsupportedInstruction;
+            try xb.leaRipRel(try gpr(ops[0]), name);
+        },
+        .load_in_stack => {
+            const off = std.math.cast(i32, 16 + immOf(ops[1])) orelse return error.LayoutOverflow;
+            if (isFp(ops[0]) and immOf(ops[2]) == 4) {
+                try xb.movdquLoad(try xmm(ops[0]), .rbp, off);
+            } else if (isFp(ops[0])) {
+                try xb.loadXmm(if (immOf(ops[2]) == 3) .f64 else .f32, try xmm(ops[0]), .rbp, off);
+            } else {
+                try xb.loadGpr(memSize(immOf(ops[2])), try gpr(ops[0]), .rbp, off);
+            }
+        },
+        .store_out_stack => {
+            const off = std.math.cast(i32, immOf(ops[1])) orelse return error.LayoutOverflow;
+            if (isFp(ops[0]) and immOf(ops[2]) == 4) {
+                try xb.movdquStore(.rsp, off, try xmm(ops[0]));
+            } else if (isFp(ops[0])) {
+                try xb.storeXmm(if (immOf(ops[2]) == 3) .f64 else .f32, .rsp, off, try xmm(ops[0]));
+            } else {
+                try xb.storeGpr(.b64, .rsp, off, try gpr(ops[0]));
+            }
+        },
+        .fconst => {
+            const dst = try xmm(ops[0]);
+            const t = try gpr(ops[1]);
+            const bits = immOf(ops[2]);
+            if (bits == 0) {
+                try xb.pxor(dst, dst);
+            } else {
+                try xb.movImm64(t, bits);
+                try xb.movGprToXmm(if (immOf(ops[3]) != 0) .w64 else .w32, dst, t);
+            }
+        },
+        .fbin => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const kind: isel.FBinKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3])))));
+            const fw = fpw(immOf(ops[4]));
+            var src = b;
+            if (dst == b and dst != a) {
+                // Only add/mul are plain defs; NaN payloads are canonicalized where observable.
+                if (kind != .add and kind != .mul) return error.UnsupportedInstruction;
+                src = a;
+            } else if (dst != a) {
+                try xb.movdqaReg(dst, a);
+            }
+            switch (kind) {
+                .add => try xb.addFp(fw, dst, src),
+                .sub => try xb.subFp(fw, dst, src),
+                .mul => try xb.mulFp(fw, dst, src),
+                .div => try xb.divFp(fw, dst, src),
+            }
+        },
+        .funary => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const t = try gpr(ops[2]);
+            const tx = try xmm(ops[3]);
+            const kind: isel.FUnaryKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[4])))));
+            const is64 = immOf(ops[5]) != 0;
+            const fw = fpw(immOf(ops[5]));
+            switch (kind) {
+                .sqrt => try xb.sqrtFp(fw, dst, a),
+                .neg, .abs => {
+                    try xb.movdqaReg(dst, a);
+                    const m: u64 = if (kind == .neg)
+                        (if (is64) 0x8000_0000_0000_0000 else 0x8000_0000)
+                    else
+                        (if (is64) 0x7fff_ffff_ffff_ffff else 0x7fff_ffff);
+                    try xb.movImm64(t, m);
+                    try xb.movGprToXmm(if (is64) .w64 else .w32, tx, t);
+                    if (kind == .neg) try xb.xorFp(fw, dst, tx) else try xb.pand(dst, tx);
+                },
+            }
+        },
+        .fminmax => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const g1 = try gpr(ops[3]);
+            const g2 = try gpr(ops[4]);
+            const kind: isel.FMinMaxKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[5])))));
+            const fw = fpw(immOf(ops[6]));
+            const is_max = kind == .max or kind == .maxnum;
+            try xb.movdqaReg(dst, a);
+            if (kind == .min or kind == .max) {
+                try codegen.emitStrictScalarFminMaxRegs(xb, fw, is_max, dst, b, g1, g2);
+            } else {
+                // Exactly one NaN (quiet or signaling) selects the numeric operand.
+                try xb.ucomis(fw, dst, dst);
+                const j_a_nan = try xb.jccRel32LocalPlaceholder(.p);
+                try xb.ucomis(fw, b, b);
+                const j_b_nan = try xb.jccRel32LocalPlaceholder(.p);
+                try codegen.emitStrictScalarFminMaxRegs(xb, fw, is_max, dst, b, g1, g2);
+                const j_done = try xb.jmpRel32LocalPlaceholder();
+                xb.patchRel32At(j_a_nan, xb.currentOffset());
+                try xb.movdqaReg(dst, b); // both NaN: NaN, canonicalized by the NaN plan
+                const end = xb.currentOffset();
+                xb.patchRel32At(j_b_nan, end);
+                xb.patchRel32At(j_done, end);
+            }
+        },
+        .fround => try xb.roundScalar(fpw(immOf(ops[3])), try xmm(ops[0]), try xmm(ops[1]), @intCast(immOf(ops[2]))),
+        .fma => {
+            // dst = a * b + c; dst may share a register with any input at its last use.
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const c = try xmm(ops[3]);
+            const is64 = immOf(ops[4]) != 0;
+            if (dst == c and dst != a and dst != b) {
+                try xb.vfmadd231(is64, false, dst, a, b);
+            } else {
+                const m = if (dst == b and dst != a) a else b; // the product is commutative and exact
+                if (dst != a and dst != b) try xb.movdqaReg(dst, a);
+                if (dst == c and (dst == a or dst == b)) {
+                    // c aliases the destination factor too: dst = dst * m + dst.
+                    if (is64) try xb.vfmadd213pd(false, dst, m, dst) else try xb.vfmadd213ps(false, dst, m, dst);
+                } else if (is64) try xb.vfmadd213pd(false, dst, m, c) else try xb.vfmadd213ps(false, dst, m, c);
+            }
+        },
+        .fcmp => {
+            const dst = try gpr(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const t = try gpr(ops[3]);
+            const kind: isel.FCmpKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[4])))));
+            const fw = fpw(immOf(ops[5]));
+            switch (kind) {
+                // a < b, a <= b ordered and a > b, a >= b unordered: compare swapped.
+                .olt, .ole, .ugt, .uge => try xb.ucomis(fw, b, a),
+                else => try xb.ucomis(fw, a, b),
+            }
+            switch (kind) {
+                .uno => try xb.setcc(.p, dst),
+                .ord => try xb.setcc(.np, dst),
+                .ogt, .olt => try xb.setcc(.a, dst),
+                .oge, .ole => try xb.setcc(.ae, dst),
+                .ult, .ugt => try xb.setcc(.b, dst),
+                .ule, .uge => try xb.setcc(.be, dst),
+                .ueq => try xb.setcc(.e, dst),
+                .oeq => {
+                    try xb.setcc(.e, dst);
+                    try xb.setcc(.np, t);
+                    try xb.andGpr(.w32, dst, t);
+                },
+                .une => {
+                    try xb.setcc(.ne, dst);
+                    try xb.setcc(.p, t);
+                    try xb.orGpr(.w32, dst, t);
+                },
+                .one => {
+                    try xb.setcc(.ne, dst);
+                    try xb.setcc(.np, t);
+                    try xb.andGpr(.w32, dst, t);
+                },
+            }
+            try xb.movzx8(dst, dst);
+        },
+        .fselect => {
+            const dst = try xmm(ops[0]);
+            const c = try gpr(ops[1]);
+            try xb.movdqaReg(dst, try xmm(ops[3]));
+            try xb.testGpr(.w32, c, c);
+            const skip = try xb.jccRel32LocalPlaceholder(.e);
+            try xb.movdqaReg(dst, try xmm(ops[2]));
+            xb.patchRel32At(skip, xb.currentOffset());
+        },
+        .fcanon => {
+            const dst = try xmm(ops[0]);
+            const raw = try xmm(ops[1]);
+            const t = try gpr(ops[2]);
+            const is64 = immOf(ops[3]) != 0;
+            try xb.ucomis(if (is64) .f64 else .f32, raw, raw);
+            if (dst != raw) try xb.movdqaReg(dst, raw); // flags survive the move
+            const ordered = try xb.jccRel32LocalPlaceholder(.np);
+            try xb.movImm64(t, if (is64) fp_canon.canonical_f64 else fp_canon.canonical_f32);
+            try xb.movGprToXmm(if (is64) .w64 else .w32, dst, t);
+            xb.patchRel32At(ordered, xb.currentOffset());
+        },
+        .sitofp => {
+            const dst = try xmm(ops[0]);
+            const src = try gpr(ops[1]);
+            const t = try gpr(ops[2]);
+            switch (immOf(ops[3])) {
+                8 => try xb.movsx8(.w64, t, src),
+                16 => try xb.movsx16(.w64, t, src),
+                32 => try xb.movsxd(t, src),
+                else => try xb.movGpr(.w64, t, src),
+            }
+            try xb.cvtsi2s(fpw(immOf(ops[4])), .w64, dst, t);
+        },
+        .uitofp => {
+            const dst = try xmm(ops[0]);
+            const src = try gpr(ops[1]);
+            const t = try gpr(ops[2]);
+            const t2 = try gpr(ops[3]);
+            const fw = fpw(immOf(ops[5]));
+            if (immOf(ops[4]) == 64) {
+                try xb.movGpr(.w64, t, src);
+                try codegen.emitU64ToFpRegs(xb, fw, t, t2, dst);
+            } else {
+                try xb.movGpr(.w32, t, src); // 8/16/32-bit sources are zero-extended
+                try xb.cvtsi2s(fw, .w64, dst, t);
+            }
+        },
+        .fptoint => {
+            const dst = try gpr(ops[0]);
+            const src = try xmm(ops[1]);
+            const tx = try xmm(ops[2]);
+            const tx2 = try xmm(ops[3]);
+            const tg = try gpr(ops[4]);
+            const bits: u8 = @intCast(immOf(ops[5]));
+            if (immOf(ops[8]) != 0) try xb.movdqaReg(tx, src) else try xb.cvtss2sd(tx, src);
+            try codegen.emitFpToIntCheckedRegs(xb, bits, immOf(ops[6]) != 0, immOf(ops[7]) != 0, tx, tx2, dst, tg);
+            if (bits == 32) try xb.movGpr(.w32, dst, dst);
+            try canon(xb, bits, dst);
+        },
+        .fcvt => if (immOf(ops[2]) != 0) try xb.cvtss2sd(try xmm(ops[0]), try xmm(ops[1])) else try xb.cvtsd2ss(try xmm(ops[0]), try xmm(ops[1])),
+        .vbin => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            var src = b;
+            if (dst == b and dst != a) {
+                if (immOf(ops[6]) == 0) return error.UnsupportedInstruction;
+                src = a;
+            } else if (dst != a) {
+                try xb.movdqaReg(dst, a);
+            }
+            try sseOp(xb, immOf(ops[3]) != 0, immOf(ops[4]) != 0, @intCast(immOf(ops[5])), dst, src);
+        },
+        .vmul64 => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const g1 = try gpr(ops[3]);
+            const g2 = try gpr(ops[4]);
+            const tx = try xmm(ops[5]);
+            try xb.movXmmToGpr(.w64, g1, a);
+            try xb.movXmmToGpr(.w64, g2, b);
+            try xb.imulGpr(.w64, g1, g2);
+            try xb.movGprToXmm(.w64, dst, g1);
+            try xb.pshufd(tx, a, 0xee);
+            try xb.movXmmToGpr(.w64, g1, tx);
+            try xb.pshufd(tx, b, 0xee);
+            try xb.movXmmToGpr(.w64, g2, tx);
+            try xb.imulGpr(.w64, g1, g2);
+            try xb.movGprToXmm(.w64, tx, g1);
+            try xb.punpcklqdq(dst, tx);
+        },
+        .vmul8 => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const t1 = try xmm(ops[3]);
+            const t2 = try xmm(ops[4]);
+            const g = try gpr(ops[5]);
+            // Odd bytes: (a >> 8) * (b >> 8) per word, shifted back; even bytes: low byte of a * b per word.
+            try xb.movdqaReg(t1, a);
+            try xb.psImm(.srlw, t1, 8);
+            try xb.movdqaReg(t2, b);
+            try xb.psImm(.srlw, t2, 8);
+            try xb.pmullw(t1, t2);
+            try xb.psImm(.sllw, t1, 8);
+            try xb.movdqaReg(dst, a);
+            try xb.pmullw(dst, b);
+            try broadcastConst(xb, t2, g, 0x00ff_00ff_00ff_00ff);
+            try xb.pand(dst, t2);
+            try xb.por(dst, t1);
+        },
+        .vmul32 => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const t1 = try xmm(ops[3]);
+            const t2 = try xmm(ops[4]);
+            try xb.movdqaReg(dst, a);
+            try xb.sse66(null, 0xf4, dst, b); // pmuludq: lanes 0, 2
+            try xb.movdqaReg(t1, a);
+            try xb.psImm(.srlq, t1, 32);
+            try xb.movdqaReg(t2, b);
+            try xb.psImm(.srlq, t2, 32);
+            try xb.sse66(null, 0xf4, t1, t2); // lanes 1, 3
+            try xb.pshufd(dst, dst, 0x08);
+            try xb.pshufd(t1, t1, 0x08);
+            try xb.sse66(null, 0x62, dst, t1); // punpckldq
+        },
+        .vneg => {
+            const dst = try xmm(ops[0]);
+            try xb.pxor(dst, dst);
+            try xb.sse66(null, @intCast(immOf(ops[2])), dst, try xmm(ops[1]));
+        },
+        .vmask => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const g = try gpr(ops[2]);
+            const is64 = immOf(ops[4]) != 0;
+            switch (@as(isel.VMaskKind, @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3]))))))) {
+                .not => {
+                    try xb.sse66(null, 0x76, dst, dst); // pcmpeqd: all ones
+                    try xb.pxor(dst, a);
+                },
+                .fneg => {
+                    try broadcastConst(xb, dst, g, if (is64) 0x8000_0000_0000_0000 else 0x8000_0000_8000_0000);
+                    try xb.pxor(dst, a);
+                },
+                .fabs => {
+                    try broadcastConst(xb, dst, g, if (is64) 0x7fff_ffff_ffff_ffff else 0x7fff_ffff_7fff_ffff);
+                    try xb.pand(dst, a);
+                },
+            }
+        },
+        .vsqrt => if (immOf(ops[2]) != 0) try xb.sse66(null, 0x51, try xmm(ops[0]), try xmm(ops[1])) else try xb.ssePs(0x51, try xmm(ops[0]), try xmm(ops[1])),
+        .vfminmax => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const t1 = try xmm(ops[3]);
+            const t2 = try xmm(ops[4]);
+            const g = try gpr(ops[5]);
+            const is_max = immOf(ops[6]) != 0;
+            const is64 = immOf(ops[7]) != 0;
+            const opc: u8 = if (is_max) 0x5f else 0x5d;
+            // MINPS/MAXPS return the second operand for NaNs and equal operands: run both orders and
+            // merge so -0 < +0 holds, then force NaN lanes to the canonical NaN.
+            try xb.movdqaReg(t1, a);
+            try sseOp(xb, is64, false, opc, t1, b);
+            try xb.movdqaReg(dst, b);
+            try sseOp(xb, is64, false, opc, dst, a);
+            if (is_max) try xb.pand(dst, t1) else try xb.por(dst, t1);
+            try xb.movdqaReg(t2, a);
+            try xb.cmpPacked(if (is64) .f64 else .f32, t2, b, 3);
+            try broadcastConst(xb, t1, g, if (is64) fp_canon.canonical_f64 else canon_pair_f32);
+            try xb.pand(t1, t2);
+            try xb.pandn(t2, dst);
+            try xb.por(t2, t1);
+            try xb.movdqaReg(dst, t2);
+        },
+        .vicmp => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const t1 = try xmm(ops[3]);
+            const t2 = try xmm(ops[4]);
+            const t3 = try xmm(ops[5]);
+            const g = try gpr(ops[6]);
+            const kind: isel.ICmpKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[7])))));
+            const eb = immOf(ops[8]);
+            const sse41 = immOf(ops[9]) != 0;
+            const unsigned = switch (kind) {
+                .ult, .ule, .ugt, .uge => true,
+                else => false,
+            };
+            const swap = switch (kind) {
+                .slt, .ult, .sge, .uge => true,
+                else => false,
+            };
+            const inv = switch (kind) {
+                .ne, .sle, .ule, .sge, .uge => true,
+                else => false,
+            };
+            const x = if (swap) b else a;
+            const y = if (swap) a else b;
+            if (kind == .eq or kind == .ne) {
+                try xb.movdqaReg(dst, a);
+                if (eb == 8 and !sse41) {
+                    try xb.sse66(null, 0x76, dst, b); // pcmpeqd
+                    try xb.pshufd(t1, dst, 0xb1);
+                    try xb.pand(dst, t1);
+                } else switch (eb) {
+                    1 => try xb.sse66(null, 0x74, dst, b),
+                    2 => try xb.sse66(null, 0x75, dst, b),
+                    4 => try xb.sse66(null, 0x76, dst, b),
+                    else => try xb.sse66(0x38, 0x29, dst, b),
+                }
+            } else if (eb < 8) {
+                var xx = x;
+                var yy = y;
+                if (unsigned) {
+                    const sign: u64 = switch (eb) {
+                        1 => 0x8080_8080_8080_8080,
+                        2 => 0x8000_8000_8000_8000,
+                        else => 0x8000_0000_8000_0000,
+                    };
+                    try broadcastConst(xb, t3, g, sign);
+                    try xb.movdqaReg(t1, x);
+                    try xb.pxor(t1, t3);
+                    try xb.movdqaReg(t2, y);
+                    try xb.pxor(t2, t3);
+                    xx = t1;
+                    yy = t2;
+                }
+                try xb.movdqaReg(dst, xx);
+                try xb.sse66(null, @as(u8, switch (eb) {
+                    1 => 0x64,
+                    2 => 0x65,
+                    else => 0x66,
+                }), dst, yy);
+            } else {
+                // 64-bit lanes from 32-bit compares: gt = gt_hi | (eq_hi & gt_lo), the low halves
+                // compared unsigned (and the high halves too for unsigned compares).
+                try broadcastConst(xb, t3, g, if (unsigned) 0x8000_0000_8000_0000 else 0x0000_0000_8000_0000);
+                try xb.movdqaReg(t1, x);
+                try xb.pxor(t1, t3);
+                try xb.movdqaReg(t2, y);
+                try xb.pxor(t2, t3);
+                try xb.movdqaReg(dst, t1);
+                try xb.sse66(null, 0x66, dst, t2); // pcmpgtd
+                try xb.sse66(null, 0x76, t1, t2); // pcmpeqd
+                try xb.pshufd(t2, dst, 0xa0);
+                try xb.pshufd(t1, t1, 0xf5);
+                try xb.pand(t1, t2);
+                try xb.pshufd(dst, dst, 0xf5);
+                try xb.por(dst, t1);
+            }
+            if (inv) {
+                try xb.sse66(null, 0x76, t1, t1);
+                try xb.pxor(dst, t1);
+            }
+        },
+        .vfcmp => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const t = try xmm(ops[3]);
+            const fw = fpw(immOf(ops[5]));
+            const kind: isel.FCmpKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[4])))));
+            switch (kind) {
+                .one, .ueq => {
+                    try xb.movdqaReg(dst, a);
+                    try xb.cmpPacked(fw, dst, b, if (kind == .one) 7 else 3);
+                    try xb.movdqaReg(t, a);
+                    try xb.cmpPacked(fw, t, b, if (kind == .one) 4 else 0);
+                    if (kind == .one) try xb.pand(dst, t) else try xb.por(dst, t);
+                },
+                else => {
+                    const swap = kind == .ogt or kind == .oge or kind == .ult or kind == .ule;
+                    const pred: u8 = switch (kind) {
+                        .oeq => 0,
+                        .olt, .ogt => 1,
+                        .ole, .oge => 2,
+                        .uno => 3,
+                        .une => 4,
+                        .uge, .ule => 5,
+                        .ugt, .ult => 6,
+                        else => 7,
+                    };
+                    try xb.movdqaReg(dst, if (swap) b else a);
+                    try xb.cmpPacked(fw, dst, if (swap) a else b, pred);
+                },
+            }
+        },
+        .vselect => {
+            // dst = (m & a) | (~m & b); dst may share a register with any input at its last use.
+            const dst = try xmm(ops[0]);
+            const m = try xmm(ops[1]);
+            const a = try xmm(ops[2]);
+            const t = try xmm(ops[4]);
+            try xb.movdqaReg(t, m);
+            try xb.pandn(t, try xmm(ops[3])); // b is dead from here on
+            if (dst == a) {
+                try xb.pand(dst, m);
+            } else {
+                if (dst != m) try xb.movdqaReg(dst, m);
+                try xb.pand(dst, a);
+            }
+            try xb.por(dst, t);
+        },
+        .vmask_reduce => {
+            const dst = try gpr(ops[0]);
+            try xb.pmovmskb(dst, try xmm(ops[1]));
+            if (immOf(ops[2]) != 0) {
+                try xb.testGpr(.w32, dst, dst);
+                try xb.setcc(.ne, dst);
+            } else {
+                try xb.cmpImm32(.w32, dst, 0xffff);
+                try xb.setcc(.e, dst);
+            }
+            try xb.movzx8(dst, dst);
+        },
+        .vsplat => {
+            const eb = immOf(ops[2]);
+            const kind = immOf(ops[3]);
+            if (kind == 2) return; // value of an extract that has already trapped (out-of-range lane)
+            const dst = try xmm(ops[0]);
+            if (kind == 1) {
+                try xb.pshufd(dst, try xmm(ops[1]), if (eb == 8) 0x44 else 0x00);
+                return;
+            }
+            const src = try gpr(ops[1]);
+            if (eb == 8) {
+                try xb.movGprToXmm(.w64, dst, src);
+                try xb.punpcklqdq(dst, dst);
+                return;
+            }
+            try xb.movGprToXmm(.w32, dst, src);
+            if (eb == 1) try xb.sse66(null, 0x60, dst, dst); // punpcklbw
+            if (eb <= 2) try xb.sse66(null, 0x61, dst, dst); // punpcklwd
+            try xb.pshufd(dst, dst, 0x00);
+        },
+        .vextract => {
+            const src = try xmm(ops[1]);
+            const lane: u8 = @intCast(immOf(ops[3]));
+            const eb = immOf(ops[4]);
+            if (immOf(ops[5]) != 0) {
+                try xb.pshufd(try xmm(ops[0]), src, if (eb == 8) (if (lane == 0) 0x44 else 0xee) else lane);
+            } else {
+                try extractLaneGpr(xb, try gpr(ops[0]), src, try xmm(ops[2]), lane, eb);
+            }
+        },
+        .vinsert => {
+            const dst = try xmm(ops[0]);
+            const g = try gpr(ops[3]);
+            const eb = immOf(ops[6]);
+            try xb.movdqaReg(dst, try xmm(ops[1]));
+            if (immOf(ops[7]) != 0) try xb.movXmmToGpr(width(eb * 8), g, try xmm(ops[2])) else try xb.movGpr(.w64, g, try gpr(ops[2]));
+            try insertLaneGpr(xb, dst, g, try gpr(ops[4]), @intCast(immOf(ops[5])), eb);
+        },
+        .vextract_dyn => {
+            const src = try xmm(ops[1]);
+            const t = try gpr(ops[4]);
+            const off = ec.slot_off[ops[5].kind.frame_slot];
+            const eb = immOf(ops[6]);
+            try dynLaneAddr(xb, try gpr(ops[2]), try gpr(ops[3]), t, off, eb, immOf(ops[8]), immOf(ops[9]));
+            try xb.movdquStore(.rbp, off, src);
+            if (ops.len > 10) try xb.movdquStore(.rbp, off + 16, try xmm(ops[10])); // 256-bit: high half
+            if (immOf(ops[7]) != 0) {
+                try xb.loadXmm(if (eb == 8) .f64 else .f32, try xmm(ops[0]), t, 0);
+            } else {
+                try xb.loadGpr(memSize(log2Bytes(eb)), try gpr(ops[0]), t, 0);
+            }
+        },
+        .vinsert_dyn => {
+            const dst = try xmm(ops[0]);
+            const t = try gpr(ops[5]);
+            const off = ec.slot_off[ops[6].kind.frame_slot];
+            const eb = immOf(ops[7]);
+            try dynLaneAddr(xb, try gpr(ops[3]), try gpr(ops[4]), t, off, eb, immOf(ops[9]), immOf(ops[10]));
+            // Inputs go to memory before any output is written (outputs may reuse input registers).
+            try xb.movdquStore(.rbp, off, try xmm(ops[1]));
+            if (ops.len > 11) try xb.movdquStore(.rbp, off + 16, try xmm(ops[11]));
+            if (immOf(ops[8]) != 0) {
+                try xb.storeXmm(if (eb == 8) .f64 else .f32, t, 0, try xmm(ops[2]));
+            } else {
+                try xb.storeGpr(memSize(log2Bytes(eb)), t, 0, try gpr(ops[2]));
+            }
+            try xb.movdquLoad(dst, .rbp, off);
+            if (ops.len > 12) try xb.movdquLoad(try xmm(ops[12]), .rbp, off + 16);
+        },
+        .vshuffle => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const tx = try xmm(ops[3]);
+            const g = try gpr(ops[4]);
+            const g2 = try gpr(ops[5]);
+            const idx = [2]u64{ immOf(ops[6]), immOf(ops[7]) };
+            const eb = immOf(ops[8]);
+            const lanes: u8 = @intCast(immOf(ops[9]));
+            for (0..lanes) |i| {
+                const m: u8 = @truncate(idx[i / 8] >> @intCast(8 * (i % 8)));
+                try extractLaneGpr(xb, g, if (m < lanes) a else b, tx, m % lanes, eb);
+                try insertLaneGpr(xb, dst, g, g2, @intCast(i), eb);
+            }
+        },
+        .vreduce => {
+            const dst = try gpr(ops[0]);
+            const src = try xmm(ops[1]);
+            const g = try gpr(ops[2]);
+            const tx = try xmm(ops[3]);
+            const kind: isel.VRedKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[4])))));
+            const eb = immOf(ops[5]);
+            const lanes: u8 = @intCast(immOf(ops[6]));
+            const w = width(eb * 8);
+            const sext = (kind == .min_s or kind == .max_s) and eb < 4;
+            // 256-bit sources continue with the lanes of the high half (ops[7]).
+            const src_hi: ?abi.Xmm = if (ops.len > 7) try xmm(ops[7]) else null;
+            const total: usize = if (src_hi != null) 2 * @as(usize, lanes) else lanes;
+            try extractLaneGpr(xb, dst, src, tx, 0, eb);
+            if (sext) {
+                if (eb == 1) try xb.movsx8(.w32, dst, dst) else try xb.movsx16(.w32, dst, dst);
+            }
+            for (1..total) |l| {
+                try extractLaneGpr(xb, g, if (l < lanes) src else src_hi.?, tx, @intCast(l % lanes), eb);
+                if (sext) {
+                    if (eb == 1) try xb.movsx8(.w32, g, g) else try xb.movsx16(.w32, g, g);
+                }
+                switch (kind) {
+                    .add => try xb.addGpr(w, dst, g),
+                    .mul => try xb.imulGpr(w, dst, g),
+                    .@"and" => try xb.andGpr(w, dst, g),
+                    .@"or" => try xb.orGpr(w, dst, g),
+                    .xor => try xb.xorGpr(w, dst, g),
+                    .min_s, .min_u, .max_s, .max_u => {
+                        try xb.cmpGpr(w, dst, g);
+                        try xb.cmovcc(w, switch (kind) {
+                            .min_s => .g,
+                            .min_u => .a,
+                            .max_s => .l,
+                            else => .b,
+                        }, dst, g);
+                    },
+                }
+            }
+            try canon(xb, eb * 8, dst);
+        },
+        .vfreduce => {
+            const dst = try xmm(ops[0]);
+            const src = try xmm(ops[1]);
+            const tx = try xmm(ops[2]);
+            const g1 = try gpr(ops[3]);
+            const g2 = try gpr(ops[4]);
+            const kind: isel.VFRedKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[5])))));
+            const is64 = immOf(ops[6]) != 0;
+            const fw: encoder.FpWidth = if (is64) .f64 else .f32;
+            // 256-bit sources (ops[7] = accumulator temp, ops[8] = high half) fold in an accumulator so
+            // the plain-def result may reuse an input register.
+            const wide = ops.len > 8;
+            const acc = if (wide) try xmm(ops[7]) else dst;
+            const lanes: u8 = if (is64) 2 else 4;
+            try xb.movdqaReg(acc, src);
+            for (1..(if (wide) 2 * @as(usize, lanes) else lanes)) |l| {
+                const from = if (l < lanes) src else try xmm(ops[8]);
+                const ln: u8 = @intCast(l % lanes);
+                if (ln == 0) try xb.movdqaReg(tx, from) else try xb.pshufd(tx, from, if (is64) 0xee else ln);
+                switch (kind) {
+                    .fadd => try xb.addFp(fw, acc, tx),
+                    .fmul => try xb.mulFp(fw, acc, tx),
+                    .fmin, .fmax => try codegen.emitStrictScalarFminMaxRegs(xb, fw, kind == .fmax, acc, tx, g1, g2),
+                }
+            }
+            if (wide) try xb.movdqaReg(dst, acc);
+        },
+        .vcanon => try vcanonEmit(xb, try xmm(ops[0]), try xmm(ops[1]), try xmm(ops[2]), try xmm(ops[3]), try gpr(ops[4]), immOf(ops[5]) != 0),
+        .vcvtdq2ps => try xb.cvtdq2ps(try xmm(ops[0]), try xmm(ops[1])),
+        .vlanecopy => {
+            const dst = try xmm(ops[0]);
+            const prev = try xmm(ops[1]);
+            const g = try gpr(ops[4]);
+            const eb = immOf(ops[8]);
+            // Read the source lane before dst (which may reuse the source register) is written.
+            try extractLaneGpr(xb, g, try xmm(ops[2]), try xmm(ops[3]), @intCast(immOf(ops[7])), eb);
+            if (dst != prev) try xb.movdqaReg(dst, prev);
+            try insertLaneGpr(xb, dst, g, try gpr(ops[5]), @intCast(immOf(ops[6])), eb);
+        },
+        .ybin => {
+            const d = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            switch (@as(isel.YBinKind, @fromBackingInt(@intCast(immOf(ops[3]))))) {
+                .addps => try xb.vaddps256(d, a, b),
+                .subps => try xb.vsubps256(d, a, b),
+                .mulps => try xb.vmulps256(d, a, b),
+                .divps => try xb.vdivps256(d, a, b),
+                .addpd => try xb.vaddpd256(d, a, b),
+                .subpd => try xb.vsubpd256(d, a, b),
+                .mulpd => try xb.vmulpd256(d, a, b),
+                .divpd => try xb.vdivpd256(d, a, b),
+                .paddd => try xb.vpaddd256(d, a, b),
+                .psubd => try xb.vpsubd256(d, a, b),
+                .pmulld => try xb.vpmulld256(d, a, b),
+                .paddq => try xb.vpaddq256(d, a, b),
+                .psubq => try xb.vpsubq256(d, a, b),
+                .pand => try xb.vpand256(d, a, b),
+                .por => try xb.vpor256(d, a, b),
+                .pxor => try xb.vpxor256(d, a, b),
+            }
+        },
+        .ysqrt => if (immOf(ops[2]) != 0) try xb.vsqrtpd256(try xmm(ops[0]), try xmm(ops[1])) else try xb.vsqrtps256(try xmm(ops[0]), try xmm(ops[1])),
+        .yfma => {
+            // Same aliasing cases as the 128-bit form, with VEX.L = 1.
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const c = try xmm(ops[3]);
+            const is64 = immOf(ops[4]) != 0;
+            if (dst == c and dst != a and dst != b) {
+                try xb.vfmadd231(is64, true, dst, a, b);
+            } else {
+                const m = if (dst == b and dst != a) a else b;
+                if (dst != a and dst != b) try xb.vmovdqaReg256(dst, a);
+                const addend = if (dst == c and (dst == a or dst == b)) dst else c;
+                if (is64) try xb.vfmadd213pd(true, dst, m, addend) else try xb.vfmadd213ps(true, dst, m, addend);
+            }
+        },
+        .ysplit => {
+            const lo = try xmm(ops[0]);
+            const hi = try xmm(ops[1]);
+            const src = try xmm(ops[2]);
+            // Write the half whose register is the source last.
+            if (hi == src) {
+                if (lo != src) try xb.movdqaReg(lo, src);
+                try xb.vextractf128(hi, src, 1);
+            } else {
+                try xb.vextractf128(hi, src, 1);
+                if (lo != src) try xb.movdqaReg(lo, src);
+            }
+        },
+        .yjoin => try xb.vinsertf128(try xmm(ops[0]), try xmm(ops[1]), try xmm(ops[2]), 1),
+        .bf16_ext => {
+            // bf16 -> f32 is a 16-bit shift; NaN inputs give the canonical f32 NaN (HIR §5.2).
+            const dst = try xmm(ops[0]);
+            const src = try gpr(ops[1]);
+            const t1 = try gpr(ops[2]);
+            const t2 = try gpr(ops[3]);
+            try xb.movGpr(.w32, t1, src);
+            try xb.shlImm(.w32, t1, 16);
+            try xb.movGpr(.w32, t2, src);
+            try xb.andImm32(.w32, t2, 0x7fff);
+            try xb.cmpImm32(.w32, t2, 0x7f80);
+            try xb.movImm64(t2, fp_canon.canonical_f32); // mov keeps the flags
+            try xb.cmovcc(.w32, .a, t1, t2);
+            try xb.movGprToXmm(.w32, dst, t1);
+            if (immOf(ops[4]) != 0) try xb.cvtss2sd(dst, dst);
+        },
+        .bf16_trunc => {
+            // f32 -> bf16, round to nearest even; NaN -> 0x7fc0.
+            const dst = try gpr(ops[0]);
+            const src = try xmm(ops[1]);
+            const t = try gpr(ops[2]);
+            try xb.movXmmToGpr(.w32, dst, src);
+            try xb.movGpr(.w32, t, dst);
+            try xb.shrImm(.w32, t, 16);
+            try xb.andImm32(.w32, t, 1);
+            try xb.addImm32(.w32, t, 0x7fff);
+            try xb.addGpr(.w32, dst, t);
+            try xb.shrImm(.w32, dst, 16);
+            try xb.ucomis(.f32, src, src);
+            try xb.movImm64(t, 0x7fc0);
+            try xb.cmovcc(.w32, .p, dst, t);
+        },
+        .sat => {
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const b = try gpr(ops[2]);
+            const t1 = try gpr(ops[3]);
+            const t2 = try gpr(ops[4]);
+            const kind: isel.SatKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[5])))));
+            const signed = immOf(ops[6]) != 0;
+            const bits = immOf(ops[7]);
+            if (bits < 32) {
+                // Exact in 32 bits from sign/zero-extended operands, then clamped.
+                if (signed) {
+                    if (bits == 8) try xb.movsx8(.w32, t1, a) else try xb.movsx16(.w32, t1, a);
+                    if (bits == 8) try xb.movsx8(.w32, t2, b) else try xb.movsx16(.w32, t2, b);
+                } else {
+                    try xb.movGpr(.w32, t1, a);
+                    try xb.movGpr(.w32, t2, b);
+                }
+                try xb.movGpr(.w32, dst, t1);
+                switch (kind) {
+                    .add => try xb.addGpr(.w32, dst, t2),
+                    .sub => try xb.subGpr(.w32, dst, t2),
+                    .mul => try xb.imulGpr(.w32, dst, t2),
+                }
+                if (signed) {
+                    const max: u64 = (@as(u64, 1) << @intCast(bits - 1)) - 1;
+                    try xb.movImm64(t1, max);
+                    try xb.cmpGpr(.w32, dst, t1);
+                    try xb.cmovcc(.w32, .g, dst, t1);
+                    try xb.movImm64(t1, 0xffff_ffff - max); // MIN as a 32-bit pattern
+                    try xb.cmpGpr(.w32, dst, t1);
+                    try xb.cmovcc(.w32, .l, dst, t1);
+                } else if (kind == .sub) {
+                    try xb.xorGpr(.w32, t1, t1);
+                    try xb.testGpr(.w32, dst, dst);
+                    try xb.cmovcc(.w32, .s, dst, t1);
+                } else {
+                    try xb.movImm64(t1, (@as(u64, 1) << @intCast(bits)) - 1);
+                    try xb.cmpGpr(.w32, dst, t1);
+                    try xb.cmovcc(.w32, .a, dst, t1);
+                }
+                try canon(xb, bits, dst);
+                return;
+            }
+            const w = width(bits);
+            const max: u64 = if (bits == 64) 0x7fff_ffff_ffff_ffff else 0x7fff_ffff;
+            if (signed) {
+                // Saturation value: MAX, or MIN when the exact result is negative.
+                try xb.movGpr(.w64, t1, a);
+                if (kind == .mul) try xb.xorGpr(w, t1, b);
+                try xb.sarImm(w, t1, @intCast(bits - 1));
+                try xb.movImm64(t2, max);
+                try xb.xorGpr(w, t1, t2);
+                try xb.movGpr(.w64, dst, a);
+                switch (kind) {
+                    .add => try xb.addGpr(w, dst, b),
+                    .sub => try xb.subGpr(w, dst, b),
+                    .mul => try xb.imulGpr(w, dst, b),
+                }
+                try xb.cmovcc(w, .o, dst, t1);
+            } else switch (kind) {
+                .add, .sub => {
+                    if (kind == .add) try xb.movImm64(t1, if (bits == 64) ~@as(u64, 0) else 0xffff_ffff) else try xb.xorGpr(.w32, t1, t1);
+                    try xb.movGpr(.w64, dst, a);
+                    if (kind == .add) try xb.addGpr(w, dst, b) else try xb.subGpr(w, dst, b);
+                    try xb.cmovcc(w, .b, dst, t1);
+                },
+                .mul => if (bits == 32) {
+                    try xb.movGpr(.w32, dst, a);
+                    try xb.movGpr(.w32, t2, b);
+                    try xb.imulGpr(.w64, dst, t2);
+                    try xb.movImm64(t1, 0xffff_ffff);
+                    try xb.cmpGpr(.w64, dst, t1);
+                    try xb.cmovcc(.w64, .a, dst, t1);
+                } else {
+                    try xb.movGpr(.w64, t1, b);
+                    if (a != .rax) try xb.movGpr(.w64, .rax, a);
+                    try xb.mulGpr(.w64, t1); // rdx:rax; OF/CF when the high half is non-zero
+                    try xb.movGpr(.w64, dst, .rax);
+                    try xb.movImm64(t1, ~@as(u64, 0));
+                    try xb.cmovcc(.w64, .o, dst, t1);
+                },
+            }
+        },
+        .fcopysign => {
+            const dst = try xmm(ops[0]);
+            const t1 = try xmm(ops[4]);
+            const t2 = try xmm(ops[5]);
+            const g = try gpr(ops[3]);
+            const is64 = immOf(ops[6]) != 0;
+            const sign: u64 = if (is64) 0x8000_0000_0000_0000 else 0x8000_0000_8000_0000;
+            if (immOf(ops[7]) != 0) try broadcastConst(xb, t1, g, sign) else {
+                try xb.movImm64(g, sign);
+                try xb.movGprToXmm(.w64, t1, g);
+            }
+            try xb.movdqaReg(t2, t1);
+            try xb.pand(t2, try xmm(ops[2]));
+            try xb.pandn(t1, try xmm(ops[1]));
+            try xb.por(t1, t2);
+            try xb.movdqaReg(dst, t1);
+        },
+        .fclass => {
+            const dst = try gpr(ops[0]);
+            const a = try xmm(ops[1]);
+            const t = try gpr(ops[2]);
+            const is64 = immOf(ops[4]) != 0;
+            const w: encoder.Width = if (is64) .w64 else .w32;
+            switch (@as(isel.FClassKind, @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3]))))))) {
+                .nan => {
+                    try xb.ucomis(if (is64) .f64 else .f32, a, a);
+                    try xb.setcc(.p, dst);
+                },
+                .signbit => {
+                    try xb.movXmmToGpr(w, dst, a);
+                    try xb.shrImm(w, dst, if (is64) 63 else 31);
+                    return;
+                },
+                .inf, .finite => |k| {
+                    // Shifting out the sign leaves the exponent on top: inf == all-ones exponent, zero
+                    // fraction; finite == below that pattern.
+                    try xb.movXmmToGpr(w, dst, a);
+                    try xb.shlImm(w, dst, 1);
+                    try xb.movImm64(t, if (is64) 0xffe0_0000_0000_0000 else 0xff00_0000);
+                    try xb.cmpGpr(w, dst, t);
+                    try xb.setcc(if (k == .inf) .e else .b, dst);
+                },
+            }
+            try xb.movzx8(dst, dst);
+        },
+        .mfence => try xb.mfence(),
+        .xchg_store => {
+            const p = try gpr(ops[0]);
+            const t = try gpr(ops[2]);
+            try xb.movGpr(.w64, t, try gpr(ops[1]));
+            try xb.xchgMemReg(memSize(immOf(ops[3])), p, t); // implicitly locked: seq_cst store
+        },
+        .rmw_simple => {
+            const dst = try gpr(ops[0]);
+            const p = try gpr(ops[1]);
+            const v = try gpr(ops[2]);
+            const kind: isel.RmwKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3])))));
+            const ms = memSize(immOf(ops[4]));
+            const bits = immOf(ops[5]);
+            try xb.movGpr(.w64, dst, v);
+            switch (kind) {
+                .xchg => try xb.xchgMemReg(ms, p, dst),
+                .add => try xb.lockXaddMemReg(ms, p, dst),
+                .sub => {
+                    try xb.negGpr(width(bits), dst);
+                    try xb.lockXaddMemReg(ms, p, dst);
+                },
+                else => return error.UnsupportedInstruction,
+            }
+            if (bits == 32) try xb.movGpr(.w32, dst, dst);
+            try canon(xb, bits, dst);
+        },
+        .rmw_cas => {
+            const dst = try gpr(ops[0]);
+            const tnew = try gpr(ops[3]);
+            const tp = try gpr(ops[4]);
+            const tv = try gpr(ops[5]);
+            const t1 = try gpr(ops[6]);
+            const kind: isel.RmwKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[7])))));
+            const ms = memSize(immOf(ops[8]));
+            const bits = immOf(ops[9]);
+            const w = width(bits);
+            const signed = kind == .min_s or kind == .max_s;
+            // Copy the inputs out first: either may sit in rax if this is its last use.
+            try xb.movGpr(.w64, tp, try gpr(ops[1]));
+            const v = try gpr(ops[2]);
+            if (signed and bits == 8) try xb.movsx8(.w32, tv, v) else if (signed and bits == 16) try xb.movsx16(.w32, tv, v) else try xb.movGpr(.w64, tv, v);
+            try xb.loadGpr(ms, .rax, tp, 0);
+            const loop = xb.currentOffset();
+            try xb.movGpr(.w64, tnew, .rax);
+            switch (kind) {
+                .@"and" => try xb.andGpr(w, tnew, tv),
+                .@"or" => try xb.orGpr(w, tnew, tv),
+                .xor => try xb.xorGpr(w, tnew, tv),
+                .min_s, .max_s, .min_u, .max_u => {
+                    if (signed and bits == 8) {
+                        try xb.movsx8(.w32, t1, .rax);
+                    } else if (signed and bits == 16) {
+                        try xb.movsx16(.w32, t1, .rax);
+                    } else if (bits == 8) {
+                        try xb.movzx8(t1, .rax);
+                    } else if (bits == 16) {
+                        try xb.movzx16(t1, .rax);
+                    } else {
+                        try xb.movGpr(w, t1, .rax);
+                    }
+                    try xb.cmpGpr(w, t1, tv);
+                    const cond: encoder.Cond = switch (kind) {
+                        .min_s => .g,
+                        .max_s => .l,
+                        .min_u => .a,
+                        else => .b,
+                    };
+                    try xb.cmovcc(w, cond, tnew, tv);
+                },
+                else => return error.UnsupportedInstruction,
+            }
+            try xb.lockCmpxchgMemReg(ms, tp, tnew);
+            const retry = try xb.jccRel32LocalPlaceholder(.ne);
+            xb.patchRel32At(retry, loop);
+            try xb.movGpr(.w64, dst, .rax);
+            if (bits == 32) try xb.movGpr(.w32, dst, dst);
+            try canon(xb, bits, dst);
+        },
+        .cmpxchg => {
+            const old = try gpr(ops[0]);
+            const ok = try gpr(ops[1]);
+            const tp = try gpr(ops[5]);
+            const tn = try gpr(ops[6]);
+            const ms = memSize(immOf(ops[7]));
+            const bits = immOf(ops[8]);
+            try xb.movGpr(.w64, tp, try gpr(ops[2]));
+            try xb.movGpr(.w64, tn, try gpr(ops[4]));
+            const e = try gpr(ops[3]);
+            if (e != .rax) try xb.movGpr(.w64, .rax, e);
+            try xb.lockCmpxchgMemReg(ms, tp, tn);
+            // old/ok are plain defs (either may be rax): read rax before writing ok.
+            try xb.setcc(.e, tn);
+            try xb.movzx8(tn, tn);
+            try xb.movGpr(.w64, old, .rax);
+            try xb.movGpr(.w32, ok, tn);
+            if (bits == 32) try xb.movGpr(.w32, old, old);
+            try canon(xb, bits, old);
+        },
+        .int_to_fp_bits => try xb.movGprToXmm(if (immOf(ops[2]) != 0) .w64 else .w32, try xmm(ops[0]), try gpr(ops[1])),
+        .fp_to_int_bits => try xb.movXmmToGpr(if (immOf(ops[2]) != 0) .w64 else .w32, try gpr(ops[0]), try xmm(ops[1])),
+    }
+}
+
+pub fn emitFunction(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    mod: *const module_mod.Module,
+    mf: *const mir.MFunction,
+) EmitError!codegen.EmittedX64Function {
+    const ri = RegInfo.forTarget(target);
+    const win = target.abi == .win64;
+
+    // Callee-saved registers named anywhere in the allocated function (allocation or scratch use).
+    var gpr_used: u32 = 0;
+    var xmm_used: u32 = 0;
+    for (mf.operand_pool.items) |op| {
+        if (op.kind != .reg or op.kind.reg != .preg) continue;
+        const p = op.kind.reg.preg;
+        if (p.bank == .gpr and ri.isCalleeSaved(.gpr, p.index)) gpr_used |= @as(u32, 1) << @intCast(p.index);
+        if (p.bank == .fp and ri.isCalleeSaved(.fp, p.index)) xmm_used |= @as(u32, 1) << @intCast(p.index);
+    }
+
+    const slot_off = try allocator.alloc(i32, mf.frame_slots.items.len);
+    defer allocator.free(slot_off);
+    var fr: Frame = .{ .slot_off = slot_off };
+    var i: u8 = 0;
+    while (i < 16) : (i += 1) {
+        if (gpr_used & (@as(u32, 1) << @intCast(i)) != 0) {
+            fr.saved_gprs[fr.n_saved_gprs] = @fromBackingInt(@intCast(@as(u4, @intCast(i))));
+            fr.n_saved_gprs += 1;
+        }
+        if (win and xmm_used & (@as(u32, 1) << @intCast(i)) != 0) {
+            fr.saved_xmms[fr.n_saved_xmms] = i;
+            fr.n_saved_xmms += 1;
+        }
+    }
+    var cursor: u32 = 8 * fr.n_saved_gprs;
+    if (fr.n_saved_xmms > 0) {
+        cursor = alignUp(cursor + 16 * fr.n_saved_xmms, 16);
+        fr.xmm_save_off = -@as(i32, @intCast(cursor));
+    }
+    for (mf.frame_slots.items, 0..) |slot, s_idx| {
+        const a = @max(@as(u32, 1), slot.@"align");
+        if (a > 16) return error.UnsupportedInstruction;
+        cursor = alignUp(std.math.add(u32, cursor, slot.size) catch return error.LayoutOverflow, a);
+        slot_off[s_idx] = -@as(i32, @intCast(cursor));
+    }
+    // Outgoing stack arguments (and Win64 home space) sit at [rsp + 0 ..].
+    cursor = alignUp(std.math.add(u32, cursor, mf.outgoing_arg_bytes) catch return error.LayoutOverflow, 16);
+    if (cursor > std.math.maxInt(i32)) return error.LayoutOverflow;
+    fr.sub_bytes = cursor - 8 * fr.n_saved_gprs;
+
+    var xb = encoder.X64Buffer.init(allocator);
+    errdefer xb.deinit();
+
+    // Prologue.
+    try xb.pushGpr(.rbp);
+    try xb.movGpr(.w64, .rbp, .rsp);
+    for (fr.saved_gprs[0..fr.n_saved_gprs]) |r| try xb.pushGpr(r);
+    if (fr.sub_bytes > 0) {
+        if (win and fr.sub_bytes >= 4096) {
+            // Win64 guard pages must be touched in order.
+            const pages = fr.sub_bytes / 4096;
+            const rem = fr.sub_bytes % 4096;
+            try xb.movImm32(.r10, pages);
+            const probe = xb.currentOffset();
+            try xb.subImm32(.w64, .rsp, 4096);
+            try xb.storeGpr(.b32, .rsp, 0, .rax);
+            try xb.subImm32(.w32, .r10, 1);
+            const back = try xb.jccRel32LocalPlaceholder(.ne);
+            xb.patchRel32At(back, probe);
+            if (rem > 0) try xb.subImm32(.w64, .rsp, @intCast(rem));
+        } else {
+            try xb.subImm32(.w64, .rsp, @intCast(fr.sub_bytes));
+        }
+    }
+    for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| {
+        try xb.movdquStore(.rbp, fr.xmm_save_off + @as(i32, @intCast(16 * k)), @fromBackingInt(@intCast(@as(u4, @intCast(x)))));
+    }
+
+    const block_offsets = try allocator.alloc(u32, mf.blocks.items.len);
+    defer allocator.free(block_offsets);
+    @memset(block_offsets, 0);
+
+    const ectx: EmitCtx = .{ .mod = mod, .slot_off = slot_off };
+    var uses_ymm = false;
+    for (mf.vregs.items) |rc| {
+        if (rc == .vec256) uses_ymm = true;
+    }
+    const order = mf.block_order.items;
+    for (order, 0..) |bid, pos| {
+        const b_idx = bid.toIndex().?;
+        block_offsets[b_idx] = xb.currentOffset();
+        const next: ?u32 = if (pos + 1 < order.len) @intCast(order[pos + 1].toIndex().?) else null;
+        for (mf.blocks.items[b_idx].insts.items) |iid| {
+            const inst = mf.insts.items[iid.toIndex().?];
+            const ops = mf.instOperands(iid);
+            switch (inst.op) {
+                .nop => {},
+                .copy => if (isFp(ops[0])) {
+                    const d = try xmm(ops[0]);
+                    const s = try xmm(ops[1]);
+                    if (d != s) {
+                        if (classOf(ops[0]) == .vec256) try xb.vmovdqaReg256(d, s) else try xb.movdqaReg(d, s);
+                    }
+                } else {
+                    const d = try gpr(ops[0]);
+                    const s = try gpr(ops[1]);
+                    if (d != s) try xb.movGpr(.w64, d, s);
+                },
+                .const_int => {
+                    const d = try gpr(ops[0]);
+                    const v: u64 = immOf(ops[1]);
+                    if (v == 0) try xb.xorGpr(.w32, d, d) else try xb.movImm64(d, v);
+                },
+                .spill_store => {
+                    const off = slot_off[ops[1].kind.frame_slot];
+                    if (isFp(ops[0])) {
+                        if (classOf(ops[0]) == .vec256) {
+                            try xb.vmovdquStore256(.rbp, off, try xmm(ops[0]));
+                        } else if (classOf(ops[0]) == .vec128) {
+                            try xb.movdquStore(.rbp, off, try xmm(ops[0]));
+                        } else try xb.storeXmm(if (classOf(ops[0]) == .fp32) .f32 else .f64, .rbp, off, try xmm(ops[0]));
+                    } else {
+                        try xb.storeGpr(if (classOf(ops[0]) == .gpr32) .b32 else .b64, .rbp, off, try gpr(ops[0]));
+                    }
+                },
+                .spill_reload => {
+                    const off = slot_off[ops[1].kind.frame_slot];
+                    if (isFp(ops[0])) {
+                        if (classOf(ops[0]) == .vec256) {
+                            try xb.vmovdquLoad256(try xmm(ops[0]), .rbp, off);
+                        } else if (classOf(ops[0]) == .vec128) {
+                            try xb.movdquLoad(try xmm(ops[0]), .rbp, off);
+                        } else try xb.loadXmm(if (classOf(ops[0]) == .fp32) .f32 else .f64, try xmm(ops[0]), .rbp, off);
+                    } else {
+                        try xb.loadGpr(if (classOf(ops[0]) == .gpr32) .b32 else .b64, try gpr(ops[0]), .rbp, off);
+                    }
+                },
+                .jump => {
+                    const t: u32 = @intCast(ops[0].kind.block.toIndex().?);
+                    if (next == null or next.? != t) try xb.jmpRel32(t);
+                },
+                .branch_cond => {
+                    const c = try gpr(ops[0]);
+                    const t: u32 = @intCast(ops[1].kind.block.toIndex().?);
+                    const e: u32 = @intCast(ops[2].kind.block.toIndex().?);
+                    try xb.testGpr(.w32, c, c);
+                    if (next != null and next.? == t) {
+                        try xb.jccRel32(.e, e);
+                    } else {
+                        try xb.jccRel32(.ne, t);
+                        if (next == null or next.? != e) try xb.jmpRel32(e);
+                    }
+                },
+                .ret => {
+                    if (uses_ymm) try xb.vzeroupper();
+                    for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| {
+                        try xb.movdquLoad(@fromBackingInt(@intCast(@as(u4, @intCast(x)))), .rbp, fr.xmm_save_off + @as(i32, @intCast(16 * k)));
+                    }
+                    if (fr.n_saved_gprs > 0) {
+                        try xb.leaDisp(.rsp, .rbp, -@as(i32, @intCast(8 * fr.n_saved_gprs)));
+                        var k: u32 = fr.n_saved_gprs;
+                        while (k > 0) : (k -= 1) try xb.popGpr(fr.saved_gprs[k - 1]);
+                    } else if (fr.sub_bytes > 0) {
+                        try xb.movGpr(.w64, .rsp, .rbp);
+                    }
+                    try xb.popGpr(.rbp);
+                    try xb.ret();
+                },
+                .trap => try xb.ud2(),
+                .call => {
+                    const kind: isel.CallKind = @fromBackingInt(@intCast(inst.target_opcode));
+                    // Callees may run legacy SSE code: leave the upper ymm state clean (no ymm value
+                    // is live across a call; the allocator treats vec256 as fully call-clobbered).
+                    if (uses_ymm) try xb.vzeroupper();
+                    if (kind == .varargs) try xb.xorGpr(.w32, .rax, .rax); // al = vector register count
+                    switch (kind) {
+                        .memcpy => try xb.callRel32("memcpy"),
+                        .memmove => try xb.callRel32("memmove"),
+                        .memset => try xb.callRel32("memset"),
+                        .plain, .varargs => switch (ops[0].kind) {
+                            .symbol => |sym| try xb.callRel32(mod.symbols.resolve(sym) orelse return error.UnsupportedInstruction),
+                            .reg => try xb.callReg(try gpr(ops[0])),
+                            else => return error.UnsupportedInstruction,
+                        },
+                    }
+                },
+                .target_op => try emitTargetOp(&xb, @fromBackingInt(@intCast(inst.target_opcode)), ops, &ectx),
+                else => return error.UnsupportedInstruction,
+            }
+        }
+    }
+    xb.patchBranches(block_offsets);
+
+    const code = try allocator.dupe(u8, xb.bytes.items);
+    errdefer allocator.free(code);
+    const fixups = try allocator.dupe(encoder.SymFixup, xb.sym_fixups.items);
+    xb.deinit();
+    return .{ .allocator = allocator, .code = code, .fixups = fixups };
+}

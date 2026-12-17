@@ -874,6 +874,45 @@ pub fn bslVec16B(rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
 }
 
 /// FCMEQ (register, vector, 128-bit): lanes equal -> all ones; NaN lanes compare unequal.
+fn vecCmpInt(base: u32, sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// CMEQ Vd.T, Vn.T, Vm.T (lanes all-ones where equal).
+pub fn cmeqVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return vecCmpInt(0x6e20_8c00, sz, rd, rn, rm);
+}
+
+/// CMGT (signed >).
+pub fn cmgtVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return vecCmpInt(0x4e20_3400, sz, rd, rn, rm);
+}
+
+/// CMGE (signed >=).
+pub fn cmgeVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return vecCmpInt(0x4e20_3c00, sz, rd, rn, rm);
+}
+
+/// CMHI (unsigned >).
+pub fn cmhiVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return vecCmpInt(0x6e20_3400, sz, rd, rn, rm);
+}
+
+/// CMHS (unsigned >=).
+pub fn cmhsVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return vecCmpInt(0x6e20_3c00, sz, rd, rn, rm);
+}
+
+/// FCMGE Vd, Vn, Vm (.4s / .2d); false for unordered lanes.
+pub fn fcmgeVec(fw: FpWidth, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return 0x6e20_e400 | (@as(u32, @backingInt(fw)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// FCMGT Vd, Vn, Vm (.4s / .2d); false for unordered lanes.
+pub fn fcmgtVec(fw: FpWidth, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return 0x6ea0_e400 | (@as(u32, @backingInt(fw)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
 pub fn fcmeqVec(fw: FpWidth, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     return 0x4e20_e400 | (@as(u32, @backingInt(fw)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
@@ -1261,6 +1300,21 @@ test "aarch64 NEON vector encoding goldens verified against clang/objdump" {
     // clang -target arm64-apple-macos: fcmeq.4s/.2d v0, v1, v2
     try std.testing.expectEqual(@as(u32, 0x4e22e420), try fcmeqVec(.s32, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4e62e420), try fcmeqVec(.d64, v0, v1, v2));
+    // clang -c -arch arm64 (H02 lane masks): cmeq/cmgt/cmge/cmhi/cmhs, fcmge/fcmgt
+    try std.testing.expectEqual(@as(u32, 0x6e228c20), try cmeqVec(.b16, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e628c20), try cmeqVec(.h8, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ea28c20), try cmeqVec(.s4, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ee58c83), try cmeqVec(.d2, abi.PReg.fp(3), abi.PReg.fp(4), abi.PReg.fp(5)));
+    try std.testing.expectEqual(@as(u32, 0x4ea23420), try cmgtVec(.s4, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4ee23420), try cmgtVec(.d2, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4e623c20), try cmgeVec(.h8, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e223420), try cmhiVec(.b16, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ee23420), try cmhiVec(.d2, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ea23c20), try cmhsVec(.s4, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e22e420), try fcmgeVec(.s32, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e62e420), try fcmgeVec(.d64, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ea2e420), try fcmgtVec(.s32, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6effe7be), try fcmgtVec(.d64, abi.PReg.fp(30), abi.PReg.fp(29), abi.PReg.fp(31)));
     try std.testing.expectEqual(@as(u32, 0x4e010c20), try dupVecGpr(.b16, v0, x1));
     try std.testing.expectEqual(@as(u32, 0x4e020c20), try dupVecGpr(.h8, v0, x1));
     try std.testing.expectEqual(@as(u32, 0x4e040c20), try dupVecGpr(.s4, v0, x1));

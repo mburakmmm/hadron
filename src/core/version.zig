@@ -8,7 +8,7 @@ pub const hir_format_version: [:0]const u8 = "0.1";
 
 /// Public C ABI major and minor version numbers.
 pub const abi_major: u16 = 0;
-pub const abi_minor: u16 = 1;
+pub const abi_minor: u16 = 2;
 
 /// Packs the C ABI major version into the upper 16 bits and minor into the lower 16 bits.
 pub fn packAbiVersion() u32 {
@@ -68,7 +68,7 @@ pub const Status = enum(i32) {
 test "abi version packing" {
     const packed_ver = packAbiVersion();
     try std.testing.expectEqual(@as(u16, 0), @as(u16, @truncate(packed_ver >> 16)));
-    try std.testing.expectEqual(@as(u16, 1), @as(u16, @truncate(packed_ver & 0xffff)));
+    try std.testing.expectEqual(@as(u16, 2), @as(u16, @truncate(packed_ver & 0xffff)));
 }
 
 test "status codes and names" {
