@@ -5,6 +5,18 @@ const opcodes = @import("../hir/opcodes.zig");
 const module_mod = @import("../hir/module.zig");
 const target_mod = @import("target.zig");
 
+/// Micro-architecture tuning selected by `--cpu` (M05P/P4.3). It never enables an instruction:
+/// it only picks the per-CPU cost model (`cost.CpuModel`) used by the vectorizer and unroller, so
+/// it is not part of the canonical `+f1,+f2` feature list.
+pub const Tune = enum {
+    /// Conservative tuning for any CPU of the architecture.
+    generic,
+    /// Apple M-series performance cores (M1-M4).
+    apple_m,
+    /// AMD Zen 4.
+    zen4,
+};
+
 /// Explicit AArch64 ISA feature flags.
 pub const AArch64Features = struct {
     fp: bool = true,
@@ -15,11 +27,14 @@ pub const AArch64Features = struct {
     dotprod: bool = false,
     sve: bool = false,
     sve2: bool = false,
+    tune: Tune = .generic,
 
+    /// arm64 Darwin only runs on Apple cores, so its baseline is tuned for them.
     pub fn appleBaseline() AArch64Features {
         return .{
             .fp = true,
             .neon = true,
+            .tune = .apple_m,
         };
     }
 
@@ -41,6 +56,7 @@ pub const X86_64Features = struct {
     avx: bool = false,
     avx2: bool = false,
     fma: bool = false,
+    tune: Tune = .generic,
 
     pub fn baseline() X86_64Features {
         return .{ .sse2 = true };
@@ -69,6 +85,7 @@ pub fn writeCanonical(tf: TargetFeatures, buf: []u8) error{NoSpaceLeft}![]const 
     switch (tf) {
         inline else => |f| {
             inline for (@typeInfo(@TypeOf(f)).@"struct".field_names) |fname| {
+                if (comptime @TypeOf(@field(f, fname)) != bool) continue; // `tune` is not an ISA feature
                 if (@field(f, fname)) {
                     const name = comptime if (std.mem.eql(u8, fname, "sse4_1")) "sse4.1" else fname;
                     const sep: []const u8 = if (len == 0) "+" else ",+";
@@ -102,14 +119,14 @@ pub fn parseCpuAndFeatures(
         if (c.len == 0) return error.InvalidCpu;
         switch (target.arch) {
             .aarch64 => {
-                if (std.mem.eql(u8, c, "generic") or
-                    std.mem.eql(u8, c, "apple-m1") or
+                if (std.mem.eql(u8, c, "generic") or std.mem.eql(u8, c, "neoverse-n1")) {
+                    out.aarch64.tune = .generic;
+                } else if (std.mem.eql(u8, c, "apple-m1") or
                     std.mem.eql(u8, c, "apple-m2") or
                     std.mem.eql(u8, c, "apple-m3") or
-                    std.mem.eql(u8, c, "apple-m4") or
-                    std.mem.eql(u8, c, "neoverse-n1"))
+                    std.mem.eql(u8, c, "apple-m4"))
                 {
-                    // Supported O0 baseline profiles.
+                    out.aarch64.tune = .apple_m;
                 } else {
                     return error.InvalidCpu;
                 }
@@ -120,7 +137,9 @@ pub fn parseCpuAndFeatures(
                 } else if (std.mem.eql(u8, c, "x86-64-v2")) {
                     out.x86_64.sse4_1 = true;
                     out.x86_64.popcnt = true;
-                } else if (std.mem.eql(u8, c, "x86-64-v3")) {
+                } else if (std.mem.eql(u8, c, "x86-64-v3") or std.mem.eql(u8, c, "znver4")) {
+                    // Zen 4 also has AVX-512, which Hadron does not lower: it gets the v3 set.
+                    if (c[0] == 'z') out.x86_64.tune = .zen4;
                     out.x86_64.sse2 = true;
                     out.x86_64.sse4_1 = true;
                     out.x86_64.popcnt = true;
@@ -735,4 +754,39 @@ test "canonical feature list round-trips through parseCpuAndFeatures" {
     try std.testing.expectEqualStrings("+fp,+neon", try writeCanonical(TargetFeatures.baselineFor(target_mod.Target.aarch64_macos), &buf));
     var tiny: [4]u8 = undefined;
     try std.testing.expectError(error.NoSpaceLeft, writeCanonical(v3, &tiny));
+}
+
+test "M05P/P4.3 --cpu selects the tuning, never extra ISA features beyond the profile; tune is not a canonical feature" {
+    const mac = target_mod.Target.aarch64_macos;
+    const arm = target_mod.Target.aarch64_linux;
+    const x64 = target_mod.Target.x86_64_linux;
+    try std.testing.expectEqual(Tune.apple_m, TargetFeatures.baselineFor(mac).aarch64.tune);
+    try std.testing.expectEqual(Tune.generic, TargetFeatures.baselineFor(arm).aarch64.tune);
+    try std.testing.expectEqual(Tune.generic, TargetFeatures.baselineFor(x64).x86_64.tune);
+    for ([_][]const u8{ "apple-m1", "apple-m2", "apple-m3", "apple-m4" }) |c| {
+        const f = try parseCpuAndFeatures(arm, c, null);
+        try std.testing.expectEqual(Tune.apple_m, f.aarch64.tune);
+        try std.testing.expect(!f.aarch64.sve and !f.aarch64.dotprod);
+    }
+    // An explicit generic profile overrides the Apple default of arm64 Darwin.
+    try std.testing.expectEqual(Tune.generic, (try parseCpuAndFeatures(mac, "generic", null)).aarch64.tune);
+    try std.testing.expectEqual(Tune.generic, (try parseCpuAndFeatures(arm, "neoverse-n1", null)).aarch64.tune);
+
+    const z4 = try parseCpuAndFeatures(x64, "znver4", null);
+    const v3 = try parseCpuAndFeatures(x64, "x86-64-v3", null);
+    try std.testing.expectEqual(Tune.zen4, z4.x86_64.tune);
+    try std.testing.expectEqual(Tune.generic, v3.x86_64.tune);
+    var b1: [128]u8 = undefined;
+    var b2: [128]u8 = undefined;
+    try std.testing.expectEqualStrings(try writeCanonical(v3, &b1), try writeCanonical(z4, &b2));
+    try std.testing.expect(std.mem.indexOf(u8, try writeCanonical(z4, &b1), "tune") == null);
+    // Feature toggles keep the tuning.
+    const z4_noavx = try parseCpuAndFeatures(x64, "znver4", "-avx");
+    try std.testing.expectEqual(Tune.zen4, z4_noavx.x86_64.tune);
+    try std.testing.expect(!z4_noavx.x86_64.avx2 and !z4_noavx.x86_64.fma);
+
+    // Profiles of the other architecture are rejected.
+    try std.testing.expectError(error.InvalidCpu, parseCpuAndFeatures(arm, "znver4", null));
+    try std.testing.expectError(error.InvalidCpu, parseCpuAndFeatures(x64, "apple-m4", null));
+    try std.testing.expectError(error.InvalidCpu, parseCpuAndFeatures(x64, "znver5", null));
 }

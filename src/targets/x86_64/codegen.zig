@@ -794,6 +794,7 @@ pub fn compileFunction(
 
     var xb = encoder.X64Buffer.init(allocator);
     errdefer xb.deinit();
+    xb.vex128 = features.avx;
 
     // 2. Emit prologue (push rbp keeps rsp 16-byte aligned; Win64 touches guard pages >= 4096B).
     try xb.pushGpr(.rbp);
@@ -885,6 +886,13 @@ pub fn compileFunction(
         if (!hir_blk.alive) continue;
 
         block_offsets[b_idx] = xb.currentOffset();
+
+        // HIR §5.2 / P3.5: raw FP block parameters with bit-observing uses are canonicalized in
+        // their slots at block entry; the incoming edges copied them unchanged.
+        for (hir_blk.params.items) |bp| {
+            const pi = bp.toIndex().?;
+            if (nan_plan[pi]) try canonicalizeNanSlot(&xb, mod, func.values.items[pi].ty, -slot_off[pi]);
+        }
 
         const next_live_blk: ?ids.BlockId = blk: {
             var k = ord_idx + 1;
@@ -1127,7 +1135,7 @@ pub fn compileFunction(
                     try loadGprOperand(&xb, mod, slot_off, ops[0], res_ty, .rax, bits);
                     switch (hop) {
                         .neg => try xb.negGpr(w, .rax),
-                        .bit_not => try xb.notGpr(w, .rax),
+                        .bit_not => if (bits == 1) try xb.xorImm32(.w32, .rax, 1) else try xb.notGpr(w, .rax),
                         .bswap => {
                             if (bits == 16) {
                                 try xb.bswap(.w32, .rax);
@@ -1938,6 +1946,8 @@ pub fn compileFunction(
                     const is_indirect = (hop == .call_indirect);
                     var p_tys: std.ArrayList(ids.TypeId) = .empty;
                     defer p_tys.deinit(allocator);
+                    var p_exts: std.ArrayList(types.AbiExt) = .empty;
+                    defer p_exts.deinit(allocator);
                     var r_tys: std.ArrayList(ids.TypeId) = .empty;
                     defer r_tys.deinit(allocator);
                     var cc: types.CallingConv = .internal;
@@ -1946,14 +1956,19 @@ pub fn compileFunction(
                     if (is_indirect) {
                         const fn_ty = mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?.fnptr;
                         cc = fn_ty.cc;
-                        try p_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.params));
+                        const p_slice = mod.types.listSlice(fn_ty.params);
+                        try p_tys.appendSlice(allocator, p_slice);
+                        for (0..p_slice.len) |i| try p_exts.append(allocator, mod.types.extAt(fn_ty.param_exts, i));
                         try r_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.results));
                     } else {
                         sym_name = mod.symbols.resolve(extra.symbol).?;
                         for (mod.functions.items) |*f| {
                             if (ids.SymbolId.eql(f.name, extra.symbol)) {
                                 cc = f.cc;
-                                for (f.params.items) |pv| try p_tys.append(allocator, f.values.items[pv.toIndex().?].ty);
+                                for (f.params.items, 0..) |pv, i| {
+                                    try p_tys.append(allocator, f.values.items[pv.toIndex().?].ty);
+                                    try p_exts.append(allocator, f.paramExt(i));
+                                }
                                 try r_tys.appendSlice(allocator, f.result_types.items);
                                 break;
                             }
@@ -1966,7 +1981,7 @@ pub fn compileFunction(
                     const arg_ops = if (is_indirect) ops[1..] else ops;
                     const call_scratch_xmm: abi.Xmm = if (target.abi == .win64) .xmm4 else .xmm14;
                     // Materialize stack args first, then GPR & XMM register args (no register aliasing because values live in [rbp - off]).
-                    for (arg_ops, p_tys.items, csig.params) |ao, p_ty, loc| {
+                    for (arg_ops, p_tys.items, p_exts.items, csig.params) |ao, p_ty, p_ext, loc| {
                         if (loc != .stack) continue;
                         const data = mod.types.get(p_ty).?;
                         const sp_off: i32 = @intCast(loc.stack.offset);
@@ -1982,14 +1997,31 @@ pub fn compileFunction(
                         } else {
                             const bits = intBitWidth(&mod.types, p_ty, target);
                             try loadGprOperand(&xb, mod, slot_off, ao, p_ty, .r10, bits);
+                            if (target.abi == .sysv and cc == .c and (bits == 8 or bits == 16)) {
+                                switch (p_ext) {
+                                    .signext => if (bits == 8) try xb.movsx8(.w32, .r10, .r10) else try xb.movsx16(.w32, .r10, .r10),
+                                    .zeroext => if (bits == 8) try xb.movzx8(.r10, .r10) else try xb.movzx16(.r10, .r10),
+                                    .none => {},
+                                }
+                            }
                             try xb.storeGpr(.b64, .rsp, sp_off, .r10);
                         }
                     }
 
-                    for (arg_ops, p_tys.items, csig.params) |ao, p_ty, loc| {
+                    for (arg_ops, p_tys.items, p_exts.items, csig.params) |ao, p_ty, p_ext, loc| {
                         const data = mod.types.get(p_ty).?;
                         switch (loc) {
-                            .gpr => |gpr| try loadGprOperand(&xb, mod, slot_off, ao, p_ty, gpr, intBitWidth(&mod.types, p_ty, target)),
+                            .gpr => |gpr| {
+                                const bits = intBitWidth(&mod.types, p_ty, target);
+                                try loadGprOperand(&xb, mod, slot_off, ao, p_ty, gpr, bits);
+                                if (target.abi == .sysv and cc == .c and (bits == 8 or bits == 16)) {
+                                    switch (p_ext) {
+                                        .signext => if (bits == 8) try xb.movsx8(.w32, gpr, gpr) else try xb.movsx16(.w32, gpr, gpr),
+                                        .zeroext => if (bits == 8) try xb.movzx8(gpr, gpr) else try xb.movzx16(gpr, gpr),
+                                        .none => {},
+                                    }
+                                }
+                            },
                             .xmm => |xmm| try loadXmmOperand(&xb, mod, slot_off, ao, p_ty, xmm),
                             .stack => {},
                         }

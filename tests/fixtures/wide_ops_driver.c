@@ -22,6 +22,7 @@ float v8f_ops(const float *p, const float *q, float *o);
 int32_t v8i_ops(const int32_t *p, const int32_t *q, int32_t *o, int32_t idx, int32_t val);
 double v4d_loop(const double *p, int32_t n, double *o);
 void vmisc(const void *p, const void *q, void *o);
+void v8_shifts(const void *p, void *o);
 
 static int fails = 0, checks = 0;
 static void check64(const char *what, int r, int k, uint64_t got, uint64_t want) {
@@ -213,7 +214,35 @@ static void test_vectors(void) {
     }
 }
 
+/* M05P/P4.4: 256-bit shifts by splat constants (HIR: lane-wise, amount below the lane width). */
+static void test_shifts(void) {
+    uint64_t st = 0x2545F4914F6CDD1Dull;
+    for (int r = 0; r < 64; r++) {
+        uint32_t p[8];
+        uint32_t o[40];
+        for (int l = 0; l < 8; l++) { st ^= st << 13; st ^= st >> 7; st ^= st << 17; p[l] = (uint32_t)st; }
+        if (r == 0) for (int l = 0; l < 8; l++) p[l] = 0x80000000u | (uint32_t)l;
+        v8_shifts(p, o);
+        for (int l = 0; l < 8; l++) {
+            check64("v8i32 lshr 3", r, l, o[l], p[l] >> 3);
+            check64("v8i32 shl 31", r, l, o[8 + l], (uint32_t)(p[l] << 31));
+            uint32_t sar = (p[l] >> 29) | ((p[l] >> 31) ? 0xfffffff8u : 0u);
+            check64("v8i32 ashr 29", r, l, o[16 + l], sar);
+        }
+        uint16_t h[16];
+        memcpy(h, p, sizeof h);
+        uint16_t oh[16];
+        memcpy(oh, &o[24], sizeof oh);
+        for (int l = 0; l < 16; l++) check64("v16i16 lshr 9", r, l, oh[l], (uint16_t)(h[l] >> 9));
+        uint64_t q[4], oq[4];
+        memcpy(q, p, sizeof q);
+        memcpy(oq, &o[32], sizeof oq);
+        for (int l = 0; l < 4; l++) check64("v4i64 shl 63", r, l, oq[l], q[l] << 63);
+    }
+}
+
 int main(void) {
+    test_shifts();
     test_i128();
     test_half();
     test_vectors();

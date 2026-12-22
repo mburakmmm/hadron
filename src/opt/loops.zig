@@ -213,8 +213,141 @@ fn valueDefinedInLoop(func: *const module_mod.Function, val: ids.ValueId, in_loo
     };
 }
 
+/// True when `iid` is a live, speculatable instruction whose operands are all defined outside the loop.
+fn isHoistable(func: *const module_mod.Function, iid: ids.InstId, in_loop: []const bool) bool {
+    const inst = func.insts.items[iid.toIndex().?];
+    if (!inst.alive) return false;
+    if (!effects_mod.classifyInst(func, iid).isSafeToSpeculate()) return false;
+    if (func.instRichOperands(iid)) |rich| {
+        for (rich) |op| {
+            if (op == .value and valueDefinedInLoop(func, op.value, in_loop)) return false;
+        }
+    } else if (func.instOperands(iid)) |ops| {
+        for (ops) |v| {
+            if (valueDefinedInLoop(func, v, in_loop)) return false;
+        }
+    }
+    return true;
+}
+
+fn loopHasHoistable(func: *const module_mod.Function, lp: NaturalLoop, in_loop: []const bool) bool {
+    for (lp.body_blocks) |bb| {
+        const blk = &func.blocks.items[bb.toIndex().?];
+        if (!blk.alive) continue;
+        for (blk.insts.items) |iid| {
+            if (isHoistable(func, iid, in_loop)) return true;
+        }
+    }
+    return false;
+}
+
+/// The unique predecessor of `lp.header` outside the loop, or null when there are several (or none).
+pub fn uniqueOutsidePred(cfg: *const cfg_mod.CfgAnalysis, lp: NaturalLoop, in_loop: []const bool) ?ids.BlockId {
+    var found: ?u32 = null;
+    for (cfg.preds(lp.header)) |p| {
+        if (in_loop[p]) continue;
+        if (found != null and found.? != p) return null;
+        found = p;
+    }
+    const p = found orelse return null;
+    return @fromBackingInt(p);
+}
+
+/// M05P/P4.1 loop simplification: when the header's single outside predecessor ends in a two-way
+/// branch, splits that edge with a new block holding only `jump header(args)` (the edge's
+/// arguments move to it unchanged), so the loop gets a dedicated preheader. The block is laid
+/// out right before the header, so it costs no branch when empty. Returns the new block, or null
+/// when the shape does not apply (several outside predecessors, a `switch`, or a branch whose
+/// two edges both enter the header). Mutates the CFG: callers must bump the revision and
+/// recompute loop information before using block indices again.
+pub fn insertPreheader(
+    allocator: std.mem.Allocator,
+    mod: *module_mod.Module,
+    func: *module_mod.Function,
+    cfg: *const cfg_mod.CfgAnalysis,
+    lp: NaturalLoop,
+    in_loop: []const bool,
+) module_mod.ModuleError!?ids.BlockId {
+    const pred = uniqueOutsidePred(cfg, lp, in_loop) orelse return null;
+    const pblk = func.blocks.items[pred.toIndex().?];
+    if (!pblk.alive or pblk.insts.items.len == 0) return null;
+    const term = pblk.insts.items[pblk.insts.items.len - 1];
+    const extra = func.instExtra(term) orelse return null;
+    if (extra != .branch) return null;
+    const br = extra.branch;
+    const then_hit = ids.BlockId.eql(br.then_edge.target, lp.header);
+    const else_hit = ids.BlockId.eql(br.else_edge.target, lp.header);
+    if (then_hit == else_hit) return null;
+    const args = if (then_hit) br.then_edge.args else br.else_edge.args;
+
+    const ph = try func.createBlock(allocator, mod.ctx.limits);
+    const jump_iid = try func.appendRichInst(allocator, ph, opcodes.info(.jump).id, types.TypePool.void_id, &.{}, &.{}, &.{}, .{ .jump = .{ .target = lp.header, .args = args } }, func.inst_spans.items[term.toIndex().?], false, &mod.types, mod.ctx.limits);
+    _ = jump_iid;
+    var nb = br;
+    if (then_hit) nb.then_edge = .{ .target = ph } else nb.else_edge = .{ .target = ph };
+    func.inst_extras.items[term.toIndex().?] = .{ .branch = nb };
+
+    // Lay the preheader out immediately before the header.
+    const order = &func.block_order;
+    _ = order.pop();
+    for (order.items, 0..) |b, k| {
+        if (ids.BlockId.eql(b, lp.header)) {
+            try order.insert(allocator, k, ph);
+            break;
+        }
+    } else try order.append(allocator, ph);
+    return ph;
+}
+
+/// Loop simplification for loop transforms that need a dedicated preheader (the loop vectorizer):
+/// applies `insertPreheader` to every natural loop of `func_id` that lacks one. Returns the number
+/// of preheaders inserted; bumps the module revision when it is not zero.
+pub fn insertAllPreheaders(
+    allocator: std.mem.Allocator,
+    mod: *module_mod.Module,
+    func_id: ids.FuncId,
+) module_mod.ModuleError!u32 {
+    const f_idx = func_id.toIndex() orelse return error.InvalidFunction;
+    const func = &mod.functions.items[f_idx];
+    if (func.is_declaration) return 0;
+    var cfg = try cfg_mod.CfgAnalysis.compute(allocator, func);
+    defer cfg.deinit(allocator);
+    var li = try LoopInfo.compute(allocator, func, &cfg);
+    defer li.deinit(allocator);
+    return insertMissingPreheaders(allocator, mod, func, &cfg, &li);
+}
+
+/// `insertAllPreheaders` on already computed (and current) CFG and loop information, which the
+/// caller must recompute when the result is not zero.
+pub fn insertMissingPreheaders(
+    allocator: std.mem.Allocator,
+    mod: *module_mod.Module,
+    func: *module_mod.Function,
+    cfg: *const cfg_mod.CfgAnalysis,
+    li: *const LoopInfo,
+) module_mod.ModuleError!u32 {
+    if (li.skipped_irreducible) return 0;
+    var missing = false;
+    for (li.loops) |lp| missing = missing or lp.preheader == null;
+    if (!missing) return 0;
+    const in_loop = try allocator.alloc(bool, cfg.num_blocks);
+    defer allocator.free(in_loop);
+    // Splitting the outside edge of one loop leaves every other header's predecessors intact,
+    // so one snapshot serves all loops.
+    var n: u32 = 0;
+    for (li.loops) |lp| {
+        if (lp.preheader != null) continue;
+        @memset(in_loop, false);
+        for (lp.body_blocks) |bb| in_loop[bb.toIndex().?] = true;
+        if ((try insertPreheader(allocator, mod, func, cfg, lp, in_loop)) != null) n += 1;
+    }
+    if (n > 0) _ = mod.bumpRevision();
+    return n;
+}
+
 /// Hoists pure, non-trapping, loop-invariant instructions from natural loop bodies into dedicated
-/// preheaders. Skips irreducible CFGs safely without mutation.
+/// preheaders, first creating a preheader (`insertPreheader`) for loops that have something to
+/// hoist but no dedicated preheader. Skips irreducible CFGs safely without mutation.
 pub fn runLicm(
     allocator: std.mem.Allocator,
     am: *analysis_mod.AnalysisManager,
@@ -227,7 +360,7 @@ pub fn runLicm(
     const func = &mod.functions.items[f_idx];
     if (func.is_declaration or budget.exhausted) return false;
 
-    const cfg = try am.getCfg(mod, func_id);
+    var cfg = try am.getCfg(mod, func_id);
     var li = try LoopInfo.compute(allocator, func, cfg);
     defer li.deinit(allocator);
 
@@ -237,10 +370,38 @@ pub fn runLicm(
     }
     if (li.loops.len == 0) return false;
 
-    const in_loop = try allocator.alloc(bool, cfg.num_blocks);
+    var in_loop = try allocator.alloc(bool, cfg.num_blocks);
     defer allocator.free(in_loop);
 
     var any_changed = false;
+
+    // Loop simplification: dedicated preheaders where something would be hoisted. Splitting an
+    // edge leaves every other loop's header predecessors intact, so all splits use one snapshot;
+    // loop information is recomputed once afterwards.
+    var created = false;
+    for (li.loops) |lp| {
+        if (lp.preheader != null or budget.exhausted) continue;
+        @memset(in_loop, false);
+        for (lp.body_blocks) |bb| in_loop[bb.toIndex().?] = true;
+        if (!loopHasHoistable(func, lp, in_loop)) continue;
+        if (!budget.consumeGrowth(1)) break;
+        if ((insertPreheader(allocator, mod, func, cfg, lp, in_loop) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.InvalidFunction,
+        }) != null) {
+            created = true;
+            if (remarks) |rl| try rl.record(.{ .pass_id = "O1-LICM", .func = func_id, .kind = .applied, .reason = "inserted loop preheader" });
+        }
+    }
+    if (created) {
+        any_changed = true;
+        _ = mod.bumpRevision();
+        cfg = try am.getCfg(mod, func_id);
+        li.deinit(allocator);
+        li = try LoopInfo.compute(allocator, func, cfg);
+        allocator.free(in_loop);
+        in_loop = try allocator.alloc(bool, cfg.num_blocks);
+    }
 
     for (li.loops) |lp| {
         if (budget.exhausted) break;
@@ -265,34 +426,7 @@ pub fn runLicm(
                 while (pos < blk.insts.items.len) {
                     if (!budget.consumeVisit(1)) break;
                     const iid = blk.insts.items[pos];
-                    const inst = func.insts.items[iid.toIndex().?];
-                    if (!inst.alive) {
-                        pos += 1;
-                        continue;
-                    }
-                    const eff = effects_mod.classifyInst(func, iid);
-                    if (!eff.isSafeToSpeculate()) {
-                        pos += 1;
-                        continue;
-                    }
-
-                    var invariant = true;
-                    if (func.instRichOperands(iid)) |rich| {
-                        for (rich) |op| {
-                            if (op == .value and valueDefinedInLoop(func, op.value, in_loop)) {
-                                invariant = false;
-                                break;
-                            }
-                        }
-                    } else if (func.instOperands(iid)) |ops| {
-                        for (ops) |v| {
-                            if (valueDefinedInLoop(func, v, in_loop)) {
-                                invariant = false;
-                                break;
-                            }
-                        }
-                    }
-                    if (!invariant) {
+                    if (!isHoistable(func, iid, in_loop)) {
                         pos += 1;
                         continue;
                     }
@@ -630,4 +764,135 @@ test "LICM hoists pure invariant instructions, IV simplify collapses invariant/d
     try std.testing.expect(li_irred.skipped_irreducible);
     try std.testing.expect(!try runIndVarSimplify(std.testing.allocator, &am, &mod_opt, @fromBackingInt(1), tgt, &budget, null));
     try std.testing.expect(!try runLicm(std.testing.allocator, &am, &mod_opt, @fromBackingInt(1), &budget, null));
+}
+
+test "M05P/P4.1 loop simplification: a loop entered from a two-way branch gets a preheader; LICM hoists into it; interpreter-equivalent" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // The inner loop `lk` is entered from `lj`'s two-way branch, so it has no dedicated
+    // preheader; `%ri = mul %i, 32` is invariant in it.
+    const src =
+        \\hir 0.1
+        \\module @presimp
+        \\func @f(%n: isize) -> isize {
+        \\entry:
+        \\    jump lj(0, 0)
+        \\lj(%i: isize, %s: isize):
+        \\    %c = icmp.slt %i, %n
+        \\    branch %c, lk(0, %s), done
+        \\lk(%k: isize, %a: isize):
+        \\    %kc = icmp.slt %k, 8
+        \\    branch %kc, kb, knext
+        \\kb:
+        \\    %ri = mul %i, 32
+        \\    %x = add %ri, %k
+        \\    %a1 = add %a, %x
+        \\    %k1 = add %k, 1
+        \\    jump lk(%k1, %a1)
+        \\knext:
+        \\    %i1 = add %i, 1
+        \\    jump lj(%i1, %a)
+        \\done:
+        \\    ret %s
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var base = try parser.parse(&ctx, src, &diags);
+    defer base.deinit();
+    try verifier.verify(&base, &diags, .{});
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try verifier.verify(&m, &diags, .{});
+
+    const fid: ids.FuncId = @fromBackingInt(0);
+    var am = analysis_mod.AnalysisManager.init(alloc);
+    defer am.deinit();
+    var budget = budget_mod.WorkBudget.forOptLevel(1);
+    const blocks_before = m.functions.items[0].blocks.items.len;
+    try testing.expect(try runLicm(alloc, &am, &m, fid, &budget, null));
+    const func = &m.functions.items[0];
+    try testing.expectEqual(blocks_before + 1, func.blocks.items.len);
+    const ph: ids.BlockId = @fromBackingInt(@intCast(blocks_before));
+    const lk: ids.BlockId = @fromBackingInt(2);
+    // The preheader holds the hoisted multiply, ends in `jump lk(0, %s)` and is laid out
+    // right before `lk`.
+    const ph_insts = func.blocks.items[blocks_before].insts.items;
+    try testing.expectEqual(@as(usize, 2), ph_insts.len);
+    try testing.expectEqual(opcodes.Opcode.mul, opcodes.fromId(func.insts.items[ph_insts[0].toIndex().?].opcode).?);
+    const j = func.instExtra(ph_insts[1]).?.jump;
+    try testing.expect(ids.BlockId.eql(j.target, lk));
+    try testing.expectEqual(@as(u32, 2), j.args.len);
+    const order = func.block_order.items;
+    const ph_pos = std.mem.indexOfScalar(ids.BlockId, order, ph).?;
+    try testing.expect(ids.BlockId.eql(order[ph_pos + 1], lk));
+    // A second run finds nothing more to hoist and creates no further block.
+    try testing.expect(!(try runLicm(alloc, &am, &m, fid, &budget, null)));
+    try testing.expectEqual(blocks_before + 1, func.blocks.items.len);
+    // insertAllPreheaders: every loop already has one now.
+    try testing.expectEqual(@as(u32, 0), try insertAllPreheaders(alloc, &m, fid));
+    try verifier.verify(&m, &diags, .{});
+
+    for ([_]i64{ 0, 1, 3, 9 }) |n| {
+        const args = [_]value_mod.RuntimeValue{.{ .isize_val = @bitCast(n) }};
+        var r0 = try interp.runFunction(alloc, &base, "f", &args, .{ .target = target_mod.Target.aarch64_macos });
+        defer r0.deinit();
+        var r1 = try interp.runFunction(alloc, &m, "f", &args, .{ .target = target_mod.Target.aarch64_macos });
+        defer r1.deinit();
+        try testing.expect(r0.status == .returned and r1.status == .returned);
+        try testing.expectEqual(r0.status.returned[0].isize_val, r1.status.returned[0].isize_val);
+    }
+}
+
+test "M05P/P4.1 insertAllPreheaders: splits only single two-way entries; switch and shared entries are left alone" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    // `l1`: entered from `entry`'s branch (split). `l2`: entered from two outside blocks (left).
+    const src =
+        \\hir 0.1
+        \\module @presimp2
+        \\func @g(%n: isize, %c: bool) -> isize {
+        \\entry:
+        \\    branch %c, l1(0), mid
+        \\l1(%i: isize):
+        \\    %t = icmp.slt %i, %n
+        \\    branch %t, b1, mid
+        \\b1:
+        \\    %i1 = add %i, 1
+        \\    jump l1(%i1)
+        \\mid:
+        \\    branch %c, l2(1), l2(2)
+        \\l2(%j: isize):
+        \\    %u = icmp.slt %j, %n
+        \\    branch %u, b2, out
+        \\b2:
+        \\    %j1 = add %j, 2
+        \\    jump l2(%j1)
+        \\out:
+        \\    ret %n
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try verifier.verify(&m, &diags, .{});
+    const fid: ids.FuncId = @fromBackingInt(0);
+    try testing.expectEqual(@as(u32, 1), try insertAllPreheaders(alloc, &m, fid));
+    try verifier.verify(&m, &diags, .{});
+    try testing.expectEqual(@as(u32, 0), try insertAllPreheaders(alloc, &m, fid));
 }

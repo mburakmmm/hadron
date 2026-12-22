@@ -117,6 +117,10 @@ fn emitSequentialMovesBeforeTerminator(
     try blk.insts.append(mfunc.allocator, term_id);
 }
 
+/// Redirects the terminator's first block operand still naming `old_target` to `new_target`.
+/// Only one operand: a terminator may name the same block on several edges with different
+/// arguments (`branch %c, j(%x), j(%y)`), and each such edge gets its own split block. Selectors add
+/// `succ_edges` in terminator operand order, so the k-th edge to a block is its k-th operand.
 fn updateTerminatorTarget(mfunc: *mir.MFunction, blk_idx: usize, old_target: mir.MBlockId, new_target: mir.MBlockId) void {
     const blk = &mfunc.blocks.items[blk_idx];
     if (blk.insts.items.len == 0) return;
@@ -127,6 +131,7 @@ fn updateTerminatorTarget(mfunc: *mir.MFunction, blk_idx: usize, old_target: mir
     for (mfunc.operand_pool.items[start .. start + len]) |*op| {
         if (op.kind == .block and mir.MBlockId.eql(op.kind.block, old_target)) {
             op.kind = .{ .block = new_target };
+            return;
         }
     }
 }
@@ -333,4 +338,47 @@ test "block parameter lowering with critical edge splitting and swap" {
     try lowerBlockParams(&mf, .{ .preg = aarch64_abi.PReg.ip0 }, .{ .preg = aarch64_abi.PReg.fp(31) });
     try mir.verifyMir(&mf, .{ .require_no_block_params = true });
     try std.testing.expectEqual(@as(usize, 7), mf.blocks.items.len); // 3 original + 4 split critical edges
+}
+
+test "P3.5 regression: both branch edges to one block with different arguments keep their own copies" {
+    // `branch %c, j(%x), j(%y)`: each edge is split separately, and the terminator's then/else
+    // operands must name two different split blocks whose copies are x and y respectively.
+    var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+    defer mf.deinit();
+    const b_entry = try mf.createBlock();
+    const b_j = try mf.createBlock();
+    const cond = try mf.newVReg(.gpr32);
+    const x = try mf.newVReg(.gpr64);
+    const y = try mf.newVReg(.gpr64);
+    const p = try mf.addBlockParam(b_j, .gpr64);
+    const term = try mf.appendInst(b_entry, .{ .op = .branch_cond, .is_terminator = true }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = cond } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        .{ .kind = .{ .block = b_j }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .block = b_j }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    try mf.addEdge(b_entry, b_j, &.{x});
+    try mf.addEdge(b_entry, b_j, &.{y});
+    _ = try mf.appendInst(b_j, .{ .op = .ret, .is_terminator = true }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = p } }, .role = .use, .constraint = .{ .fixed = aarch64_abi.PReg.gpr(0) } },
+    });
+    try mir.verifyMir(&mf, .{});
+
+    try lowerBlockParams(&mf, .{ .preg = aarch64_abi.PReg.ip0 }, .{ .preg = aarch64_abi.PReg.fp(31) });
+    try mir.verifyMir(&mf, .{ .require_no_block_params = true });
+
+    const ops = mf.instOperands(term);
+    const then_blk = ops[1].kind.block;
+    const else_blk = ops[2].kind.block;
+    try std.testing.expect(!mir.MBlockId.eql(then_blk, else_blk));
+    // Each split block copies its own edge's argument into the parameter, then jumps to j.
+    for ([_]mir.MBlockId{ then_blk, else_blk }, [_]mir.VReg{ x, y }) |sb, want| {
+        try std.testing.expect(!mir.MBlockId.eql(sb, b_j));
+        var found = false;
+        for (mf.blocks.items[sb.toIndex().?].insts.items) |iid| {
+            for (mf.instOperands(iid)) |o| {
+                if (o.role == .use and o.kind == .reg and o.kind.reg == .vreg and mir.VReg.eql(o.kind.reg.vreg, want)) found = true;
+            }
+        }
+        try std.testing.expect(found);
+    }
 }

@@ -22,6 +22,28 @@ pub const CallingConv = enum(u8) {
     gpu_kernel = 4,
 };
 
+/// Optional narrow-integer (`i8`/`i16`) ABI extension attribute on function/fnptr parameters and results.
+pub const AbiExt = enum(u8) {
+    none = 0,
+    signext = 1,
+    zeroext = 2,
+};
+
+pub fn hasNonDefaultExt(exts: []const AbiExt) bool {
+    for (exts) |e| {
+        if (e != .none) return true;
+    }
+    return false;
+}
+
+pub fn normalizeExtSlice(exts: []const AbiExt) []const AbiExt {
+    return if (hasNonDefaultExt(exts)) exts else &.{};
+}
+
+pub fn extAtSlice(exts: []const AbiExt, idx: usize) AbiExt {
+    return if (idx < exts.len) exts[idx] else .none;
+}
+
 pub const TypeError = limits_mod.LimitError || error{
     InvalidType,
     ZeroLaneVector,
@@ -66,6 +88,8 @@ pub const TypeData = union(enum) {
     fnptr: struct {
         params: ids.IndexSpan,
         results: ids.IndexSpan,
+        param_exts: ids.IndexSpan = .empty,
+        result_exts: ids.IndexSpan = .empty,
         cc: CallingConv,
     },
 };
@@ -91,6 +115,8 @@ const LookupKey = union(enum) {
     fnptr: struct {
         params: []const ids.TypeId,
         results: []const ids.TypeId,
+        param_exts: []const AbiExt = &.{},
+        result_exts: []const AbiExt = &.{},
         cc: CallingConv,
     },
 };
@@ -147,12 +173,30 @@ fn hashTypeKey(key: LookupKey) u64 {
                 const raw = r.raw();
                 hasher.update(std.mem.asBytes(&raw));
             }
+            const pe = normalizeExtSlice(f.param_exts);
+            if (pe.len > 0) {
+                hasher.update(&.{1});
+                for (0..f.params.len) |i| {
+                    hasher.update(&.{@backingInt(extAtSlice(pe, i))});
+                }
+            } else {
+                hasher.update(&.{0});
+            }
+            const re = normalizeExtSlice(f.result_exts);
+            if (re.len > 0) {
+                hasher.update(&.{1});
+                for (0..f.results.len) |i| {
+                    hasher.update(&.{@backingInt(extAtSlice(re, i))});
+                }
+            } else {
+                hasher.update(&.{0});
+            }
         },
     }
     return hasher.final();
 }
 
-fn typeDataToLookupKey(data: TypeData, type_lists: []const ids.TypeId) ?LookupKey {
+fn typeDataToLookupKey(data: TypeData, type_lists: []const ids.TypeId, ext_lists: []const AbiExt) ?LookupKey {
     return switch (data) {
         .ptr => |as| .{ .ptr = as },
         .vec => |v| .{ .vec = .{ .lanes = v.lanes, .elem = v.elem } },
@@ -168,6 +212,8 @@ fn typeDataToLookupKey(data: TypeData, type_lists: []const ids.TypeId) ?LookupKe
             .fnptr = .{
                 .params = f.params.slice(ids.TypeId, type_lists),
                 .results = f.results.slice(ids.TypeId, type_lists),
+                .param_exts = f.param_exts.slice(AbiExt, ext_lists),
+                .result_exts = f.result_exts.slice(AbiExt, ext_lists),
                 .cc = f.cc,
             },
         },
@@ -200,6 +246,12 @@ fn lookupKeyEql(a: LookupKey, b: LookupKey) bool {
             for (f.results, b.fnptr.results) |ra, rb| {
                 if (!ids.TypeId.eql(ra, rb)) return false;
             }
+            for (0..f.params.len) |i| {
+                if (extAtSlice(f.param_exts, i) != extAtSlice(b.fnptr.param_exts, i)) return false;
+            }
+            for (0..f.results.len) |i| {
+                if (extAtSlice(f.result_exts, i) != extAtSlice(b.fnptr.result_exts, i)) return false;
+            }
             return true;
         },
     };
@@ -208,17 +260,18 @@ fn lookupKeyEql(a: LookupKey, b: LookupKey) bool {
 const StoredContext = struct {
     types: []const TypeData,
     type_lists: []const ids.TypeId,
+    ext_lists: []const AbiExt,
 
     pub fn hash(self: StoredContext, id: ids.TypeId) u64 {
         const idx = id.toIndex().?;
-        const key = typeDataToLookupKey(self.types[idx], self.type_lists).?;
+        const key = typeDataToLookupKey(self.types[idx], self.type_lists, self.ext_lists).?;
         return hashTypeKey(key);
     }
 
     pub fn eql(self: StoredContext, a: ids.TypeId, b: ids.TypeId) bool {
         if (ids.TypeId.eql(a, b)) return true;
-        const ka = typeDataToLookupKey(self.types[a.toIndex().?], self.type_lists).?;
-        const kb = typeDataToLookupKey(self.types[b.toIndex().?], self.type_lists).?;
+        const ka = typeDataToLookupKey(self.types[a.toIndex().?], self.type_lists, self.ext_lists).?;
+        const kb = typeDataToLookupKey(self.types[b.toIndex().?], self.type_lists, self.ext_lists).?;
         return lookupKeyEql(ka, kb);
     }
 };
@@ -226,13 +279,14 @@ const StoredContext = struct {
 const LookupContext = struct {
     types: []const TypeData,
     type_lists: []const ids.TypeId,
+    ext_lists: []const AbiExt,
 
     pub fn hash(_: LookupContext, key: LookupKey) u64 {
         return hashTypeKey(key);
     }
 
     pub fn eql(self: LookupContext, key: LookupKey, stored_id: ids.TypeId) bool {
-        const kb = typeDataToLookupKey(self.types[stored_id.toIndex().?], self.type_lists).?;
+        const kb = typeDataToLookupKey(self.types[stored_id.toIndex().?], self.type_lists, self.ext_lists).?;
         return lookupKeyEql(key, kb);
     }
 };
@@ -245,6 +299,7 @@ pub const TypePool = struct {
     limits: limits_mod.ResourceLimits,
     types: std.ArrayList(TypeData) = .empty,
     type_lists: std.ArrayList(ids.TypeId) = .empty,
+    ext_lists: std.ArrayList(AbiExt) = .empty,
     dedup_map: DedupMap = .empty,
 
     // Fixed primitive TypeIds pre-interned during `init`.
@@ -297,6 +352,7 @@ pub const TypePool = struct {
 
     pub fn deinit(self: *TypePool) void {
         self.dedup_map.deinit(self.allocator);
+        self.ext_lists.deinit(self.allocator);
         self.type_lists.deinit(self.allocator);
         self.types.deinit(self.allocator);
     }
@@ -313,6 +369,14 @@ pub const TypePool = struct {
 
     pub fn listSlice(self: *const TypePool, span: ids.IndexSpan) []const ids.TypeId {
         return span.slice(ids.TypeId, self.type_lists.items);
+    }
+
+    pub fn extSlice(self: *const TypePool, span: ids.IndexSpan) []const AbiExt {
+        return span.slice(AbiExt, self.ext_lists.items);
+    }
+
+    pub fn extAt(self: *const TypePool, span: ids.IndexSpan, idx: usize) AbiExt {
+        return extAtSlice(self.extSlice(span), idx);
     }
 
     /// Returns true if `id` is a valid SSA value/storage type (i.e., valid and not `void`).
@@ -334,6 +398,7 @@ pub const TypePool = struct {
         const ctx: LookupContext = .{
             .types = self.types.items,
             .type_lists = self.type_lists.items,
+            .ext_lists = self.ext_lists.items,
         };
         return self.dedup_map.getKeyAdapted(key, ctx);
     }
@@ -349,17 +414,26 @@ pub const TypePool = struct {
             .fnptr => |f| f.params.len + f.results.len,
             else => 0,
         };
+        const extra_ext_items: usize = switch (key) {
+            .fnptr => |f| normalizeExtSlice(f.param_exts).len + normalizeExtSlice(f.result_exts).len,
+            else => 0,
+        };
         if (self.type_lists.items.len + extra_list_items > std.math.maxInt(u32)) {
             return error.IdOverflow;
         }
+        if (self.ext_lists.items.len + extra_ext_items > std.math.maxInt(u32)) {
+            return error.IdOverflow;
+        }
 
-        // Reserve all capacities upfront so OOM never leaves orphan entries in type_lists or types.
+        // Reserve all capacities upfront so OOM never leaves orphan entries in type_lists, ext_lists, or types.
         try self.type_lists.ensureUnusedCapacity(self.allocator, extra_list_items);
+        try self.ext_lists.ensureUnusedCapacity(self.allocator, extra_ext_items);
         try self.types.ensureUnusedCapacity(self.allocator, 1);
 
         const stored_ctx: StoredContext = .{
             .types = self.types.items,
             .type_lists = self.type_lists.items,
+            .ext_lists = self.ext_lists.items,
         };
         try self.dedup_map.ensureUnusedCapacityContext(self.allocator, 1, stored_ctx);
 
@@ -383,10 +457,24 @@ pub const TypePool = struct {
                 self.type_lists.appendSliceAssumeCapacity(f.params);
                 const results_start: u32 = @intCast(self.type_lists.items.len);
                 self.type_lists.appendSliceAssumeCapacity(f.results);
+                const pe = normalizeExtSlice(f.param_exts);
+                const pe_span: ids.IndexSpan = if (pe.len > 0) sp: {
+                    const st: u32 = @intCast(self.ext_lists.items.len);
+                    self.ext_lists.appendSliceAssumeCapacity(pe);
+                    break :sp .{ .start = st, .len = @intCast(pe.len) };
+                } else .empty;
+                const re = normalizeExtSlice(f.result_exts);
+                const re_span: ids.IndexSpan = if (re.len > 0) sp: {
+                    const st: u32 = @intCast(self.ext_lists.items.len);
+                    self.ext_lists.appendSliceAssumeCapacity(re);
+                    break :sp .{ .start = st, .len = @intCast(re.len) };
+                } else .empty;
                 break :blk .{
                     .fnptr = .{
                         .params = .{ .start = params_start, .len = @intCast(f.params.len) },
                         .results = .{ .start = results_start, .len = @intCast(f.results.len) },
+                        .param_exts = pe_span,
+                        .result_exts = re_span,
                         .cc = f.cc,
                     },
                 };
@@ -397,6 +485,7 @@ pub const TypePool = struct {
         const updated_ctx: StoredContext = .{
             .types = self.types.items,
             .type_lists = self.type_lists.items,
+            .ext_lists = self.ext_lists.items,
         };
         self.dedup_map.putAssumeCapacityNoClobberContext(new_id, {}, updated_ctx);
         return new_id;
@@ -447,6 +536,17 @@ pub const TypePool = struct {
         results: []const ids.TypeId,
         cc: CallingConv,
     ) TypeError!ids.TypeId {
+        return self.internFnPtrExt(params, &.{}, results, &.{}, cc);
+    }
+
+    pub fn internFnPtrExt(
+        self: *TypePool,
+        params: []const ids.TypeId,
+        param_exts: []const AbiExt,
+        results: []const ids.TypeId,
+        result_exts: []const AbiExt,
+        cc: CallingConv,
+    ) TypeError!ids.TypeId {
         if (params.len > self.limits.max_aggregate_fields or results.len > self.limits.max_aggregate_fields) {
             return error.ResourceLimitExceeded;
         }
@@ -460,7 +560,13 @@ pub const TypePool = struct {
         }
 
         return self.insertCompound(.{
-            .fnptr = .{ .params = params, .results = results, .cc = cc },
+            .fnptr = .{
+                .params = params,
+                .results = results,
+                .param_exts = normalizeExtSlice(param_exts),
+                .result_exts = normalizeExtSlice(result_exts),
+                .cc = cc,
+            },
         });
     }
 };
@@ -514,6 +620,15 @@ test "type pool structural deduplication and validation" {
     try std.testing.expect(!ids.TypeId.eql(fn_c, fn_fast));
     try std.testing.expectError(error.VoidNotAllowed, pool.internFnPtr(&.{TypePool.void_id}, &.{}, .c));
     try std.testing.expectError(error.VoidNotAllowed, pool.internFnPtr(&.{}, &.{TypePool.void_id}, .c));
+
+    // fnptr ABI ext canonicalization: all-.none equals unannotated, signext/zeroext are distinct.
+    const f_plain = try pool.internFnPtr(&.{TypePool.i8_id}, &.{TypePool.i16_id}, .c);
+    const f_none = try pool.internFnPtrExt(&.{TypePool.i8_id}, &.{.none}, &.{TypePool.i16_id}, &.{.none}, .c);
+    const f_sext = try pool.internFnPtrExt(&.{TypePool.i8_id}, &.{.signext}, &.{TypePool.i16_id}, &.{.signext}, .c);
+    const f_zext = try pool.internFnPtrExt(&.{TypePool.i8_id}, &.{.zeroext}, &.{TypePool.i16_id}, &.{.zeroext}, .c);
+    try std.testing.expect(ids.TypeId.eql(f_plain, f_none));
+    try std.testing.expect(!ids.TypeId.eql(f_plain, f_sext));
+    try std.testing.expect(!ids.TypeId.eql(f_sext, f_zext));
 }
 
 test "type pool resource limits" {

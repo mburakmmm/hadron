@@ -163,14 +163,45 @@ fn emitRestoreFpPair(buf: *encoder.CodeBuffer, v1: abi.PReg, v2: abi.PReg, off: 
 pub fn emitPrologue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void {
     if (layout.frame_size == 0) return;
 
-    try emitAddSpImm(buf, abi.PReg.sp, abi.PReg.sp, layout.frame_size, true);
+    // M05P/P3.3: fold `sub sp, sp, #fs` into the first offset-0 pair save via pre-index `stp`.
+    // Guard MUST be <= 504 (not 512) so the matching epilogue `ldpPost` (+imm7 * 8) stays in range.
+    const fold_fp_lr = layout.frame_size <= 504 and layout.needs_frame_record and layout.fp_lr_offset == 0;
+    const fold_gpr0 = !fold_fp_lr and layout.frame_size <= 504 and layout.saved_gpr_len >= 2 and layout.gpr_save_offset == 0;
+    const fold_fp0 = !fold_fp_lr and !fold_gpr0 and layout.frame_size <= 504 and layout.saved_fp_len >= 2 and layout.fp_save_offset == 0;
+
+    if (fold_fp_lr) {
+        _ = try buf.emit(try encoder.stpPre(abi.PReg.fp_reg, abi.PReg.lr_reg, abi.PReg.sp, -@as(i32, @intCast(layout.frame_size))));
+        try emitAddSpImm(buf, abi.PReg.fp_reg, abi.PReg.sp, 0, false);
+        return;
+    }
+
+    var gi: usize = 0;
+    var fi: usize = 0;
+    if (fold_gpr0) {
+        _ = try buf.emit(try encoder.stpPre(
+            abi.PReg.gpr(layout.saved_gprs[0]),
+            abi.PReg.gpr(layout.saved_gprs[1]),
+            abi.PReg.sp,
+            -@as(i32, @intCast(layout.frame_size)),
+        ));
+        gi = 2;
+    } else if (fold_fp0) {
+        _ = try buf.emit(try encoder.stpFpPre(
+            abi.PReg.fp(layout.saved_fps[0]),
+            abi.PReg.fp(layout.saved_fps[1]),
+            abi.PReg.sp,
+            -@as(i32, @intCast(layout.frame_size)),
+        ));
+        fi = 2;
+    } else {
+        try emitAddSpImm(buf, abi.PReg.sp, abi.PReg.sp, layout.frame_size, true);
+    }
 
     if (layout.needs_frame_record) {
         try emitSaveGprPair(buf, abi.PReg.fp_reg, abi.PReg.lr_reg, layout.fp_lr_offset);
         try emitAddSpImm(buf, abi.PReg.fp_reg, abi.PReg.sp, layout.fp_lr_offset, false);
     }
 
-    var gi: usize = 0;
     while (gi < layout.saved_gpr_len) {
         const off = layout.gpr_save_offset + @as(u32, @intCast(gi)) * 8;
         if (gi + 1 < layout.saved_gpr_len) {
@@ -193,7 +224,6 @@ pub fn emitPrologue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
         }
     }
 
-    var fi: usize = 0;
     while (fi < layout.saved_fp_len) {
         const off = layout.fp_save_offset + @as(u32, @intCast(fi)) * 8;
         if (fi + 1 < layout.saved_fp_len) {
@@ -221,7 +251,16 @@ pub fn emitPrologue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
 pub fn emitEpilogue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void {
     if (layout.frame_size == 0) return;
 
-    var fi: usize = 0;
+    const fold_fp_lr = layout.frame_size <= 504 and layout.needs_frame_record and layout.fp_lr_offset == 0;
+    const fold_gpr0 = !fold_fp_lr and layout.frame_size <= 504 and layout.saved_gpr_len >= 2 and layout.gpr_save_offset == 0;
+    const fold_fp0 = !fold_fp_lr and !fold_gpr0 and layout.frame_size <= 504 and layout.saved_fp_len >= 2 and layout.fp_save_offset == 0;
+
+    if (fold_fp_lr) {
+        _ = try buf.emit(try encoder.ldpPost(abi.PReg.fp_reg, abi.PReg.lr_reg, abi.PReg.sp, @intCast(layout.frame_size)));
+        return;
+    }
+
+    var fi: usize = if (fold_fp0) 2 else 0;
     while (fi < layout.saved_fp_len) {
         const off = layout.fp_save_offset + @as(u32, @intCast(fi)) * 8;
         if (fi + 1 < layout.saved_fp_len) {
@@ -244,7 +283,7 @@ pub fn emitEpilogue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
         }
     }
 
-    var gi: usize = 0;
+    var gi: usize = if (fold_gpr0) 2 else 0;
     while (gi < layout.saved_gpr_len) {
         const off = layout.gpr_save_offset + @as(u32, @intCast(gi)) * 8;
         if (gi + 1 < layout.saved_gpr_len) {
@@ -271,7 +310,23 @@ pub fn emitEpilogue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
         try emitRestoreGprPair(buf, abi.PReg.fp_reg, abi.PReg.lr_reg, layout.fp_lr_offset);
     }
 
-    try emitAddSpImm(buf, abi.PReg.sp, abi.PReg.sp, layout.frame_size, false);
+    if (fold_gpr0) {
+        _ = try buf.emit(try encoder.ldpPost(
+            abi.PReg.gpr(layout.saved_gprs[0]),
+            abi.PReg.gpr(layout.saved_gprs[1]),
+            abi.PReg.sp,
+            @intCast(layout.frame_size),
+        ));
+    } else if (fold_fp0) {
+        _ = try buf.emit(try encoder.ldpFpPost(
+            abi.PReg.fp(layout.saved_fps[0]),
+            abi.PReg.fp(layout.saved_fps[1]),
+            abi.PReg.sp,
+            @intCast(layout.frame_size),
+        ));
+    } else {
+        try emitAddSpImm(buf, abi.PReg.sp, abi.PReg.sp, layout.frame_size, false);
+    }
 }
 
 test "frame layout leaf vs non-leaf, large frame (>4096B), and 16B alignment" {
@@ -415,5 +470,126 @@ test "end-to-end N02+N03 pipeline: HIR select -> regalloc -> frame layout -> pro
         defer cb.deinit();
         try emitPrologue(&cb, &layout);
         try emitEpilogue(&cb, &layout);
+    }
+}
+
+test "M05P/P3.3 prologue/epilogue pre/post-index stp/ldp folding and range guard" {
+    const readWord = struct {
+        fn at(bytes: []const u8, idx: usize) u32 {
+            return std.mem.readInt(u32, bytes[idx * 4 ..][0..4], .little);
+        }
+    }.at;
+
+    // 1. `fold_fp_lr`: calls only, frame_size = 16 -> stp pre + mov fp, sp; epilogue = ldp post.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(10)));
+        defer mf.deinit();
+        mf.has_calls = true;
+        const layout = try buildFrameLayout(&mf, .{}, false);
+        try std.testing.expectEqual(@as(u32, 16), layout.frame_size);
+
+        var cb = encoder.CodeBuffer.init(std.testing.allocator);
+        defer cb.deinit();
+        try emitPrologue(&cb, &layout);
+        try std.testing.expectEqual(@as(usize, 8), cb.bytes.items.len);
+        try std.testing.expectEqual(try encoder.stpPre(abi.PReg.fp_reg, abi.PReg.lr_reg, abi.PReg.sp, -16), readWord(cb.bytes.items, 0));
+        try std.testing.expectEqual(try encoder.movSp(abi.PReg.fp_reg, abi.PReg.sp), readWord(cb.bytes.items, 1));
+
+        cb.bytes.clearRetainingCapacity();
+        try emitEpilogue(&cb, &layout);
+        try std.testing.expectEqual(@as(usize, 4), cb.bytes.items.len);
+        try std.testing.expectEqual(try encoder.ldpPost(abi.PReg.fp_reg, abi.PReg.lr_reg, abi.PReg.sp, 16), readWord(cb.bytes.items, 0));
+    }
+
+    // 2. `fold_gpr0`: saved x19, x20, x21 + fp/lr, frame_size = 48.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(11)));
+        defer mf.deinit();
+        mf.has_calls = true;
+        const layout = try buildFrameLayout(&mf, .{
+            .used_callee_saved_gpr_mask = (@as(u32, 1) << 19) | (@as(u32, 1) << 20) | (@as(u32, 1) << 21),
+        }, false);
+        try std.testing.expectEqual(@as(u32, 48), layout.frame_size);
+
+        var cb = encoder.CodeBuffer.init(std.testing.allocator);
+        defer cb.deinit();
+        try emitPrologue(&cb, &layout);
+        try std.testing.expectEqual(try encoder.stpPre(abi.PReg.gpr(19), abi.PReg.gpr(20), abi.PReg.sp, -48), readWord(cb.bytes.items, 0));
+        try std.testing.expectEqual(@as(usize, 16), cb.bytes.items.len);
+
+        cb.bytes.clearRetainingCapacity();
+        try emitEpilogue(&cb, &layout);
+        try std.testing.expectEqual(@as(usize, 12), cb.bytes.items.len);
+        try std.testing.expectEqual(try encoder.ldpPost(abi.PReg.gpr(19), abi.PReg.gpr(20), abi.PReg.sp, 48), readWord(cb.bytes.items, 2));
+    }
+
+    // 3. `fold_fp0`: saved d8, d9 + fp/lr, frame_size = 32.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(12)));
+        defer mf.deinit();
+        mf.has_calls = true;
+        const layout = try buildFrameLayout(&mf, .{
+            .used_callee_saved_fp_mask = (@as(u32, 1) << 8) | (@as(u32, 1) << 9),
+        }, false);
+        try std.testing.expectEqual(@as(u32, 32), layout.frame_size);
+
+        var cb = encoder.CodeBuffer.init(std.testing.allocator);
+        defer cb.deinit();
+        try emitPrologue(&cb, &layout);
+        try std.testing.expectEqual(try encoder.stpFpPre(abi.PReg.fp(8), abi.PReg.fp(9), abi.PReg.sp, -32), readWord(cb.bytes.items, 0));
+
+        cb.bytes.clearRetainingCapacity();
+        try emitEpilogue(&cb, &layout);
+        try std.testing.expectEqual(try encoder.ldpFpPost(abi.PReg.fp(8), abi.PReg.fp(9), abi.PReg.sp, 32), readWord(cb.bytes.items, 1));
+    }
+
+    // 4. Range guard: frame_size = 512 (> 504) MUST NOT fold into ldpPost/stpPre.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(13)));
+        defer mf.deinit();
+        _ = try mf.addFrameSlot(496, 16);
+        const layout = try buildFrameLayout(&mf, .{
+            .used_callee_saved_gpr_mask = (@as(u32, 1) << 19) | (@as(u32, 1) << 20),
+        }, false);
+        try std.testing.expectEqual(@as(u32, 528), layout.frame_size);
+
+        var cb = encoder.CodeBuffer.init(std.testing.allocator);
+        defer cb.deinit();
+        try emitPrologue(&cb, &layout);
+        try emitEpilogue(&cb, &layout);
+    }
+
+    // 5. Boundary: locals_size > 0 with frame_size = 32 leaves offset 0 to locals (no fold).
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(14)));
+        defer mf.deinit();
+        _ = try mf.addFrameSlot(16, 16);
+        const layout = try buildFrameLayout(&mf, .{}, false);
+        try std.testing.expectEqual(@as(u32, 32), layout.frame_size);
+        try std.testing.expectEqual(@as(u32, 16), layout.fp_lr_offset);
+
+        var cb = encoder.CodeBuffer.init(std.testing.allocator);
+        defer cb.deinit();
+        try emitPrologue(&cb, &layout);
+        try std.testing.expectEqual(try encoder.subImm(.x64, abi.PReg.sp, abi.PReg.sp, 32, false), readWord(cb.bytes.items, 0));
+    }
+
+    // 6. Exact 504 -> 512 boundary: saved_gprs at offset 0 with frame_size == 512 (> 504) must NOT fold.
+    {
+        const layout: FrameLayout = .{
+            .frame_size = 512,
+            .needs_frame_record = true,
+            .fp_lr_offset = 496,
+            .gpr_save_offset = 0,
+            .saved_gprs = .{ 19, 20, 0, 0, 0, 0, 0, 0, 0, 0 },
+            .saved_gpr_len = 2,
+        };
+        var cb = encoder.CodeBuffer.init(std.testing.allocator);
+        defer cb.deinit();
+        try emitPrologue(&cb, &layout);
+        try std.testing.expectEqual(try encoder.subImm(.x64, abi.PReg.sp, abi.PReg.sp, 512, false), readWord(cb.bytes.items, 0));
+        cb.bytes.clearRetainingCapacity();
+        try emitEpilogue(&cb, &layout);
+        try std.testing.expectEqual(try encoder.addImm(.x64, abi.PReg.sp, abi.PReg.sp, 512, false), readWord(cb.bytes.items, cb.bytes.items.len / 4 - 1));
     }
 }

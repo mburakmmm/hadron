@@ -5,6 +5,7 @@ const module_mod = @import("../hir/module.zig");
 const verifier_mod = @import("../hir/verifier.zig");
 const target_mod = @import("../target/target.zig");
 const features_mod = @import("../target/features.zig");
+const cost_mod = @import("../target/cost.zig");
 const budget_mod = @import("budget.zig");
 const o1_mod = @import("o1.zig");
 const egraph_mod = @import("egraph.zig");
@@ -13,6 +14,8 @@ const analysis_mod = @import("analysis_manager.zig");
 const dce_mod = @import("dce.zig");
 const vectorize_mod = @import("vectorize.zig");
 const unroll_mod = @import("loop_unroll.zig");
+const lsr_mod = @import("lsr.zig");
+const profile_mod = @import("../core/profile.zig");
 
 /// Optimization levels. Numeric values are the stable `HC_OPT_*` / CLI `-O` encoding.
 pub const OptLevel = enum(u8) {
@@ -68,6 +71,8 @@ pub const LevelPolicy = struct {
     interleave: u32 = 1,
     /// O3 only (H06): bounded unrolling of counted scalar loops (factor 2-4, scalar remainder).
     unroll: bool = false,
+    /// M05P/P4.1: loop strength reduction (pointer induction variables), after unrolling.
+    lsr: bool = false,
 
     pub fn forLevel(level: OptLevel) LevelPolicy {
         return switch (level) {
@@ -106,6 +111,7 @@ pub const LevelPolicy = struct {
                 .slp_vectorize = true,
                 .max_guard_pairs = 8,
                 .max_loop_body_insts = 256,
+                .lsr = true,
             },
             .o3 => .{
                 .o1_rounds = 3,
@@ -126,6 +132,7 @@ pub const LevelPolicy = struct {
                 .max_loop_body_insts = 512,
                 .interleave = 2,
                 .unroll = true,
+                .lsr = true,
             },
             .os => .{
                 .o1_rounds = 2,
@@ -179,6 +186,8 @@ pub const PassMetrics = struct {
     loops_vectorized: u32 = 0,
     slp_groups: u32 = 0,
     loops_unrolled: u32 = 0,
+    /// Functions where loop strength reduction rewrote at least one loop.
+    loops_strength_reduced: u32 = 0,
     remarks_applied: u32 = 0,
     remarks_missed: u32 = 0,
 };
@@ -207,26 +216,44 @@ pub fn runWithFeatures(
     level: OptLevel,
     remarks: ?*budget_mod.RemarkLog,
 ) PipelineError!PassMetrics {
+    return runProfiled(allocator, mod, target, features, level, remarks, null);
+}
+
+/// `runWithFeatures` that also records per-stage time into `profile` (M05P/P1.1) when non-null.
+pub fn runProfiled(
+    allocator: std.mem.Allocator,
+    mod: *module_mod.Module,
+    target: target_mod.Target,
+    features: features_mod.TargetFeatures,
+    level: OptLevel,
+    remarks: ?*budget_mod.RemarkLog,
+    profile: ?*profile_mod.CompileProfile,
+) PipelineError!PassMetrics {
     if (!mod.isVerified()) return error.ModuleNotVerified;
 
     var metrics: PassMetrics = .{ .opt_level = level };
     if (level == .o0) return metrics;
     const policy = LevelPolicy.forLevel(level);
+    const cpu = cost_mod.CpuModel.forFeatures(features);
 
     const start_remark_idx = if (remarks) |rl| rl.items.items.len else 0;
 
+    const m_scalar = profile_mod.begin(profile);
     const s1 = try o1_mod.runO1(allocator, mod, target, .{
         .max_rounds = policy.o1_rounds,
         .budget_level = policy.budget_level,
         .enable_inline = policy.enable_inline,
         .inline_config = policy.inline_config,
     }, remarks);
+    m_scalar.end(.opt_scalar);
     metrics.rounds_executed += s1.rounds_executed;
     metrics.any_changed = s1.any_changed;
     metrics.budget_exhausted = s1.budget_exhausted;
     metrics.total_rewrites += s1.rewrites;
 
     if (policy.egraph) {
+        const m_eg = profile_mod.begin(profile);
+        defer m_eg.end(.opt_egraph);
         var eg_budget = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
         var eg_changed = false;
         for (mod.functions.items, 0..) |*func, f_idx| {
@@ -242,6 +269,7 @@ pub fn runWithFeatures(
 
         if (eg_changed) {
             metrics.any_changed = true;
+            // Inside the timed e-graph stage: counted there, not as `opt_verify` (no double count).
             try verifyOrFail(allocator, mod);
             const s2 = try o1_mod.runO1(allocator, mod, target, .{
                 .max_rounds = 1,
@@ -258,7 +286,9 @@ pub fn runWithFeatures(
     var vec_headers: unroll_mod.SkipSet = .empty;
     defer vec_headers.deinit(allocator);
     if (policy.loop_vectorize or policy.slp_vectorize) {
-        if (!mod.isVerified()) try verifyOrFail(allocator, mod);
+        if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
+        const m_vec = profile_mod.begin(profile);
+        defer m_vec.end(.opt_vectorize);
         var vb = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
         const vs = vectorize_mod.run(allocator, mod, target, features, .{
             .enable_loop = policy.loop_vectorize,
@@ -267,7 +297,10 @@ pub fn runWithFeatures(
                 .max_guard_pairs = policy.max_guard_pairs,
                 .allow_runtime_alias_guards = policy.max_guard_pairs > 0,
                 .max_body_insts = policy.max_loop_body_insts,
-                .interleave = policy.interleave,
+                // O3 interleaving: copies per trip from the CPU model (P4.3).
+                .interleave = if (policy.interleave > 1) cpu.interleave else 1,
+                .wide_interleave_max_ops = cpu.wide_interleave_max_ops,
+                .wide_interleave_addr_regs = cpu.wide_interleave_addr_regs,
                 .vectorized_headers = &vec_headers,
             },
         }, &vb, remarks) catch |err| switch (err) {
@@ -292,21 +325,49 @@ pub fn runWithFeatures(
     }
 
     if (policy.unroll) {
-        if (!mod.isVerified()) try verifyOrFail(allocator, mod);
+        if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
+        const m_unroll = profile_mod.begin(profile);
         var ub = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
         for (mod.functions.items, 0..) |func, f_idx| {
             if (func.is_declaration or ub.exhausted) continue;
-            metrics.loops_unrolled += try unroll_mod.run(allocator, mod, f_idx, .{}, &vec_headers, &ub, remarks);
+            metrics.loops_unrolled += try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = cpu.unroll_max_insts }, &vec_headers, &ub, remarks);
         }
         metrics.total_rewrites += ub.rewrites;
         if (ub.exhausted) metrics.budget_exhausted = true;
+        m_unroll.end(.opt_unroll);
         if (metrics.loops_unrolled > 0) {
             metrics.any_changed = true;
-            try verifyOrFail(allocator, mod);
+            try verifyTimed(allocator, mod, profile);
         }
     }
 
-    if (!mod.isVerified()) try verifyOrFail(allocator, mod);
+    if (policy.lsr) {
+        if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
+        const m_lsr = profile_mod.begin(profile);
+        var am = analysis_mod.AnalysisManager.init(allocator);
+        defer am.deinit();
+        var lb = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+        var lsr_changed = false;
+        for (mod.functions.items, 0..) |func, f_idx| {
+            if (func.is_declaration or lb.exhausted) continue;
+            const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
+            if (try lsr_mod.run(allocator, &am, mod, fid, target, &lb, remarks)) {
+                lsr_changed = true;
+                metrics.loops_strength_reduced += 1;
+                // The replaced index arithmetic is dead now.
+                _ = try dce_mod.run(allocator, &am, mod, fid, &lb, remarks);
+            }
+        }
+        metrics.total_rewrites += lb.rewrites;
+        if (lb.exhausted) metrics.budget_exhausted = true;
+        m_lsr.end(.opt_scalar);
+        if (lsr_changed) {
+            metrics.any_changed = true;
+            try verifyTimed(allocator, mod, profile);
+        }
+    }
+
+    if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
 
     if (remarks) |rl| {
         for (rl.items.items[start_remark_idx..]) |entry| {
@@ -318,6 +379,12 @@ pub fn runWithFeatures(
     }
 
     return metrics;
+}
+
+fn verifyTimed(allocator: std.mem.Allocator, mod: *module_mod.Module, profile: ?*profile_mod.CompileProfile) PipelineError!void {
+    const m = profile_mod.begin(profile);
+    defer m.end(.opt_verify);
+    try verifyOrFail(allocator, mod);
 }
 
 fn verifyOrFail(allocator: std.mem.Allocator, mod: *module_mod.Module) PipelineError!void {

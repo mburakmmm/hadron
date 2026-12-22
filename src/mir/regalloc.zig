@@ -6,10 +6,13 @@ const abi = @import("../targets/aarch64/abi.zig");
 const mir = @import("mir.zig");
 const parallel_copy = @import("parallel_copy.zig");
 const RegInfo = @import("reginfo.zig").RegInfo;
+const split = @import("split.zig");
+const remat = @import("remat.zig");
 
 pub const AllocLocation = union(enum) {
     reg: abi.PReg,
     stack: u32,
+    remat: void,
 };
 
 pub const AllocStrategy = enum {
@@ -23,9 +26,43 @@ pub const RegAllocResult = struct {
     spill_slot_count: u32 = 0,
     reload_count: u32 = 0,
     store_count: u32 = 0,
+    remat_count: u32 = 0,
     evictions: u32 = 0,
+    /// M05P/P2.3: vreg copies and two-address ties (`MInst.tie_src`) whose def landed in the same
+    /// register as its source (the move disappears), and those that still need a move.
+    moves_coalesced: u32 = 0,
+    moves_left: u32 = 0,
     strategy_used: AllocStrategy = .linear_scan,
 };
+
+/// Counts copies/ties whose def and (some) partner share a register after allocation.
+fn countMoves(mfunc: *const mir.MFunction, locs: []const ?AllocLocation, res: *RegAllocResult) void {
+    for (mfunc.blocks.items) |blk| {
+        for (blk.insts.items) |iid| {
+            const inst = mfunc.insts.items[iid.toIndex().?];
+            const ops = mfunc.instOperands(iid);
+            const first: usize, const last: usize = if (inst.tie_src != 0)
+                .{ inst.tie_src, inst.tie_src + @intFromBool(inst.tie_commutes) }
+            else if (inst.op == .copy and ops.len == 2)
+                .{ 1, 1 }
+            else
+                continue;
+            if (ops.len == 0 or ops[0].kind != .reg or ops[0].kind.reg != .vreg) continue;
+            const d = locs[ops[0].kind.reg.vreg.toIndex().?];
+            var partners: u32 = 0;
+            var hit = false;
+            var k = first;
+            while (k <= last and k < ops.len) : (k += 1) {
+                if (ops[k].kind != .reg or ops[k].kind.reg != .vreg) continue;
+                partners += 1;
+                const s = locs[ops[k].kind.reg.vreg.toIndex().?];
+                if (d != null and s != null and d.? == .reg and s.? == .reg and d.?.reg.bank == s.?.reg.bank and d.?.reg.index == s.?.reg.index) hit = true;
+            }
+            if (partners == 0) continue;
+            if (hit) res.moves_coalesced += 1 else res.moves_left += 1;
+        }
+    }
+}
 
 pub const RegAllocError = error{
     UnsupportedTarget,
@@ -36,9 +73,9 @@ pub const RegAllocError = error{
     OutOfMemory,
 };
 
-const Bank = enum { gpr, fp };
+pub const Bank = enum { gpr, fp };
 
-fn bankOf(class: mir.RegClass) Bank {
+pub fn bankOf(class: mir.RegClass) Bank {
     return switch (class) {
         .gpr32, .gpr64 => .gpr,
         .fp32, .fp64, .vec128, .vec256 => .fp,
@@ -67,7 +104,7 @@ fn spillSizeAndAlign(class: mir.RegClass) struct { size: u32, @"align": u32 } {
     };
 }
 
-const CallSite = struct {
+pub const CallSite = struct {
     pos: u32,
     clobber_gpr_mask: u32,
     clobber_fp_mask: u32,
@@ -76,13 +113,13 @@ const CallSite = struct {
     is_call: bool = true,
 };
 
-const EntryFixedUse = struct {
+pub const EntryFixedUse = struct {
     pos: u32,
     bank: Bank,
     reg_idx: u5,
 };
 
-const LiveInterval = struct {
+pub const LiveInterval = struct {
     vreg_idx: u32,
     class: mir.RegClass,
     start: u32 = std.math.maxInt(u32),
@@ -94,6 +131,12 @@ const LiveInterval = struct {
     use_count: u32 = 0,
     loop_weight: u32 = 1,
     spill_cost: u64 = 0,
+    /// M05P/P2.3 exact live segments `[start, end]` (inclusive program points), sorted and
+    /// disjoint; their union lies inside `start..end`. Empty = the hull is exact (a value that
+    /// never crosses a block boundary) or segments were not computed (linear scan). The backtracking
+    /// allocator tests interference on these, so a value and the copy that kills it (a loop counter
+    /// and its increment) can share a register even though their hulls overlap.
+    segs: []const [2]u32 = &.{},
 
     fn addRange(self: *LiveInterval, s: u32, e: u32) void {
         if (!self.has_range) {
@@ -107,10 +150,58 @@ const LiveInterval = struct {
     }
 };
 
+pub const BitMatrix = struct {
+    words_per_row: usize,
+    data: []u64,
+
+    pub fn empty() BitMatrix {
+        return .{ .words_per_row = 0, .data = &.{} };
+    }
+
+    pub fn isSet(self: BitMatrix, r: usize, bit: usize) bool {
+        if (self.words_per_row == 0) return false;
+        return (self.data[r * self.words_per_row + (bit >> 6)] & (@as(u64, 1) << @intCast(bit & 63))) != 0;
+    }
+
+    pub fn set(self: BitMatrix, r: usize, bit: usize) void {
+        self.data[r * self.words_per_row + (bit >> 6)] |= (@as(u64, 1) << @intCast(bit & 63));
+    }
+
+    pub fn row(self: BitMatrix, r: usize) []u64 {
+        const base = r * self.words_per_row;
+        return self.data[base .. base + self.words_per_row];
+    }
+
+    pub fn rowConst(self: BitMatrix, r: usize) []const u64 {
+        const base = r * self.words_per_row;
+        return self.data[base .. base + self.words_per_row];
+    }
+};
+
+pub const PredCsr = struct {
+    offsets: []u32,
+    items: []u32,
+
+    pub fn empty() PredCsr {
+        return .{ .offsets = &.{}, .items = &.{} };
+    }
+
+    pub fn deinit(self: *PredCsr, allocator: std.mem.Allocator) void {
+        if (self.offsets.len > 0) allocator.free(self.offsets);
+        if (self.items.len > 0) allocator.free(self.items);
+    }
+
+    pub fn of(self: PredCsr, b: usize) []const u32 {
+        if (self.offsets.len == 0) return &.{};
+        return self.items[self.offsets[b]..self.offsets[b + 1]];
+    }
+};
+
 const ActiveEntry = struct {
     vreg_idx: u32,
     end: u32,
     reg_idx: u8,
+    total_cost: u64,
 };
 
 fn intervalLessThan(_: void, a: *const LiveInterval, b: *const LiveInterval) bool {
@@ -119,63 +210,46 @@ fn intervalLessThan(_: void, a: *const LiveInterval, b: *const LiveInterval) boo
     return a.vreg_idx < b.vreg_idx;
 }
 
-fn isLegalRegForInterval(target: target_mod.Target, bank: Bank, idx: u8, iv: *const LiveInterval) bool {
+fn isLegalRegForInterval(ri: *const RegInfo, bank: Bank, idx: u8, iv: *const LiveInterval) bool {
     const bit: u32 = @as(u32, 1) << @intCast(idx);
     if ((iv.clobber_mask & bit) != 0) return false;
-    return RegInfo.forTarget(target).isAllocatable(if (bank == .gpr) .gpr else .fp, idx);
+    return ri.isAllocatable(if (bank == .gpr) .gpr else .fp, idx);
 }
 
 fn pickFreeReg(
-    target: target_mod.Target,
+    ri: *const RegInfo,
     bank: Bank,
     iv: *const LiveInterval,
-    active: []const ActiveEntry,
+    in_use: u32,
+    aff: *const Affinity,
+    locs: []const ?AllocLocation,
 ) ?u8 {
-    var in_use: u32 = 0;
-    for (active) |a| {
-        in_use |= (@as(u32, 1) << @intCast(a.reg_idx));
-    }
+    const alloc_mask: u32 = if (bank == .gpr) ri.alloc_gpr else ri.alloc_fp;
+    const callee_mask: u32 = if (bank == .gpr) ri.callee_gpr else ri.callee_fp;
+    const free_mask = alloc_mask & ~iv.clobber_mask & ~in_use;
+    if (free_mask == 0) return null;
 
+    const expected_bank: abi.RegBank = if (bank == .gpr) .gpr else .fp;
     if (iv.fixed_hint) |hint| {
-        const expected_bank: abi.RegBank = if (bank == .gpr) .gpr else .fp;
         if (hint.bank == expected_bank and hint.index < 32) {
             const bit: u32 = @as(u32, 1) << @intCast(hint.index);
-            if ((in_use & bit) == 0 and isLegalRegForInterval(target, bank, hint.index, iv)) {
-                return hint.index;
-            }
+            if ((free_mask & bit) != 0) return hint.index;
         }
     }
 
-    const limit: u8 = 32; // illegal indices are filtered by the target RegInfo
-    // Prefer caller-saved registers when interval does not cross a call; prefer callee-saved otherwise.
-    if (!iv.crosses_call) {
-        var i: u8 = 0;
-        while (i < limit) : (i += 1) {
-            const is_saved = RegInfo.forTarget(target).isCalleeSaved(if (bank == .gpr) .gpr else .fp, i);
-            if (is_saved) continue;
-            const bit: u32 = @as(u32, 1) << @intCast(i);
-            if ((in_use & bit) == 0 and isLegalRegForInterval(target, bank, i, iv)) return i;
-        }
-        i = 0;
-        while (i < limit) : (i += 1) {
-            const bit: u32 = @as(u32, 1) << @intCast(i);
-            if ((in_use & bit) == 0 and isLegalRegForInterval(target, bank, i, iv)) return i;
-        }
-    } else {
-        var i: u8 = 0;
-        while (i < limit) : (i += 1) {
-            const is_saved = RegInfo.forTarget(target).isCalleeSaved(if (bank == .gpr) .gpr else .fp, i);
-            if (!is_saved) continue;
-            const bit: u32 = @as(u32, 1) << @intCast(i);
-            if ((in_use & bit) == 0 and isLegalRegForInterval(target, bank, i, iv)) return i;
-        }
-        i = 0;
-        while (i < limit) : (i += 1) {
-            const bit: u32 = @as(u32, 1) << @intCast(i);
-            if ((in_use & bit) == 0 and isLegalRegForInterval(target, bank, i, iv)) return i;
-        }
+    // M05P/P2.3: a free register already holding a move- or two-address-related value turns that
+    // copy (or the emitter's `mov dst, src`) into a no-op.
+    for (aff.of(iv.vreg_idx)) |other| {
+        const loc = locs[other] orelse continue;
+        if (loc != .reg or loc.reg.bank != expected_bank or loc.reg.index >= 32) continue;
+        const bit: u32 = @as(u32, 1) << @intCast(loc.reg.index);
+        if ((free_mask & bit) != 0) return loc.reg.index;
     }
-    return null;
+
+    // Prefer caller-saved registers when interval does not cross a call; prefer callee-saved otherwise.
+    const pref = if (!iv.crosses_call) (free_mask & ~callee_mask) else (free_mask & callee_mask);
+    const chosen = if (pref != 0) pref else free_mask;
+    return @intCast(@ctz(chosen));
 }
 
 fn assignSpill(
@@ -193,12 +267,13 @@ fn assignSpill(
 
 fn scanBank(
     allocator: std.mem.Allocator,
-    target: target_mod.Target,
+    ri: *const RegInfo,
     mfunc: *mir.MFunction,
     intervals: []const LiveInterval,
     bank: Bank,
     locs: []?AllocLocation,
     res: *RegAllocResult,
+    aff: *const Affinity,
 ) !void {
     var work: std.ArrayList(*const LiveInterval) = .empty;
     defer work.deinit(allocator);
@@ -214,31 +289,46 @@ fn scanBank(
 
     var active: std.ArrayList(ActiveEntry) = .empty;
     defer active.deinit(allocator);
+    var active_mask: u32 = 0;
 
     for (work.items) |iv| {
         // Expire finished intervals (strict `<` lets normal def at pos+1 reuse a last-use reg at pos,
         // while keeping early_clobber_def at pos interfering with uses at pos).
         var w: usize = 0;
+        active_mask = 0;
         for (active.items) |entry| {
             if (entry.end >= iv.start) {
                 active.items[w] = entry;
+                active_mask |= (@as(u32, 1) << @intCast(entry.reg_idx));
                 w += 1;
             }
         }
         active.items.len = w;
 
-        if (pickFreeReg(target, bank, iv, active.items)) |reg_idx| {
+        const iv_total_cost: u64 = @as(u64, iv.use_count) * @as(u64, iv.loop_weight);
+
+        if (pickFreeReg(ri, bank, iv, active_mask, aff, locs)) |reg_idx| {
             const preg = if (bank == .gpr) abi.PReg.gpr(reg_idx) else abi.PReg.fp(reg_idx);
             locs[iv.vreg_idx] = .{ .reg = preg };
-            try active.append(allocator, .{ .vreg_idx = iv.vreg_idx, .end = iv.end, .reg_idx = reg_idx });
+            active_mask |= (@as(u32, 1) << @intCast(reg_idx));
+            try active.append(allocator, .{ .vreg_idx = iv.vreg_idx, .end = iv.end, .reg_idx = reg_idx, .total_cost = iv_total_cost });
         } else {
-            // Spill heuristic: spill the active interval holding a legal reg for `iv` with furthest end.
+            // M05P/P2.4 cost-aware spill heuristic with Poletto-Sarkar short-operand safety:
+            // only active intervals ending strictly after `iv.end` are eviction candidates,
+            // preferring lowest `total_cost` (use_count * loop_weight, NOT length-divided so
+            // loop-invariant pointers/bounds are never penalized), then furthest `end`, then `vreg_idx`.
             var best_pos: ?usize = null;
             for (active.items, 0..) |entry, pos| {
-                if (!isLegalRegForInterval(target, bank, entry.reg_idx, iv)) continue;
-                if (best_pos == null or
-                    entry.end > active.items[best_pos.?].end or
-                    (entry.end == active.items[best_pos.?].end and entry.vreg_idx > active.items[best_pos.?].vreg_idx))
+                if (entry.end <= iv.end) continue;
+                if (!isLegalRegForInterval(ri, bank, entry.reg_idx, iv)) continue;
+                if (best_pos == null) {
+                    best_pos = pos;
+                    continue;
+                }
+                const best = active.items[best_pos.?];
+                if (entry.total_cost < best.total_cost or
+                    (entry.total_cost == best.total_cost and entry.end > best.end) or
+                    (entry.total_cost == best.total_cost and entry.end == best.end and entry.vreg_idx > best.vreg_idx))
                 {
                     best_pos = pos;
                 }
@@ -246,12 +336,12 @@ fn scanBank(
 
             if (best_pos) |bp| {
                 const cand = active.items[bp];
-                if (cand.end > iv.end) {
+                if (cand.total_cost <= iv_total_cost or iv.end - iv.start <= 2) {
                     const reg_idx = cand.reg_idx;
                     const preg = if (bank == .gpr) abi.PReg.gpr(reg_idx) else abi.PReg.fp(reg_idx);
                     try assignSpill(mfunc, locs, cand.vreg_idx, mfunc.vregs.items[cand.vreg_idx], res);
                     locs[iv.vreg_idx] = .{ .reg = preg };
-                    active.items[bp] = .{ .vreg_idx = iv.vreg_idx, .end = iv.end, .reg_idx = reg_idx };
+                    active.items[bp] = .{ .vreg_idx = iv.vreg_idx, .end = iv.end, .reg_idx = reg_idx, .total_cost = iv_total_cost };
                     continue;
                 }
             }
@@ -261,8 +351,42 @@ fn scanBank(
     }
 }
 
-fn intervalsOverlap(a: *const LiveInterval, b: *const LiveInterval) bool {
-    return !(a.end < b.start or b.end < a.start);
+fn firstSegEndingAtOrAfter(segs: []const [2]u32, p: u32) usize {
+    var lo: usize = 0;
+    var hi: usize = segs.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (segs[mid][1] < p) lo = mid + 1 else hi = mid;
+    }
+    return lo;
+}
+
+pub fn intervalsOverlap(a: *const LiveInterval, b: *const LiveInterval) bool {
+    if (a.end < b.start or b.end < a.start) return false;
+    // An interval without segments (block-local: its hull is exact) acts as one segment.
+    const ha = [1][2]u32{.{ a.start, a.end }};
+    const hb = [1][2]u32{.{ b.start, b.end }};
+    const as: []const [2]u32 = if (a.segs.len > 0) a.segs else &ha;
+    const bs: []const [2]u32 = if (b.segs.len > 0) b.segs else &hb;
+    if (as.len == 1 and bs.len == 1) return true;
+    // Start both walks at the first segment that can reach the other interval.
+    var i: usize = firstSegEndingAtOrAfter(as, b.start);
+    var j: usize = firstSegEndingAtOrAfter(bs, a.start);
+    while (i < as.len and j < bs.len) {
+        const x = as[i];
+        const y = bs[j];
+        if (x[1] < y[0]) {
+            i += 1;
+        } else if (y[1] < x[0]) {
+            j += 1;
+        } else return true;
+    }
+    return false;
+}
+
+pub fn segsOverlapInterval(iv: *const LiveInterval, s: u32, e: u32) bool {
+    const tmp: LiveInterval = .{ .vreg_idx = 0, .class = iv.class, .start = s, .end = e, .has_range = true };
+    return intervalsOverlap(iv, &tmp);
 }
 
 fn priorityAscLessThan(_: void, a: *const LiveInterval, b: *const LiveInterval) bool {
@@ -296,12 +420,30 @@ const Affinity = struct {
                 }
             }
             for (blk.insts.items) |iid| {
-                if (mfunc.insts.items[iid.toIndex().?].op != .copy) continue;
+                const inst = mfunc.insts.items[iid.toIndex().?];
+                if (inst.tie_src != 0) {
+                    const ops = mfunc.instOperands(iid);
+                    if (ops.len > 0 and ops[0].kind == .reg and ops[0].kind.reg == .vreg and ops[0].role == .def) {
+                        const d: u32 = @intCast(ops[0].kind.reg.vreg.toIndex().?);
+                        const last: usize = inst.tie_src + @intFromBool(inst.tie_commutes);
+                        var k: usize = inst.tie_src;
+                        while (k <= last and k < ops.len) : (k += 1) {
+                            const o = ops[k];
+                            if (o.role != .use or o.kind != .reg or o.kind.reg != .vreg) continue;
+                            try pairs.append(allocator, .{ d, @intCast(o.kind.reg.vreg.toIndex().?) });
+                        }
+                    }
+                    continue;
+                }
+                if (inst.op != .copy) continue;
                 const ops = mfunc.instOperands(iid);
                 if (ops.len != 2 or ops[0].kind != .reg or ops[1].kind != .reg) continue;
                 if (ops[0].kind.reg != .vreg or ops[1].kind.reg != .vreg) continue;
                 try pairs.append(allocator, .{ @intCast(ops[0].kind.reg.vreg.toIndex().?), @intCast(ops[1].kind.reg.vreg.toIndex().?) });
             }
+        }
+        if (pairs.items.len == 0) {
+            return .{ .offsets = &.{}, .items = &.{} };
         }
         const offsets = try allocator.alloc(u32, n + 1);
         errdefer allocator.free(offsets);
@@ -328,12 +470,33 @@ const Affinity = struct {
     }
 
     fn deinit(self: *Affinity, allocator: std.mem.Allocator) void {
-        allocator.free(self.offsets);
-        allocator.free(self.items);
+        if (self.offsets.len > 0) allocator.free(self.offsets);
+        if (self.items.len > 0) allocator.free(self.items);
     }
 
     fn of(self: *const Affinity, v: u32) []const u32 {
+        if (self.offsets.len == 0) return &.{};
         return self.items[self.offsets[v]..self.offsets[v + 1]];
+    }
+};
+
+/// Per-register "is `iv` free of interference here" answers for one allocation step.
+const RegMemo = struct {
+    known: u32 = 0,
+    busy: u32 = 0,
+
+    fn free(self: *RegMemo, assigned: *const [32]std.ArrayList(*const LiveInterval), r: u5, iv: *const LiveInterval) bool {
+        const bit = @as(u32, 1) << r;
+        if (self.known & bit == 0) {
+            self.known |= bit;
+            for (assigned[r].items) |prev| {
+                if (intervalsOverlap(prev, iv)) {
+                    self.busy |= bit;
+                    break;
+                }
+            }
+        }
+        return self.busy & bit == 0;
     }
 };
 
@@ -349,15 +512,18 @@ fn reservedByHint(hinted: []const *const LiveInterval, iv: *const LiveInterval, 
 
 fn scanBankBacktracking(
     allocator: std.mem.Allocator,
-    target: target_mod.Target,
+    ri: *const RegInfo,
     mfunc: *mir.MFunction,
     intervals: []const LiveInterval,
     bank: Bank,
     locs: []?AllocLocation,
     res: *RegAllocResult,
+    aff: *const Affinity,
+    remat_table: ?*const remat.RematTable,
 ) !bool {
     const saved_spill_slots = mfunc.frame_slots.items.len;
     const saved_spill_count = res.spill_slot_count;
+    const saved_remat_count = res.remat_count;
 
     var pending: std.ArrayList(*const LiveInterval) = .empty;
     defer pending.deinit(allocator);
@@ -384,27 +550,21 @@ fn scanBankBacktracking(
         if (h.bank == (if (bank == .gpr) abi.RegBank.gpr else abi.RegBank.fp) and h.index < 32) try hinted[h.index].append(allocator, piv);
     }
 
-    var aff = try Affinity.build(allocator, mfunc, intervals.len);
-    defer aff.deinit(allocator);
-
     const max_evictions: u32 = 32;
     var bank_evictions: u32 = 0;
 
     while (pending.pop()) |iv| {
         const expected_bank: abi.RegBank = if (bank == .gpr) .gpr else .fp;
 
+        // Interference of `iv` with each register, computed at most once per interval: steps 1,
+        // 1b and the passes of step 2 may ask about the same register (M05P/P2.3).
+        var memo: RegMemo = .{};
+
         // 1. Check fixed_hint register if free and legal.
         var chosen_reg: ?u8 = null;
         if (iv.fixed_hint) |hint| {
-            if (hint.bank == expected_bank and hint.index < 32 and isLegalRegForInterval(target, bank, hint.index, iv)) {
-                var clash = false;
-                for (reg_assigned[hint.index].items) |prev| {
-                    if (intervalsOverlap(prev, iv)) {
-                        clash = true;
-                        break;
-                    }
-                }
-                if (!clash) chosen_reg = hint.index;
+            if (hint.bank == expected_bank and hint.index < 32 and isLegalRegForInterval(ri, bank, hint.index, iv)) {
+                if (memo.free(&reg_assigned, @intCast(hint.index), iv)) chosen_reg = hint.index;
             }
         }
 
@@ -415,15 +575,8 @@ fn scanBankBacktracking(
                 const loc = locs[other] orelse continue;
                 if (loc != .reg or loc.reg.bank != expected_bank or loc.reg.index >= 32) continue;
                 const r = loc.reg.index;
-                if (!isLegalRegForInterval(target, bank, r, iv)) continue;
-                var clash = false;
-                for (reg_assigned[r].items) |prev| {
-                    if (intervalsOverlap(prev, iv)) {
-                        clash = true;
-                        break;
-                    }
-                }
-                if (!clash) {
+                if (!isLegalRegForInterval(ri, bank, r, iv)) continue;
+                if (memo.free(&reg_assigned, @intCast(r), iv)) {
                     chosen_reg = r;
                     break;
                 }
@@ -443,18 +596,11 @@ fn scanBankBacktracking(
             while (pass < 4 and chosen_reg == null) : (pass += 1) {
                 var i: u8 = 0;
                 while (i < limit) : (i += 1) {
-                    const is_saved = RegInfo.forTarget(target).isCalleeSaved(if (bank == .gpr) .gpr else .fp, i);
+                    const is_saved = ri.isCalleeSaved(if (bank == .gpr) .gpr else .fp, i);
                     if ((pass < 2) != (is_saved == prefer_saved)) continue;
-                    if (!isLegalRegForInterval(target, bank, i, iv)) continue;
+                    if (!isLegalRegForInterval(ri, bank, i, iv)) continue;
                     if (pass % 2 == 0 and reservedByHint(hinted[i].items, iv, locs)) continue;
-                    var clash = false;
-                    for (reg_assigned[i].items) |prev| {
-                        if (intervalsOverlap(prev, iv)) {
-                            clash = true;
-                            break;
-                        }
-                    }
-                    if (!clash) {
+                    if (memo.free(&reg_assigned, @intCast(i), iv)) {
                         chosen_reg = i;
                         break;
                     }
@@ -474,7 +620,7 @@ fn scanBankBacktracking(
         var best_evict_cost: u64 = std.math.maxInt(u64);
         var r_idx: u8 = 0;
         while (r_idx < 29) : (r_idx += 1) {
-            if (!isLegalRegForInterval(target, bank, r_idx, iv)) continue;
+            if (!isLegalRegForInterval(ri, bank, r_idx, iv)) continue;
             var total_ov_cost: u64 = 0;
             var all_cheaper = true;
             var any_ov = false;
@@ -504,7 +650,8 @@ fn scanBankBacktracking(
                 }
                 mfunc.frame_slots.shrinkRetainingCapacity(saved_spill_slots);
                 res.spill_slot_count = saved_spill_count;
-                try scanBank(allocator, target, mfunc, intervals, bank, locs, res);
+                res.remat_count = saved_remat_count;
+                try scanBank(allocator, ri, mfunc, intervals, bank, locs, res, aff);
                 return false;
             }
             bank_evictions += 1;
@@ -529,6 +676,13 @@ fn scanBankBacktracking(
             continue;
         }
 
+        if (remat_table) |rt| {
+            if (rt.get(iv.vreg_idx) != null) {
+                locs[iv.vreg_idx] = .remat;
+                res.remat_count += 1;
+                continue;
+            }
+        }
         try assignSpill(mfunc, locs, iv.vreg_idx, iv.class, res);
     }
 
@@ -539,24 +693,39 @@ fn locToMoveLoc(loc: AllocLocation) parallel_copy.MoveLoc {
     return switch (loc) {
         .reg => |p| .{ .reg = .{ .preg = p } },
         .stack => |s| .{ .stack = s },
+        .remat => unreachable,
     };
 }
 
-fn regOperandToMoveLoc(r: mir.Reg, locs: []const ?AllocLocation, mfunc: *const mir.MFunction) !struct { ml: parallel_copy.MoveLoc, class: mir.RegClass } {
+fn regOperandToMoveLocAt(
+    split_plan: ?*const split.SplitPlan,
+    b_idx: usize,
+    pos: u32,
+    r: mir.Reg,
+    locs: []const ?AllocLocation,
+    mfunc: *const mir.MFunction,
+) !struct { ml: parallel_copy.MoveLoc, class: mir.RegClass } {
     return switch (r) {
         .preg => |p| .{
             .ml = .{ .reg = .{ .preg = p } },
             .class = if (p.bank == .fp) .fp64 else .gpr64,
         },
         .vreg => |vr| blk: {
-            const v_idx = vr.toIndex().?;
-            const loc = locs[v_idx] orelse return error.ImpossibleConstraint;
+            const v_idx: u32 = @intCast(vr.toIndex().?);
+            const loc = (if (split_plan) |sp| if (sp.lookup(b_idx, pos, v_idx)) |pr| AllocLocation{ .reg = pr } else null else null) orelse locs[v_idx] orelse return error.ImpossibleConstraint;
             break :blk .{
                 .ml = locToMoveLoc(loc),
                 .class = canonicalMoveClass(mfunc.vregs.items[v_idx]),
             };
         },
     };
+}
+
+fn effectiveLoc(split_plan: ?*const split.SplitPlan, b_idx: usize, pos: u32, v_idx: u32, locs: []const ?AllocLocation) ?AllocLocation {
+    if (split_plan) |sp| {
+        if (sp.lookup(b_idx, pos, v_idx)) |pr| return .{ .reg = pr };
+    }
+    return locs[v_idx];
 }
 
 fn emitSeqMoves(
@@ -731,112 +900,118 @@ pub fn allocateWithStrategy(
         blk_end[b_idx] = if (cur_pos > blk_start[b_idx]) cur_pos - 1 else blk_start[b_idx];
     }
 
-    // 2. Build CFG predecessors and compute bitset liveness via backward worklist.
-    const preds = try allocator.alloc(std.ArrayList(u32), n_blocks);
-    defer {
-        for (preds) |*p| p.deinit(allocator);
-        allocator.free(preds);
-    }
-    @memset(preds, .empty);
+    // 2. Build flat CSR CFG predecessors and flat BitMatrix liveness (skipping single-block acyclic functions).
+    const single_block_acyclic = (n_blocks == 1 and mfunc.blocks.items[0].succ_edges.items.len == 0);
+    var preds: PredCsr = .empty();
+    defer preds.deinit(allocator);
 
-    for (mfunc.block_order.items) |bid| {
-        const b_idx: u32 = @intCast(bid.toIndex().?);
-        for (mfunc.blocks.items[b_idx].succ_edges.items) |edge| {
-            try preds[edge.target.toIndex().?].append(allocator, b_idx);
-        }
-    }
+    const words_per_row: usize = if (single_block_acyclic) 0 else (n_vregs + 63) / 64;
+    const slab_words: usize = if (single_block_acyclic) 0 else 4 * n_blocks * words_per_row;
+    const liveness_slab: []u64 = if (slab_words > 0) try allocator.alloc(u64, slab_words) else &.{};
+    defer if (liveness_slab.len > 0) allocator.free(liveness_slab);
+    if (liveness_slab.len > 0) @memset(liveness_slab, 0);
 
-    const use_sets = try allocator.alloc(std.DynamicBitSet, n_blocks);
-    const def_sets = try allocator.alloc(std.DynamicBitSet, n_blocks);
-    const live_in = try allocator.alloc(std.DynamicBitSet, n_blocks);
-    const live_out = try allocator.alloc(std.DynamicBitSet, n_blocks);
-    var initialized_sets: usize = 0;
-    defer {
-        for (0..initialized_sets) |i| {
-            use_sets[i].deinit();
-            def_sets[i].deinit();
-            live_in[i].deinit();
-            live_out[i].deinit();
-        }
-        allocator.free(use_sets);
-        allocator.free(def_sets);
-        allocator.free(live_in);
-        allocator.free(live_out);
-    }
+    const row_span = n_blocks * words_per_row;
+    const use_sets: BitMatrix = if (slab_words > 0) .{ .words_per_row = words_per_row, .data = liveness_slab[0..row_span] } else .empty();
+    const def_sets: BitMatrix = if (slab_words > 0) .{ .words_per_row = words_per_row, .data = liveness_slab[row_span .. 2 * row_span] } else .empty();
+    const live_in: BitMatrix = if (slab_words > 0) .{ .words_per_row = words_per_row, .data = liveness_slab[2 * row_span .. 3 * row_span] } else .empty();
+    const live_out: BitMatrix = if (slab_words > 0) .{ .words_per_row = words_per_row, .data = liveness_slab[3 * row_span .. 4 * row_span] } else .empty();
 
-    while (initialized_sets < n_blocks) : (initialized_sets += 1) {
-        use_sets[initialized_sets] = try std.DynamicBitSet.initEmpty(allocator, n_vregs);
-        errdefer use_sets[initialized_sets].deinit();
-        def_sets[initialized_sets] = try std.DynamicBitSet.initEmpty(allocator, n_vregs);
-        errdefer def_sets[initialized_sets].deinit();
-        live_in[initialized_sets] = try std.DynamicBitSet.initEmpty(allocator, n_vregs);
-        errdefer live_in[initialized_sets].deinit();
-        live_out[initialized_sets] = try std.DynamicBitSet.initEmpty(allocator, n_vregs);
-    }
-
-    for (mfunc.block_order.items) |bid| {
-        const b_idx = bid.toIndex().?;
-        for (mfunc.blocks.items[b_idx].insts.items) |inst_id| {
-            const ops = mfunc.instOperands(inst_id);
-            for (ops) |op| {
-                if (op.kind != .reg or op.kind.reg != .vreg) continue;
-                const v_idx = op.kind.reg.vreg.toIndex().?;
-                if (op.role == .use or op.role == .tied_def_use) {
-                    if (!def_sets[b_idx].isSet(v_idx)) use_sets[b_idx].set(v_idx);
-                }
-            }
-            for (ops) |op| {
-                if (op.kind != .reg or op.kind.reg != .vreg) continue;
-                const v_idx = op.kind.reg.vreg.toIndex().?;
-                if (op.role == .def or op.role == .early_clobber_def or op.role == .tied_def_use) {
-                    def_sets[b_idx].set(v_idx);
-                }
+    if (!single_block_acyclic) {
+        const p_off = try allocator.alloc(u32, n_blocks + 1);
+        errdefer allocator.free(p_off);
+        @memset(p_off, 0);
+        for (mfunc.block_order.items) |bid| {
+            const b_idx = bid.toIndex().?;
+            for (mfunc.blocks.items[b_idx].succ_edges.items) |edge| {
+                p_off[edge.target.toIndex().? + 1] += 1;
             }
         }
+        for (1..n_blocks + 1) |i| p_off[i] += p_off[i - 1];
+        const p_items = try allocator.alloc(u32, p_off[n_blocks]);
+        errdefer allocator.free(p_items);
+        const fill = try allocator.alloc(u32, n_blocks);
+        defer allocator.free(fill);
+        @memcpy(fill, p_off[0..n_blocks]);
+        for (mfunc.block_order.items) |bid| {
+            const b_idx: u32 = @intCast(bid.toIndex().?);
+            for (mfunc.blocks.items[b_idx].succ_edges.items) |edge| {
+                const t = edge.target.toIndex().?;
+                p_items[fill[t]] = b_idx;
+                fill[t] += 1;
+            }
+        }
+        preds = .{ .offsets = p_off, .items = p_items };
     }
 
-    var worklist: std.ArrayList(u32) = .empty;
-    defer worklist.deinit(allocator);
-    const in_queue = try allocator.alloc(bool, n_blocks);
-    defer allocator.free(in_queue);
-    @memset(in_queue, false);
-
-    // Seed worklist in reverse block order.
-    var rev_i: usize = mfunc.block_order.items.len;
-    while (rev_i > 0) {
-        rev_i -= 1;
-        const b_idx: u32 = @intCast(mfunc.block_order.items[rev_i].toIndex().?);
-        try worklist.append(allocator, b_idx);
-        in_queue[b_idx] = true;
-    }
-
-    var tmp_set = try std.DynamicBitSet.initEmpty(allocator, n_vregs);
-    defer tmp_set.deinit();
-
-    while (worklist.items.len > 0) {
-        const b_idx = worklist.pop().?;
-        in_queue[b_idx] = false;
-
-        live_out[b_idx].setRangeValue(.{ .start = 0, .end = n_vregs }, false);
-        for (mfunc.blocks.items[b_idx].succ_edges.items) |edge| {
-            live_out[b_idx].setUnion(live_in[edge.target.toIndex().?]);
+    if (words_per_row > 0) {
+        for (mfunc.block_order.items) |bid| {
+            const b_idx = bid.toIndex().?;
+            for (mfunc.blocks.items[b_idx].insts.items) |inst_id| {
+                const ops = mfunc.instOperands(inst_id);
+                for (ops) |op| {
+                    if (op.kind != .reg or op.kind.reg != .vreg) continue;
+                    const v_idx = op.kind.reg.vreg.toIndex().?;
+                    if (op.role == .use or op.role == .tied_def_use) {
+                        if (!def_sets.isSet(b_idx, v_idx)) use_sets.set(b_idx, v_idx);
+                    }
+                }
+                for (ops) |op| {
+                    if (op.kind != .reg or op.kind.reg != .vreg) continue;
+                    const v_idx = op.kind.reg.vreg.toIndex().?;
+                    if (op.role == .def or op.role == .early_clobber_def or op.role == .tied_def_use) {
+                        def_sets.set(b_idx, v_idx);
+                    }
+                }
+            }
         }
 
-        // new_in = use[b] U (live_out[b] \ def[b])
-        tmp_set.setRangeValue(.{ .start = 0, .end = n_vregs }, false);
-        tmp_set.setUnion(live_out[b_idx]);
-        // Clear bits set in def_sets[b_idx].
-        var def_it = def_sets[b_idx].iterator(.{});
-        while (def_it.next()) |v| tmp_set.unset(v);
-        tmp_set.setUnion(use_sets[b_idx]);
+        var worklist: std.ArrayList(u32) = .empty;
+        defer worklist.deinit(allocator);
+        const in_queue = try allocator.alloc(bool, n_blocks);
+        defer allocator.free(in_queue);
+        @memset(in_queue, false);
 
-        if (!tmp_set.eql(live_in[b_idx])) {
-            live_in[b_idx].setRangeValue(.{ .start = 0, .end = n_vregs }, false);
-            live_in[b_idx].setUnion(tmp_set);
-            for (preds[b_idx].items) |p_idx| {
-                if (!in_queue[p_idx]) {
-                    try worklist.append(allocator, p_idx);
-                    in_queue[p_idx] = true;
+        // Seed worklist in reverse block order.
+        var rev_i: usize = mfunc.block_order.items.len;
+        while (rev_i > 0) {
+            rev_i -= 1;
+            const b_idx: u32 = @intCast(mfunc.block_order.items[rev_i].toIndex().?);
+            try worklist.append(allocator, b_idx);
+            in_queue[b_idx] = true;
+        }
+
+        while (worklist.items.len > 0) {
+            const b_idx = worklist.pop().?;
+            in_queue[b_idx] = false;
+
+            const out_row = live_out.row(b_idx);
+            const in_row = live_in.row(b_idx);
+            const use_row = use_sets.rowConst(b_idx);
+            const def_row = def_sets.rowConst(b_idx);
+            const succs = mfunc.blocks.items[b_idx].succ_edges.items;
+
+            var changed = false;
+            for (0..words_per_row) |w| {
+                var out_w: u64 = 0;
+                for (succs) |edge| {
+                    out_w |= live_in.rowConst(edge.target.toIndex().?)[w];
+                }
+                out_row[w] = out_w;
+                // new_in = use[b] U (live_out[b] \ def[b])
+                const new_in = use_row[w] | (out_w & ~def_row[w]);
+                if (new_in != in_row[w]) {
+                    in_row[w] = new_in;
+                    changed = true;
+                }
+            }
+
+            if (changed) {
+                for (preds.of(b_idx)) |p_idx| {
+                    if (!in_queue[p_idx]) {
+                        try worklist.append(allocator, p_idx);
+                        in_queue[p_idx] = true;
+                    }
                 }
             }
         }
@@ -882,13 +1057,21 @@ pub fn allocateWithStrategy(
         const b_e = blk_end[b_idx];
         const bw = blk_loop_weight[b_idx];
 
-        var in_it = live_in[b_idx].iterator(.{});
-        while (in_it.next()) |v_idx| {
-            intervals[v_idx].loop_weight = @max(intervals[v_idx].loop_weight, bw);
-            if (live_out[b_idx].isSet(v_idx)) {
-                intervals[v_idx].addRange(b_s, b_e);
-            } else {
-                intervals[v_idx].addRange(b_s, b_s);
+        if (words_per_row > 0) {
+            const in_row = live_in.rowConst(b_idx);
+            for (in_row, 0..) |word_val, w| {
+                var bits = word_val;
+                while (bits != 0) {
+                    const tz: usize = @ctz(bits);
+                    const v_idx = w * 64 + tz;
+                    bits &= bits - 1;
+                    intervals[v_idx].loop_weight = @max(intervals[v_idx].loop_weight, bw);
+                    if (live_out.isSet(b_idx, v_idx)) {
+                        intervals[v_idx].addRange(b_s, b_e);
+                    } else {
+                        intervals[v_idx].addRange(b_s, b_s);
+                    }
+                }
             }
         }
 
@@ -918,7 +1101,7 @@ pub fn allocateWithStrategy(
                     .use, .early_clobber_def, .tied_def_use => pos,
                     .def => pos + 1,
                 };
-                if (live_out[b_idx].isSet(v_idx)) {
+                if (live_out.isSet(b_idx, v_idx)) {
                     intervals[v_idx].addRange(pt, b_e);
                 } else {
                     intervals[v_idx].addRange(pt, pt);
@@ -936,13 +1119,151 @@ pub fn allocateWithStrategy(
         }
     }
 
+    // 3b. Exact live segments (M05P/P2.3), one backward walk per block: a value is live from each
+    // definition point to its last use (or the block end when live-out); a dead definition still
+    // occupies its own point. Only the backtracking allocator uses them; linear scan keeps hulls.
+    var seg_buf: std.ArrayList([3]u32) = .empty;
+    defer seg_buf.deinit(allocator);
+    var segs_flat: []const [2]u32 = &.{};
+    defer if (segs_flat.len > 0) allocator.free(segs_flat);
+    if (strategy == .priority_backtracking and words_per_row > 0) {
+        const pend = try allocator.alloc(u32, n_vregs);
+        defer allocator.free(pend);
+        const none = std.math.maxInt(u32);
+        @memset(pend, none);
+        var open: std.ArrayList(u32) = .empty;
+        defer open.deinit(allocator);
+        // Only values live into some block can have gaps inside their hull; block-local values
+        // keep the hull, which is exact for them.
+        const global_words = try allocator.alloc(u64, words_per_row);
+        defer allocator.free(global_words);
+        @memset(global_words, 0);
+        for (mfunc.block_order.items) |bid| {
+            const in_row = live_in.rowConst(bid.toIndex().?);
+            for (0..words_per_row) |w| global_words[w] |= in_row[w];
+        }
+        for (mfunc.block_order.items) |bid| {
+            const b_idx = bid.toIndex().?;
+            const b_s = blk_start[b_idx];
+            const b_e = blk_end[b_idx];
+            open.clearRetainingCapacity();
+            const out_row = live_out.rowConst(b_idx);
+            for (out_row, 0..) |word_val, w| {
+                var bits = word_val;
+                while (bits != 0) {
+                    const tz: usize = @ctz(bits);
+                    const v = w * 64 + tz;
+                    bits &= bits - 1;
+                    pend[v] = b_e;
+                    try open.append(allocator, @intCast(v));
+                }
+            }
+            const insts = mfunc.blocks.items[b_idx].insts.items;
+            var k = insts.len;
+            while (k > 0) {
+                k -= 1;
+                const pos = b_s + 2 * @as(u32, @intCast(k));
+                const ops = mfunc.instOperands(insts[k]);
+                for (ops) |op| {
+                    if (op.kind != .reg or op.kind.reg != .vreg) continue;
+                    const v: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
+                    if ((global_words[v >> 6] & (@as(u64, 1) << @intCast(v & 63))) == 0) continue;
+                    const d: u32 = switch (op.role) {
+                        .def => pos + 1,
+                        .early_clobber_def => pos,
+                        else => continue,
+                    };
+                    const e = if (pend[v] != none) pend[v] else pos + 1;
+                    try seg_buf.append(allocator, .{ v, d, @max(d, e) });
+                    pend[v] = none;
+                }
+                for (ops) |op| {
+                    if (op.kind != .reg or op.kind.reg != .vreg) continue;
+                    const v: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
+                    if ((global_words[v >> 6] & (@as(u64, 1) << @intCast(v & 63))) == 0) continue;
+                    const pt: u32 = switch (op.role) {
+                        .use => pos,
+                        .tied_def_use => pos + 1,
+                        else => continue,
+                    };
+                    if (pend[v] == none) {
+                        pend[v] = pt;
+                        try open.append(allocator, v);
+                    } else if (op.role == .tied_def_use) {
+                        pend[v] = @max(pend[v], pt);
+                    }
+                }
+            }
+            for (open.items) |v| {
+                if (pend[v] == none) continue;
+                try seg_buf.append(allocator, .{ v, b_s, pend[v] });
+                pend[v] = none;
+            }
+        }
+        // Bucket by vreg (counting sort): each block adds a few segments per vreg, in block order
+        // and backwards inside a block, so every bucket is short and nearly sorted.
+        const off = try allocator.alloc(u32, n_vregs + 1);
+        defer allocator.free(off);
+        @memset(off, 0);
+        for (seg_buf.items) |sg| off[sg[0] + 1] += 1;
+        for (1..n_vregs + 1) |v| off[v] += off[v - 1];
+        const flat = try allocator.alloc([2]u32, seg_buf.items.len);
+        errdefer allocator.free(flat);
+        {
+            const fill = try allocator.alloc(u32, n_vregs);
+            defer allocator.free(fill);
+            @memcpy(fill, off[0..n_vregs]);
+            for (seg_buf.items) |sg| {
+                flat[fill[sg[0]]] = .{ sg[1], sg[2] };
+                fill[sg[0]] += 1;
+            }
+        }
+        var n: usize = 0;
+        for (0..n_vregs) |v| {
+            const bucket = flat[off[v]..off[v + 1]];
+            if (bucket.len == 0) continue;
+            // Insertion sort by start (stable, tiny buckets).
+            var a: usize = 1;
+            while (a < bucket.len) : (a += 1) {
+                const x = bucket[a];
+                var b = a;
+                while (b > 0 and bucket[b - 1][0] > x[0]) : (b -= 1) bucket[b] = bucket[b - 1];
+                bucket[b] = x;
+            }
+            // Merge into the compacted prefix; `n <= off[v]` so the write never passes the read.
+            const first = n;
+            for (bucket) |sg| {
+                if (n > first and sg[0] <= flat[n - 1][1] + 1) {
+                    flat[n - 1][1] = @max(flat[n - 1][1], sg[1]);
+                } else {
+                    flat[n] = sg;
+                    n += 1;
+                }
+            }
+            const iv = &intervals[v];
+            // The segments must stay inside the hull the rest of the allocator reasons about.
+            if (!iv.has_range or flat[first][0] < iv.start or flat[n - 1][1] > iv.end) return error.MirVerifyFailed;
+            iv.segs = flat[first..n];
+        }
+        segs_flat = flat;
+    }
+
     for (intervals) |*iv| {
         if (!iv.has_range) continue;
         const len: u64 = @max(@as(u64, 1), iv.end - iv.start + 1);
         const raw_w: u64 = @as(u64, iv.use_count) * @as(u64, iv.loop_weight) * @as(u64, cost_model.spill_cost);
         iv.spill_cost = @max(@as(u64, 1), (raw_w * 64) / len);
         const bank = bankOf(iv.class);
-        for (calls.items) |c| {
+        // Both conditions below need `start <= c.pos < end`; `calls` is in increasing `pos` order
+        // (built in block order), so start at the first site at or after `start` (M05P/P2.3).
+        var c_lo: usize = 0;
+        var c_hi: usize = calls.items.len;
+        while (c_lo < c_hi) {
+            const mid = c_lo + (c_hi - c_lo) / 2;
+            if (calls.items[mid].pos < iv.start) c_lo = mid + 1 else c_hi = mid;
+        }
+        for (calls.items[c_lo..]) |c| {
+            if (c.pos >= iv.end) break;
             // Non-call clobbers (fixed-register instructions) also exclude the instruction's own
             // early-clobber results; inputs whose last use is the instruction may still sit there.
             if (!c.is_call and iv.start <= c.pos and iv.end > c.pos) {
@@ -975,17 +1296,67 @@ pub fn allocateWithStrategy(
     @memset(locs, null);
 
     var res: RegAllocResult = .{ .strategy_used = strategy };
+    // M05P/P2.2: Identify rematerializable constants, addresses, and zero vec128 splats for O2+.
+    var remat_table: ?remat.RematTable = null;
+    defer if (remat_table) |*rt| rt.deinit();
+    if (strategy == .priority_backtracking and (n_vregs > 8 or calls.items.len > 0)) {
+        const rt = try remat.analyze(allocator, target, mfunc, intervals);
+        if (rt.count > 0) {
+            for (intervals) |*iv| {
+                if (!iv.has_range) continue;
+                if (rt.get(iv.vreg_idx) != null) {
+                    iv.spill_cost = @max(@as(u64, 1), iv.spill_cost / 2);
+                }
+            }
+        }
+        remat_table = rt;
+    }
+    const rt_ptr: ?*const remat.RematTable = if (remat_table) |*rt| rt else null;
+
+    // Move/tie affinity is bank-independent: built once per function, shared by both banks.
+    var aff = try Affinity.build(allocator, mfunc, intervals.len);
+    defer aff.deinit(allocator);
     switch (strategy) {
         .linear_scan => {
-            try scanBank(allocator, target, mfunc, intervals, .gpr, locs, &res);
-            try scanBank(allocator, target, mfunc, intervals, .fp, locs, &res);
+            try scanBank(allocator, &ri, mfunc, intervals, .gpr, locs, &res, &aff);
+            try scanBank(allocator, &ri, mfunc, intervals, .fp, locs, &res, &aff);
         },
         .priority_backtracking => {
-            const gpr_ok = try scanBankBacktracking(allocator, target, mfunc, intervals, .gpr, locs, &res);
-            const fp_ok = try scanBankBacktracking(allocator, target, mfunc, intervals, .fp, locs, &res);
+            const gpr_ok = try scanBankBacktracking(allocator, &ri, mfunc, intervals, .gpr, locs, &res, &aff, rt_ptr);
+            const fp_ok = try scanBankBacktracking(allocator, &ri, mfunc, intervals, .fp, locs, &res, &aff, rt_ptr);
             if (!gpr_ok or !fp_ok) res.strategy_used = .linear_scan;
         },
     }
+    countMoves(mfunc, locs, &res);
+
+    // M05P/P2.1: Loop-boundary spill promotion and call-free live-range splitting for O2+.
+    var split_plan: ?split.SplitPlan = null;
+    defer if (split_plan) |*p| p.deinit();
+    if (strategy == .priority_backtracking and res.spill_slot_count > 0) {
+        const p = try split.plan(
+            allocator,
+            target,
+            &ri,
+            mfunc,
+            blk_start,
+            blk_end,
+            preds,
+            def_sets,
+            live_in,
+            live_out,
+            intervals,
+            calls.items,
+            entry_fixed_uses.items,
+            locs,
+        );
+        res.used_callee_saved_gpr_mask |= p.used_callee_saved_gpr_mask;
+        res.used_callee_saved_fp_mask |= p.used_callee_saved_fp_mask;
+        split_plan = p;
+    }
+    if (remat_table) |*rt| {
+        if (res.remat_count > 0) try rt.buildDefSkipMap();
+    }
+    const sp_ptr: ?*const split.SplitPlan = if (split_plan) |*p| p else null;
 
     for (locs) |loc_opt| {
         const loc = loc_opt orelse continue;
@@ -1019,6 +1390,9 @@ pub fn allocateWithStrategy(
     const PostDefMove = struct { dst: parallel_copy.MoveLoc, src: parallel_copy.MoveLoc, class: mir.RegClass };
     var post_def_moves: std.ArrayList(PostDefMove) = .empty;
     defer post_def_moves.deinit(allocator);
+    const PostSeqRemat = struct { dst: abi.PReg, entry: remat.RematEntry };
+    var post_seq_remats: std.ArrayList(PostSeqRemat) = .empty;
+    defer post_seq_remats.deinit(allocator);
 
     for (mfunc.block_order.items) |bid| {
         const b_idx = bid.toIndex().?;
@@ -1028,7 +1402,39 @@ pub fn allocateWithStrategy(
 
         new_insts.clearRetainingCapacity();
 
-        for (orig_ids) |inst_id| {
+        if (sp_ptr) |sp| {
+            for (sp.entry_moves[b_idx].items) |mv| {
+                const dst: parallel_copy.MoveLoc = if (mv.is_store) .{ .stack = mv.slot } else .{ .reg = .{ .preg = mv.reg } };
+                const src: parallel_copy.MoveLoc = if (mv.is_store) .{ .reg = .{ .preg = mv.reg } } else .{ .stack = mv.slot };
+                try emitSingleMove(&ri, mfunc, &new_insts, dst, src, mv.class, &res);
+            }
+        }
+
+        for (orig_ids, 0..) |inst_id, inst_i| {
+            const pos = blk_start[b_idx] + 2 * @as(u32, @intCast(inst_i));
+            if (sp_ptr) |sp| {
+                if (inst_i + 1 == orig_ids.len) {
+                    // Emit stores before reloads so back-to-back loops on the same slot stay coherent.
+                    for (sp.pre_term_moves[b_idx].items) |mv| {
+                        if (!mv.is_store) continue;
+                        try emitSingleMove(&ri, mfunc, &new_insts, .{ .stack = mv.slot }, .{ .reg = .{ .preg = mv.reg } }, mv.class, &res);
+                    }
+                    for (sp.pre_term_moves[b_idx].items) |mv| {
+                        if (mv.is_store) continue;
+                        try emitSingleMove(&ri, mfunc, &new_insts, .{ .reg = .{ .preg = mv.reg } }, .{ .stack = mv.slot }, mv.class, &res);
+                    }
+                }
+                for (sp.reloadsAt(b_idx, pos)) |mv| {
+                    try emitSingleMove(&ri, mfunc, &new_insts, .{ .reg = .{ .preg = mv.reg } }, .{ .stack = mv.slot }, mv.class, &res);
+                }
+            }
+            // M05P/P2.2: Skip defining instructions of rematerialized vregs (re-emitted at uses).
+            if (rt_ptr) |rt| {
+                if (rt.vregDefinedBy(inst_id)) |rv| {
+                    if (locs[rv] != null and locs[rv].? == .remat) continue;
+                }
+            }
+
             const inst = mfunc.insts.items[inst_id.toIndex().?];
             const orig_ops = mfunc.instOperands(inst_id);
             saved_ops.clearRetainingCapacity();
@@ -1037,8 +1443,25 @@ pub fn allocateWithStrategy(
 
             switch (inst.op) {
                 .copy => {
-                    const dst_info = try regOperandToMoveLoc(ops[0].kind.reg, locs, mfunc);
-                    const src_info = try regOperandToMoveLoc(ops[1].kind.reg, locs, mfunc);
+                    if (ops[1].kind == .reg and ops[1].kind.reg == .vreg) {
+                        const sv_idx: u32 = @intCast(ops[1].kind.reg.vreg.toIndex().?);
+                        if (locs[sv_idx] != null and locs[sv_idx].? == .remat) {
+                            const entry = rt_ptr.?.get(sv_idx).?;
+                            const dst_info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, ops[0].kind.reg, locs, mfunc);
+                            switch (dst_info.ml) {
+                                .reg => |dr| try remat.emitRemat(&ri, mfunc, target, &new_insts, entry, dr.preg),
+                                .stack => |slot| {
+                                    const s0 = if (bankOf(entry.class) == .gpr) ri.gpr_scratch[0] else ri.fp_scratch[0];
+                                    try remat.emitRemat(&ri, mfunc, target, &new_insts, entry, s0);
+                                    try emitSingleMove(&ri, mfunc, &new_insts, .{ .stack = slot }, .{ .reg = .{ .preg = s0 } }, entry.class, &res);
+                                },
+                                .imm => return error.ImpossibleConstraint,
+                            }
+                            continue;
+                        }
+                    }
+                    const dst_info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, ops[0].kind.reg, locs, mfunc);
+                    const src_info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, ops[1].kind.reg, locs, mfunc);
                     // A fixed physical register has no class of its own: size the move by the vreg side
                     // (an entry `i32` parameter copied into a spilled gpr32 slot must store 4 bytes,
                     // a vector parameter all 16). Between two vregs the narrower class wins: a
@@ -1059,14 +1482,23 @@ pub fn allocateWithStrategy(
                     gpr_moves.clearRetainingCapacity();
                     fp_moves.clearRetainingCapacity();
                     post_def_moves.clearRetainingCapacity();
+                    post_seq_remats.clearRetainingCapacity();
 
                     if (ops.len > 0 and ops[0].kind == .reg) {
-                        const fn_info = try regOperandToMoveLoc(ops[0].kind.reg, locs, mfunc);
-                        try gpr_moves.append(allocator, .{
-                            .dst = .{ .reg = .{ .preg = ri.gpr_scratch[1] } },
-                            .src = fn_info.ml,
-                            .class = .gpr64,
-                        });
+                        const remat_fn: ?remat.RematEntry = if (ops[0].kind.reg == .vreg) blk: {
+                            const fv: u32 = @intCast(ops[0].kind.reg.vreg.toIndex().?);
+                            break :blk if (locs[fv] != null and locs[fv].? == .remat) rt_ptr.?.get(fv).? else null;
+                        } else null;
+                        if (remat_fn) |entry| {
+                            try post_seq_remats.append(allocator, .{ .dst = ri.gpr_scratch[1], .entry = entry });
+                        } else {
+                            const fn_info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, ops[0].kind.reg, locs, mfunc);
+                            try gpr_moves.append(allocator, .{
+                                .dst = .{ .reg = .{ .preg = ri.gpr_scratch[1] } },
+                                .src = fn_info.ml,
+                                .class = .gpr64,
+                            });
+                        }
                         ops[0] = .{
                             .kind = .{ .reg = .{ .preg = ri.gpr_scratch[1] } },
                             .role = .use,
@@ -1079,20 +1511,28 @@ pub fn allocateWithStrategy(
                         if (op.constraint != .fixed) continue;
                         const fp_reg = op.constraint.fixed;
                         if (op.role == .use) {
-                            const arg_info = try regOperandToMoveLoc(op.kind.reg, locs, mfunc);
-                            const mv: parallel_copy.ParallelMove = .{
-                                .dst = .{ .reg = .{ .preg = fp_reg } },
-                                .src = arg_info.ml,
-                                .class = arg_info.class,
-                            };
-                            if (fp_reg.bank == .fp) {
-                                try fp_moves.append(allocator, mv);
+                            const remat_arg: ?remat.RematEntry = if (op.kind.reg == .vreg) blk: {
+                                const av: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
+                                break :blk if (locs[av] != null and locs[av].? == .remat) rt_ptr.?.get(av).? else null;
+                            } else null;
+                            if (remat_arg) |entry| {
+                                try post_seq_remats.append(allocator, .{ .dst = fp_reg, .entry = entry });
                             } else {
-                                try gpr_moves.append(allocator, mv);
+                                const arg_info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, op.kind.reg, locs, mfunc);
+                                const mv: parallel_copy.ParallelMove = .{
+                                    .dst = .{ .reg = .{ .preg = fp_reg } },
+                                    .src = arg_info.ml,
+                                    .class = arg_info.class,
+                                };
+                                if (fp_reg.bank == .fp) {
+                                    try fp_moves.append(allocator, mv);
+                                } else {
+                                    try gpr_moves.append(allocator, mv);
+                                }
                             }
                             op.kind = .{ .reg = .{ .preg = fp_reg } };
                         } else if (op.role == .def) {
-                            const res_info = try regOperandToMoveLoc(op.kind.reg, locs, mfunc);
+                            const res_info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, op.kind.reg, locs, mfunc);
                             try post_def_moves.append(allocator, .{
                                 .dst = res_info.ml,
                                 .src = .{ .reg = .{ .preg = fp_reg } },
@@ -1110,6 +1550,14 @@ pub fn allocateWithStrategy(
                     defer allocator.free(fp_seq);
                     try emitSeqMoves(&ri, mfunc, &new_insts, fp_seq, &res);
 
+                    // Emit FP remats before GPR remats so gpr_scratch[0] is free for const_fp/fconst.
+                    for (post_seq_remats.items) |pr| {
+                        if (remat.RematTable.clobbersGprScratch0(pr.entry)) try remat.emitRemat(&ri, mfunc, target, &new_insts, pr.entry, pr.dst);
+                    }
+                    for (post_seq_remats.items) |pr| {
+                        if (!remat.RematTable.clobbersGprScratch0(pr.entry)) try remat.emitRemat(&ri, mfunc, target, &new_insts, pr.entry, pr.dst);
+                    }
+
                     const new_call_id = try mfunc.createInst(inst, ops);
                     try new_insts.append(allocator, new_call_id);
 
@@ -1121,20 +1569,29 @@ pub fn allocateWithStrategy(
                 .ret => {
                     gpr_moves.clearRetainingCapacity();
                     fp_moves.clearRetainingCapacity();
+                    post_seq_remats.clearRetainingCapacity();
 
                     for (ops) |*op| {
                         if (op.kind != .reg or op.constraint != .fixed) continue;
                         const fp_reg = op.constraint.fixed;
-                        const info = try regOperandToMoveLoc(op.kind.reg, locs, mfunc);
-                        const mv: parallel_copy.ParallelMove = .{
-                            .dst = .{ .reg = .{ .preg = fp_reg } },
-                            .src = info.ml,
-                            .class = info.class,
-                        };
-                        if (fp_reg.bank == .fp) {
-                            try fp_moves.append(allocator, mv);
+                        const remat_ret: ?remat.RematEntry = if (op.kind.reg == .vreg) blk: {
+                            const rv: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
+                            break :blk if (locs[rv] != null and locs[rv].? == .remat) rt_ptr.?.get(rv).? else null;
+                        } else null;
+                        if (remat_ret) |entry| {
+                            try post_seq_remats.append(allocator, .{ .dst = fp_reg, .entry = entry });
                         } else {
-                            try gpr_moves.append(allocator, mv);
+                            const info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, op.kind.reg, locs, mfunc);
+                            const mv: parallel_copy.ParallelMove = .{
+                                .dst = .{ .reg = .{ .preg = fp_reg } },
+                                .src = info.ml,
+                                .class = info.class,
+                            };
+                            if (fp_reg.bank == .fp) {
+                                try fp_moves.append(allocator, mv);
+                            } else {
+                                try gpr_moves.append(allocator, mv);
+                            }
                         }
                         op.kind = .{ .reg = .{ .preg = fp_reg } };
                     }
@@ -1146,6 +1603,13 @@ pub fn allocateWithStrategy(
                     const fp_seq = try parallel_copy.resolveParallelMoves(allocator, fp_moves.items, .{ .reg = .{ .preg = ri.fp_scratch[0] } });
                     defer allocator.free(fp_seq);
                     try emitSeqMoves(&ri, mfunc, &new_insts, fp_seq, &res);
+
+                    for (post_seq_remats.items) |pr| {
+                        if (remat.RematTable.clobbersGprScratch0(pr.entry)) try remat.emitRemat(&ri, mfunc, target, &new_insts, pr.entry, pr.dst);
+                    }
+                    for (post_seq_remats.items) |pr| {
+                        if (!remat.RematTable.clobbersGprScratch0(pr.entry)) try remat.emitRemat(&ri, mfunc, target, &new_insts, pr.entry, pr.dst);
+                    }
 
                     const new_ret_id = try mfunc.createInst(inst, ops);
                     try new_insts.append(mfunc.allocator, new_ret_id);
@@ -1161,18 +1625,60 @@ pub fn allocateWithStrategy(
                     pre_fixed_moves.clearRetainingCapacity();
                     post_def_moves.clearRetainingCapacity();
 
-                    // First pass: resolve uses and tied_def_use inputs.
+                    // Pass 1a: resolve FP/vec remats FIRST so gpr_scratch[0] is free for const_fp/fconst.
+                    if (rt_ptr) |rt| {
+                        for (ops) |*op| {
+                            if (op.role != .use) continue;
+                            if (op.kind != .reg or op.kind.reg != .vreg) continue;
+                            const vr = op.kind.reg.vreg;
+                            const v_idx: u32 = @intCast(vr.toIndex().?);
+                            if (locs[v_idx] == null or locs[v_idx].? != .remat) continue;
+                            const entry = rt.get(v_idx).?;
+                            if (!remat.RematTable.clobbersGprScratch0(entry)) continue;
+                            if (op.constraint == .fixed) {
+                                try remat.emitRemat(&ri, mfunc, target, &new_insts, entry, op.constraint.fixed);
+                                op.kind = .{ .reg = .{ .preg = op.constraint.fixed } };
+                                continue;
+                            }
+                            var existing: ?abi.PReg = null;
+                            for (0..reloaded_count) |rli| {
+                                if (mir.VReg.eql(reloaded_vregs[rli], vr)) {
+                                    existing = reloaded_pregs[rli];
+                                    break;
+                                }
+                            }
+                            const scratch = existing orelse blk: {
+                                if (next_fp_scratch >= ri.fp_scratch.len) return error.ScratchExhausted;
+                                const r = ri.fp_scratch[next_fp_scratch];
+                                next_fp_scratch += 1;
+                                try remat.emitRemat(&ri, mfunc, target, &new_insts, entry, r);
+                                if (reloaded_count < reloaded_vregs.len) {
+                                    reloaded_vregs[reloaded_count] = vr;
+                                    reloaded_pregs[reloaded_count] = r;
+                                    reloaded_count += 1;
+                                }
+                                break :blk r;
+                            };
+                            op.kind = .{ .reg = .{ .preg = scratch } };
+                        }
+                    }
+
+                    // Pass 1b: resolve remaining uses (GPR remats, regs, stacks) and tied_def_use inputs.
                     for (ops) |*op| {
                         if (op.role != .use and op.role != .tied_def_use) continue;
                         if (op.kind != .reg or op.kind.reg != .vreg) continue;
                         const vr = op.kind.reg.vreg;
-                        const v_idx = vr.toIndex().?;
-                        const loc = locs[v_idx] orelse return error.ImpossibleConstraint;
+                        const v_idx: u32 = @intCast(vr.toIndex().?);
+                        const loc = effectiveLoc(sp_ptr, b_idx, pos, v_idx, locs) orelse return error.ImpossibleConstraint;
                         const rc = canonicalMoveClass(mfunc.vregs.items[v_idx]);
 
                         if (op.constraint == .fixed) {
                             const fp_reg = op.constraint.fixed;
-                            try emitSingleMove(&ri, mfunc, &new_insts, .{ .reg = .{ .preg = fp_reg } }, locToMoveLoc(loc), rc, &res);
+                            if (loc == .remat) {
+                                try remat.emitRemat(&ri, mfunc, target, &new_insts, rt_ptr.?.get(v_idx).?, fp_reg);
+                            } else {
+                                try emitSingleMove(&ri, mfunc, &new_insts, .{ .reg = .{ .preg = fp_reg } }, locToMoveLoc(loc), rc, &res);
+                            }
                             op.kind = .{ .reg = .{ .preg = fp_reg } };
                             if (op.role == .tied_def_use and (loc != .reg or !abi.PReg.eql(loc.reg, fp_reg))) {
                                 try post_def_moves.append(allocator, .{ .dst = locToMoveLoc(loc), .src = .{ .reg = .{ .preg = fp_reg } }, .class = rc });
@@ -1183,6 +1689,37 @@ pub fn allocateWithStrategy(
                         switch (loc) {
                             .reg => |pr| {
                                 op.kind = .{ .reg = .{ .preg = pr } };
+                            },
+                            .remat => {
+                                const entry = rt_ptr.?.get(v_idx).?;
+                                var existing: ?abi.PReg = null;
+                                for (0..reloaded_count) |rli| {
+                                    if (mir.VReg.eql(reloaded_vregs[rli], vr)) {
+                                        existing = reloaded_pregs[rli];
+                                        break;
+                                    }
+                                }
+                                const scratch = existing orelse blk: {
+                                    const s = if (bankOf(entry.class) == .gpr) blk2: {
+                                        if (next_gpr_scratch >= ri.gpr_scratch.len) return error.ScratchExhausted;
+                                        const r = ri.gpr_scratch[next_gpr_scratch];
+                                        next_gpr_scratch += 1;
+                                        break :blk2 r;
+                                    } else blk2: {
+                                        if (next_fp_scratch >= ri.fp_scratch.len) return error.ScratchExhausted;
+                                        const r = ri.fp_scratch[next_fp_scratch];
+                                        next_fp_scratch += 1;
+                                        break :blk2 r;
+                                    };
+                                    try remat.emitRemat(&ri, mfunc, target, &new_insts, entry, s);
+                                    if (reloaded_count < reloaded_vregs.len) {
+                                        reloaded_vregs[reloaded_count] = vr;
+                                        reloaded_pregs[reloaded_count] = s;
+                                        reloaded_count += 1;
+                                    }
+                                    break :blk s;
+                                };
+                                op.kind = .{ .reg = .{ .preg = scratch } };
                             },
                             .stack => |slot| {
                                 var existing: ?abi.PReg = null;
@@ -1234,8 +1771,8 @@ pub fn allocateWithStrategy(
                         if (op.role != .def and op.role != .early_clobber_def) continue;
                         if (op.kind != .reg or op.kind.reg != .vreg) continue;
                         const vr = op.kind.reg.vreg;
-                        const v_idx = vr.toIndex().?;
-                        const loc = locs[v_idx] orelse return error.ImpossibleConstraint;
+                        const v_idx: u32 = @intCast(vr.toIndex().?);
+                        const loc = effectiveLoc(sp_ptr, b_idx, pos, v_idx, locs) orelse return error.ImpossibleConstraint;
                         const rc = canonicalMoveClass(mfunc.vregs.items[v_idx]);
 
                         switch (op.constraint) {
@@ -1263,6 +1800,7 @@ pub fn allocateWithStrategy(
                                 .reg => |pr| {
                                     op.kind = .{ .reg = .{ .preg = pr } };
                                 },
+                                .remat => unreachable,
                                 .stack => |slot| {
                                     const scratch = if (op.role == .def) blk: {
                                         if (bankOf(rc) == .gpr) {
@@ -1308,6 +1846,12 @@ pub fn allocateWithStrategy(
                         try emitSingleMove(&ri, mfunc, &new_insts, pm.dst, pm.src, pm.class, &res);
                     }
                 },
+            }
+
+            if (sp_ptr) |sp| {
+                for (sp.storesAt(b_idx, pos)) |mv| {
+                    try emitSingleMove(&ri, mfunc, &new_insts, .{ .stack = mv.slot }, .{ .reg = .{ .preg = mv.reg } }, mv.class, &res);
+                }
             }
         }
 
@@ -1525,7 +2069,7 @@ test "priority backtracking keeps high-density loop vregs in registers while spi
     var cold: [32]mir.VReg = undefined;
     for (&cold, 0..) |*cv, i| {
         cv.* = try mf.newVReg(.gpr64);
-        _ = try mf.appendInst(b_entry, .{ .op = .const_int }, &.{
+        _ = try mf.appendInst(b_entry, .{ .op = .target_op, .target_opcode = 2 }, &.{
             .{ .kind = .{ .reg = .{ .vreg = cv.* } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
             .{ .kind = .{ .imm_i64 = @intCast(i + 1) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
         });
@@ -1775,4 +2319,291 @@ test "H07 backtracking allocation keeps ABI-hinted values in their registers and
         }
     }
     try std.testing.expectEqual(@as(u32, 0), copies);
+}
+
+fn p23LoopFunc(mf: *mir.MFunction) !void {
+    // b0: n = x0; z = 0; jump b1(z)
+    // b1(i): t = op3 i (two-address tie to i); c = op5 t, n; branch c, b1(t), b2(t)
+    // b2(r): ret r in x0
+    // `i` is live into and out of b1 (the back edge redefines it), so its hull covers all of b1
+    // and overlaps `t`; their exact segments do not.
+    const b0 = try mf.createBlock();
+    const b1 = try mf.createBlock();
+    const b2 = try mf.createBlock();
+    const i = try mf.addBlockParam(b1, .gpr64);
+    const r = try mf.addBlockParam(b2, .gpr64);
+    const n = try mf.newVReg(.gpr64);
+    const z = try mf.newVReg(.gpr64);
+    const t = try mf.newVReg(.gpr64);
+    const c = try mf.newVReg(.gpr32);
+    const any64: mir.OperandConstraint = .{ .any_in_class = .gpr64 };
+    _ = try mf.appendInst(b0, .{ .op = .copy }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = n } }, .role = .def, .constraint = any64 },
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+    });
+    _ = try mf.appendInst(b0, .{ .op = .const_int }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = z } }, .role = .def, .constraint = any64 },
+        .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = any64 },
+    });
+    _ = try mf.appendInst(b0, .{ .op = .jump, .is_terminator = true }, &.{
+        .{ .kind = .{ .block = b1 }, .role = .use, .constraint = any64 },
+    });
+    try mf.addEdge(b0, b1, &.{z});
+    _ = try mf.appendInst(b1, .{ .op = .target_op, .target_opcode = 3, .tie_src = 1 }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = t } }, .role = .def, .constraint = any64 },
+        .{ .kind = .{ .reg = .{ .vreg = i } }, .role = .use, .constraint = any64 },
+    });
+    _ = try mf.appendInst(b1, .{ .op = .target_op, .target_opcode = 5 }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = c } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+        .{ .kind = .{ .reg = .{ .vreg = t } }, .role = .use, .constraint = any64 },
+        .{ .kind = .{ .reg = .{ .vreg = n } }, .role = .use, .constraint = any64 },
+    });
+    _ = try mf.appendInst(b1, .{ .op = .branch_cond, .is_terminator = true }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = c } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        .{ .kind = .{ .block = b1 }, .role = .use, .constraint = any64 },
+        .{ .kind = .{ .block = b2 }, .role = .use, .constraint = any64 },
+    });
+    try mf.addEdge(b1, b1, &.{t});
+    try mf.addEdge(b1, b2, &.{t});
+    _ = try mf.appendInst(b2, .{ .op = .ret, .is_terminator = true }, &.{
+        .{ .kind = .{ .reg = .{ .vreg = r } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+    });
+}
+
+test "P2.3 exact live segments coalesce a loop counter with its increment; hull-based linear scan cannot" {
+    var copies: [2]u32 = .{ 0, 0 };
+    var results: [2]RegAllocResult = undefined;
+    for ([_]AllocStrategy{ .priority_backtracking, .linear_scan }, 0..) |strategy, si| {
+        var mf = mir.MFunction.init(std.testing.allocator, .invalid);
+        defer mf.deinit();
+        try p23LoopFunc(&mf);
+        results[si] = try allocateWithStrategy(std.testing.allocator, target_mod.Target.x86_64_linux, &mf, strategy);
+        for (mf.blocks.items) |blk| {
+            for (blk.insts.items) |iid| {
+                if (mf.insts.items[iid.toIndex().?].op == .copy) copies[si] += 1;
+            }
+        }
+    }
+    // Backtracking: the entry copy, the tie and the back-edge copy land in one register. The exit
+    // copy `r <- t` stays: it sits before the branch, where `t` is still live into the back edge.
+    try std.testing.expect(results[0].moves_left <= 1);
+    try std.testing.expect(results[0].moves_coalesced >= 3);
+    try std.testing.expectEqual(@as(u32, 0), results[0].spill_slot_count);
+    // Linear scan keeps hulls, so `i` and `t` interfere and at least one move remains.
+    try std.testing.expect(results[1].moves_left > results[0].moves_left);
+    try std.testing.expect(copies[0] < copies[1]);
+}
+
+test "P2.3 segment interference: disjoint segments do not overlap, touching points do, block-local hulls fit in gaps" {
+    const a: LiveInterval = .{ .vreg_idx = 0, .class = .gpr64, .start = 0, .end = 20, .has_range = true, .segs = &.{ .{ 0, 4 }, .{ 15, 20 } } };
+    const b: LiveInterval = .{ .vreg_idx = 1, .class = .gpr64, .start = 5, .end = 14, .has_range = true, .segs = &.{.{ 5, 14 }} };
+    const c: LiveInterval = .{ .vreg_idx = 2, .class = .gpr64, .start = 4, .end = 6, .has_range = true, .segs = &.{.{ 4, 6 }} };
+    const h: LiveInterval = .{ .vreg_idx = 3, .class = .gpr64, .start = 6, .end = 7, .has_range = true };
+    const g: LiveInterval = .{ .vreg_idx = 4, .class = .gpr64, .start = 3, .end = 16, .has_range = true };
+    try std.testing.expect(!intervalsOverlap(&a, &b));
+    try std.testing.expect(!intervalsOverlap(&b, &a));
+    try std.testing.expect(intervalsOverlap(&a, &c));
+    try std.testing.expect(intervalsOverlap(&b, &c));
+    // A block-local interval (no segments) is one exact segment: it fits in a gap of `a`...
+    try std.testing.expect(!intervalsOverlap(&a, &h));
+    try std.testing.expect(!intervalsOverlap(&h, &a));
+    try std.testing.expect(intervalsOverlap(&b, &h));
+    // ...and one spanning the gap's edges, or two hull-only intervals that meet, interfere.
+    try std.testing.expect(intervalsOverlap(&a, &g));
+    try std.testing.expect(intervalsOverlap(&g, &h));
+}
+
+test "M05P/P2.4 cost-aware linear scan spill keeps hot interval and tie-breaks equal cost by furthest end" {
+    const target = target_mod.Target.x86_64_linux;
+    const ri = RegInfo.forTarget(target);
+
+    // Case 1: Two active intervals (r12 cold total_cost=1*1 end=18, r13 hot total_cost=5*10 end=24);
+    // incoming has total_cost=2*10 end=12. Evict the COLD one (r12), NOT the hot furthest-end one (r13)!
+    {
+        var two_ri = ri;
+        two_ri.alloc_gpr = (@as(u32, 1) << 12) | (@as(u32, 1) << 13);
+        two_ri.callee_gpr = two_ri.alloc_gpr;
+        var mf = mir.MFunction.init(std.testing.allocator, .invalid);
+        defer mf.deinit();
+        _ = try mf.newVReg(.gpr64);
+        _ = try mf.newVReg(.gpr64);
+        _ = try mf.newVReg(.gpr64);
+        const ivs = [_]LiveInterval{
+            .{ .vreg_idx = 0, .class = .gpr64, .start = 0, .end = 18, .has_range = true, .use_count = 1, .loop_weight = 1 },
+            .{ .vreg_idx = 1, .class = .gpr64, .start = 1, .end = 24, .has_range = true, .use_count = 5, .loop_weight = 10 },
+            .{ .vreg_idx = 2, .class = .gpr64, .start = 2, .end = 12, .has_range = true, .use_count = 2, .loop_weight = 10 },
+        };
+        var locs = [_]?AllocLocation{ null, null, null };
+        var res: RegAllocResult = .{};
+        var aff: Affinity = .{ .offsets = &.{}, .items = &.{} };
+        try scanBank(std.testing.allocator, &two_ri, &mf, &ivs, .gpr, &locs, &res, &aff);
+        try std.testing.expect(locs[0].? == .stack);
+        try std.testing.expect(locs[1].? == .reg);
+        try std.testing.expect(locs[2].? == .reg);
+    }
+
+    // Restrict allocatable GPRs to 1 register (r12) for case 2.
+    var one_ri = ri;
+    one_ri.alloc_gpr = (@as(u32, 1) << 12);
+    one_ri.callee_gpr = (@as(u32, 1) << 12);
+
+    // Case 2: Active hot interval (total_cost=5*10, end=20) vs colder incoming (total_cost=1*5, start=2, end=12, len>2):
+    // keep hot active interval and spill incoming.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, .invalid);
+        defer mf.deinit();
+        _ = try mf.newVReg(.gpr64);
+        _ = try mf.newVReg(.gpr64);
+        const ivs = [_]LiveInterval{
+            .{ .vreg_idx = 0, .class = .gpr64, .start = 0, .end = 20, .has_range = true, .use_count = 5, .loop_weight = 10 },
+            .{ .vreg_idx = 1, .class = .gpr64, .start = 2, .end = 12, .has_range = true, .use_count = 1, .loop_weight = 5 },
+        };
+        var locs = [_]?AllocLocation{ null, null };
+        var res: RegAllocResult = .{};
+        var aff: Affinity = .{ .offsets = &.{}, .items = &.{} };
+        try scanBank(std.testing.allocator, &one_ri, &mf, &ivs, .gpr, &locs, &res, &aff);
+        try std.testing.expect(locs[0].? == .reg);
+        try std.testing.expect(locs[1].? == .stack);
+    }
+
+    // Case 3: Equal total_cost tie-breaks by furthest end (two active r12 end=16 vs r13 end=24; evict r13).
+    {
+        var two_ri = ri;
+        two_ri.alloc_gpr = (@as(u32, 1) << 12) | (@as(u32, 1) << 13);
+        two_ri.callee_gpr = two_ri.alloc_gpr;
+        var mf = mir.MFunction.init(std.testing.allocator, .invalid);
+        defer mf.deinit();
+        _ = try mf.newVReg(.gpr64);
+        _ = try mf.newVReg(.gpr64);
+        _ = try mf.newVReg(.gpr64);
+        const ivs = [_]LiveInterval{
+            .{ .vreg_idx = 0, .class = .gpr64, .start = 0, .end = 16, .has_range = true, .use_count = 2, .loop_weight = 1 },
+            .{ .vreg_idx = 1, .class = .gpr64, .start = 1, .end = 24, .has_range = true, .use_count = 2, .loop_weight = 1 },
+            .{ .vreg_idx = 2, .class = .gpr64, .start = 2, .end = 10, .has_range = true, .use_count = 2, .loop_weight = 1 },
+        };
+        var locs = [_]?AllocLocation{ null, null, null };
+        var res: RegAllocResult = .{};
+        var aff: Affinity = .{ .offsets = &.{}, .items = &.{} };
+        try scanBank(std.testing.allocator, &two_ri, &mf, &ivs, .gpr, &locs, &res, &aff);
+        try std.testing.expect(locs[0].? == .reg);
+        try std.testing.expect(locs[1].? == .stack);
+        try std.testing.expect(locs[2].? == .reg);
+    }
+}
+
+test "M05P/P2.4 BitMatrix multi-word (>64 vregs) liveness, def-kill, and single-block self-loop" {
+    // 1. Single-block self-loop MUST NOT take the acyclic fast path: v0 is used before def on backedge.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, .invalid);
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const v_loop = try mf.newVReg(.gpr64);
+        // Use v_loop across a call in the same block while looping back to b0.
+        const v_use = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .copy }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = v_use } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .vreg = v_loop } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .const_int }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = v_loop } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_i64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .branch_cond, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = v_use } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .block = b0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        try mf.addEdge(b0, b0, &.{});
+        const res = try allocateWithStrategy(std.testing.allocator, target_mod.Target.x86_64_linux, &mf, .linear_scan);
+        try std.testing.expectEqual(@as(u32, 0), res.spill_slot_count);
+        // With correct liveness, v_loop is live across the loop edge AND defined before the branch;
+        // if acyclic fast path mistakenly ran, v_loop would not interfere with v_use? Verify with 2 blocks + call!
+    }
+
+    // 2. Multi-word (>64 vregs): 70 vregs in block 0, v69 defined and NOT live-out, v68 live into block 1.
+    // Mutating `out_w & ~def_row[w]` to `out_w` falsely propagates v68 into entry live_in even though b0 defines v68.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, .invalid);
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const b1 = try mf.createBlock();
+        var vregs: [70]mir.VReg = undefined;
+        for (&vregs) |*vr| vr.* = try mf.newVReg(.gpr64);
+
+        // b0 defines all 70 vregs before a call; only v68 is used in b1 (so b0's def kills v68 before entry).
+        _ = try mf.appendInst(b0, .{ .op = .const_int }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = vregs[0] } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_i64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .call, .is_call = true, .clobber_gpr_mask = 0x0cff }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = vregs[0] } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(7) } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .const_int }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = vregs[68] } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_i64 = 42 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .jump, .is_terminator = true }, &.{
+            .{ .kind = .{ .block = b1 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        try mf.addEdge(b0, b1, &.{});
+        _ = try mf.appendInst(b1, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = vregs[68] } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        const res = try allocateWithStrategy(std.testing.allocator, target_mod.Target.x86_64_linux, &mf, .linear_scan);
+        // If def-kill is broken, v68 appears live at b0 start (pos 0), crossing the call at pos 2,
+        // forcing a callee-saved register instead of a caller-saved register!
+        try std.testing.expectEqual(@as(u32, 0), res.used_callee_saved_gpr_mask);
+        try std.testing.expectEqual(@as(u32, 0), res.spill_slot_count);
+    }
+
+    // 3. Single-block self-loop with a call between entry and def: v_loop crosses the call ONLY via the backedge!
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, .invalid);
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const v_loop = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .nop }, &.{});
+        _ = try mf.appendInst(b0, .{ .op = .call, .is_call = true, .clobber_gpr_mask = 0x0cff }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = v_loop } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(7) } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .const_int }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = v_loop } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_i64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .branch_cond, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = v_loop } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .block = b0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        try mf.addEdge(b0, b0, &.{});
+        const res = try allocateWithStrategy(std.testing.allocator, target_mod.Target.x86_64_linux, &mf, .linear_scan);
+        // Backedge forces v_loop live-in at b0 start -> overlaps call -> must use a callee-saved GPR.
+        try std.testing.expect(res.used_callee_saved_gpr_mask != 0);
+    }
+}
+
+test "M05P/P2.4 bitmask pickFreeReg respects clobber_mask, fixed_hint, aff, and save-class preference" {
+    const ri = RegInfo.forTarget(target_mod.Target.x86_64_linux);
+    const aff: Affinity = .{ .offsets = &.{}, .items = &.{} };
+    const locs = [_]?AllocLocation{null};
+
+    // Caller-saved preferred when not crossing a call; callee-saved preferred when crossing a call.
+    const iv_nocall: LiveInterval = .{ .vreg_idx = 0, .class = .gpr64, .start = 0, .end = 2, .has_range = true, .crosses_call = false };
+    const r_caller = pickFreeReg(&ri, .gpr, &iv_nocall, 0, &aff, &locs).?;
+    try std.testing.expect(!ri.isCalleeSaved(.gpr, r_caller));
+
+    const iv_call: LiveInterval = .{ .vreg_idx = 0, .class = .gpr64, .start = 0, .end = 4, .has_range = true, .crosses_call = true };
+    const r_callee = pickFreeReg(&ri, .gpr, &iv_call, 0, &aff, &locs).?;
+    try std.testing.expect(ri.isCalleeSaved(.gpr, r_callee));
+
+    // clobber_mask excludes the hinted register.
+    const iv_clob: LiveInterval = .{
+        .vreg_idx = 0,
+        .class = .gpr64,
+        .start = 0,
+        .end = 4,
+        .has_range = true,
+        .clobber_mask = (@as(u32, 1) << 7),
+        .fixed_hint = abi.PReg.gpr(7),
+    };
+    const r_unclob = pickFreeReg(&ri, .gpr, &iv_clob, 0, &aff, &locs).?;
+    try std.testing.expect(r_unclob != 7);
 }

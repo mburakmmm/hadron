@@ -74,3 +74,28 @@ test "generated opcode schema integrity and resolution" {
     try std.testing.expectEqual(@as(?SplitMnemonic, null), resolveMnemonic("add.i32"));
     try std.testing.expectEqual(@as(?SplitMnemonic, null), resolveMnemonic("unknown.op"));
 }
+
+test "P5.1: O(1) fromId/info agree with a linear-scan reference over every u16 id" {
+    // Reference: the pre-P5.1 linear scans, kept here as the oracle.
+    const Ref = struct {
+        fn fromId(raw: u16) ?Opcode {
+            for (table) |entry| if (entry.id == raw) return entry.op;
+            return null;
+        }
+    };
+    var raw: u32 = 0;
+    while (raw <= std.math.maxInt(u16)) : (raw += 1) {
+        const id: u16 = @intCast(raw);
+        try std.testing.expectEqual(Ref.fromId(id), fromId(id));
+    }
+    // Ids that name no opcode must fail, not alias another entry.
+    try std.testing.expectEqual(@as(?Opcode, null), fromId(0));
+    try std.testing.expectEqual(@as(?Opcode, null), fromId(std.math.maxInt(u16)));
+
+    // `table` above is a by-value alias; `info` returns slots of the generated array itself.
+    for (&gen.table) |*entry| {
+        const got = info(entry.op);
+        try std.testing.expect(got == entry); // the op's own slot, not another entry
+        try std.testing.expectEqual(@backingInt(entry.op), got.id);
+    }
+}

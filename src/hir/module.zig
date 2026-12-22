@@ -163,7 +163,9 @@ pub const Function = struct {
     attrs: SymbolAttrs = .{},
     span: diag.SourceSpan = .{},
     params: std.ArrayList(ids.ValueId) = .empty,
+    param_exts: std.ArrayList(types.AbiExt) = .empty,
     result_types: std.ArrayList(ids.TypeId) = .empty,
+    result_exts: std.ArrayList(types.AbiExt) = .empty,
     blocks: std.ArrayList(Block) = .empty,
     block_order: std.ArrayList(ids.BlockId) = .empty,
     block_names: std.ArrayList(ids.SymbolId) = .empty,
@@ -210,6 +212,8 @@ pub const Function = struct {
         errdefer func.deinit(allocator);
 
         try func.result_types.appendSlice(allocator, result_types);
+        try func.result_exts.appendNTimes(allocator, .none, result_types.len);
+        try func.param_exts.appendNTimes(allocator, .none, param_types.len);
         try func.params.ensureUnusedCapacity(allocator, param_types.len);
         try func.values.ensureUnusedCapacity(allocator, param_types.len);
         try func.value_names.ensureUnusedCapacity(allocator, param_types.len);
@@ -232,7 +236,9 @@ pub const Function = struct {
             blk.deinit(allocator);
         }
         self.params.deinit(allocator);
+        self.param_exts.deinit(allocator);
         self.result_types.deinit(allocator);
+        self.result_exts.deinit(allocator);
         self.blocks.deinit(allocator);
         self.block_order.deinit(allocator);
         self.block_names.deinit(allocator);
@@ -247,6 +253,22 @@ pub const Function = struct {
         self.edge_arg_pool.deinit(allocator);
         self.switch_cases.deinit(allocator);
         self.shuffle_indices.deinit(allocator);
+    }
+
+    pub fn paramExt(self: *const Function, idx: usize) types.AbiExt {
+        return types.extAtSlice(self.param_exts.items, idx);
+    }
+
+    pub fn resultExt(self: *const Function, idx: usize) types.AbiExt {
+        return types.extAtSlice(self.result_exts.items, idx);
+    }
+
+    pub fn setParamExt(self: *Function, idx: usize, ext: types.AbiExt) void {
+        if (idx < self.param_exts.items.len) self.param_exts.items[idx] = ext;
+    }
+
+    pub fn setResultExt(self: *Function, idx: usize, ext: types.AbiExt) void {
+        if (idx < self.result_exts.items.len) self.result_exts.items[idx] = ext;
     }
 
     pub fn createBlock(

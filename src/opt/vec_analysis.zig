@@ -29,6 +29,11 @@ pub const LaneOp = enum {
     fsub,
     fmul,
     fdiv,
+    /// Shifts: only by a constant amount below the element width (no trap), which the loop
+    /// vectorizer checks; SLP does not form shift groups.
+    shl,
+    lshr,
+    ashr,
 
     pub fn fromOpcode(op: opcodes.Opcode) ?LaneOp {
         return switch (op) {
@@ -42,8 +47,15 @@ pub const LaneOp = enum {
             .fsub => .fsub,
             .fmul => .fmul,
             .fdiv => .fdiv,
+            .shl => .shl,
+            .lshr => .lshr,
+            .ashr => .ashr,
             else => null,
         };
+    }
+
+    pub fn isShift(self: LaneOp) bool {
+        return self == .shl or self == .lshr or self == .ashr;
     }
 
     pub fn opcode(self: LaneOp) opcodes.Opcode {
@@ -58,6 +70,9 @@ pub const LaneOp = enum {
             .fsub => .fsub,
             .fmul => .fmul,
             .fdiv => .fdiv,
+            .shl => .shl,
+            .lshr => .lshr,
+            .ashr => .ashr,
         };
     }
 
@@ -74,6 +89,8 @@ pub const LaneOp = enum {
             .mul => .int_mul,
             .fadd, .fsub, .fmul => .fp_alu,
             .fdiv => .fp_div,
+            .shl, .lshr => .shift_imm,
+            .ashr => .ashr_imm,
         };
     }
 };

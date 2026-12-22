@@ -6,6 +6,7 @@ const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
 const frame = @import("frame.zig");
 const selector = @import("selector.zig");
+const code_align = @import("../../target/code_align.zig");
 
 pub const SymFixup = struct {
     offset: u32,
@@ -91,6 +92,30 @@ fn emitImm64(cb: *encoder.CodeBuffer, w: encoder.Width, rd: abi.PReg, raw_val: u
     }
 }
 
+const LdStKind = union(enum) { gpr: encoder.MemSize, fp: encoder.FpWidth, q128 };
+
+/// Emits a load (`is_load`) or store of `rt` at the addressing mode given by the selector's
+/// optional trailing operands (M05P/P3.2): none = `[base]`; one immediate = `[base, #byte_off]`;
+/// register + immediate = `[base, idx{, lsl #log2(size)}]` with the immediate selecting scaling.
+fn emitLdSt(cb: *encoder.CodeBuffer, kind: LdStKind, is_load: bool, rt: abi.PReg, base: abi.PReg, extra: []const mir.MOperand) !void {
+    if (extra.len == 2) {
+        const idx = extra[0].kind.reg.preg;
+        const scaled = extra[1].kind.imm_u64 != 0;
+        _ = try cb.emit(switch (kind) {
+            .gpr => |ms| if (is_load) try encoder.ldrRegOffS(ms, rt, base, idx, scaled) else try encoder.strRegOffS(ms, rt, base, idx, scaled),
+            .fp => |fw| if (is_load) try encoder.ldrFpRegOffS(fw, rt, base, idx, scaled) else try encoder.strFpRegOffS(fw, rt, base, idx, scaled),
+            .q128 => if (is_load) try encoder.ldrQRegOff(rt, base, idx, scaled) else try encoder.strQRegOff(rt, base, idx, scaled),
+        });
+        return;
+    }
+    const off: u32 = if (extra.len == 1) std.math.cast(u32, extra[0].kind.imm_u64) orelse return error.ImmediateOutOfRange else 0;
+    _ = try cb.emit(switch (kind) {
+        .gpr => |ms| if (is_load) try encoder.ldrUOff(ms, rt, base, off) else try encoder.strUOff(ms, rt, base, off),
+        .fp => |fw| if (is_load) try encoder.ldrFpUOff(fw, rt, base, off) else try encoder.strFpUOff(fw, rt, base, off),
+        .q128 => if (is_load) try encoder.ldrQRegUOff(rt, base, off) else try encoder.strQRegUOff(rt, base, off),
+    });
+}
+
 fn emitAddSpOffset(cb: *encoder.CodeBuffer, dst: abi.PReg, src: abi.PReg, offset: u32) !void {
     if (offset == 0) {
         if (!abi.PReg.eql(dst, src)) {
@@ -174,6 +199,77 @@ fn emitStackStore(cb: *encoder.CodeBuffer, rc: mir.RegClass, rt: abi.PReg, sp_of
             _ = try cb.emit(try encoder.strUOff(ms, rt, base_reg, imm_off));
         },
         .gpr64, .flags => _ = try cb.emit(try encoder.strUOff(.x64, rt, base_reg, imm_off)),
+    }
+}
+
+/// M05P/P3.1: emits the flag-setting part of a compare-and-set op (`cmp_set*` operands
+/// `[a, b, cond]`, `cmp_set_imm*` operands `[a, imm12, shift12, cmn, cond]`, both without the def)
+/// and returns the condition that holds when the compare is true.
+fn emitCompare(cb: *encoder.CodeBuffer, aop: selector.AArch64Op, ops: []const mir.MOperand) !encoder.Cond {
+    switch (aop) {
+        .cmp_set32, .cmp_set64 => {
+            const w: encoder.Width = if (aop == .cmp_set64) .x64 else .w32;
+            _ = try cb.emit(try encoder.cmpReg(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg));
+            return @fromBackingInt(@intCast(@as(u4, @intCast(ops[2].kind.imm_u64))));
+        },
+        .cmp_set_imm32, .cmp_set_imm64 => {
+            const w: encoder.Width = if (aop == .cmp_set_imm64) .x64 else .w32;
+            const imm12: u32 = @intCast(ops[1].kind.imm_u64);
+            const sh = ops[2].kind.imm_u64 != 0;
+            _ = try cb.emit(if (ops[3].kind.imm_u64 != 0)
+                try encoder.cmnImm(w, ops[0].kind.reg.preg, imm12, sh)
+            else
+                try encoder.cmpImmSh(w, ops[0].kind.reg.preg, imm12, sh));
+            return @fromBackingInt(@intCast(@as(u4, @intCast(ops[4].kind.imm_u64))));
+        },
+        else => return error.UnsupportedOpcode,
+    }
+}
+
+/// `x == 0` / `x != 0` compares (immediate 0, eq/ne) that `cbz`/`cbnz` can test directly.
+fn zeroTest(aop: selector.AArch64Op, ops: []const mir.MOperand) ?struct { eq: bool, width: encoder.Width, reg: abi.PReg } {
+    if (aop != .cmp_set_imm32 and aop != .cmp_set_imm64) return null;
+    if (ops[1].kind.imm_u64 != 0) return null;
+    const cond: encoder.Cond = @fromBackingInt(@intCast(@as(u4, @intCast(ops[4].kind.imm_u64))));
+    if (cond != .eq and cond != .ne) return null;
+    return .{ .eq = cond == .eq, .width = if (aop == .cmp_set_imm64) .x64 else .w32, .reg = ops[0].kind.reg.preg };
+}
+
+/// M05P/P3.1 two-way branch: `cond_fix` (kind/cond/width/reg; offset and target filled here) to
+/// `then_blk`, otherwise `else_blk`. When `then_blk` is the next block the condition is inverted
+/// and the else edge is taken instead, so only one branch is emitted; `b` is added only when the
+/// remaining target is not the next block.
+fn emitTwoWay(cb: *encoder.CodeBuffer, allocator: std.mem.Allocator, cond_fix: encoder.BranchFixup, then_blk: mir.MBlockId, else_blk: mir.MBlockId, next_blk_id: ?mir.MBlockId) !void {
+    const is_next = struct {
+        fn f(b: mir.MBlockId, n: ?mir.MBlockId) bool {
+            return n != null and mir.MBlockId.eql(b, n.?);
+        }
+    }.f;
+    var fix = cond_fix;
+    var taken = then_blk;
+    var other = else_blk;
+    if (is_next(then_blk, next_blk_id) and !mir.MBlockId.eql(then_blk, else_blk)) {
+        fix.kind = switch (fix.kind) {
+            .cbz19 => .cbnz19,
+            .cbnz19 => .cbz19,
+            .bcond19 => .bcond19,
+            .b26 => unreachable,
+        };
+        fix.cond = fix.cond.invert();
+        taken = else_blk;
+        other = then_blk;
+    }
+    fix.target_block = @intCast(taken.toIndex().?);
+    fix.offset = try cb.emit(switch (fix.kind) {
+        .bcond19 => try encoder.bCond(fix.cond, 0),
+        .cbz19 => try encoder.cbz(fix.width, fix.reg, 0),
+        .cbnz19 => try encoder.cbnz(fix.width, fix.reg, 0),
+        .b26 => unreachable,
+    });
+    try cb.branch_fixups.append(allocator, fix);
+    if (!is_next(other, next_blk_id)) {
+        const off_b = try cb.emit(try encoder.b(0));
+        try cb.branch_fixups.append(allocator, .{ .offset = off_b, .kind = .b26, .target_block = @intCast(other.toIndex().?) });
     }
 }
 
@@ -547,11 +643,10 @@ fn emitTargetOp(
             _ = try cb.emit(encoder.brk(1));
             try patchLocalCbnz(cb, br_nz, w, rhs, cb.currentOffset());
 
-            // Check INT_MIN / -1 signed division overflow trap.
-            const t_min = (try pickFreeTempGpr(ops, &.{ lhs, rhs }));
-            try emitImm64(cb, w, t_min, std.math.maxInt(u64));
-            _ = try cb.emit(try encoder.cmpReg(w, rhs, t_min));
+            // Check INT_MIN / -1 signed division overflow trap (M05P/A64Q2: `cmn #1`).
+            _ = try cb.emit(try encoder.cmnImm(w, rhs, 1, false));
             const br_not_neg1 = try cb.emit(try encoder.bCond(.ne, 0));
+            const t_min = (try pickFreeTempGpr(ops, &.{ lhs, rhs }));
             try emitImm64(cb, w, t_min, signedMinForBits(bits));
             _ = try cb.emit(try encoder.cmpReg(w, lhs, t_min));
             const br_not_min = try cb.emit(try encoder.bCond(.ne, 0));
@@ -585,6 +680,16 @@ fn emitTargetOp(
             _ = try cb.emit(word);
         },
 
+        .shift_imm => {
+            const kind: selector.ShiftImmKind = @fromBackingInt(@intCast(@as(u8, @intCast(ops[2].kind.imm_u64))));
+            const w: encoder.Width = if (ops[4].kind.imm_u64 != 0) .x64 else .w32;
+            const amt: u6 = @intCast(ops[3].kind.imm_u64);
+            _ = try cb.emit(try switch (kind) {
+                .lsl => encoder.lslImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt),
+                .lsr => encoder.lsrImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt),
+                .asr => encoder.asrImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt),
+            });
+        },
         .ror32 => _ = try cb.emit(try encoder.rorv(.w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
         .ror64 => _ = try cb.emit(try encoder.rorv(.x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
         .clz32 => _ = try cb.emit(try encoder.clz(.w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
@@ -595,41 +700,20 @@ fn emitTargetOp(
         .rev64 => _ = try cb.emit(try encoder.rev(.x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
 
         .popcnt32, .popcnt64 => {
+            // M05P/A64Q2: baseline ARMv8-A AdvSIMD 4-insn popcount.
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t0 = dst;
-            const t1 = (try pickFreeTempGpr(ops, &.{t0}));
-            const t2 = (try pickFreeTempGpr(ops, &.{ t0, t1 }));
-
+            const t_fp = (try pickFreeTempFp(ops, &.{}));
             if (aop == .popcnt32) {
-                _ = try cb.emit(try encoder.movReg(.w32, t0, src));
-            } else if (!abi.PReg.eql(t0, src)) {
-                _ = try cb.emit(try encoder.movReg(.x64, t0, src));
+                // FMOV Sd, Wn zero-extends bits [127:32] of Vd, counting only the low 32 bits.
+                _ = try cb.emit(try encoder.fmovFromGpr(.s32, .w32, t_fp, src));
+            } else {
+                _ = try cb.emit(try encoder.fmovFromGpr(.d64, .x64, t_fp, src));
             }
-            // x = x - ((x >> 1) & 0x5555...)
-            _ = try cb.emit(try encoder.movz(.x64, t2, 1, 0));
-            _ = try cb.emit(try encoder.lsrv(.x64, t1, t0, t2));
-            try emitImm64(cb, .x64, t2, 0x5555_5555_5555_5555);
-            _ = try cb.emit(try encoder.andReg(.x64, t1, t1, t2));
-            _ = try cb.emit(try encoder.subReg(.x64, t0, t0, t1));
-            // x = (x & 0x3333...) + ((x >> 2) & 0x3333...)
-            _ = try cb.emit(try encoder.movz(.x64, t2, 2, 0));
-            _ = try cb.emit(try encoder.lsrv(.x64, t1, t0, t2));
-            try emitImm64(cb, .x64, t2, 0x3333_3333_3333_3333);
-            _ = try cb.emit(try encoder.andReg(.x64, t0, t0, t2));
-            _ = try cb.emit(try encoder.andReg(.x64, t1, t1, t2));
-            _ = try cb.emit(try encoder.addReg(.x64, t0, t0, t1));
-            // x = (x + (x >> 4)) & 0x0f0f...
-            _ = try cb.emit(try encoder.movz(.x64, t2, 4, 0));
-            _ = try cb.emit(try encoder.lsrv(.x64, t1, t0, t2));
-            _ = try cb.emit(try encoder.addReg(.x64, t0, t0, t1));
-            try emitImm64(cb, .x64, t2, 0x0f0f_0f0f_0f0f_0f0f);
-            _ = try cb.emit(try encoder.andReg(.x64, t0, t0, t2));
-            // res = (x * 0x0101...) >> 56
-            try emitImm64(cb, .x64, t1, 0x0101_0101_0101_0101);
-            _ = try cb.emit(try encoder.mul(.x64, t0, t0, t1));
-            _ = try cb.emit(try encoder.movz(.x64, t2, 56, 0));
-            _ = try cb.emit(try encoder.lsrv(.x64, dst, t0, t2));
+            _ = try cb.emit(try encoder.cntVec8B(t_fp, t_fp));
+            _ = try cb.emit(try encoder.addvVec8B(t_fp, t_fp));
+            // UMOV Wd, Vn.B[0] zero-extends to 64-bit Xd.
+            _ = try cb.emit(try encoder.umovGprFromVec(.b16, dst, t_fp, 0));
         },
 
         .cmp_set32, .cmp_set64 => {
@@ -639,6 +723,12 @@ fn emitTargetOp(
             _ = try cb.emit(try encoder.cset(.w32, ops[0].kind.reg.preg, cond));
         },
 
+        .csel_cmp32, .csel_cmp64 => {
+            const w: encoder.Width = if (aop == .csel_cmp64) .x64 else .w32;
+            const cmp_op: selector.AArch64Op = @fromBackingInt(@intCast(ops[3].kind.imm_u64));
+            const cond = try emitCompare(cb, cmp_op, ops[4..]);
+            _ = try cb.emit(try encoder.csel(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, cond));
+        },
         .csel32, .csel64 => {
             const w: encoder.Width = if (aop == .csel64) .x64 else .w32;
             _ = try cb.emit(try encoder.cmpImm(.w32, ops[1].kind.reg.preg, 0));
@@ -743,6 +833,36 @@ fn emitTargetOp(
             // Temps are allocator-provided early-clobber defs (ops[4..7]).
             const t_ovf = ops[4].kind.reg.preg;
             const t_sign = ops[5].kind.reg.preg;
+
+            // Branchless full-width add/sub: flags from `adds`/`subs`, then one conditional select.
+            // Signed overflow means the exact result has `lhs`'s sign, so the saturated value is
+            // `(lhs >> (bits-1)) ^ MAX` (MIN for negative `lhs`, MAX otherwise), computed into the
+            // early-clobber `t_sign` before `dst` (which may alias `lhs`/`rhs`) is written.
+            if ((bits == 32 or bits == 64) and ck != .mul_s and ck != .mul_u) {
+                switch (ck) {
+                    .add_s, .sub_s => {
+                        _ = try cb.emit(try encoder.asrImm(w, t_sign, lhs, @intCast(bits - 1)));
+                        _ = try cb.emit(try encoder.eorImm(w, t_sign, t_sign, encoder.encodeLogicalImm(w, signedMaxForBits(bits)).?));
+                        if (ck == .add_s)
+                            _ = try cb.emit(try encoder.addsReg(w, dst, lhs, rhs))
+                        else
+                            _ = try cb.emit(try encoder.subsReg(w, dst, lhs, rhs));
+                        _ = try cb.emit(try encoder.csel(w, dst, t_sign, dst, .vs));
+                    },
+                    // Carry set on unsigned add overflow: all ones.
+                    .add_u => {
+                        _ = try cb.emit(try encoder.addsReg(w, dst, lhs, rhs));
+                        _ = try cb.emit(try encoder.csinv(w, dst, dst, abi.PReg.xzr, .cc));
+                    },
+                    // Carry clear on unsigned borrow: zero.
+                    .sub_u => {
+                        _ = try cb.emit(try encoder.subsReg(w, dst, lhs, rhs));
+                        _ = try cb.emit(try encoder.csel(w, dst, dst, abi.PReg.xzr, .cs));
+                    },
+                    else => unreachable,
+                }
+                return;
+            }
 
             if (is_signed) {
                 if (bits == 8 or bits == 16) {
@@ -1169,19 +1289,72 @@ fn emitTargetOp(
             try emitAddSpOffset(cb, ops[0].kind.reg.preg, abi.PReg.sp, off_u32);
         },
 
-        .ldr8 => _ = try cb.emit(try encoder.ldrUOff(.b8, ops[0].kind.reg.preg, ops[1].kind.reg.preg, 0)),
-        .ldr16 => _ = try cb.emit(try encoder.ldrUOff(.h16, ops[0].kind.reg.preg, ops[1].kind.reg.preg, 0)),
-        .ldr32 => _ = try cb.emit(try encoder.ldrUOff(.w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg, 0)),
-        .ldr64 => _ = try cb.emit(try encoder.ldrUOff(.x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg, 0)),
-        .ldrf32 => _ = try cb.emit(try encoder.ldrFpUOff(.s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg, 0)),
-        .ldrf64 => _ = try cb.emit(try encoder.ldrFpUOff(.d64, ops[0].kind.reg.preg, ops[1].kind.reg.preg, 0)),
+        .ldr8 => try emitLdSt(cb, .{ .gpr = .b8 }, true, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2..]),
+        .ldr16 => try emitLdSt(cb, .{ .gpr = .h16 }, true, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2..]),
+        .ldr32 => try emitLdSt(cb, .{ .gpr = .w32 }, true, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2..]),
+        .ldr64 => try emitLdSt(cb, .{ .gpr = .x64 }, true, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2..]),
+        .ldrf32 => try emitLdSt(cb, .{ .fp = .s32 }, true, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2..]),
+        .ldrf64 => try emitLdSt(cb, .{ .fp = .d64 }, true, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2..]),
 
-        .str8 => _ = try cb.emit(try encoder.strUOff(.b8, ops[1].kind.reg.preg, ops[0].kind.reg.preg, 0)),
-        .str16 => _ = try cb.emit(try encoder.strUOff(.h16, ops[1].kind.reg.preg, ops[0].kind.reg.preg, 0)),
-        .str32 => _ = try cb.emit(try encoder.strUOff(.w32, ops[1].kind.reg.preg, ops[0].kind.reg.preg, 0)),
-        .str64 => _ = try cb.emit(try encoder.strUOff(.x64, ops[1].kind.reg.preg, ops[0].kind.reg.preg, 0)),
-        .strf32 => _ = try cb.emit(try encoder.strFpUOff(.s32, ops[1].kind.reg.preg, ops[0].kind.reg.preg, 0)),
-        .strf64 => _ = try cb.emit(try encoder.strFpUOff(.d64, ops[1].kind.reg.preg, ops[0].kind.reg.preg, 0)),
+        .str8 => try emitLdSt(cb, .{ .gpr = .b8 }, false, ops[1].kind.reg.preg, ops[0].kind.reg.preg, ops[2..]),
+        .str16 => try emitLdSt(cb, .{ .gpr = .h16 }, false, ops[1].kind.reg.preg, ops[0].kind.reg.preg, ops[2..]),
+        .str32 => try emitLdSt(cb, .{ .gpr = .w32 }, false, ops[1].kind.reg.preg, ops[0].kind.reg.preg, ops[2..]),
+        .str64 => try emitLdSt(cb, .{ .gpr = .x64 }, false, ops[1].kind.reg.preg, ops[0].kind.reg.preg, ops[2..]),
+        .strf32 => try emitLdSt(cb, .{ .fp = .s32 }, false, ops[1].kind.reg.preg, ops[0].kind.reg.preg, ops[2..]),
+        .strf64 => try emitLdSt(cb, .{ .fp = .d64 }, false, ops[1].kind.reg.preg, ops[0].kind.reg.preg, ops[2..]),
+
+        .add_imm32, .add_imm64, .sub_imm32, .sub_imm64 => {
+            const w: encoder.Width = if (aop == .add_imm64 or aop == .sub_imm64) .x64 else .w32;
+            const imm12: u32 = @intCast(ops[2].kind.imm_u64);
+            const sh = ops[3].kind.imm_u64 != 0;
+            const word = if (aop == .add_imm32 or aop == .add_imm64)
+                try encoder.addImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, imm12, sh)
+            else
+                try encoder.subImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, imm12, sh);
+            _ = try cb.emit(word);
+        },
+        .cmp_set_imm32, .cmp_set_imm64 => {
+            const w: encoder.Width = if (aop == .cmp_set_imm64) .x64 else .w32;
+            const imm12: u32 = @intCast(ops[2].kind.imm_u64);
+            const sh = ops[3].kind.imm_u64 != 0;
+            const cond: encoder.Cond = @fromBackingInt(@intCast(@as(u4, @intCast(ops[5].kind.imm_u64))));
+            _ = try cb.emit(if (ops[4].kind.imm_u64 != 0)
+                try encoder.cmnImm(w, ops[1].kind.reg.preg, imm12, sh)
+            else
+                try encoder.cmpImmSh(w, ops[1].kind.reg.preg, imm12, sh));
+            _ = try cb.emit(try encoder.cset(.w32, ops[0].kind.reg.preg, cond));
+        },
+        .add_lsl64 => _ = try cb.emit(try encoder.addRegLsl(.x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, @intCast(ops[3].kind.imm_u64))),
+        .madd32 => _ = try cb.emit(try encoder.madd(.w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, ops[3].kind.reg.preg)),
+        .madd64 => _ = try cb.emit(try encoder.madd(.x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, ops[3].kind.reg.preg)),
+        .and_imm32, .and_imm64, .orr_imm32, .orr_imm64, .eor_imm32, .eor_imm64 => {
+            const w: encoder.Width = switch (aop) {
+                .and_imm64, .orr_imm64, .eor_imm64 => .x64,
+                else => .w32,
+            };
+            const li = encoder.encodeLogicalImm(w, ops[2].kind.imm_u64) orelse return error.ImmediateOutOfRange;
+            const word = switch (aop) {
+                .and_imm32, .and_imm64 => try encoder.andImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, li),
+                .orr_imm32, .orr_imm64 => try encoder.orrImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, li),
+                .eor_imm32, .eor_imm64 => try encoder.eorImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, li),
+                else => unreachable,
+            };
+            _ = try cb.emit(word);
+        },
+        .alu_shift32, .alu_shift64 => {
+            const w: encoder.Width = if (aop == .alu_shift64) .x64 else .w32;
+            const sop: selector.AluShiftOp = @fromBackingInt(@intCast(@as(u8, @intCast(ops[3].kind.imm_u64))));
+            const skind: encoder.AluShiftKind = @fromBackingInt(@intCast(@as(u2, @intCast(ops[4].kind.imm_u64))));
+            const amt: u6 = @intCast(ops[5].kind.imm_u64);
+            const word = switch (sop) {
+                .add => try encoder.addRegShifted(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, skind, amt),
+                .sub => try encoder.subRegShifted(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, skind, amt),
+                .@"and" => try encoder.andRegShifted(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, skind, amt),
+                .orr => try encoder.orrRegShifted(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, skind, amt),
+                .eor => try encoder.eorRegShifted(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, skind, amt),
+            };
+            _ = try cb.emit(word);
+        },
 
         .load_in_stack => {
             const dst = ops[0].kind.reg.preg;
@@ -1200,8 +1373,8 @@ fn emitTargetOp(
 
         .memcpy_call, .memmove_call, .memset_call => unreachable,
 
-        .ldr128 => _ = try cb.emit(try encoder.ldrQRegUOff(ops[0].kind.reg.preg, ops[1].kind.reg.preg, 0)),
-        .str128 => _ = try cb.emit(try encoder.strQRegUOff(ops[1].kind.reg.preg, ops[0].kind.reg.preg, 0)),
+        .ldr128 => try emitLdSt(cb, .q128, true, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2..]),
+        .str128 => try emitLdSt(cb, .q128, false, ops[1].kind.reg.preg, ops[0].kind.reg.preg, ops[2..]),
 
         .vadd => _ = try cb.emit(try encoder.addVec(@fromBackingInt(@intCast(@as(u2, @intCast(ops[3].kind.imm_u64)))), ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
         .vsub => _ = try cb.emit(try encoder.subVec(@fromBackingInt(@intCast(@as(u2, @intCast(ops[3].kind.imm_u64)))), ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
@@ -1245,36 +1418,60 @@ fn emitTargetOp(
             const src = ops[1].kind.reg.preg;
             const is64 = aop == .fcanon64;
             const fw: encoder.FpWidth = if (is64) .d64 else .s32;
-            const tg = (try pickFreeTempGpr(ops, &.{}));
-            const tf = (try pickFreeTempFp(ops, &.{ dst, src }));
-            if (is64) {
-                _ = try cb.emit(try encoder.movz(.x64, tg, 0x7ff8, 48));
-                _ = try cb.emit(try encoder.fmovFromGpr(.d64, .x64, tf, tg));
+            if (ops.len >= 3) {
+                const tc = ops[2].kind.reg.preg;
+                _ = try cb.emit(try encoder.fcmp(fw, src, src));
+                _ = try cb.emit(try encoder.fcsel(fw, dst, tc, src, .vs));
             } else {
-                _ = try cb.emit(try encoder.movz(.w32, tg, 0x7fc0, 16));
-                _ = try cb.emit(try encoder.fmovFromGpr(.s32, .w32, tf, tg));
+                const tg = (try pickFreeTempGpr(ops, &.{}));
+                const tf = (try pickFreeTempFp(ops, &.{ dst, src }));
+                if (is64) {
+                    _ = try cb.emit(try encoder.movz(.x64, tg, 0x7ff8, 48));
+                    _ = try cb.emit(try encoder.fmovFromGpr(.d64, .x64, tf, tg));
+                } else {
+                    _ = try cb.emit(try encoder.movz(.w32, tg, 0x7fc0, 16));
+                    _ = try cb.emit(try encoder.fmovFromGpr(.s32, .w32, tf, tg));
+                }
+                _ = try cb.emit(try encoder.fcmp(fw, src, src));
+                _ = try cb.emit(try encoder.fcsel(fw, dst, tf, src, .vs));
             }
-            _ = try cb.emit(try encoder.fcmp(fw, src, src));
-            _ = try cb.emit(try encoder.fcsel(fw, dst, tf, src, .vs));
         },
         .vfcanon32, .vfcanon64 => {
             // mask = (src == src) per lane; dst = mask ? src : splat(canonical qNaN)
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
             const is64 = aop == .vfcanon64;
-            const tg = (try pickFreeTempGpr(ops, &.{}));
-            const t_mask = (try pickFreeTempFp(ops, &.{ dst, src }));
-            const t_canon = (try pickFreeTempFp(ops, &.{ dst, src, t_mask }));
-            _ = try cb.emit(try encoder.fcmeqVec(if (is64) .d64 else .s32, t_mask, src, src));
-            if (is64) {
-                _ = try cb.emit(try encoder.movz(.x64, tg, 0x7ff8, 48));
-                _ = try cb.emit(try encoder.dupVecGpr(.d2, t_canon, tg));
+            if (ops.len >= 3) {
+                const tc = ops[2].kind.reg.preg;
+                const fw: encoder.FpWidth = if (is64) .d64 else .s32;
+                if (!abi.PReg.eql(dst, src) and !abi.PReg.eql(dst, tc)) {
+                    _ = try cb.emit(try encoder.fcmeqVec(fw, dst, src, src));
+                    _ = try cb.emit(try encoder.bslVec16B(dst, src, tc));
+                } else if (abi.PReg.eql(dst, src) and !abi.PReg.eql(dst, tc)) {
+                    const t_mask = (try pickFreeTempFp(ops, &.{ dst, src, tc }));
+                    _ = try cb.emit(try encoder.fcmeqVec(fw, t_mask, src, src));
+                    _ = try cb.emit(try encoder.bifVec16B(dst, tc, t_mask));
+                } else {
+                    const t_mask = (try pickFreeTempFp(ops, &.{ dst, src, tc }));
+                    _ = try cb.emit(try encoder.fcmeqVec(fw, t_mask, src, src));
+                    _ = try cb.emit(try encoder.bslVec16B(t_mask, src, tc));
+                    _ = try cb.emit(try encoder.movVec16B(dst, t_mask));
+                }
             } else {
-                _ = try cb.emit(try encoder.movz(.w32, tg, 0x7fc0, 16));
-                _ = try cb.emit(try encoder.dupVecGpr(.s4, t_canon, tg));
+                const tg = (try pickFreeTempGpr(ops, &.{}));
+                const t_mask = (try pickFreeTempFp(ops, &.{ dst, src }));
+                const t_canon = (try pickFreeTempFp(ops, &.{ dst, src, t_mask }));
+                _ = try cb.emit(try encoder.fcmeqVec(if (is64) .d64 else .s32, t_mask, src, src));
+                if (is64) {
+                    _ = try cb.emit(try encoder.movz(.x64, tg, 0x7ff8, 48));
+                    _ = try cb.emit(try encoder.dupVecGpr(.d2, t_canon, tg));
+                } else {
+                    _ = try cb.emit(try encoder.movz(.w32, tg, 0x7fc0, 16));
+                    _ = try cb.emit(try encoder.dupVecGpr(.s4, t_canon, tg));
+                }
+                _ = try cb.emit(try encoder.bslVec16B(t_mask, src, t_canon));
+                _ = try cb.emit(try encoder.movVec16B(dst, t_mask));
             }
-            _ = try cb.emit(try encoder.bslVec16B(t_mask, src, t_canon));
-            _ = try cb.emit(try encoder.movVec16B(dst, t_mask));
         },
         .vfsqrt32 => _ = try cb.emit(try encoder.fsqrtVec(.s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .vfsqrt64 => _ = try cb.emit(try encoder.fsqrtVec(.d64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
@@ -1501,15 +1698,44 @@ fn emitTargetOp(
             }
         },
 
+        .vshift_imm => {
+            const imm = ops[2].kind.imm_u64;
+            const kind: selector.ShiftImmKind = @fromBackingInt(@as(u8, @truncate(imm)));
+            const sz: encoder.VecSize = @fromBackingInt(@as(u2, @truncate(imm >> 8)));
+            const amt: u32 = @truncate(imm >> 16);
+            const ek: encoder.VecShiftKind = switch (kind) {
+                .lsl => .shl,
+                .lsr => .ushr,
+                .asr => .sshr,
+            };
+            _ = try cb.emit(try encoder.vecShiftImm(ek, sz, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt));
+        },
+        .vminmax => {
+            const imm = ops[3].kind.imm_u64;
+            const kind: selector.VecMinMax = @fromBackingInt(@as(u8, @truncate(imm)));
+            const sz: encoder.VecSize = @fromBackingInt(@as(u2, @truncate(imm >> 8)));
+            const unsigned = kind == .umin or kind == .umax;
+            const is_min = kind == .smin or kind == .umin;
+            _ = try cb.emit(try encoder.minMaxVec(sz, unsigned, is_min, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg));
+        },
+
         .vbsl => {
             const dst = ops[0].kind.reg.preg;
             const m = ops[1].kind.reg.preg;
             const a = ops[2].kind.reg.preg;
             const b = ops[3].kind.reg.preg;
-            const t = (try pickFreeTempFp(ops, &.{ dst, m, a, b }));
-            _ = try cb.emit(try encoder.movVec16B(t, m));
-            _ = try cb.emit(try encoder.bslVec16B(t, a, b));
-            _ = try cb.emit(try encoder.movVec16B(dst, t));
+            if (abi.PReg.eql(dst, m)) {
+                _ = try cb.emit(try encoder.bslVec16B(dst, a, b));
+            } else if (abi.PReg.eql(dst, b)) {
+                // dst holds b (false arm): BIT dst, a, m => dst = (m & a) | (~m & dst)
+                _ = try cb.emit(try encoder.bitVec16B(dst, a, m));
+            } else if (abi.PReg.eql(dst, a)) {
+                // dst holds a (true arm): BIF dst, b, m => dst = (~m & b) | (m & dst)
+                _ = try cb.emit(try encoder.bifVec16B(dst, b, m));
+            } else {
+                _ = try cb.emit(try encoder.movVec16B(dst, m));
+                _ = try cb.emit(try encoder.bslVec16B(dst, a, b));
+            }
         },
 
         .vmask_any, .vmask_all => {
@@ -1818,12 +2044,248 @@ fn emitTargetOp(
     }
 }
 
+const PairWidth = enum { w32, x64, s32, d64, q128 };
+
+const PairableMem = struct {
+    is_load: bool,
+    width: PairWidth,
+    rt: abi.PReg,
+    base: abi.PReg,
+    off: i32,
+};
+
+fn pairWidthSize(w: PairWidth) i32 {
+    return switch (w) {
+        .w32, .s32 => 4,
+        .x64, .d64 => 8,
+        .q128 => 16,
+    };
+}
+
+fn pairWidthFromClass(rc: mir.RegClass) ?PairWidth {
+    return switch (rc) {
+        .gpr32 => .w32,
+        .gpr64, .flags => .x64,
+        .fp32 => .s32,
+        .fp64 => .d64,
+        .vec128 => .q128,
+        .vec256 => null,
+    };
+}
+
+fn isZeroByteCopy(inst: mir.MInst, ops: []const mir.MOperand) bool {
+    return inst.op == .copy and ops.len >= 2 and
+        ops[0].kind == .reg and ops[1].kind == .reg and
+        abi.PReg.eql(ops[0].kind.reg.preg, ops[1].kind.reg.preg);
+}
+
+fn classifyPairableMem(
+    mfunc: *const mir.MFunction,
+    layout: *const frame.FrameLayout,
+    inst: mir.MInst,
+    ops: []const mir.MOperand,
+) ?PairableMem {
+    switch (inst.op) {
+        .spill_store, .spill_reload => {
+            const slot = mfunc.frame_slots.items[ops[1].kind.frame_slot];
+            const off = std.math.cast(i32, slot.offset) orelse return null;
+            const w = pairWidthFromClass(ops[0].constraint.any_in_class) orelse return null;
+            return .{
+                .is_load = inst.op == .spill_reload,
+                .width = w,
+                .rt = ops[0].kind.reg.preg,
+                .base = abi.PReg.sp,
+                .off = off,
+            };
+        },
+        .target_op => {
+            const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
+            switch (aop) {
+                .ldr32, .ldr64, .ldrf32, .ldrf64, .ldr128 => {
+                    if (ops.len > 3) return null;
+                    const off: i32 = if (ops.len == 3) std.math.cast(i32, ops[2].kind.imm_u64) orelse return null else 0;
+                    return .{
+                        .is_load = true,
+                        .width = switch (aop) {
+                            .ldr32 => .w32,
+                            .ldr64 => .x64,
+                            .ldrf32 => .s32,
+                            .ldrf64 => .d64,
+                            .ldr128 => .q128,
+                            else => unreachable,
+                        },
+                        .rt = ops[0].kind.reg.preg,
+                        .base = ops[1].kind.reg.preg,
+                        .off = off,
+                    };
+                },
+                .str32, .str64, .strf32, .strf64, .str128 => {
+                    if (ops.len > 3) return null;
+                    const off: i32 = if (ops.len == 3) std.math.cast(i32, ops[2].kind.imm_u64) orelse return null else 0;
+                    return .{
+                        .is_load = false,
+                        .width = switch (aop) {
+                            .str32 => .w32,
+                            .str64 => .x64,
+                            .strf32 => .s32,
+                            .strf64 => .d64,
+                            .str128 => .q128,
+                            else => unreachable,
+                        },
+                        .rt = ops[1].kind.reg.preg,
+                        .base = ops[0].kind.reg.preg,
+                        .off = off,
+                    };
+                },
+                .load_in_stack, .store_out_stack => {
+                    const rc = ops[0].constraint.any_in_class;
+                    const w = pairWidthFromClass(rc) orelse return null;
+                    const nat_sz: u32 = @intCast(pairWidthSize(w));
+                    if (ops.len > 2 and @as(u32, @intCast(ops[2].kind.imm_u64)) != nat_sz) return null;
+                    const raw_off = std.math.cast(u32, ops[1].kind.imm_u64) orelse return null;
+                    const total = if (aop == .load_in_stack)
+                        std.math.add(u32, layout.frame_size, raw_off) catch return null
+                    else
+                        raw_off;
+                    const off = std.math.cast(i32, total) orelse return null;
+                    return .{
+                        .is_load = aop == .load_in_stack,
+                        .width = w,
+                        .rt = ops[0].kind.reg.preg,
+                        .base = abi.PReg.sp,
+                        .off = off,
+                    };
+                },
+                else => return null,
+            }
+        },
+        else => return null,
+    }
+}
+
+fn tryEmitPair(cb: *encoder.CodeBuffer, a: PairableMem, b: PairableMem) !bool {
+    if (a.is_load != b.is_load or a.width != b.width or !abi.PReg.eql(a.base, b.base)) return false;
+    const size = pairWidthSize(a.width);
+    const min_off: i32, const r1: abi.PReg, const r2: abi.PReg = if (b.off == a.off + size)
+        .{ a.off, a.rt, b.rt }
+    else if (a.off == b.off + size)
+        .{ b.off, b.rt, a.rt }
+    else
+        return false;
+
+    if (@rem(min_off, size) != 0) return false;
+    const scaled = @divExact(min_off, size);
+    if (scaled < -64 or scaled > 63) return false;
+
+    if (a.is_load) {
+        if (a.rt.index == b.rt.index or abi.PReg.eql(a.rt, a.base)) return false;
+    }
+
+    const word = switch (a.width) {
+        .w32 => if (a.is_load) try encoder.ldpOffW(.w32, r1, r2, a.base, min_off) else try encoder.stpOffW(.w32, r1, r2, a.base, min_off),
+        .x64 => if (a.is_load) try encoder.ldpOffW(.x64, r1, r2, a.base, min_off) else try encoder.stpOffW(.x64, r1, r2, a.base, min_off),
+        .s32 => if (a.is_load) try encoder.ldpFpWidthOff(.s32, r1, r2, a.base, min_off) else try encoder.stpFpWidthOff(.s32, r1, r2, a.base, min_off),
+        .d64 => if (a.is_load) try encoder.ldpFpWidthOff(.d64, r1, r2, a.base, min_off) else try encoder.stpFpWidthOff(.d64, r1, r2, a.base, min_off),
+        .q128 => if (a.is_load) try encoder.ldpFpWidthOff(.q128, r1, r2, a.base, min_off) else try encoder.stpFpWidthOff(.q128, r1, r2, a.base, min_off),
+    };
+    _ = try cb.emit(word);
+    return true;
+}
+
+const IndexedMem = struct {
+    kind: LdStKind,
+    is_load: bool,
+    rt: abi.PReg,
+    base: abi.PReg,
+};
+
+fn classifyZeroOffMem(inst: mir.MInst, ops: []const mir.MOperand) ?IndexedMem {
+    if (inst.op != .target_op) return null;
+    const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
+    const is_load: bool, const kind: LdStKind = switch (aop) {
+        .ldr8 => .{ true, .{ .gpr = .b8 } },
+        .ldr16 => .{ true, .{ .gpr = .h16 } },
+        .ldr32 => .{ true, .{ .gpr = .w32 } },
+        .ldr64 => .{ true, .{ .gpr = .x64 } },
+        .ldrf32 => .{ true, .{ .fp = .s32 } },
+        .ldrf64 => .{ true, .{ .fp = .d64 } },
+        .ldr128 => .{ true, .q128 },
+        .str8 => .{ false, .{ .gpr = .b8 } },
+        .str16 => .{ false, .{ .gpr = .h16 } },
+        .str32 => .{ false, .{ .gpr = .w32 } },
+        .str64 => .{ false, .{ .gpr = .x64 } },
+        .strf32 => .{ false, .{ .fp = .s32 } },
+        .strf64 => .{ false, .{ .fp = .d64 } },
+        .str128 => .{ false, .q128 },
+        else => return null,
+    };
+    if (ops.len < 2 or ops.len > 3) return null;
+    if (ops.len == 3 and (ops[2].kind != .imm_u64 or ops[2].kind.imm_u64 != 0)) return null;
+    const rt = if (is_load) ops[0].kind.reg.preg else ops[1].kind.reg.preg;
+    const base = if (is_load) ops[1].kind.reg.preg else ops[0].kind.reg.preg;
+    if (base.bank != .gpr or base.index > 30) return null;
+    return .{ .kind = kind, .is_load = is_load, .rt = rt, .base = base };
+}
+
+const BaseStep = struct { base: abi.PReg, delta: i32 };
+
+fn classifyBaseStep(inst: mir.MInst, ops: []const mir.MOperand) ?BaseStep {
+    if (inst.op != .target_op or ops.len < 4) return null;
+    const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
+    if (aop != .add_imm64 and aop != .sub_imm64) return null;
+    if (ops[0].kind != .reg or ops[0].kind.reg != .preg or ops[1].kind != .reg or ops[1].kind.reg != .preg) return null;
+    const dst = ops[0].kind.reg.preg;
+    const src = ops[1].kind.reg.preg;
+    if (dst.bank != .gpr or dst.index > 30 or !abi.PReg.eql(dst, src)) return null;
+    if (ops[3].kind != .imm_u64) return null;
+    if (ops[3].kind.imm_u64 != 0) return null;
+    if (ops[2].kind != .imm_u64 or ops[2].kind.imm_u64 > 256) return null;
+    const imm: i32 = @intCast(ops[2].kind.imm_u64);
+    const delta: i32 = if (aop == .add_imm64) imm else -imm;
+    if (delta == 0 or delta < -256 or delta > 255) return null;
+    return .{ .base = dst, .delta = delta };
+}
+
+fn instTouchesGpr(inst: mir.MInst, ops: []const mir.MOperand, reg: abi.PReg) bool {
+    if (inst.is_call or inst.is_terminator or inst.has_side_effects) return true;
+    if (inst.clobber_gpr_mask != 0 and reg.index < 32 and (inst.clobber_gpr_mask & (@as(u32, 1) << @intCast(reg.index))) != 0) return true;
+    if ((inst.op == .spill_store or inst.op == .spill_reload) and reg.index == abi.PReg.sp_index) return true;
+    for (ops) |op| {
+        if (op.kind == .reg and op.kind.reg == .preg and abi.PReg.eql(op.kind.reg.preg, reg)) return true;
+    }
+    return false;
+}
+
+fn emitIndexedMem(cb: *encoder.CodeBuffer, mem: IndexedMem, is_pre: bool, delta: i32) !void {
+    const word = switch (mem.kind) {
+        .gpr => |ms| if (mem.is_load)
+            (if (is_pre) try encoder.ldrPre(ms, mem.rt, mem.base, delta) else try encoder.ldrPost(ms, mem.rt, mem.base, delta))
+        else
+            (if (is_pre) try encoder.strPre(ms, mem.rt, mem.base, delta) else try encoder.strPost(ms, mem.rt, mem.base, delta)),
+        .fp => |fw| if (mem.is_load)
+            (if (is_pre) try encoder.ldrFpPre(fw, mem.rt, mem.base, delta) else try encoder.ldrFpPost(fw, mem.rt, mem.base, delta))
+        else
+            (if (is_pre) try encoder.strFpPre(fw, mem.rt, mem.base, delta) else try encoder.strFpPost(fw, mem.rt, mem.base, delta)),
+        .q128 => if (mem.is_load)
+            (if (is_pre) try encoder.ldrQPre(mem.rt, mem.base, delta) else try encoder.ldrQPost(mem.rt, mem.base, delta))
+        else
+            (if (is_pre) try encoder.strQPre(mem.rt, mem.base, delta) else try encoder.strQPost(mem.rt, mem.base, delta)),
+    };
+    _ = try cb.emit(word);
+}
+
+fn isSkippedIdx(skip_buf: []const usize, idx: usize) bool {
+    for (skip_buf) |s| if (s == idx) return true;
+    return false;
+}
+
 /// Emits AArch64 machine code and symbolic fixups from allocated MIR and finalized `FrameLayout`.
 pub fn emitFunction(
     allocator: std.mem.Allocator,
     mod: *const module_mod.Module,
     mfunc: *const mir.MFunction,
     layout: *const frame.FrameLayout,
+    calign: code_align.CodeAlign,
 ) EmitError!EmittedFunction {
     var cb = encoder.CodeBuffer.init(allocator);
     errdefer cb.deinit();
@@ -1837,8 +2299,15 @@ pub fn emitFunction(
     defer allocator.free(block_offsets);
     @memset(block_offsets, 0);
 
+    const loop_heads: []bool = if (calign.loop_align > 1) try code_align.loopHeaders(allocator, mfunc) else &.{};
+    defer if (loop_heads.len > 0) allocator.free(loop_heads);
     for (mfunc.block_order.items, 0..) |bid, order_idx| {
         const b_idx = bid.toIndex().?;
+        // M05P/P3.7: loop headers start on `loop_align` (the function starts on a multiple).
+        if (loop_heads.len > 0 and loop_heads[b_idx]) {
+            var pad = calign.loopPadding(cb.currentOffset());
+            while (pad >= 4) : (pad -= 4) _ = try cb.emit(encoder.nop_word);
+        }
         block_offsets[b_idx] = cb.currentOffset();
 
         const next_blk_id: ?mir.MBlockId = if (order_idx + 1 < mfunc.block_order.items.len)
@@ -1847,9 +2316,78 @@ pub fn emitFunction(
             null;
 
         const insts = mfunc.blocks.items[b_idx].insts.items;
-        for (insts) |inst_id| {
+        var skip_buf: [8]usize = undefined;
+        var skip_len: usize = 0;
+        var inst_idx: usize = 0;
+        while (inst_idx < insts.len) : (inst_idx += 1) {
+            if (isSkippedIdx(skip_buf[0..skip_len], inst_idx)) continue;
+            const inst_id = insts[inst_idx];
             const inst = mfunc.insts.items[inst_id.toIndex().?];
             const ops = mfunc.instOperands(inst_id);
+
+            // M05P/P3.3: pair adjacent compatible loads/stores into `ldp`/`stp`,
+            // skipping intervening zero-byte self-copies.
+            if (classifyPairableMem(mfunc, layout, inst, ops)) |mem_a| {
+                var next_idx = inst_idx + 1;
+                while (next_idx < insts.len) : (next_idx += 1) {
+                    const n_id = insts[next_idx];
+                    if (!isZeroByteCopy(mfunc.insts.items[n_id.toIndex().?], mfunc.instOperands(n_id))) break;
+                }
+                if (next_idx < insts.len) {
+                    const n_id = insts[next_idx];
+                    if (classifyPairableMem(mfunc, layout, mfunc.insts.items[n_id.toIndex().?], mfunc.instOperands(n_id))) |mem_b| {
+                        if (try tryEmitPair(&cb, mem_a, mem_b)) {
+                            inst_idx = next_idx;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // M05P/P3.2: fold `add/sub base, base, #imm` + `[base]` into pre/post-index `ldr`/`str`.
+            if (classifyBaseStep(inst, ops)) |step| {
+                var next_idx = inst_idx + 1;
+                while (next_idx < insts.len) : (next_idx += 1) {
+                    if (isSkippedIdx(skip_buf[0..skip_len], next_idx)) continue;
+                    const n_id = insts[next_idx];
+                    if (!isZeroByteCopy(mfunc.insts.items[n_id.toIndex().?], mfunc.instOperands(n_id))) break;
+                }
+                if (next_idx < insts.len) {
+                    const n_id = insts[next_idx];
+                    if (classifyZeroOffMem(mfunc.insts.items[n_id.toIndex().?], mfunc.instOperands(n_id))) |mem| {
+                        const can_index = mem.kind != .gpr or !abi.PReg.eql(mem.rt, mem.base);
+                        if (abi.PReg.eql(mem.base, step.base) and can_index) {
+                            try emitIndexedMem(&cb, mem, true, step.delta);
+                            inst_idx = next_idx;
+                            continue;
+                        }
+                    }
+                }
+            } else if (classifyZeroOffMem(inst, ops)) |mem| {
+                const can_index = mem.kind != .gpr or !abi.PReg.eql(mem.rt, mem.base);
+                if (can_index and skip_len < skip_buf.len) {
+                    const limit = @min(insts.len, inst_idx + 9);
+                    var k = inst_idx + 1;
+                    var folded = false;
+                    while (k < limit) : (k += 1) {
+                        if (isSkippedIdx(skip_buf[0..skip_len], k)) continue;
+                        const k_id = insts[k];
+                        const m_k = mfunc.insts.items[k_id.toIndex().?];
+                        const ops_k = mfunc.instOperands(k_id);
+                        if (isZeroByteCopy(m_k, ops_k)) continue;
+                        if (classifyBaseStep(m_k, ops_k)) |step| {
+                            if (abi.PReg.eql(step.base, mem.base)) {
+                                try emitIndexedMem(&cb, mem, false, step.delta);
+                                skip_buf[skip_len] = k;
+                                skip_len += 1;
+                                folded = true;
+                                break;
+                            }
+                        } else if (instTouchesGpr(m_k, ops_k, mem.base)) break;
+                    }
+                    if (folded) continue;
+                }
+            }
 
             switch (inst.op) {
                 .nop => _ = try cb.emit(encoder.nop_word),
@@ -1880,8 +2418,15 @@ pub fn emitFunction(
                     const rc = ops[0].constraint.any_in_class;
                     const w: encoder.Width = if (rc == .fp64) .x64 else .w32;
                     const fw: encoder.FpWidth = if (rc == .fp64) .d64 else .s32;
-                    try emitImm64(&cb, w, abi.PReg.ip0, ops[1].kind.imm_u64);
-                    _ = try cb.emit(try encoder.fmovFromGpr(fw, w, dst, abi.PReg.ip0));
+                    const raw_bits = ops[1].kind.imm_u64;
+                    if (raw_bits == 0) {
+                        _ = try cb.emit(try encoder.fmovFromGpr(fw, w, dst, abi.PReg.xzr));
+                    } else if (encoder.encodeFpImm8(fw, raw_bits)) |imm8| {
+                        _ = try cb.emit(try encoder.fmovImm(fw, dst, imm8));
+                    } else {
+                        try emitImm64(&cb, w, abi.PReg.ip0, raw_bits);
+                        _ = try cb.emit(try encoder.fmovFromGpr(fw, w, dst, abi.PReg.ip0));
+                    }
                 },
                 .spill_store => {
                     const slot = mfunc.frame_slots.items[ops[1].kind.frame_slot];
@@ -1907,27 +2452,19 @@ pub fn emitFunction(
                 },
                 .branch_cond => {
                     const cond_r = ops[0].kind.reg.preg;
-                    const then_blk = ops[1].kind.block;
-                    const else_blk = ops[2].kind.block;
-
-                    const off_cbnz = try cb.emit(try encoder.cbnz(.w32, cond_r, 0));
-                    try cb.branch_fixups.append(allocator, .{
-                        .offset = off_cbnz,
-                        .kind = .cbnz19,
-                        .width = .w32,
-                        .reg = cond_r,
-                        .target_block = @intCast(then_blk.toIndex().?),
-                    });
-
-                    const else_fallthrough = next_blk_id != null and mir.MBlockId.eql(else_blk, next_blk_id.?);
-                    if (!else_fallthrough) {
-                        const off_b = try cb.emit(try encoder.b(0));
-                        try cb.branch_fixups.append(allocator, .{
-                            .offset = off_b,
-                            .kind = .b26,
-                            .target_block = @intCast(else_blk.toIndex().?),
-                        });
+                    try emitTwoWay(&cb, allocator, .{ .offset = 0, .kind = .cbnz19, .width = .w32, .reg = cond_r, .target_block = 0 }, ops[1].kind.block, ops[2].kind.block, next_blk_id);
+                },
+                .cmp_branch => {
+                    // M05P/P3.1: [then, else, <compare operands of target_opcode without its def>].
+                    const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
+                    var fix: encoder.BranchFixup = .{ .offset = 0, .kind = .bcond19, .target_block = 0 };
+                    if (zeroTest(aop, ops[2..])) |z| {
+                        // Compare with zero for (in)equality: `cbz`/`cbnz`, no flags.
+                        fix = .{ .offset = 0, .kind = if (z.eq) .cbz19 else .cbnz19, .width = z.width, .reg = z.reg, .target_block = 0 };
+                    } else {
+                        fix.cond = try emitCompare(&cb, aop, ops[2..]);
                     }
+                    try emitTwoWay(&cb, allocator, fix, ops[0].kind.block, ops[1].kind.block, next_blk_id);
                 },
                 .call => {
                     if (inst.target_opcode != 0) {
@@ -1985,4 +2522,512 @@ pub fn emitFunction(
         .code = code,
         .fixups = fixups_owned,
     };
+}
+
+test "M05P/P3.3 body ldp/stp pairing positive and negative cases" {
+    const readWord = struct {
+        fn at(bytes: []const u8, idx: usize) u32 {
+            return std.mem.readInt(u32, bytes[idx * 4 ..][0..4], .little);
+        }
+    }.at;
+    const x = struct {
+        fn r(n: u8) abi.PReg {
+            return .{ .bank = .gpr, .index = n };
+        }
+        fn v(n: u8) abi.PReg {
+            return .{ .bank = .fp, .index = n };
+        }
+    };
+
+    var cb = encoder.CodeBuffer.init(std.testing.allocator);
+    defer cb.deinit();
+
+    // Positive: w32 forward, x64 reversed, s32, d64, q128 duplicate-src stp, b.rt == base load.
+    try std.testing.expect(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .w32, .rt = x.r(0), .base = x.r(2), .off = 4 },
+        .{ .is_load = true, .width = .w32, .rt = x.r(1), .base = x.r(2), .off = 8 },
+    ));
+    try std.testing.expectEqual(try encoder.ldpOffW(.w32, x.r(0), x.r(1), x.r(2), 4), readWord(cb.bytes.items, 0));
+
+    try std.testing.expect(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .x64, .rt = x.r(5), .base = x.r(2), .off = 16 },
+        .{ .is_load = true, .width = .x64, .rt = x.r(4), .base = x.r(2), .off = 8 },
+    ));
+    try std.testing.expectEqual(try encoder.ldpOffW(.x64, x.r(4), x.r(5), x.r(2), 8), readWord(cb.bytes.items, 1));
+
+    try std.testing.expect(try tryEmitPair(
+        &cb,
+        .{ .is_load = false, .width = .s32, .rt = x.v(0), .base = x.r(2), .off = 8 },
+        .{ .is_load = false, .width = .s32, .rt = x.v(1), .base = x.r(2), .off = 12 },
+    ));
+    try std.testing.expectEqual(try encoder.stpFpWidthOff(.s32, x.v(0), x.v(1), x.r(2), 8), readWord(cb.bytes.items, 2));
+
+    try std.testing.expect(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .d64, .rt = x.v(2), .base = x.r(3), .off = 0 },
+        .{ .is_load = true, .width = .d64, .rt = x.v(3), .base = x.r(3), .off = 8 },
+    ));
+    try std.testing.expectEqual(try encoder.ldpFpWidthOff(.d64, x.v(2), x.v(3), x.r(3), 0), readWord(cb.bytes.items, 3));
+
+    try std.testing.expect(try tryEmitPair(
+        &cb,
+        .{ .is_load = false, .width = .q128, .rt = x.v(0), .base = x.r(6), .off = 16 },
+        .{ .is_load = false, .width = .q128, .rt = x.v(0), .base = x.r(6), .off = 32 },
+    ));
+    try std.testing.expectEqual(try encoder.stpFpWidthOff(.q128, x.v(0), x.v(0), x.r(6), 16), readWord(cb.bytes.items, 4));
+
+    // `b.rt == base` is legal because `a` reads base first.
+    try std.testing.expect(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .x64, .rt = x.r(0), .base = x.r(2), .off = 0 },
+        .{ .is_load = true, .width = .x64, .rt = x.r(2), .base = x.r(2), .off = 8 },
+    ));
+    try std.testing.expectEqual(try encoder.ldpOffW(.x64, x.r(0), x.r(2), x.r(2), 0), readWord(cb.bytes.items, 5));
+
+    // Negative cases: none may emit.
+    const before = cb.bytes.items.len;
+    // Duplicate ldp destination.
+    try std.testing.expect(!(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .x64, .rt = x.r(3), .base = x.r(2), .off = 0 },
+        .{ .is_load = true, .width = .x64, .rt = x.r(3), .base = x.r(2), .off = 8 },
+    )));
+    // First load clobbers base.
+    try std.testing.expect(!(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .x64, .rt = x.r(2), .base = x.r(2), .off = 0 },
+        .{ .is_load = true, .width = .x64, .rt = x.r(3), .base = x.r(2), .off = 8 },
+    )));
+    // Non-adjacent.
+    try std.testing.expect(!(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .x64, .rt = x.r(0), .base = x.r(2), .off = 0 },
+        .{ .is_load = true, .width = .x64, .rt = x.r(1), .base = x.r(2), .off = 16 },
+    )));
+    // Misaligned.
+    try std.testing.expect(!(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .x64, .rt = x.r(0), .base = x.r(2), .off = 4 },
+        .{ .is_load = true, .width = .x64, .rt = x.r(1), .base = x.r(2), .off = 12 },
+    )));
+    // Out of signed imm7*8 range.
+    try std.testing.expect(!(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .x64, .rt = x.r(0), .base = x.r(2), .off = 512 },
+        .{ .is_load = true, .width = .x64, .rt = x.r(1), .base = x.r(2), .off = 520 },
+    )));
+    // Mixed direction.
+    try std.testing.expect(!(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .x64, .rt = x.r(0), .base = x.r(2), .off = 0 },
+        .{ .is_load = false, .width = .x64, .rt = x.r(1), .base = x.r(2), .off = 8 },
+    )));
+    // Different base.
+    try std.testing.expect(!(try tryEmitPair(
+        &cb,
+        .{ .is_load = true, .width = .x64, .rt = x.r(0), .base = x.r(2), .off = 0 },
+        .{ .is_load = true, .width = .x64, .rt = x.r(1), .base = x.r(3), .off = 8 },
+    )));
+    try std.testing.expectEqual(before, cb.bytes.items.len);
+}
+
+test "M05P/P3.3 emitFunction pairs spill_store/spill_reload across zero-byte copy and rejects indexed/narrow" {
+    const context = @import("../../core/context.zig");
+    const diag = @import("../../core/diag.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, "hir 0.1\nmodule @p33\nfunc @f() -> i64 {\nentry:\n ret 0\n}\n", &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+    defer mf.deinit();
+    const s0 = try mf.addSpillSlot(8, 8);
+    const s1 = try mf.addSpillSlot(8, 8);
+    mf.frame_slots.items[s0].offset = 0;
+    mf.frame_slots.items[s1].offset = 8;
+
+    const bb = try mf.createBlock();
+    _ = try mf.appendInst(bb, .{ .op = .spill_store }, &.{
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .frame_slot = s0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mf.appendInst(bb, .{ .op = .copy }, &.{
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mf.appendInst(bb, .{ .op = .spill_store }, &.{
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .frame_slot = s1 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mf.appendInst(bb, .{ .op = .spill_reload }, &.{
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(2) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .frame_slot = s0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mf.appendInst(bb, .{ .op = .spill_reload }, &.{
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(3) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .frame_slot = s1 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+
+    const layout: frame.FrameLayout = .{ .frame_size = 0 };
+    var emitted = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+    defer emitted.deinit();
+
+    // Expected: stp x0, x1, [sp]; ldp x2, x3, [sp]; ret (3 words = 12 bytes).
+    try std.testing.expectEqual(@as(usize, 12), emitted.code.len);
+    try std.testing.expectEqual(try encoder.stpOff(abi.PReg.gpr(0), abi.PReg.gpr(1), abi.PReg.sp, 0), std.mem.readInt(u32, emitted.code[0..4], .little));
+    try std.testing.expectEqual(try encoder.ldpOff(abi.PReg.gpr(2), abi.PReg.gpr(3), abi.PReg.sp, 0), std.mem.readInt(u32, emitted.code[4..8], .little));
+    try std.testing.expectEqual(try encoder.ret(abi.PReg.lr_reg), std.mem.readInt(u32, emitted.code[8..12], .little));
+
+    // Narrow ldr8 and indexed ldr64 must classify as null.
+    const ldr8_id = try mf.createInst(.{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.ldr8) }, &.{
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    try std.testing.expect(classifyPairableMem(&mf, &layout, mf.insts.items[ldr8_id.toIndex().?], mf.instOperands(ldr8_id)) == null);
+
+    const idx_id = try mf.createInst(.{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.ldr64) }, &.{
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(2) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+    });
+    try std.testing.expect(classifyPairableMem(&mf, &layout, mf.insts.items[idx_id.toIndex().?], mf.instOperands(idx_id)) == null);
+}
+
+test "M05P/P3.2 emitFunction folds pre/post-index ldr/str and rejects illegal cases" {
+    const context = @import("../../core/context.zig");
+    const diag = @import("../../core/diag.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, "hir 0.1\nmodule @p32\nfunc @f() -> i64 {\nentry:\n ret 0\n}\n", &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    const layout: frame.FrameLayout = .{ .frame_size = 0 };
+
+    // 1. Post-index across an independent ALU op + pre-index adjacent.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const bb = try mf.createBlock();
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.ldr64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(2) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(2) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add_imm64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 8 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        // Pre-index: sub x3, x3, #16 ; str q0, [x3]
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.sub_imm64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(3) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(3) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 16 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.str128) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(3) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(0) } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+        var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+        defer em.deinit();
+        // Expect 4 words: ldr x0,[x1],#8 ; add x2,x2,x0 ; str q0,[x3,#-16]! ; ret
+        try std.testing.expectEqual(@as(usize, 16), em.code.len);
+        try std.testing.expectEqual(try encoder.ldrPost(.x64, abi.PReg.gpr(0), abi.PReg.gpr(1), 8), std.mem.readInt(u32, em.code[0..4], .little));
+        try std.testing.expectEqual(try encoder.strQPre(abi.PReg.fp(0), abi.PReg.gpr(3), -16), std.mem.readInt(u32, em.code[8..12], .little));
+    }
+
+    // 2. Negative: rt == base GPR must NOT fold into post-index.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const bb = try mf.createBlock();
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.ldr64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add_imm64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 8 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+        var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+        defer em.deinit();
+        try std.testing.expectEqual(@as(usize, 12), em.code.len);
+    }
+
+    // 3. Negative: intervening read of base blocks post-index hoisting.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const bb = try mf.createBlock();
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.ldr64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(2) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(2) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add_imm64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 8 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+        var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+        defer em.deinit();
+        try std.testing.expectEqual(@as(usize, 16), em.code.len);
+    }
+
+    // 4. Negative: shift12 != 0, imm > 255, and add_imm32 rejected by classifyBaseStep.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const id_sh = try mf.createInst(.{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add_imm64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        try std.testing.expect(classifyBaseStep(mf.insts.items[id_sh.toIndex().?], mf.instOperands(id_sh)) == null);
+
+        const id_big = try mf.createInst(.{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add_imm64) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 256 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        try std.testing.expect(classifyBaseStep(mf.insts.items[id_big.toIndex().?], mf.instOperands(id_big)) == null);
+
+        const id_32 = try mf.createInst(.{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add_imm32) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+            .{ .kind = .{ .imm_u64 = 8 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+            .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        });
+        try std.testing.expect(classifyBaseStep(mf.insts.items[id_32.toIndex().?], mf.instOperands(id_32)) == null);
+    }
+}
+
+test "M05P/P3.5 AArch64 hoisted fcanon and vfcanon emit compact sequences" {
+    const context = @import("../../core/context.zig");
+    const diag = @import("../../core/diag.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, "hir 0.1\nmodule @p35\nfunc @f() -> i64 {\nentry:\n ret 0\n}\n", &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const layout: frame.FrameLayout = .{ .frame_size = 0 };
+
+    const Cases = [_]struct { op: selector.AArch64Op, rc: mir.RegClass, hoisted: bool, expected_bytes: usize }{
+        .{ .op = .fcanon32, .rc = .fp32, .hoisted = true, .expected_bytes = 12 }, // fcmp; fcsel; ret
+        .{ .op = .fcanon32, .rc = .fp32, .hoisted = false, .expected_bytes = 20 }, // movz; fmov; fcmp; fcsel; ret
+        .{ .op = .fcanon64, .rc = .fp64, .hoisted = true, .expected_bytes = 12 },
+        .{ .op = .fcanon64, .rc = .fp64, .hoisted = false, .expected_bytes = 20 },
+        .{ .op = .vfcanon32, .rc = .vec128, .hoisted = true, .expected_bytes = 12 }, // fcmeq; bsl; ret
+        .{ .op = .vfcanon32, .rc = .vec128, .hoisted = false, .expected_bytes = 24 }, // fcmeq; movz; dup; bsl; mov; ret
+        .{ .op = .vfcanon64, .rc = .vec128, .hoisted = true, .expected_bytes = 12 },
+        .{ .op = .vfcanon64, .rc = .vec128, .hoisted = false, .expected_bytes = 24 },
+    };
+
+    for (Cases) |c| {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const bb = try mf.createBlock();
+        if (c.hoisted) {
+            _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(c.op) }, &.{
+                .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(0) } }, .role = .def, .constraint = .{ .any_in_class = c.rc } },
+                .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(1) } }, .role = .use, .constraint = .{ .any_in_class = c.rc } },
+                .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(2) } }, .role = .use, .constraint = .{ .any_in_class = c.rc } },
+            });
+        } else {
+            _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(c.op) }, &.{
+                .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(0) } }, .role = .def, .constraint = .{ .any_in_class = c.rc } },
+                .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(1) } }, .role = .use, .constraint = .{ .any_in_class = c.rc } },
+            });
+        }
+        _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+        var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+        defer em.deinit();
+        try std.testing.expectEqual(c.expected_bytes, em.code.len);
+    }
+}
+
+test "M05P/A64Q emit const_fp imm8/+0.0 and -0.0 fallback" {
+    const context = @import("../../core/context.zig");
+    const diag = @import("../../core/diag.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, "hir 0.1\nmodule @a64q\nfunc @f() -> i64 {\nentry:\n ret 0\n}\n", &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const layout: frame.FrameLayout = .{ .frame_size = 0 };
+
+    const Cases = [_]struct { rc: mir.RegClass, bits: u64, expected_bytes: usize }{
+        .{ .rc = .fp64, .bits = 0, .expected_bytes = 8 }, // fmov d0, xzr ; ret
+        .{ .rc = .fp32, .bits = 0, .expected_bytes = 8 }, // fmov s0, wzr ; ret
+        .{ .rc = .fp64, .bits = @as(u64, @bitCast(@as(f64, 1.0))), .expected_bytes = 8 }, // fmov d0, #1.0 ; ret
+        .{ .rc = .fp64, .bits = @as(u64, @bitCast(@as(f64, 0.5))), .expected_bytes = 8 }, // fmov d0, #0.5 ; ret
+        .{ .rc = .fp64, .bits = @as(u64, @bitCast(@as(f64, -0.0))), .expected_bytes = 12 }, // mov x16, #-0.0 ; fmov ; ret
+        .{ .rc = .fp32, .bits = @as(u32, @bitCast(@as(f32, 3.14))), .expected_bytes = 16 }, // movz ; movk ; fmov ; ret
+    };
+
+    for (Cases) |c| {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const bb = try mf.createBlock();
+        _ = try mf.appendInst(bb, .{ .op = .const_fp }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(0) } }, .role = .def, .constraint = .{ .any_in_class = c.rc } },
+            .{ .kind = .{ .imm_u64 = c.bits }, .role = .use, .constraint = .{ .any_in_class = c.rc } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+        var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+        defer em.deinit();
+        try std.testing.expectEqual(c.expected_bytes, em.code.len);
+        if (c.bits == 0 and c.rc == .fp64) {
+            try std.testing.expectEqual(@as(u32, 0x9e6703e0), std.mem.readInt(u32, em.code[0..4], .little));
+        }
+    }
+}
+
+test "M05P/A64Q2 emit popcnt NEON, sdiv cmn, vbsl aliasing, and hoisted vfcanon" {
+    const context = @import("../../core/context.zig");
+    const diag = @import("../../core/diag.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, "hir 0.1\nmodule @a64q2\nfunc @f() -> i64 {\nentry:\n ret 0\n}\n", &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const layout: frame.FrameLayout = .{ .frame_size = 0 };
+
+    // 1. popcnt32 and popcnt64 emit 4 insns + ret = 20 bytes.
+    const t_fp = abi.fp_scratch_regs[2];
+    for ([_]struct { op: selector.AArch64Op, rc: mir.RegClass, fmov_word: u32 }{
+        .{ .op = .popcnt32, .rc = .gpr32, .fmov_word = try encoder.fmovFromGpr(.s32, .w32, t_fp, abi.PReg.gpr(1)) },
+        .{ .op = .popcnt64, .rc = .gpr64, .fmov_word = try encoder.fmovFromGpr(.d64, .x64, t_fp, abi.PReg.gpr(1)) },
+    }) |c| {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const bb = try mf.createBlock();
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(c.op) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .def, .constraint = .{ .any_in_class = c.rc } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = c.rc } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+        var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+        defer em.deinit();
+        try std.testing.expectEqual(@as(usize, 20), em.code.len);
+        const w0 = std.mem.readInt(u32, em.code[0..4], .little);
+        const w1 = std.mem.readInt(u32, em.code[4..8], .little);
+        const w2 = std.mem.readInt(u32, em.code[8..12], .little);
+        const w3 = std.mem.readInt(u32, em.code[12..16], .little);
+        try std.testing.expectEqual(c.fmov_word, w0);
+        try std.testing.expectEqual(try encoder.cntVec8B(t_fp, t_fp), w1);
+        try std.testing.expectEqual(try encoder.addvVec8B(t_fp, t_fp), w2);
+        try std.testing.expectEqual(try encoder.umovGprFromVec(.b16, abi.PReg.gpr(0), t_fp, 0), w3);
+    }
+
+    // 2. sdiv64 uses cmn x2, #1 (no 4-insn mov/movk -1 sequence).
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const bb = try mf.createBlock();
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.sdiv64), .has_side_effects = true }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(0) } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(1) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(2) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = 64 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+        var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+        defer em.deinit();
+        // cbnz; brk; cmn #1; b.ne; mov #-2^63; cmp; b.ne; brk; sdiv; ret = 10 insns = 40 bytes.
+        try std.testing.expectEqual(@as(usize, 40), em.code.len);
+        const w2 = std.mem.readInt(u32, em.code[8..12], .little);
+        try std.testing.expectEqual(try encoder.cmnImm(.x64, abi.PReg.gpr(2), 1, false), w2);
+    }
+
+    // 3. vbsl aliasing cases: dst==m (bsl), dst==b (bit), dst==a (bif), distinct (mov+bsl).
+    for ([_]struct { dst: u8, m: u8, a: u8, b: u8, expected_bytes: usize, expected_w0: u32 }{
+        .{ .dst = 1, .m = 1, .a = 2, .b = 3, .expected_bytes = 8, .expected_w0 = try encoder.bslVec16B(abi.PReg.fp(1), abi.PReg.fp(2), abi.PReg.fp(3)) },
+        .{ .dst = 3, .m = 1, .a = 2, .b = 3, .expected_bytes = 8, .expected_w0 = try encoder.bitVec16B(abi.PReg.fp(3), abi.PReg.fp(2), abi.PReg.fp(1)) },
+        .{ .dst = 2, .m = 1, .a = 2, .b = 3, .expected_bytes = 8, .expected_w0 = try encoder.bifVec16B(abi.PReg.fp(2), abi.PReg.fp(3), abi.PReg.fp(1)) },
+        .{ .dst = 0, .m = 1, .a = 2, .b = 3, .expected_bytes = 12, .expected_w0 = try encoder.movVec16B(abi.PReg.fp(0), abi.PReg.fp(1)) },
+    }) |c| {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const bb = try mf.createBlock();
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.vbsl) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(c.dst) } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(c.m) } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(c.a) } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(c.b) } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+        var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+        defer em.deinit();
+        try std.testing.expectEqual(c.expected_bytes, em.code.len);
+        try std.testing.expectEqual(c.expected_w0, std.mem.readInt(u32, em.code[0..4], .little));
+    }
+
+    // 4. Hoisted vfcanon dst==src emits 2 insns (fcmeq; bif) and dst==tc keeps 3-insn fallback.
+    for ([_]struct { dst: u8, src: u8, tc: u8, expected_bytes: usize }{
+        .{ .dst = 1, .src = 1, .tc = 2, .expected_bytes = 12 }, // fcmeq; bif; ret
+        .{ .dst = 2, .src = 1, .tc = 2, .expected_bytes = 16 }, // fcmeq; bsl; mov; ret
+    }) |c| {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const bb = try mf.createBlock();
+        _ = try mf.appendInst(bb, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.vfcanon32) }, &.{
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(c.dst) } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(c.src) } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+            .{ .kind = .{ .reg = .{ .preg = abi.PReg.fp(c.tc) } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+        });
+        _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
+        var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
+        defer em.deinit();
+        try std.testing.expectEqual(c.expected_bytes, em.code.len);
+    }
 }

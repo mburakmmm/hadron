@@ -185,7 +185,29 @@ static const long long seeds[] = { 0, 1, 2, 3, 7, -1, -2, -3, 100, -100, 0x55, 0
 #define BSWAP_32(a) check("bswap32", a, 0, (uint32_t)bswap32(a), __builtin_bswap32((uint32_t)a));
 #define BSWAP_64(a) check("bswap64", a, 0, (uint64_t)bswap64(a), __builtin_bswap64((uint64_t)a));
 
+/* bitrev over every 8/16-bit value and, for 32/64 bits, every single set bit, every single clear
+ * bit and 4096 pseudo-random values (xorshift64, fixed seed). */
+static unsigned long long rev_ref(unsigned long long x, int w) {
+    unsigned long long r = 0;
+    for (int k = 0; k < w; k++) r = (r << 1) | ((x >> k) & 1);
+    return r;
+}
+static void bitrev_sweep(void) {
+    for (unsigned v = 0; v < 256; v++) check("bitrev8_all", (int8_t)v, 0, (uint8_t)bitrev8((int8_t)v), rev_ref(v, 8));
+    for (unsigned v = 0; v < 65536; v++) check("bitrev16_all", (int16_t)v, 0, (uint16_t)bitrev16((int16_t)v), rev_ref(v, 16));
+    unsigned long long s = 0x9e3779b97f4a7c15ULL;
+    for (int i = 0; i < 64 + 64 + 4096; i++) {
+        unsigned long long x;
+        if (i < 64) x = 1ULL << i;
+        else if (i < 128) x = ~(1ULL << (i - 64));
+        else { s ^= s << 13; s ^= s >> 7; s ^= s << 17; x = s; }
+        check("bitrev32_sweep", (int32_t)x, 0, (uint32_t)bitrev32((int32_t)x), rev_ref((uint32_t)x, 32));
+        check("bitrev64_sweep", (long long)x, 0, (uint64_t)bitrev64((int64_t)x), rev_ref(x, 64));
+    }
+}
+
 int main(void) {
+    bitrev_sweep();
     WIDTH_TESTS(8, int8_t, uint8_t)
     WIDTH_TESTS(16, int16_t, uint16_t)
     WIDTH_TESTS(32, int32_t, uint32_t)

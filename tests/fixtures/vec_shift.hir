@@ -1,0 +1,3555 @@
+hir 0.1
+module @vec_shift
+
+; M05P/P4.4 vector shifts. Kernels `void k(const T *a, T *b, intptr_t n)` store op(a[i], C) to b[i]
+; for i in [0, n); the loop vectorizer turns shifts by a constant amount below the lane width into
+; immediate vector shifts (NEON shl/ushr/sshr, SSE2/AVX2 psll/psrl/psra). `oob_*` loops shift by an
+; out-of-range constant and must stay scalar and trap; `var_shl_i32` takes the amount as an argument
+; and stays scalar. `d_*` drivers hash the output for interpreter differential tests.
+; Oracle: vec_shift_driver.c. Generated; do not edit by hand.
+
+func @shl_i8_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = shl %x, 0
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i8_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i8_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i8_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = shl %x, 1
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i8_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i8_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i8_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = shl %x, 3
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i8_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i8_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i8_7(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = shl %x, 7
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i8_7(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i8_7(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i8_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = lshr %x, 0
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i8_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i8_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i8_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = lshr %x, 1
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i8_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i8_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i8_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = lshr %x, 3
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i8_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i8_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i8_7(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = lshr %x, 7
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i8_7(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i8_7(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i8_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = ashr %x, 0
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i8_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i8_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i8_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = ashr %x, 1
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i8_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i8_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i8_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = ashr %x, 3
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i8_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i8_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i8_7(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = ashr %x, 7
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i8_7(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i8_7(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @cv_lshr_i8(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    %k = const.i8 2
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = lshr %x, %k
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_cv_lshr_i8(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @cv_lshr_i8(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i16_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = shl %x, 0
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i16_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i16_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i16_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = shl %x, 1
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i16_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i16_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i16_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = shl %x, 3
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i16_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i16_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i16_15(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = shl %x, 15
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i16_15(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i16_15(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i16_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = lshr %x, 0
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i16_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i16_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i16_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = lshr %x, 1
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i16_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i16_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i16_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = lshr %x, 3
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i16_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i16_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i16_15(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = lshr %x, 15
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i16_15(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i16_15(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i16_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = ashr %x, 0
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i16_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i16_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i16_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = ashr %x, 1
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i16_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i16_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i16_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = ashr %x, 3
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i16_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i16_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i16_15(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = ashr %x, 15
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i16_15(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i16_15(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @cv_lshr_i16(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    %k = const.i16 2
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = lshr %x, %k
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_cv_lshr_i16(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @cv_lshr_i16(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i32_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = shl %x, 0
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i32_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i32_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i32_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = shl %x, 1
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i32_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i32_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i32_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = shl %x, 3
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i32_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i32_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i32_31(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = shl %x, 31
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i32_31(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i32_31(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i32_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = lshr %x, 0
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i32_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i32_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i32_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = lshr %x, 1
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i32_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i32_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i32_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = lshr %x, 3
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i32_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i32_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i32_31(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = lshr %x, 31
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i32_31(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i32_31(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i32_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = ashr %x, 0
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i32_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i32_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i32_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = ashr %x, 1
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i32_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i32_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i32_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = ashr %x, 3
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i32_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i32_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i32_31(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = ashr %x, 31
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i32_31(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i32_31(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @cv_lshr_i32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    %k = const.i32 2
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = lshr %x, %k
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_cv_lshr_i32(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @cv_lshr_i32(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i64_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = shl %x, 0
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i64_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i64_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i64_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = shl %x, 1
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i64_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i64_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i64_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = shl %x, 3
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i64_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i64_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @shl_i64_63(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = shl %x, 63
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_shl_i64_63(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @shl_i64_63(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i64_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = lshr %x, 0
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i64_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i64_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i64_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = lshr %x, 1
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i64_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i64_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i64_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = lshr %x, 3
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i64_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i64_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @lshr_i64_63(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = lshr %x, 63
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_lshr_i64_63(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @lshr_i64_63(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i64_0(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = ashr %x, 0
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i64_0(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i64_0(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i64_1(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = ashr %x, 1
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i64_1(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i64_1(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i64_3(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = ashr %x, 3
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i64_3(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i64_3(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ashr_i64_63(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = ashr %x, 63
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ashr_i64_63(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ashr_i64_63(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @cv_lshr_i64(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    %k = const.i64 2
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %y = lshr %x, %k
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_cv_lshr_i64(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i64 100 [align(8)]
+    %b = stackalloc.i64 100 [align(8)]
+    %zero = const.i64 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i64 %a, %i
+    %v = add %s2, 0
+    store %fa, %v [align(8)]
+    %fbp = ptrindex.i64 %b, %i
+    store %fbp, %zero [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @cv_lshr_i64(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i64 %b, %j
+    %hv = load.i64 %hp [align(8)]
+    %hz = add %hv, 0
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @mix_i32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %u = lshr %x, 3
+    %l = shl %x, 5
+    %s = ashr %x, 7
+    %t = xor %u, %l
+    %y = add %t, %s
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_mix_i32(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @mix_i32(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @mix_i16(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %u = lshr %x, 4
+    %l = shl %x, 4
+    %y = or %u, %l
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_mix_i16(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i16 100 [align(2)]
+    %b = stackalloc.i16 100 [align(2)]
+    %zero = const.i16 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i16 %a, %i
+    %v = trunc.i16 %s2
+    store %fa, %v [align(2)]
+    %fbp = ptrindex.i16 %b, %i
+    store %fbp, %zero [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @mix_i16(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i16 %b, %j
+    %hv = load.i16 %hp [align(2)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @ext_i8(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %l = shl %x, 4
+    %y = ashr %l, 4
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_ext_i8(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i8 100 [align(1)]
+    %b = stackalloc.i8 100 [align(1)]
+    %zero = const.i8 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i8 %a, %i
+    %v = trunc.i8 %s2
+    store %fa, %v [align(1)]
+    %fbp = ptrindex.i8 %b, %i
+    store %fbp, %zero [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @ext_i8(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i8 %b, %j
+    %hv = load.i8 %hp [align(1)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @stencil_i32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(1)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %im = sub %i, 1
+    %ip = add %i, 1
+    %p0 = ptrindex.i32 %a, %im
+    %p1 = ptrindex.i32 %a, %i
+    %p2 = ptrindex.i32 %a, %ip
+    %x0 = load.i32 %p0 [align(4)]
+    %x1 = load.i32 %p1 [align(4)]
+    %x2 = load.i32 %p2 [align(4)]
+    %d = mul %x1, 2
+    %s0 = add %x0, %d
+    %y = add %s0, %x2
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @d_stencil_i32(%n: isize, %seed: i64) -> i64 {
+entry:
+    %a = stackalloc.i32 100 [align(4)]
+    %b = stackalloc.i32 100 [align(4)]
+    %zero = const.i32 0
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 100
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fa = ptrindex.i32 %a, %i
+    %v = trunc.i32 %s2
+    store %fa, %v [align(4)]
+    %fbp = ptrindex.i32 %b, %i
+    store %fbp, %zero [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    call @stencil_i32(%a, %b, %n)
+    jump h(0, 0)
+h(%j: isize, %acc: i64):
+    %hc = icmp.slt %j, 100
+    branch %hc, hb, out(%acc)
+hb:
+    %hp = ptrindex.i32 %b, %j
+    %hv = load.i32 %hp [align(4)]
+    %hz = zext.i64 %hv
+    %hm = mul %acc, 1000003
+    %acc2 = xor %hm, %hz
+    %j1 = add %j, 1
+    jump h(%j1, %acc2)
+out(%r: i64):
+    ret %r
+}
+
+func @oobl_shl_i32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = shl %x, 32
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @oobl_lshr_i16(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %y = lshr %x, 16
+    %pb = ptrindex.i16 %b, %i
+    store %pb, %y [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @oobl_ashr_i8(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %y = ashr %x, -1
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %y [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @var_shl_i32(%a: ptr, %b: ptr, %n: isize, %k: i32) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %y = shl %x, %k
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @hv_i32x4(%a: ptr, %b: ptr) -> void [cc(c), export] {
+entry:
+    %v = load.vec<4, i32> %a [align(4)]
+    %c0 = const.i32 0
+    %s0 = splat.vec<4, i32> %c0
+    %r0 = lshr %v, %s0
+    %p0 = ptrindex.i32 %b, 0
+    store %p0, %r0 [align(4)]
+    %c1 = const.i32 0
+    %s1 = splat.vec<4, i32> %c1
+    %r1 = ashr %v, %s1
+    %p1 = ptrindex.i32 %b, 4
+    store %p1, %r1 [align(4)]
+    %c2 = const.i32 31
+    %s2 = splat.vec<4, i32> %c2
+    %r2 = shl %v, %s2
+    %p2 = ptrindex.i32 %b, 8
+    store %p2, %r2 [align(4)]
+    %c3 = const.i32 1
+    %s3 = splat.vec<4, i32> %c3
+    %r3 = lshr %v, %s3
+    %p3 = ptrindex.i32 %b, 12
+    store %p3, %r3 [align(4)]
+    %c4 = const.i32 31
+    %s4 = splat.vec<4, i32> %c4
+    %r4 = ashr %v, %s4
+    %p4 = ptrindex.i32 %b, 16
+    store %p4, %r4 [align(4)]
+    %c5 = const.i32 0
+    %s5 = splat.vec<4, i32> %c5
+    %r5 = shl %v, %s5
+    %p5 = ptrindex.i32 %b, 20
+    store %p5, %r5 [align(4)]
+    ret
+}
+
+func @hv_i16x8(%a: ptr, %b: ptr) -> void [cc(c), export] {
+entry:
+    %v = load.vec<8, i16> %a [align(2)]
+    %c0 = const.i16 0
+    %s0 = splat.vec<8, i16> %c0
+    %r0 = lshr %v, %s0
+    %p0 = ptrindex.i16 %b, 0
+    store %p0, %r0 [align(2)]
+    %c1 = const.i16 15
+    %s1 = splat.vec<8, i16> %c1
+    %r1 = ashr %v, %s1
+    %p1 = ptrindex.i16 %b, 8
+    store %p1, %r1 [align(2)]
+    %c2 = const.i16 15
+    %s2 = splat.vec<8, i16> %c2
+    %r2 = shl %v, %s2
+    %p2 = ptrindex.i16 %b, 16
+    store %p2, %r2 [align(2)]
+    %c3 = const.i16 9
+    %s3 = splat.vec<8, i16> %c3
+    %r3 = lshr %v, %s3
+    %p3 = ptrindex.i16 %b, 24
+    store %p3, %r3 [align(2)]
+    %c4 = const.i16 0
+    %s4 = splat.vec<8, i16> %c4
+    %r4 = ashr %v, %s4
+    %p4 = ptrindex.i16 %b, 32
+    store %p4, %r4 [align(2)]
+    ret
+}
+
+func @hv_i64x2(%a: ptr, %b: ptr) -> void [cc(c), export] {
+entry:
+    %v = load.vec<2, i64> %a [align(8)]
+    %c0 = const.i64 0
+    %s0 = splat.vec<2, i64> %c0
+    %r0 = lshr %v, %s0
+    %p0 = ptrindex.i64 %b, 0
+    store %p0, %r0 [align(8)]
+    %c1 = const.i64 63
+    %s1 = splat.vec<2, i64> %c1
+    %r1 = shl %v, %s1
+    %p1 = ptrindex.i64 %b, 2
+    store %p1, %r1 [align(8)]
+    %c2 = const.i64 63
+    %s2 = splat.vec<2, i64> %c2
+    %r2 = lshr %v, %s2
+    %p2 = ptrindex.i64 %b, 4
+    store %p2, %r2 [align(8)]
+    %c3 = const.i64 0
+    %s3 = splat.vec<2, i64> %c3
+    %r3 = shl %v, %s3
+    %p3 = ptrindex.i64 %b, 6
+    store %p3, %r3 [align(8)]
+    ret
+}
+
+func @slp_shl4_i32(%a: ptr, %b: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.i32 %a, 0
+    %x0 = load.i32 %pa0 [align(4)]
+    %y0 = shl %x0, 1
+    %pa1 = ptrindex.i32 %a, 1
+    %x1 = load.i32 %pa1 [align(4)]
+    %y1 = shl %x1, 2
+    %pa2 = ptrindex.i32 %a, 2
+    %x2 = load.i32 %pa2 [align(4)]
+    %y2 = shl %x2, 3
+    %pa3 = ptrindex.i32 %a, 3
+    %x3 = load.i32 %pa3 [align(4)]
+    %y3 = shl %x3, 4
+    %pb0 = ptrindex.i32 %b, 0
+    store %pb0, %y0 [align(4)]
+    %pb1 = ptrindex.i32 %b, 1
+    store %pb1, %y1 [align(4)]
+    %pb2 = ptrindex.i32 %b, 2
+    store %pb2, %y2 [align(4)]
+    %pb3 = ptrindex.i32 %b, 3
+    store %pb3, %y3 [align(4)]
+    ret
+}
+
+func @slp_shlv_i32(%a: ptr, %c: ptr, %b: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.i32 %a, 0
+    %x0 = load.i32 %pa0 [align(4)]
+    %pc0 = ptrindex.i32 %c, 0
+    %k0 = load.i32 %pc0 [align(4)]
+    %y0 = shl %x0, %k0
+    %pa1 = ptrindex.i32 %a, 1
+    %x1 = load.i32 %pa1 [align(4)]
+    %pc1 = ptrindex.i32 %c, 1
+    %k1 = load.i32 %pc1 [align(4)]
+    %y1 = shl %x1, %k1
+    %pa2 = ptrindex.i32 %a, 2
+    %x2 = load.i32 %pa2 [align(4)]
+    %pc2 = ptrindex.i32 %c, 2
+    %k2 = load.i32 %pc2 [align(4)]
+    %y2 = shl %x2, %k2
+    %pa3 = ptrindex.i32 %a, 3
+    %x3 = load.i32 %pa3 [align(4)]
+    %pc3 = ptrindex.i32 %c, 3
+    %k3 = load.i32 %pc3 [align(4)]
+    %y3 = shl %x3, %k3
+    %pb0 = ptrindex.i32 %b, 0
+    store %pb0, %y0 [align(4)]
+    %pb1 = ptrindex.i32 %b, 1
+    store %pb1, %y1 [align(4)]
+    %pb2 = ptrindex.i32 %b, 2
+    store %pb2, %y2 [align(4)]
+    %pb3 = ptrindex.i32 %b, 3
+    store %pb3, %y3 [align(4)]
+    ret
+}

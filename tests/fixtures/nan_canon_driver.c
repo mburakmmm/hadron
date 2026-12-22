@@ -27,6 +27,13 @@ void v4_add(const float *, const float *, float *);
 void v2_div(const double *, const double *, double *);
 void v4_copy(const float *, float *);
 int32_t v4_red(const float *);
+/* M05P/P3.5: canonicalization placed at block entry / through block parameters. */
+int64_t f64_acc(int64_t, int64_t, intptr_t);
+int32_t f32_mixed(int32_t, _Bool);
+int32_t f32_litloop(intptr_t);
+int32_t f32_sqrtchain(int32_t);
+void v4_acc(const float *, intptr_t, float *);
+void f32_hdr(int32_t, intptr_t, float *);
 
 #define CANON32 0x7fc00000u
 #define CANON64 0x7ff8000000000000ull
@@ -105,6 +112,31 @@ int main(void) {
         v4_copy(va, vo);
         for (int l = 0; l < 4; l++) check(bits32(vo[l]), bits32(va[l]), "v4_copy");
         check((uint32_t)v4_red(va), c32(((va[0] + va[1]) + va[2]) + va[3]), "v4_red");
+
+        /* P3.5: NaNs produced inside loops reach the observing use canonical; bit-preserved
+         * inputs on other edges keep payload and sign. */
+        check((uint32_t)f32_mixed((int32_t)a, 1), c32(fa + fa), "f32_mixed[add]");
+        check((uint32_t)f32_mixed((int32_t)a, 0), a, "f32_mixed[copy]");
+        check((uint32_t)f32_sqrtchain((int32_t)a), c32(sqrtf(fa)), "f32_sqrtchain");
+        for (intptr_t n = 0; n < 4; n++) {
+            v4_acc(va, n, vo);
+            for (int l = 0; l < 4; l++) {
+                float acc = va[l] + va[l];
+                for (intptr_t k = 0; k < n; k++) acc = acc + va[l];
+                check(bits32(vo[l]), c32(acc), "v4_acc");
+            }
+            float ho[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            f32_hdr((int32_t)a, n, ho);
+            float h = fa + fa;
+            for (intptr_t k = 0; k < 4; k++) {
+                check(bits32(ho[k]), k < n ? c32(h) : 0u, "f32_hdr");
+                if (k < n) h = h + fa;
+            }
+        }
+    }
+    for (intptr_t n = 0; n < 4; n++) {
+        /* n == 0 returns the payload literal untouched; any iteration produces a NaN. */
+        check((uint32_t)f32_litloop(n), n == 0 ? 0x7fc00001u : CANON32, "f32_litloop");
     }
     for (int i = 0; i < n64; i++) {
         const uint64_t a = in64[i];
@@ -113,6 +145,11 @@ int main(void) {
         for (int j = 0; j < n64; j++) {
             const double db = d_of(in64[j]);
             check((uint64_t)f64_mul((int64_t)a, (int64_t)in64[j]), c64(da * db), "f64_mul");
+            for (intptr_t n = 0; n < 3; n++) {
+                double acc = 0.0;
+                for (intptr_t k = 0; k < n; k++) acc = acc + da * db;
+                check((uint64_t)f64_acc((int64_t)a, (int64_t)in64[j], n), c64(acc), "f64_acc");
+            }
         }
         double xa[2] = { da, d_of(in64[(i + 3) % n64]) };
         double xb[2] = { d_of(in64[(i + 1) % n64]), d_of(in64[(i * 7) % n64]) };

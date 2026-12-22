@@ -72,7 +72,7 @@ entry:
     ret %old
 }
 
-func @rmw_min_u_i16(%p: ptr<host>, %v: i16) -> i16 [cc(c), export] {
+func @rmw_min_u_i16(%p: ptr<host>, %v: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
 entry:
     %old = atomic.rmw.min.u %p, %v [order(seq_cst), align(2)]
     ret %old
@@ -112,7 +112,7 @@ done(%res: i64):
     ret %res
 }
 
-func @cas_inc_i8(%p: ptr<host>) -> i8 [cc(c), export] {
+func @cas_inc_i8(%p: ptr<host>) -> i8 [zeroext] [cc(c), export] {
 entry:
     %one = const.i8 1
     %cur0 = atomic.load.i8 %p [order(relaxed), align(1)]
@@ -125,7 +125,7 @@ done(%res: i8):
     ret %res
 }
 
-func @cas_inc_i16(%p: ptr<host>) -> i16 [cc(c), export] {
+func @cas_inc_i16(%p: ptr<host>) -> i16 [zeroext] [cc(c), export] {
 entry:
     %one = const.i16 1
     %cur0 = atomic.load.i16 %p [order(relaxed), align(2)]

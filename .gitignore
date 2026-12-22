@@ -11,3 +11,4 @@ graphify-out/
 *.dll
 *.exe
 *.pdb
+benchmarks/cranelift_ref/target/

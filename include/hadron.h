@@ -171,6 +171,23 @@ hc_status_t hc_module_add_func(
     uint64_t result_count,
     uint32_t *out_func_id);
 
+/* Optional narrow-integer (i8/i16) ABI extension attributes */
+#define HC_ABI_EXT_NONE    0u
+#define HC_ABI_EXT_SIGNEXT 1u
+#define HC_ABI_EXT_ZEROEXT 2u
+
+hc_status_t hc_func_set_param_ext(
+    hc_module_t *mod,
+    uint32_t func_id,
+    uint32_t param_index,
+    uint32_t abi_ext);
+
+hc_status_t hc_func_set_result_ext(
+    hc_module_t *mod,
+    uint32_t func_id,
+    uint32_t result_index,
+    uint32_t abi_ext);
+
 hc_status_t hc_func_add_block(
     hc_module_t *mod,
     uint32_t func_id,

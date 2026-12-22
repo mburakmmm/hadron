@@ -1,0 +1,595 @@
+hir 0.1
+module @addr_imm
+
+type @S = struct<i8, i32, i64, f64>
+type @P2 = struct<i64, i64>
+type @T3 = struct<i32, i32, i32>
+
+func @add64_4095(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, 4095
+    ret %r
+}
+
+func @sub64_4095(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, 4095
+    ret %r
+}
+
+func @add64_4096(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, 4096
+    ret %r
+}
+
+func @sub64_4096(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, 4096
+    ret %r
+}
+
+func @add64_4097(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, 4097
+    ret %r
+}
+
+func @sub64_4097(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, 4097
+    ret %r
+}
+
+func @add64_n1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, -1
+    ret %r
+}
+
+func @sub64_n1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, -1
+    ret %r
+}
+
+func @add64_n4095(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, -4095
+    ret %r
+}
+
+func @sub64_n4095(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, -4095
+    ret %r
+}
+
+func @add64_n4096(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, -4096
+    ret %r
+}
+
+func @sub64_n4096(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, -4096
+    ret %r
+}
+
+func @add64_fff000(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, 16773120
+    ret %r
+}
+
+func @sub64_fff000(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, 16773120
+    ret %r
+}
+
+func @add64_1000000(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, 16777216
+    ret %r
+}
+
+func @sub64_1000000(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, 16777216
+    ret %r
+}
+
+func @add64_i32max(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, 2147483647
+    ret %r
+}
+
+func @sub64_i32max(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, 2147483647
+    ret %r
+}
+
+func @add64_i32min(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, -2147483648
+    ret %r
+}
+
+func @sub64_i32min(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, -2147483648
+    ret %r
+}
+
+func @add64_2p31(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, 2147483648
+    ret %r
+}
+
+func @sub64_2p31(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, 2147483648
+    ret %r
+}
+
+func @add64_min(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add %x, -9223372036854775808
+    ret %r
+}
+
+func @sub64_min(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub %x, -9223372036854775808
+    ret %r
+}
+
+func @add32_4095(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = add %x, 4095
+    ret %r
+}
+
+func @sub32_4095(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = sub %x, 4095
+    ret %r
+}
+
+func @add32_4096(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = add %x, 4096
+    ret %r
+}
+
+func @sub32_4096(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = sub %x, 4096
+    ret %r
+}
+
+func @add32_n1(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = add %x, -1
+    ret %r
+}
+
+func @sub32_n1(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = sub %x, -1
+    ret %r
+}
+
+func @add32_n4096(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = add %x, -4096
+    ret %r
+}
+
+func @sub32_n4096(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = sub %x, -4096
+    ret %r
+}
+
+func @add32_i32max(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = add %x, 2147483647
+    ret %r
+}
+
+func @sub32_i32max(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = sub %x, 2147483647
+    ret %r
+}
+
+func @add32_i32min(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = add %x, -2147483648
+    ret %r
+}
+
+func @sub32_i32min(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = sub %x, -2147483648
+    ret %r
+}
+
+func @add32_fff000(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = add %x, 16773120
+    ret %r
+}
+
+func @sub32_fff000(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = sub %x, 16773120
+    ret %r
+}
+
+func @add64_4096_rev(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = add 4096, %x
+    ret %r
+}
+
+func @sub64_4096_rev(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = sub 4096, %x
+    ret %r
+}
+
+func @sub32_n1_rev(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = sub -1, %x
+    ret %r
+}
+
+func @bit_and64_ff(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = and %x, 255
+    ret %r
+}
+
+func @bit_and64_n4096(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = and %x, -4096
+    ret %r
+}
+
+func @bit_or32_i32min(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = or %x, -2147483648
+    ret %r
+}
+
+func @bit_xor64_n1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = xor %x, -1
+    ret %r
+}
+
+func @bit_xor64_2p31(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = xor %x, 2147483648
+    ret %r
+}
+
+func @cmp_slt64_4096(%x: i64) -> bool [cc(c), export] {
+entry:
+    %r = icmp.slt %x, 4096
+    ret %r
+}
+
+func @cmp_slt64_n4097(%x: i64) -> bool [cc(c), export] {
+entry:
+    %r = icmp.slt %x, -4097
+    ret %r
+}
+
+func @cmp_ult64_n1(%x: i64) -> bool [cc(c), export] {
+entry:
+    %r = icmp.ult %x, -1
+    ret %r
+}
+
+func @cmp_ule64_4095(%x: i64) -> bool [cc(c), export] {
+entry:
+    %r = icmp.ule %x, 4095
+    ret %r
+}
+
+func @cmp_sgt32_n4097(%x: i32) -> bool [cc(c), export] {
+entry:
+    %r = icmp.sgt %x, -4097
+    ret %r
+}
+
+func @cmp_eq64_min(%x: i64) -> bool [cc(c), export] {
+entry:
+    %r = icmp.eq %x, -9223372036854775808
+    ret %r
+}
+
+func @cmp_ne32_i32min(%x: i32) -> bool [cc(c), export] {
+entry:
+    %r = icmp.ne %x, -2147483648
+    ret %r
+}
+
+func @cmp_uge32_4095(%x: i32) -> bool [cc(c), export] {
+entry:
+    %r = icmp.uge %x, 4095
+    ret %r
+}
+
+func @cmp_sle64_2p31(%x: i64) -> bool [cc(c), export] {
+entry:
+    %r = icmp.sle %x, 2147483648
+    ret %r
+}
+
+func @cmp_ugt64_fff000(%x: i64) -> bool [cc(c), export] {
+entry:
+    %r = icmp.ugt %x, 16773120
+    ret %r
+}
+
+func @cmp_sge32_0(%x: i32) -> bool [cc(c), export] {
+entry:
+    %r = icmp.sge %x, 0
+    ret %r
+}
+
+func @cmp_eq64_4096(%x: i64) -> bool [cc(c), export] {
+entry:
+    %r = icmp.eq %x, 4096
+    ret %r
+}
+
+func @cmp_lhs_slt64(%x: i64) -> bool [cc(c), export] {
+entry:
+    %r = icmp.slt 4096, %x
+    ret %r
+}
+
+func @ld_i64_idx(%p: ptr<host>, %i: isize) -> i64 [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, %i
+    %x = load.i64 %q
+    ret %x
+}
+
+func @st_i64_idx(%p: ptr<host>, %i: isize, %v: i64) -> void [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, %i
+    store %q, %v
+    ret
+}
+
+func @ld_i32_idx(%p: ptr<host>, %i: isize) -> i32 [cc(c), export] {
+entry:
+    %q = ptrindex.i32 %p, %i
+    %x = load.i32 %q
+    ret %x
+}
+
+func @st_i32_idx(%p: ptr<host>, %i: isize, %v: i32) -> void [cc(c), export] {
+entry:
+    %q = ptrindex.i32 %p, %i
+    store %q, %v
+    ret
+}
+
+func @ld_i16_idx(%p: ptr<host>, %i: isize) -> i16 [signext] [cc(c), export] {
+entry:
+    %q = ptrindex.i16 %p, %i
+    %x = load.i16 %q
+    ret %x
+}
+
+func @st_i16_idx(%p: ptr<host>, %i: isize, %v: i16 [signext]) -> void [cc(c), export] {
+entry:
+    %q = ptrindex.i16 %p, %i
+    store %q, %v
+    ret
+}
+
+func @ld_i8_idx(%p: ptr<host>, %i: isize) -> i8 [signext] [cc(c), export] {
+entry:
+    %q = ptrindex.i8 %p, %i
+    %x = load.i8 %q
+    ret %x
+}
+
+func @st_i8_idx(%p: ptr<host>, %i: isize, %v: i8 [signext]) -> void [cc(c), export] {
+entry:
+    %q = ptrindex.i8 %p, %i
+    store %q, %v
+    ret
+}
+
+func @ld_f64_idx(%p: ptr<host>, %i: isize) -> f64 [cc(c), export] {
+entry:
+    %q = ptrindex.f64 %p, %i
+    %x = load.f64 %q
+    ret %x
+}
+
+func @st_f64_idx(%p: ptr<host>, %i: isize, %v: f64) -> void [cc(c), export] {
+entry:
+    %q = ptrindex.f64 %p, %i
+    store %q, %v
+    ret
+}
+
+func @ld_f32_idx(%p: ptr<host>, %i: isize) -> f32 [cc(c), export] {
+entry:
+    %q = ptrindex.f32 %p, %i
+    %x = load.f32 %q
+    ret %x
+}
+
+func @st_f32_idx(%p: ptr<host>, %i: isize, %v: f32) -> void [cc(c), export] {
+entry:
+    %q = ptrindex.f32 %p, %i
+    store %q, %v
+    ret
+}
+
+func @ld_v4_idx(%p: ptr<host>, %i: isize, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %q = ptrindex.vec<4, f32> %p, %i
+    %x = load.vec<4, f32> %q [align(4)]
+    %y = fadd %x, %x
+    %r = ptrindex.vec<4, f32> %o, %i
+    store %r, %y [align(4)]
+    ret
+}
+
+func @ld_i64_byteoff(%p: ptr<host>, %i: isize) -> i64 [cc(c), export] {
+entry:
+    %q = ptradd %p, %i
+    %x = load.i64 %q [align(1)]
+    ret %x
+}
+
+func @ld_i64_k_3(%p: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, 3
+    %x = load.i64 %q
+    ret %x
+}
+
+func @ld_i64_k_n1(%p: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, -1
+    %x = load.i64 %q
+    ret %x
+}
+
+func @ld_i64_k_4095(%p: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, 4095
+    %x = load.i64 %q
+    ret %x
+}
+
+func @ld_i64_k_4096(%p: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, 4096
+    %x = load.i64 %q
+    ret %x
+}
+
+func @ld_i64_k_2p28(%p: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, 268435456
+    %x = load.i64 %q
+    ret %x
+}
+
+func @ld_i32_odd(%p: ptr<host>) -> i32 [cc(c), export] {
+entry:
+    %q = ptradd %p, 2
+    %x = load.i32 %q [align(1)]
+    ret %x
+}
+
+func @ld_i64_s16(%p: ptr<host>, %i: isize) -> i64 [cc(c), export] {
+entry:
+    %q = ptrindex.@P2 %p, %i
+    %x = load.i64 %q
+    ret %x
+}
+
+func @ld_i32_s12(%p: ptr<host>, %i: isize) -> i32 [cc(c), export] {
+entry:
+    %q = ptrindex.@T3 %p, %i
+    %x = load.i32 %q
+    ret %x
+}
+
+func @store_self(%p: ptr<host>, %i: isize) -> void [cc(c), export] {
+entry:
+    %q = ptrindex.ptr<host> %p, %i
+    store %q, %q
+    ret
+}
+
+func @mixed(%p: ptr<host>, %i: isize, %o: ptr<host>) -> ptr<host> [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, %i
+    %x = load.i64 %q
+    store %o, %x
+    ret %q
+}
+
+func @fields(%p: ptr<host>) -> i64 [cc(c), export] {
+entry:
+    %a = fieldaddr.@S %p, 0
+    %b = fieldaddr.@S %p, 1
+    %c = fieldaddr.@S %p, 2
+    %x = load.i8 %a
+    %y = load.i32 %b
+    %z = load.i64 %c
+    %xw = sext.i64 %x
+    %yw = sext.i64 %y
+    %s = add %xw, %yw
+    %t = add %s, %z
+    ret %t
+}
+
+func @field_f64(%p: ptr<host>, %v: f64) -> f64 [cc(c), export] {
+entry:
+    %d = fieldaddr.@S %p, 3
+    %x = load.f64 %d
+    store %d, %v
+    ret %x
+}
+
+func @sum_i32(%p: ptr<host>, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i32 %p, %i
+    %x = load.i32 %q
+    %xw = sext.i64 %x
+    %acc1 = add %acc, %xw
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @edge_use(%p: ptr<host>, %i: isize, %c: bool) -> i64 [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, %i
+    %x = load.i64 %q
+    branch %c, a(%q), a(%p)
+a(%r: ptr<host>):
+    %y = load.i64 %r
+    %s = add %x, %y
+    ret %s
+}
+
+func @edge_jump(%p: ptr<host>, %i: isize) -> i64 [cc(c), export] {
+entry:
+    %q = ptrindex.i64 %p, %i
+    %x = load.i64 %q
+    jump a(%q)
+a(%r: ptr<host>):
+    %s = ptrindex.i64 %r, 1
+    %y = load.i64 %s
+    %t = add %x, %y
+    ret %t
+}

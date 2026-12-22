@@ -14,6 +14,9 @@ const SchemaOpcode = struct {
     capability: []const u8,
 };
 
+/// Upper bound on schema ids: `index_by_id` is a dense array of `max_dense_id + 1` u16 slots.
+const max_dense_id: u16 = 4096;
+
 const SchemaFile = struct {
     schema_version: []const u8,
     hir_version: []const u8,
@@ -75,6 +78,8 @@ pub fn main(init: std.process.Init) !void {
     const schema = parsed.value;
 
     if (schema.opcodes.len == 0) return error.EmptySchema;
+    // Table indices must fit in u16 and stay distinct from the `no_entry` sentinel.
+    if (schema.opcodes.len >= std.math.maxInt(u16)) return error.TooManyOpcodes;
 
     var seen_ids: std.AutoHashMapUnmanaged(u16, void) = .empty;
     var seen_mnemonics: std.StringHashMapUnmanaged(void) = .empty;
@@ -253,18 +258,43 @@ pub fn main(init: std.process.Init) !void {
         \\    return lookup_map.get(mnemonic);
         \\}
         \\
+        \\/// Dense id -> `table` index map (M05P/P5.1): O(1) `fromId`/`info` instead of a linear scan.
+        \\/// `no_entry` marks ids that name no opcode.
+        \\const no_entry = std.math.maxInt(u16);
+        \\const index_by_id = [_]u16{
+        \\
+    );
+
+    // Ids are unique and non-zero (validated above) but need not be contiguous or in table order.
+    var max_id: u16 = 0;
+    for (schema.opcodes) |op| max_id = @max(max_id, op.id);
+    if (max_id > max_dense_id) return error.OpcodeIdTooLarge;
+    {
+        const slots = try arena.alloc(u16, @as(usize, max_id) + 1);
+        @memset(slots, std.math.maxInt(u16));
+        for (schema.opcodes, 0..) |op, idx| slots[op.id] = @intCast(idx);
+        for (slots, 0..) |s, i| {
+            if (s == std.math.maxInt(u16)) {
+                try w.writeAll("    no_entry,\n");
+            } else {
+                try w.print("    {d}, // id {d}\n", .{ s, i });
+            }
+        }
+    }
+
+    try w.writeAll(
+        \\};
+        \\
         \\pub fn fromId(raw_id: u16) ?Opcode {
-        \\    for (table) |entry| {
-        \\        if (entry.id == raw_id) return entry.op;
-        \\    }
-        \\    return null;
+        \\    if (raw_id >= index_by_id.len) return null;
+        \\    const idx = index_by_id[raw_id];
+        \\    if (idx == no_entry) return null;
+        \\    return table[idx].op;
         \\}
         \\
         \\pub fn info(op: Opcode) *const OpcodeInfo {
-        \\    for (&table) |*entry| {
-        \\        if (entry.op == op) return entry;
-        \\    }
-        \\    unreachable;
+        \\    // Every enum value is a schema id, so the slot is always populated.
+        \\    return &table[index_by_id[@intFromEnum(op)]];
         \\}
         \\
     );

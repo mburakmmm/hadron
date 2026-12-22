@@ -488,6 +488,47 @@ export fn hc_module_add_func(
     return statusCode(.ok);
 }
 
+fn cAbiExtToEnum(raw: u32) ?types_mod.AbiExt {
+    return switch (raw) {
+        0 => .none,
+        1 => .signext,
+        2 => .zeroext,
+        else => null,
+    };
+}
+
+export fn hc_func_set_param_ext(
+    mod: ?*ModuleHandle,
+    func_id: u32,
+    param_index: u32,
+    abi_ext: u32,
+) callconv(.c) i32 {
+    const mh = mod orelse return statusCode(.invalid_argument);
+    if (mh.magic != MAGIC_MODULE) return statusCode(.stale_handle);
+    const ext = cAbiExtToEnum(abi_ext) orelse return statusCode(.invalid_argument);
+    const func = mh.mod.getFunction(@fromBackingInt(@intCast(func_id))) orelse return statusCode(.invalid_argument);
+    if (param_index >= func.params.items.len) return statusCode(.invalid_argument);
+    func.setParamExt(param_index, ext);
+    _ = mh.mod.bumpRevision();
+    return statusCode(.ok);
+}
+
+export fn hc_func_set_result_ext(
+    mod: ?*ModuleHandle,
+    func_id: u32,
+    result_index: u32,
+    abi_ext: u32,
+) callconv(.c) i32 {
+    const mh = mod orelse return statusCode(.invalid_argument);
+    if (mh.magic != MAGIC_MODULE) return statusCode(.stale_handle);
+    const ext = cAbiExtToEnum(abi_ext) orelse return statusCode(.invalid_argument);
+    const func = mh.mod.getFunction(@fromBackingInt(@intCast(func_id))) orelse return statusCode(.invalid_argument);
+    if (result_index >= func.result_types.items.len) return statusCode(.invalid_argument);
+    func.setResultExt(result_index, ext);
+    _ = mh.mod.bumpRevision();
+    return statusCode(.ok);
+}
+
 export fn hc_func_add_block(
     mod: ?*ModuleHandle,
     func_id: u32,
@@ -1078,4 +1119,27 @@ test "c api lifecycle, builder, parse, verify, and interp" {
     try std.testing.expectEqual(@as(i32, 0), hc_module_destroy(mod));
     hc_target_destroy(tgt_h);
     try std.testing.expectEqual(@as(i32, 0), hc_context_destroy(ctx));
+}
+
+test "C ABI narrow-integer param/result ext setters validate bounds and enum values" {
+    var ctx: ?*ContextHandle = null;
+    try std.testing.expectEqual(@as(i32, 0), hc_context_create(null, &ctx));
+    defer _ = hc_context_destroy(ctx);
+
+    var mod: ?*ModuleHandle = null;
+    try std.testing.expectEqual(@as(i32, 0), hc_module_create(ctx, "abi_ext_c", 9, &mod));
+    defer _ = hc_module_destroy(mod);
+
+    const i8_t: u32 = 2; // TypePool.i8_id
+    var fid: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 0), hc_module_add_func(mod, "f", 1, &.{i8_t}, 1, &.{i8_t}, 1, &fid));
+
+    try std.testing.expectEqual(@as(i32, 0), hc_func_set_param_ext(mod, fid, 0, 1));
+    try std.testing.expectEqual(@as(i32, 0), hc_func_set_result_ext(mod, fid, 0, 2));
+    try std.testing.expectEqual(statusCode(.invalid_argument), hc_func_set_param_ext(mod, fid, 1, 1));
+    try std.testing.expectEqual(statusCode(.invalid_argument), hc_func_set_result_ext(mod, fid, 0, 99));
+
+    const f = mod.?.mod.getFunction(@fromBackingInt(@intCast(fid))).?;
+    try std.testing.expectEqual(types_mod.AbiExt.signext, f.paramExt(0));
+    try std.testing.expectEqual(types_mod.AbiExt.zeroext, f.resultExt(0));
 }

@@ -304,6 +304,56 @@ const Verifier = struct {
         }
     }
 
+    fn isNarrowIntForAbiExt(ty_data: types.TypeData) bool {
+        return ty_data == .i8 or ty_data == .i16;
+    }
+
+    fn verifyAbiExtOnType(
+        self: *Verifier,
+        ty_id: ids.TypeId,
+        ext: types.AbiExt,
+        span: diag.SourceSpan,
+        what: []const u8,
+        required: bool,
+    ) error{OutOfMemory}!void {
+        const td = self.mod.types.get(ty_id) orelse .void;
+        if (ext != .none) {
+            if (!isNarrowIntForAbiExt(td)) {
+                try self.report("HIR-E021", span, "{s} attribute '{s}' is only allowed on i8 and i16", .{ what, @tagName(ext) });
+            }
+            return;
+        }
+        if (required and isNarrowIntForAbiExt(td)) {
+            try self.report("HIR-E021", span, "{s} of type '{s}' at C ABI boundary requires [signext] or [zeroext]", .{ what, @tagName(td) });
+        }
+    }
+
+    fn verifyTypeAbiExts(self: *Verifier, ty_id: ids.TypeId, span: diag.SourceSpan) error{OutOfMemory}!void {
+        const td = self.mod.types.get(ty_id) orelse return;
+        switch (td) {
+            .fnptr => |fp| {
+                const required = fp.cc == .c;
+                const params = self.mod.types.listSlice(fp.params);
+                for (params, 0..) |p_ty, i| {
+                    try self.verifyAbiExtOnType(p_ty, self.mod.types.extAt(fp.param_exts, i), span, "fnptr parameter ABI", required);
+                    try self.verifyTypeAbiExts(p_ty, span);
+                }
+                const results = self.mod.types.listSlice(fp.results);
+                for (results, 0..) |r_ty, i| {
+                    try self.verifyAbiExtOnType(r_ty, self.mod.types.extAt(fp.result_exts, i), span, "fnptr result ABI", required);
+                    try self.verifyTypeAbiExts(r_ty, span);
+                }
+            },
+            .struct_type => |st| {
+                for (self.mod.types.listSlice(st.fields)) |f_ty| {
+                    try self.verifyTypeAbiExts(f_ty, span);
+                }
+            },
+            .array => |arr| try self.verifyTypeAbiExts(arr.elem, span),
+            else => {},
+        }
+    }
+
     fn funcPointerType(self: *Verifier, func: *const module_mod.Function) types.TypeError!ids.TypeId {
         var param_tys: std.ArrayList(ids.TypeId) = .empty;
         defer param_tys.deinit(self.alloc());
@@ -311,7 +361,13 @@ const Verifier = struct {
         for (func.params.items) |p_val| {
             param_tys.appendAssumeCapacity(func.values.items[p_val.toIndex().?].ty);
         }
-        return self.mod.types.internFnPtr(param_tys.items, func.result_types.items, func.cc);
+        return self.mod.types.internFnPtrExt(
+            param_tys.items,
+            func.param_exts.items,
+            func.result_types.items,
+            func.result_exts.items,
+            func.cc,
+        );
     }
 
     fn verifyModuleGlobals(self: *Verifier) error{OutOfMemory}!void {
@@ -346,10 +402,15 @@ const Verifier = struct {
             try self.funcs_by_sym.put(self.alloc(), f.name.raw(), idx);
         }
 
+        for (self.mod.type_aliases.items) |alias| {
+            try self.verifyTypeAbiExts(alias.ty, alias.span);
+        }
+
         for (self.mod.globals.items) |g| {
             if (!self.mod.types.isValueType(g.ty)) {
                 try self.report("HIR-E020", g.span, "global '@{s}' must have a non-void value type", .{self.symName(g.name)});
             }
+            try self.verifyTypeAbiExts(g.ty, g.span);
             if (g.attrs.align_bytes) |al| {
                 if (al == 0 or !std.math.isPowerOfTwo(al)) {
                     try self.report("HIR-E009", g.span, "global '@{s}' alignment must be positive power of two", .{self.symName(g.name)});
@@ -369,18 +430,25 @@ const Verifier = struct {
         self.cur_func_name = self.symName(func.name);
         defer self.cur_func_name = null;
 
-        for (func.params.items) |p_val| {
+        const req_c_ext = func.cc == .c and (func.is_declaration or func.attrs.is_export);
+        for (func.params.items, 0..) |p_val, p_i| {
             const p_idx = p_val.toIndex() orelse {
                 try self.report("HIR-E020", func.span, "invalid function parameter value id", .{});
                 return;
             };
             if (p_idx >= func.values.items.len or !self.mod.types.isValueType(func.values.items[p_idx].ty)) {
                 try self.report("HIR-E020", func.span, "invalid function parameter type", .{});
+            } else {
+                try self.verifyAbiExtOnType(func.values.items[p_idx].ty, func.paramExt(p_i), func.span, "parameter ABI", req_c_ext);
+                try self.verifyTypeAbiExts(func.values.items[p_idx].ty, func.span);
             }
         }
-        for (func.result_types.items) |rt| {
+        for (func.result_types.items, 0..) |rt, r_i| {
             if (!self.mod.types.isValueType(rt)) {
                 try self.report("HIR-E020", func.span, "invalid function result type", .{});
+            } else {
+                try self.verifyAbiExtOnType(rt, func.resultExt(r_i), func.span, "result ABI", req_c_ext);
+                try self.verifyTypeAbiExts(rt, func.span);
             }
         }
 
@@ -450,6 +518,8 @@ const Verifier = struct {
                 if (bp_idx >= func.values.items.len or !self.mod.types.isValueType(func.values.items[bp_idx].ty)) {
                     try self.report("HIR-E020", func.span, "block parameter must have a valid non-void type", .{});
                     cfg_valid = false;
+                } else {
+                    try self.verifyTypeAbiExts(func.values.items[bp_idx].ty, func.span);
                 }
             }
 
@@ -468,6 +538,7 @@ const Verifier = struct {
                 }
                 const inst = func.insts.items[i_idx];
                 if (!inst.alive) continue;
+                try self.verifyTypeAbiExts(inst.ty, if (i_idx < func.inst_spans.items.len) func.inst_spans.items[i_idx] else func.span);
 
                 const op = opcodes.fromId(inst.opcode) orelse {
                     const sp = if (i_idx < func.inst_spans.items.len) func.inst_spans.items[i_idx] else func.span;
@@ -2311,6 +2382,22 @@ fn expectVerifyFail(src: []const u8, expected_code: []const u8, opts: VerifyOpti
     try std.testing.expectEqualStrings(expected_code, diags.items.items[0].code);
 }
 
+fn expectVerifyFailMsg(src: []const u8, expected_code: []const u8, expected_substr: []const u8, opts: VerifyOptions) !void {
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+
+    try std.testing.expectError(error.VerificationFailed, verify(&mod, &diags, opts));
+    try std.testing.expect(!mod.isVerified());
+    try std.testing.expect(diags.hasErrors());
+    try std.testing.expectEqualStrings(expected_code, diags.items.items[0].code);
+    try std.testing.expect(std.mem.indexOf(u8, diags.items.items[0].message, expected_substr) != null);
+}
+
 test "verifier positive cases including irreducible cfg and allow_unreachable_blocks" {
     const sum_src =
         \\hir 0.1
@@ -2808,4 +2895,104 @@ test "isize zext/sext/trunc are accepted only when valid for 32- and 64-bit isiz
         , .{ins});
         try std.testing.expectError(error.VerificationFailed, verifySource(src, .{}));
     }
+}
+
+test "narrow integer signext/zeroext ABI attribute verification and fnptr identity" {
+    try verifySource(
+        \\hir 0.1
+        \\module @abi_ext_ok
+        \\type @FnS = fnptr<(i8 [signext])->i16 [signext], c>
+        \\extern func @ext_s(%x: i8 [signext]) -> i16 [signext] [cc(c)]
+        \\func @f(%x: i8 [signext]) -> i16 [signext] [cc(c), export] {
+        \\entry:
+        \\    %r = call @ext_s(%x)
+        \\    ret %r
+        \\}
+        \\func @caller(%x: i8 [signext]) -> i16 [signext] [cc(c), export] {
+        \\entry:
+        \\    %fp = addr @f
+        \\    %r = call.indirect %fp(%x)
+        \\    ret %r
+        \\}
+        \\func @get_exact_fp() -> fnptr<(i8 [signext])->i16 [signext], c> {
+        \\entry:
+        \\    %fp = addr @f
+        \\    ret %fp
+        \\}
+    , .{});
+
+    // Reject signext/zeroext on non-narrow types (i32, bool, f32, ptr) and fnptr.
+    const bad_cases = [_][]const u8{
+        "func @f(%x: i32 [signext]) -> void { entry: ret }",
+        "func @f(%x: bool [zeroext]) -> void { entry: ret }",
+        "func @f(%x: f32 [signext]) -> void { entry: ret }",
+        "func @f(%x: ptr [zeroext]) -> void { entry: ret }",
+        "func @f() -> i32 [signext] { entry: %c = const.i32 0 ret %c }",
+        "func @f(%cb: fnptr<(i32 [signext])->void, c>) -> void { entry: ret }",
+        "func @f(%cb: fnptr<(i8 [signext])->i64 [zeroext], c>) -> void { entry: ret }",
+        // Mandatory C ABI boundary attributes:
+        "extern func @f(%x: i8) -> void [cc(c)]",
+        "func @f(%x: i16) -> void [cc(c), export] { entry: ret }",
+        "func @f() -> i8 [cc(c), export] { entry: %c = const.i8 0 ret %c }",
+        "func @f(%cb: fnptr<(i8)->i32, c>) -> void { entry: ret }",
+        "func @f(%cb: fnptr<()->i16, c>) -> void { entry: ret }",
+        "type @BadCb = fnptr<(i8)->i32, c>",
+    };
+    for (bad_cases) |decl| {
+        var buf: [512]u8 = undefined;
+        const src = try std.fmt.bufPrint(&buf, "hir 0.1\nmodule @abi_bad\n{s}\n", .{decl});
+        try expectVerifyFail(src, "HIR-E021", .{});
+    }
+
+    // Internal (non-extern, non-export) functions may omit signext/zeroext even with cc(c).
+    try verifySource(
+        \\hir 0.1
+        \\module @abi_internal_ok
+        \\func @h(%x: i8) -> i16 {
+        \\entry:
+        \\    %z = zext.i16 %x
+        \\    ret %z
+        \\}
+        \\func @hc(%x: i8) -> i16 [cc(c)] {
+        \\entry:
+        \\    %z = zext.i16 %x
+        \\    ret %z
+        \\}
+    , .{});
+
+    // Mismatched fnptr ext attribute rejected on call.indirect (passed to @expect_u expecting zeroext).
+    try expectVerifyFail(
+        \\hir 0.1
+        \\module @abi_mismatch
+        \\func @target(%x: i8 [signext]) -> i8 [signext] [cc(c)] {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\func @expect_u(%cb: fnptr<(i8 [zeroext])->i8 [zeroext], c>, %x: i8) -> i8 [cc(c)] {
+        \\entry:
+        \\    %r = call.indirect %cb(%x)
+        \\    ret %r
+        \\}
+        \\func @main(%x: i8) -> i8 [cc(c)] {
+        \\entry:
+        \\    %fp = addr @target
+        \\    %r = call @expect_u(%fp, %x)
+        \\    ret %r
+        \\}
+    , "HIR-E021", .{});
+
+    // Direct addr @f mismatch: @f has i8 [signext], callee returns fnptr<(i8 [zeroext])->i8 [zeroext], c>.
+    try expectVerifyFailMsg(
+        \\hir 0.1
+        \\module @abi_addr_mismatch
+        \\func @f(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\func @get_fp() -> fnptr<(i8 [zeroext])->i8 [zeroext], c> {
+        \\entry:
+        \\    %fp = addr @f
+        \\    ret %fp
+        \\}
+    , "HIR-E021", "return value type mismatch", .{});
 }

@@ -196,6 +196,26 @@ pub fn cmpImm(w: Width, rn: abi.PReg, imm12: u32) EncodeError!u32 {
     return subsImm(w, abi.PReg.xzr, rn, imm12, false);
 }
 
+pub fn addsImm(w: Width, rd: abi.PReg, rn: abi.PReg, imm12: u32, shift12: bool) EncodeError!u32 {
+    return encodeAddSubImm(w, 0, 1, rd, rn, imm12, shift12);
+}
+
+/// `cmp rn, #imm12{, lsl #12}` (`subs xzr`).
+pub fn cmpImmSh(w: Width, rn: abi.PReg, imm12: u32, shift12: bool) EncodeError!u32 {
+    return subsImm(w, abi.PReg.xzr, rn, imm12, shift12);
+}
+
+/// `cmn rn, #imm12{, lsl #12}` (`adds xzr`): compares `rn` with `-imm`.
+pub fn cmnImm(w: Width, rn: abi.PReg, imm12: u32, shift12: bool) EncodeError!u32 {
+    return addsImm(w, abi.PReg.xzr, rn, imm12, shift12);
+}
+
+/// `add rd, rn, rm, lsl #amount` (shifted register; no SP operands).
+pub fn addRegLsl(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, amount: u6) EncodeError!u32 {
+    if (w == .w32 and amount >= 32) return error.ImmediateOutOfRange;
+    return (try encodeAddSubReg(w, 0, 0, rd, rn, rm)) | (@as(u32, amount) << 10);
+}
+
 pub fn madd(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, ra: abi.PReg) EncodeError!u32 {
     const rd_e = try gprEnc(rd, false, true);
     const rn_e = try gprEnc(rn, false, true);
@@ -316,6 +336,145 @@ pub fn mvn(w: Width, rd: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     return encodeLogicReg(w, 0b01, 1, rd, abi.PReg.xzr, rm);
 }
 
+// --- M05P/A64Q: Logical bitmask immediates, shifted-register ALU, FP imm8 ---
+
+pub const LogicalImm = struct { n: u1, immr: u6, imms: u6 };
+
+pub fn encodeLogicalImm(w: Width, raw: u64) ?LogicalImm {
+    const v: u64 = if (w == .w32) blk: {
+        const v32 = raw & 0xffff_ffff;
+        if (v32 == 0 or v32 == 0xffff_ffff) return null;
+        break :blk v32 | (v32 << 32);
+    } else blk: {
+        if (raw == 0 or raw == 0xffff_ffff_ffff_ffff) return null;
+        break :blk raw;
+    };
+    const max_size: u7 = if (w == .w32) 32 else 64;
+    var size: u7 = 2;
+    while (size <= max_size) : (size *= 2) {
+        if (size == 64 or v == std.math.rotr(u64, v, @as(u6, @intCast(size)))) {
+            const elem: u64 = if (size == 64) v else v & ((@as(u64, 1) << @intCast(size)) - 1);
+            var r: u7 = 0;
+            while (r < size) : (r += 1) {
+                const rot_elem: u64 = if (size == 64)
+                    std.math.rotr(u64, elem, @as(u6, @intCast(r)))
+                else
+                    ((elem >> @intCast(r)) | (elem << @intCast(size - r))) & ((@as(u64, 1) << @intCast(size)) - 1);
+                if (rot_elem != 0 and (rot_elem & (rot_elem + 1)) == 0) {
+                    const ones: u6 = @intCast(@popCount(rot_elem));
+                    const size_tag: u6 = switch (size) {
+                        64, 32 => 0,
+                        16 => 0x20,
+                        8 => 0x30,
+                        4 => 0x38,
+                        2 => 0x3c,
+                        else => unreachable,
+                    };
+                    const immr: u6 = @intCast((size - r) % size);
+                    return .{
+                        .n = if (size == 64) 1 else 0,
+                        .immr = immr,
+                        .imms = size_tag | (ones - 1),
+                    };
+                }
+            }
+            return null;
+        }
+    }
+    return null;
+}
+
+fn encodeLogicImm(w: Width, opc: u2, rd: abi.PReg, rn: abi.PReg, li: LogicalImm) EncodeError!u32 {
+    const rd_e = try gprEnc(rd, true, false);
+    const rn_e = try gprEnc(rn, false, true);
+    return (@as(u32, @backingInt(w)) << 31) |
+        (@as(u32, opc) << 29) |
+        (0b100100 << 23) |
+        (@as(u32, li.n) << 22) |
+        (@as(u32, li.immr) << 16) |
+        (@as(u32, li.imms) << 10) |
+        (@as(u32, rn_e) << 5) |
+        rd_e;
+}
+
+pub fn andImm(w: Width, rd: abi.PReg, rn: abi.PReg, li: LogicalImm) EncodeError!u32 {
+    return encodeLogicImm(w, 0b00, rd, rn, li);
+}
+pub fn orrImm(w: Width, rd: abi.PReg, rn: abi.PReg, li: LogicalImm) EncodeError!u32 {
+    return encodeLogicImm(w, 0b01, rd, rn, li);
+}
+pub fn eorImm(w: Width, rd: abi.PReg, rn: abi.PReg, li: LogicalImm) EncodeError!u32 {
+    return encodeLogicImm(w, 0b10, rd, rn, li);
+}
+
+pub const AluShiftKind = enum(u2) { lsl = 0, lsr = 1, asr = 2 };
+
+fn encodeAddSubRegShifted(sf: Width, op: u1, s: u1, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, shift: AluShiftKind, amount: u6) EncodeError!u32 {
+    const limit: u7 = if (sf == .x64) 64 else 32;
+    if (amount >= limit) return error.ImmediateOutOfRange;
+    const base = try encodeAddSubReg(sf, op, s, rd, rn, rm);
+    return base | (@as(u32, @backingInt(shift)) << 22) | (@as(u32, amount) << 10);
+}
+
+fn encodeLogicRegShifted(w: Width, opc: u2, n_bit: u1, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, shift: AluShiftKind, amount: u6) EncodeError!u32 {
+    const limit: u7 = if (w == .x64) 64 else 32;
+    if (amount >= limit) return error.ImmediateOutOfRange;
+    const base = try encodeLogicReg(w, opc, n_bit, rd, rn, rm);
+    return base | (@as(u32, @backingInt(shift)) << 22) | (@as(u32, amount) << 10);
+}
+
+pub fn addRegShifted(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, shift: AluShiftKind, amount: u6) EncodeError!u32 {
+    return encodeAddSubRegShifted(w, 0, 0, rd, rn, rm, shift, amount);
+}
+pub fn subRegShifted(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, shift: AluShiftKind, amount: u6) EncodeError!u32 {
+    return encodeAddSubRegShifted(w, 1, 0, rd, rn, rm, shift, amount);
+}
+pub fn andRegShifted(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, shift: AluShiftKind, amount: u6) EncodeError!u32 {
+    return encodeLogicRegShifted(w, 0b00, 0, rd, rn, rm, shift, amount);
+}
+pub fn orrRegShifted(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, shift: AluShiftKind, amount: u6) EncodeError!u32 {
+    return encodeLogicRegShifted(w, 0b01, 0, rd, rn, rm, shift, amount);
+}
+pub fn eorRegShifted(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, shift: AluShiftKind, amount: u6) EncodeError!u32 {
+    return encodeLogicRegShifted(w, 0b10, 0, rd, rn, rm, shift, amount);
+}
+
+pub fn encodeFpImm8(fw: FpWidth, bits: u64) ?u8 {
+    return switch (fw) {
+        .s32 => blk: {
+            const b32: u32 = @truncate(bits);
+            if ((b32 & 0x7ffff) != 0) return null;
+            const exp: u32 = (b32 >> 23) & 0xff;
+            if (exp < 124 or exp > 131) return null;
+            const sign: u8 = @intCast((b32 >> 31) & 1);
+            const b6: u8 = @intCast((~(exp >> 7)) & 1);
+            const exp_lo: u8 = @intCast(exp & 3);
+            const frac4: u8 = @intCast((b32 >> 19) & 0xf);
+            break :blk (sign << 7) | (b6 << 6) | (exp_lo << 4) | frac4;
+        },
+        .d64 => blk: {
+            if ((bits & 0x0_ffff_ffff_ffff) != 0) return null;
+            const exp: u64 = (bits >> 52) & 0x7ff;
+            if (exp < 1020 or exp > 1027) return null;
+            const sign: u8 = @intCast((bits >> 63) & 1);
+            const b6: u8 = @intCast((~(exp >> 10)) & 1);
+            const exp_lo: u8 = @intCast(exp & 3);
+            const frac4: u8 = @intCast((bits >> 48) & 0xf);
+            break :blk (sign << 7) | (b6 << 6) | (exp_lo << 4) | frac4;
+        },
+    };
+}
+
+pub fn fmovImm(fw: FpWidth, vd: abi.PReg, imm8: u8) EncodeError!u32 {
+    const vd_e = try fpEnc(vd);
+    return (0b00011110 << 24) |
+        (@as(u32, @backingInt(fw)) << 22) |
+        (1 << 21) |
+        (@as(u32, imm8) << 13) |
+        (0b100 << 10) |
+        vd_e;
+}
+
 fn encodeData1Src(w: Width, opcode: u6, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
     const rd_e = try gprEnc(rd, false, true);
     const rn_e = try gprEnc(rn, false, true);
@@ -350,6 +509,11 @@ pub fn csel(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, cond: Cond) Enco
         rd_e;
 }
 
+/// CSINV Rd, Rn, Rm, cond: `Rd = cond ? Rn : ~Rm`.
+pub fn csinv(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, cond: Cond) EncodeError!u32 {
+    return (try csel(w, rd, rn, rm, cond)) | (1 << 30);
+}
+
 pub fn csinc(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, cond: Cond) EncodeError!u32 {
     const rd_e = try gprEnc(rd, false, true);
     const rn_e = try gprEnc(rn, false, true);
@@ -378,6 +542,29 @@ fn encodeBitfield(sf: Width, opc: u2, n_bit: u1, rd: abi.PReg, rn: abi.PReg, imm
         (@as(u32, imms) << 10) |
         (@as(u32, rn_e) << 5) |
         rd_e;
+}
+
+/// `LSL rd, rn, #amt` = `UBFM rd, rn, #(-amt mod width), #(width-1-amt)`.
+pub fn lslImm(w: Width, rd: abi.PReg, rn: abi.PReg, amt: u6) EncodeError!u32 {
+    const width: u7 = if (w == .x64) 64 else 32;
+    if (amt >= width) return error.ImmediateOutOfRange;
+    const immr: u6 = @intCast((width - amt) % width);
+    const imms: u6 = @intCast(width - 1 - amt);
+    return encodeBitfield(w, 0b10, @backingInt(w), rd, rn, immr, imms);
+}
+
+/// `LSR rd, rn, #amt` = `UBFM rd, rn, #amt, #(width-1)`.
+pub fn lsrImm(w: Width, rd: abi.PReg, rn: abi.PReg, amt: u6) EncodeError!u32 {
+    const width: u7 = if (w == .x64) 64 else 32;
+    if (amt >= width) return error.ImmediateOutOfRange;
+    return encodeBitfield(w, 0b10, @backingInt(w), rd, rn, amt, @intCast(width - 1));
+}
+
+/// `ASR rd, rn, #amt` = `SBFM rd, rn, #amt, #(width-1)`.
+pub fn asrImm(w: Width, rd: abi.PReg, rn: abi.PReg, amt: u6) EncodeError!u32 {
+    const width: u7 = if (w == .x64) 64 else 32;
+    if (amt >= width) return error.ImmediateOutOfRange;
+    return encodeBitfield(w, 0b00, @backingInt(w), rd, rn, amt, @intCast(width - 1));
 }
 
 pub fn sxtb(w: Width, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
@@ -655,53 +842,97 @@ pub fn stur(size: MemSize, rt: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeE
         try gprEnc(rt, false, true);
 }
 
-fn encodePairGpr(mode_bits: u2, l_bit: u1, rt1: abi.PReg, rt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
-    if (@rem(byte_offset, 8) != 0) return error.UnalignedOffset;
-    const scaled = @divExact(byte_offset, 8);
+pub const PairFpWidth = enum { s32, d64, q128 };
+
+fn encodePairGpr(width: Width, mode_bits: u2, l_bit: u1, rt1: abi.PReg, rt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
+    const scale: i32 = if (width == .x64) 8 else 4;
+    const opc: u32 = if (width == .x64) 0b10 else 0b00;
+    if (@rem(byte_offset, scale) != 0) return error.UnalignedOffset;
+    const scaled = @divExact(byte_offset, scale);
     if (scaled < -64 or scaled > 63) return error.ImmediateOutOfRange;
     const imm7: u32 = @as(u7, @bitCast(@as(i7, @intCast(scaled))));
-    return (0b10 << 30) |
+    const r1 = try gprEnc(rt1, false, true);
+    const r2 = try gprEnc(rt2, false, true);
+    const rb = try gprEnc(rn, true, false);
+    if (l_bit == 1 and r1 == r2) return error.InvalidRegister;
+    if (mode_bits != 0b10 and l_bit == 1 and rn.index != abi.PReg.sp_index and (r1 == rb or r2 == rb)) {
+        return error.InvalidRegister;
+    }
+    return (opc << 30) |
         (0b10100 << 25) |
         (@as(u32, mode_bits) << 23) |
         (@as(u32, l_bit) << 22) |
         (imm7 << 15) |
-        (@as(u32, try gprEnc(rt2, false, true)) << 10) |
-        (@as(u32, try gprEnc(rn, true, false)) << 5) |
-        try gprEnc(rt1, false, true);
+        (@as(u32, r2) << 10) |
+        (@as(u32, rb) << 5) |
+        r1;
 }
 
 pub fn stpPre(rt1: abi.PReg, rt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
-    return encodePairGpr(0b11, 0, rt1, rt2, rn, byte_offset);
+    return encodePairGpr(.x64, 0b11, 0, rt1, rt2, rn, byte_offset);
 }
 pub fn ldpPost(rt1: abi.PReg, rt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
-    return encodePairGpr(0b01, 1, rt1, rt2, rn, byte_offset);
+    return encodePairGpr(.x64, 0b01, 1, rt1, rt2, rn, byte_offset);
 }
 pub fn stpOff(rt1: abi.PReg, rt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
-    return encodePairGpr(0b10, 0, rt1, rt2, rn, byte_offset);
+    return encodePairGpr(.x64, 0b10, 0, rt1, rt2, rn, byte_offset);
 }
 pub fn ldpOff(rt1: abi.PReg, rt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
-    return encodePairGpr(0b10, 1, rt1, rt2, rn, byte_offset);
+    return encodePairGpr(.x64, 0b10, 1, rt1, rt2, rn, byte_offset);
+}
+pub fn stpOffW(width: Width, rt1: abi.PReg, rt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
+    return encodePairGpr(width, 0b10, 0, rt1, rt2, rn, byte_offset);
+}
+pub fn ldpOffW(width: Width, rt1: abi.PReg, rt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
+    return encodePairGpr(width, 0b10, 1, rt1, rt2, rn, byte_offset);
 }
 
-fn encodePairFp64(l_bit: u1, vt1: abi.PReg, vt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
-    if (@rem(byte_offset, 8) != 0) return error.UnalignedOffset;
-    const scaled = @divExact(byte_offset, 8);
+fn encodePairFp(width: PairFpWidth, mode_bits: u2, l_bit: u1, vt1: abi.PReg, vt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
+    const scale: i32 = switch (width) {
+        .s32 => 4,
+        .d64 => 8,
+        .q128 => 16,
+    };
+    const opc: u32 = switch (width) {
+        .s32 => 0b00,
+        .d64 => 0b01,
+        .q128 => 0b10,
+    };
+    if (@rem(byte_offset, scale) != 0) return error.UnalignedOffset;
+    const scaled = @divExact(byte_offset, scale);
     if (scaled < -64 or scaled > 63) return error.ImmediateOutOfRange;
     const imm7: u32 = @as(u7, @bitCast(@as(i7, @intCast(scaled))));
-    return (0b01 << 30) |
-        (0b1011010 << 23) |
+    const v1 = try fpEnc(vt1);
+    const v2 = try fpEnc(vt2);
+    const rb = try gprEnc(rn, true, false);
+    if (l_bit == 1 and v1 == v2) return error.InvalidRegister;
+    return (opc << 30) |
+        (0b10110 << 25) |
+        (@as(u32, mode_bits) << 23) |
         (@as(u32, l_bit) << 22) |
         (imm7 << 15) |
-        (@as(u32, try fpEnc(vt2)) << 10) |
-        (@as(u32, try gprEnc(rn, true, false)) << 5) |
-        try fpEnc(vt1);
+        (@as(u32, v2) << 10) |
+        (@as(u32, rb) << 5) |
+        v1;
 }
 
 pub fn stpFpOff(vt1: abi.PReg, vt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
-    return encodePairFp64(0, vt1, vt2, rn, byte_offset);
+    return encodePairFp(.d64, 0b10, 0, vt1, vt2, rn, byte_offset);
 }
 pub fn ldpFpOff(vt1: abi.PReg, vt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
-    return encodePairFp64(1, vt1, vt2, rn, byte_offset);
+    return encodePairFp(.d64, 0b10, 1, vt1, vt2, rn, byte_offset);
+}
+pub fn stpFpPre(vt1: abi.PReg, vt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
+    return encodePairFp(.d64, 0b11, 0, vt1, vt2, rn, byte_offset);
+}
+pub fn ldpFpPost(vt1: abi.PReg, vt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
+    return encodePairFp(.d64, 0b01, 1, vt1, vt2, rn, byte_offset);
+}
+pub fn stpFpWidthOff(width: PairFpWidth, vt1: abi.PReg, vt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
+    return encodePairFp(width, 0b10, 0, vt1, vt2, rn, byte_offset);
+}
+pub fn ldpFpWidthOff(width: PairFpWidth, vt1: abi.PReg, vt2: abi.PReg, rn: abi.PReg, byte_offset: i32) EncodeError!u32 {
+    return encodePairFp(width, 0b10, 1, vt1, vt2, rn, byte_offset);
 }
 
 // --- PC-relative, Branches, System ---
@@ -873,6 +1104,37 @@ pub fn bslVec16B(rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     return 0x6e60_1c00 | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
 
+pub fn bitVec16B(rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return 0x6ea0_1c00 | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+pub fn bifVec16B(rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return 0x6ee0_1c00 | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// SHL Vd.T, Vn.T, #amt (0 <= amt < esize), USHR/SSHR Vd.T, Vn.T, #amt (1 <= amt <= esize),
+/// 128-bit arrangement (M05P/P4.4). immh:immb = esize + amt (SHL) or 2*esize - amt (shifts right).
+pub const VecShiftKind = enum { shl, ushr, sshr };
+pub fn vecShiftImm(kind: VecShiftKind, sz: VecSize, rd: abi.PReg, rn: abi.PReg, amt: u32) EncodeError!u32 {
+    const esize: u32 = @as(u32, 8) << @intCast(@backingInt(sz));
+    const immhb: u32 = switch (kind) {
+        .shl => if (amt >= esize) return error.ImmediateOutOfRange else esize + amt,
+        .ushr, .sshr => if (amt == 0 or amt > esize) return error.ImmediateOutOfRange else 2 * esize - amt,
+    };
+    const base: u32 = switch (kind) {
+        .shl => 0x4f00_5400,
+        .ushr => 0x6f00_0400,
+        .sshr => 0x4f00_0400,
+    };
+    return base | (immhb << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// SMIN/SMAX/UMIN/UMAX Vd.T, Vn.T, Vm.T (.16b/.8h/.4s; NEON has no 64-bit lane form).
+pub fn minMaxVec(sz: VecSize, unsigned: bool, is_min: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    if (sz == .d2) return error.InvalidRegister;
+    return 0x4e20_6400 | (@as(u32, @intFromBool(unsigned)) << 29) | (@as(u32, @intFromBool(is_min)) << 11) | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
 /// FCMEQ (register, vector, 128-bit): lanes equal -> all ones; NaN lanes compare unequal.
 fn vecCmpInt(base: u32, sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
@@ -994,6 +1256,16 @@ pub fn addvVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
     return 0x4e31_b800 | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
 
+/// CNT Vd.8B, Vn.8B (M05P/A64Q2).
+pub fn cntVec8B(rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    return 0x0e20_5800 | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// ADDV Bd, Vn.8B (M05P/A64Q2).
+pub fn addvVec8B(rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    return 0x0e31_b800 | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
 pub fn addpD2(rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
     return 0x5ef1_b800 | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
@@ -1016,6 +1288,110 @@ pub fn ldrRegOff(ms: MemSize, rt: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeEr
 
 pub fn strRegOff(ms: MemSize, rt: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     return (@as(u32, @backingInt(ms)) << 30) | 0x3820_6800 | (@as(u32, try gprEnc(rm, false, false)) << 16) | (@as(u32, try gprEnc(rn, true, false)) << 5) | try gprEnc(rt, false, true);
+}
+
+/// Register-offset forms `[rn, rm{, lsl #log2(size)}]` (option UXTX/LSL); `scaled` sets S.
+pub fn ldrRegOffS(ms: MemSize, rt: abi.PReg, rn: abi.PReg, rm: abi.PReg, scaled: bool) EncodeError!u32 {
+    return (try ldrRegOff(ms, rt, rn, rm)) | (@as(u32, @intFromBool(scaled)) << 12);
+}
+
+pub fn strRegOffS(ms: MemSize, rt: abi.PReg, rn: abi.PReg, rm: abi.PReg, scaled: bool) EncodeError!u32 {
+    return (try strRegOff(ms, rt, rn, rm)) | (@as(u32, @intFromBool(scaled)) << 12);
+}
+
+pub fn ldrFpRegOffS(fw: FpWidth, rt: abi.PReg, rn: abi.PReg, rm: abi.PReg, scaled: bool) EncodeError!u32 {
+    return (try ldrFpRegOff(fw, rt, rn, rm)) | (@as(u32, @intFromBool(scaled)) << 12);
+}
+
+pub fn strFpRegOffS(fw: FpWidth, rt: abi.PReg, rn: abi.PReg, rm: abi.PReg, scaled: bool) EncodeError!u32 {
+    return (try strFpRegOff(fw, rt, rn, rm)) | (@as(u32, @intFromBool(scaled)) << 12);
+}
+
+/// `ldr qt, [rn, rm{, lsl #4}]`.
+pub fn ldrQRegOff(rt: abi.PReg, rn: abi.PReg, rm: abi.PReg, scaled: bool) EncodeError!u32 {
+    return 0x3ce0_6800 | (@as(u32, @intFromBool(scaled)) << 12) | (@as(u32, try gprEnc(rm, false, false)) << 16) | (@as(u32, try gprEnc(rn, true, false)) << 5) | try fpEnc(rt);
+}
+
+/// `str qt, [rn, rm{, lsl #4}]`.
+pub fn strQRegOff(rt: abi.PReg, rn: abi.PReg, rm: abi.PReg, scaled: bool) EncodeError!u32 {
+    return 0x3ca0_6800 | (@as(u32, @intFromBool(scaled)) << 12) | (@as(u32, try gprEnc(rm, false, false)) << 16) | (@as(u32, try gprEnc(rn, true, false)) << 5) | try fpEnc(rt);
+}
+
+// --- M05P/P3.2 Pre/post-index GPR, FP and Q128 loads/stores ---
+
+fn encodeLdStIndexedGpr(size: MemSize, is_load: bool, is_pre: bool, rt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    if (simm9 < -256 or simm9 > 255) return error.ImmediateOutOfRange;
+    const r_t = try gprEnc(rt, false, true);
+    const r_n = try gprEnc(rn, true, false);
+    if (rn.index != abi.PReg.sp_index and r_t == r_n) return error.InvalidRegister;
+    const imm9: u32 = @as(u9, @bitCast(@as(i9, @intCast(simm9))));
+    const opc: u32 = if (is_load) 0b01 else 0b00;
+    const mode: u32 = if (is_pre) 0b11 else 0b01;
+    return (@as(u32, @backingInt(size)) << 30) |
+        (0b111000 << 24) |
+        (opc << 22) |
+        (imm9 << 12) |
+        (mode << 10) |
+        (@as(u32, r_n) << 5) |
+        r_t;
+}
+
+pub fn ldrPost(size: MemSize, rt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedGpr(size, true, false, rt, rn, simm9);
+}
+pub fn ldrPre(size: MemSize, rt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedGpr(size, true, true, rt, rn, simm9);
+}
+pub fn strPost(size: MemSize, rt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedGpr(size, false, false, rt, rn, simm9);
+}
+pub fn strPre(size: MemSize, rt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedGpr(size, false, true, rt, rn, simm9);
+}
+
+fn encodeLdStIndexedFp(width: PairFpWidth, is_load: bool, is_pre: bool, vt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    if (simm9 < -256 or simm9 > 255) return error.ImmediateOutOfRange;
+    const v_t = try fpEnc(vt);
+    const r_n = try gprEnc(rn, true, false);
+    const imm9: u32 = @as(u9, @bitCast(@as(i9, @intCast(simm9))));
+    const sz_bits: u32, const opc: u32 = switch (width) {
+        .s32 => .{ 0b10, if (is_load) @as(u32, 0b01) else @as(u32, 0b00) },
+        .d64 => .{ 0b11, if (is_load) @as(u32, 0b01) else @as(u32, 0b00) },
+        .q128 => .{ 0b00, if (is_load) @as(u32, 0b11) else @as(u32, 0b10) },
+    };
+    const mode: u32 = if (is_pre) 0b11 else 0b01;
+    return (sz_bits << 30) |
+        (0b111100 << 24) |
+        (opc << 22) |
+        (imm9 << 12) |
+        (mode << 10) |
+        (@as(u32, r_n) << 5) |
+        v_t;
+}
+
+pub fn ldrFpPost(fw: FpWidth, vt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedFp(if (fw == .d64) .d64 else .s32, true, false, vt, rn, simm9);
+}
+pub fn ldrFpPre(fw: FpWidth, vt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedFp(if (fw == .d64) .d64 else .s32, true, true, vt, rn, simm9);
+}
+pub fn strFpPost(fw: FpWidth, vt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedFp(if (fw == .d64) .d64 else .s32, false, false, vt, rn, simm9);
+}
+pub fn strFpPre(fw: FpWidth, vt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedFp(if (fw == .d64) .d64 else .s32, false, true, vt, rn, simm9);
+}
+pub fn ldrQPost(vt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedFp(.q128, true, false, vt, rn, simm9);
+}
+pub fn ldrQPre(vt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedFp(.q128, true, true, vt, rn, simm9);
+}
+pub fn strQPost(vt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedFp(.q128, false, false, vt, rn, simm9);
+}
+pub fn strQPre(vt: abi.PReg, rn: abi.PReg, simm9: i32) EncodeError!u32 {
+    return encodeLdStIndexedFp(.q128, false, true, vt, rn, simm9);
 }
 
 pub fn ucvtfVec(fw: FpWidth, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
@@ -1310,6 +1686,14 @@ test "aarch64 NEON vector encoding goldens verified against clang/objdump" {
     try std.testing.expectEqual(@as(u32, 0x4e623c20), try cmgeVec(.h8, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6e223420), try cmhiVec(.b16, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6ee23420), try cmhiVec(.d2, v0, v1, v2));
+    // M05P/P4.2 integer min/max (goldens: Apple clang assembler).
+    try std.testing.expectEqual(@as(u32, 0x4ea26c20), try minMaxVec(.s4, false, true, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4e226420), try minMaxVec(.b16, false, false, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e626c20), try minMaxVec(.h8, true, true, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ebf67a3), try minMaxVec(.s4, true, false, abi.PReg.fp(3), abi.PReg.fp(29), abi.PReg.fp(31)));
+    try std.testing.expectEqual(@as(u32, 0x4ea26420), try minMaxVec(.s4, false, false, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e226c20), try minMaxVec(.b16, true, true, v0, v1, v2));
+    try std.testing.expectError(error.InvalidRegister, minMaxVec(.d2, false, true, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6ea23c20), try cmhsVec(.s4, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6e22e420), try fcmgeVec(.s32, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6e62e420), try fcmgeVec(.d64, v0, v1, v2));
@@ -1381,6 +1765,20 @@ test "aarch64 NEON vector encoding goldens verified against clang/objdump" {
     try std.testing.expectEqual(@as(u32, 0xc802fc20), try stxr(.x64, true, x2, x0, x1));
 }
 
+test "P5.1 aarch64 csinv and branchless saturation sequence: goldens verified against llvm-mc" {
+    const x0 = abi.PReg.gpr(0);
+    const x3 = abi.PReg.gpr(3);
+    const w3 = abi.PReg.gpr(3);
+    const w4 = abi.PReg.gpr(4);
+    const w5 = abi.PReg.gpr(5);
+    const zr = abi.PReg.xzr;
+    try std.testing.expectEqual(@as(u32, 0xda9f3000), try csinv(.x64, x0, x0, zr, .cc));
+    try std.testing.expectEqual(@as(u32, 0x5a851083), try csinv(.w32, w3, w4, w5, .ne));
+    try std.testing.expectEqual(@as(u32, 0x1a9f2000), try csel(.w32, x0, x0, zr, .cs));
+    try std.testing.expectEqual(@as(u32, 0xd240f863), try eorImm(.x64, x3, x3, encodeLogicalImm(.x64, 0x7fffffffffffffff).?));
+    try std.testing.expectEqual(@as(u32, 0x937ffc03), try asrImm(.x64, x3, x0, 63));
+}
+
 test "aarch64 encoder rejects out-of-range and unaligned forms" {
     const x0 = abi.PReg.gpr(0);
     const x1 = abi.PReg.gpr(1);
@@ -1390,4 +1788,215 @@ test "aarch64 encoder rejects out-of-range and unaligned forms" {
     try std.testing.expectError(error.BranchOutOfRange, bCond(.eq, 1 << 20));
     try std.testing.expectError(error.UnalignedOffset, b(2));
     try std.testing.expectError(error.InvalidRegister, addReg(.x64, abi.PReg.fp(0), x0, x1));
+}
+
+test "P3.2 aarch64 immediate, shifted-add and register-offset goldens verified against clang/objdump" {
+    const x = abi.PReg.gpr;
+    const v = abi.PReg.fp;
+    const cases = [_]struct { got: u32, want: u32 }{
+        .{ .got = try addImm(.x64, x(1), x(2), 4095, false), .want = 0x913ffc41 },
+        .{ .got = try addImm(.w32, x(1), x(2), 1, true), .want = 0x11400441 },
+        .{ .got = try subImm(.x64, x(3), x(4), 16, false), .want = 0xd1004083 },
+        .{ .got = try subImm(.w32, x(3), x(4), 4095, true), .want = 0x517ffc83 },
+        .{ .got = try cmpImmSh(.x64, x(5), 42, false), .want = 0xf100a8bf },
+        .{ .got = try cmpImmSh(.w32, x(5), 1, true), .want = 0x714004bf },
+        .{ .got = try cmnImm(.w32, x(6), 7, false), .want = 0x31001cdf },
+        .{ .got = try cmnImm(.x64, x(6), 4095, false), .want = 0xb13ffcdf },
+        .{ .got = try addRegLsl(.x64, x(1), x(0), x(2), 3), .want = 0x8b020c01 },
+        .{ .got = try addRegLsl(.x64, x(1), x(0), x(2), 63), .want = 0x8b02fc01 },
+        .{ .got = try addRegLsl(.w32, x(1), x(2), x(3), 31), .want = 0x0b037c41 },
+        .{ .got = try madd(.x64, x(0), x(1), x(2), x(3)), .want = 0x9b020c20 },
+        .{ .got = try ldrRegOffS(.x64, x(0), x(1), x(2), true), .want = 0xf8627820 },
+        .{ .got = try ldrRegOffS(.x64, x(0), x(1), x(2), false), .want = 0xf8626820 },
+        .{ .got = try ldrRegOffS(.b8, x(0), x(1), x(2), false), .want = 0x38626820 },
+        .{ .got = try ldrRegOffS(.h16, x(0), x(1), x(2), true), .want = 0x78627820 },
+        .{ .got = try ldrRegOffS(.w32, x(0), x(1), x(2), true), .want = 0xb8627820 },
+        .{ .got = try strRegOffS(.x64, x(0), x(1), x(2), true), .want = 0xf8227820 },
+        .{ .got = try strRegOffS(.b8, x(0), x(1), x(2), false), .want = 0x38226820 },
+        .{ .got = try strRegOffS(.h16, x(5), x(6), x(7), true), .want = 0x782778c5 },
+        .{ .got = try ldrFpRegOffS(.d64, v(0), x(1), x(2), true), .want = 0xfc627820 },
+        .{ .got = try ldrFpRegOffS(.s32, v(0), x(1), x(2), true), .want = 0xbc627820 },
+        .{ .got = try strFpRegOffS(.d64, v(30), x(1), x(2), true), .want = 0xfc22783e },
+        .{ .got = try strFpRegOffS(.s32, v(1), x(1), x(2), false), .want = 0xbc226821 },
+        .{ .got = try ldrQRegOff(v(0), x(1), x(2), true), .want = 0x3ce27820 },
+        .{ .got = try strQRegOff(v(31), x(1), x(2), true), .want = 0x3ca2783f },
+        .{ .got = try ldrQRegOff(v(0), x(1), x(2), false), .want = 0x3ce26820 },
+        .{ .got = try ldrRegOffS(.x64, x(0), abi.PReg.sp, x(2), true), .want = 0xf8627be0 },
+    };
+    for (cases) |c| try std.testing.expectEqual(c.want, c.got);
+    // Out-of-range forms fail instead of wrapping.
+    try std.testing.expectError(error.ImmediateOutOfRange, addRegLsl(.w32, x(1), x(2), x(3), 32));
+    try std.testing.expectError(error.ImmediateOutOfRange, addImm(.x64, x(1), x(2), 4096, false));
+}
+
+test "M05P/P4.4 aarch64 vector immediate shifts SHL/USHR/SSHR (128-bit): goldens verified against clang/objdump" {
+    const V = struct {
+        fn r(n: u8) abi.PReg {
+            return .{ .bank = .fp, .index = n };
+        }
+    };
+    try std.testing.expectEqual(@as(u32, 0x4f235441), try vecShiftImm(.shl, .s4, V.r(1), V.r(2), 3));
+    try std.testing.expectEqual(@as(u32, 0x6f3d0441), try vecShiftImm(.ushr, .s4, V.r(1), V.r(2), 3));
+    try std.testing.expectEqual(@as(u32, 0x4f3d0441), try vecShiftImm(.sshr, .s4, V.r(1), V.r(2), 3));
+    try std.testing.expectEqual(@as(u32, 0x4f0f57e0), try vecShiftImm(.shl, .b16, V.r(0), V.r(31), 7));
+    try std.testing.expectEqual(@as(u32, 0x6f0f07e0), try vecShiftImm(.ushr, .b16, V.r(0), V.r(31), 1));
+    try std.testing.expectEqual(@as(u32, 0x4f1104c5), try vecShiftImm(.sshr, .h8, V.r(5), V.r(6), 15));
+    try std.testing.expectEqual(@as(u32, 0x4f1054c5), try vecShiftImm(.shl, .h8, V.r(5), V.r(6), 0));
+    try std.testing.expectEqual(@as(u32, 0x4f7f5507), try vecShiftImm(.shl, .d2, V.r(7), V.r(8), 63));
+    try std.testing.expectEqual(@as(u32, 0x6f400507), try vecShiftImm(.ushr, .d2, V.r(7), V.r(8), 64));
+    try std.testing.expectEqual(@as(u32, 0x4f7f0507), try vecShiftImm(.sshr, .d2, V.r(7), V.r(8), 1));
+    try std.testing.expectEqual(@as(u32, 0x6f200549), try vecShiftImm(.ushr, .s4, V.r(9), V.r(10), 32));
+    try std.testing.expectEqual(@as(u32, 0x4f08058b), try vecShiftImm(.sshr, .b16, V.r(11), V.r(12), 8));
+    // SHL takes 0..esize-1, USHR/SSHR 1..esize.
+    try std.testing.expectError(error.ImmediateOutOfRange, vecShiftImm(.shl, .s4, V.r(0), V.r(1), 32));
+    try std.testing.expectError(error.ImmediateOutOfRange, vecShiftImm(.ushr, .h8, V.r(0), V.r(1), 0));
+    try std.testing.expectError(error.ImmediateOutOfRange, vecShiftImm(.sshr, .b16, V.r(0), V.r(1), 9));
+    try std.testing.expectError(error.InvalidRegister, vecShiftImm(.shl, .s4, .{ .bank = .gpr, .index = 0 }, V.r(1), 1));
+}
+
+test "M05P aarch64 immediate shifts (UBFM/SBFM aliases): goldens verified against clang/objdump" {
+    const X = struct {
+        fn r(n: u8) abi.PReg {
+            return .{ .bank = .gpr, .index = n };
+        }
+    };
+    try std.testing.expectEqual(@as(u32, 0xd374cc41), try lslImm(.x64, X.r(1), X.r(2), 12));
+    try std.testing.expectEqual(@as(u32, 0xd34cfc41), try lsrImm(.x64, X.r(1), X.r(2), 12));
+    try std.testing.expectEqual(@as(u32, 0x934cfc41), try asrImm(.x64, X.r(1), X.r(2), 12));
+    try std.testing.expectEqual(@as(u32, 0x531b6883), try lslImm(.w32, X.r(3), X.r(4), 5));
+    try std.testing.expectEqual(@as(u32, 0x531f7c83), try lsrImm(.w32, X.r(3), X.r(4), 31));
+    try std.testing.expectEqual(@as(u32, 0x13017c83), try asrImm(.w32, X.r(3), X.r(4), 1));
+    // `lsl #0` is the same UBFM as `lsr #0` (clang prints the latter).
+    try std.testing.expectEqual(@as(u32, 0xd340fc00), try lslImm(.x64, X.r(0), X.r(0), 0));
+    try std.testing.expectEqual(@as(u32, 0xd340fc00), try lsrImm(.x64, X.r(0), X.r(0), 0));
+    try std.testing.expectEqual(@as(u32, 0xd37fffdd), try lsrImm(.x64, X.r(29), X.r(30), 63));
+    try std.testing.expectEqual(@as(u32, 0x937ffd07), try asrImm(.x64, X.r(7), X.r(8), 63));
+    try std.testing.expectEqual(@as(u32, 0x53010149), try lslImm(.w32, X.r(9), X.r(10), 31));
+    try std.testing.expectEqual(@as(u32, 0xd37ff98b), try lslImm(.x64, X.r(11), X.r(12), 1));
+    // Amounts must be below the register width.
+    try std.testing.expectError(error.ImmediateOutOfRange, lslImm(.w32, X.r(1), X.r(2), 32));
+    try std.testing.expectError(error.ImmediateOutOfRange, lsrImm(.w32, X.r(1), X.r(2), 40));
+    try std.testing.expectError(error.ImmediateOutOfRange, asrImm(.w32, X.r(1), X.r(2), 63));
+}
+
+test "M05P/P3.3 ldp/stp GPR w32/x64 and FP/SIMD s32/d64/q128 golden encodings and errors" {
+    const X = struct {
+        fn r(n: u8) abi.PReg {
+            return .{ .bank = .gpr, .index = n };
+        }
+        fn v(n: u8) abi.PReg {
+            return .{ .bank = .fp, .index = n };
+        }
+    };
+    // Verified against `clang -target arm64-apple-macos -c -x assembler` + `llvm-objdump -d`.
+    try std.testing.expectEqual(@as(u32, 0x29408440), try ldpOffW(.w32, X.r(0), X.r(1), X.r(2), 4));
+    try std.testing.expectEqual(@as(u32, 0x29010440), try stpOffW(.w32, X.r(0), X.r(1), X.r(2), 8));
+    try std.testing.expectEqual(@as(u32, 0x2d408440), try ldpFpWidthOff(.s32, X.v(0), X.v(1), X.r(2), 4));
+    try std.testing.expectEqual(@as(u32, 0x2d010440), try stpFpWidthOff(.s32, X.v(0), X.v(1), X.r(2), 8));
+    try std.testing.expectEqual(@as(u32, 0x6dbe27e8), try stpFpPre(X.v(8), X.v(9), abi.PReg.sp, -32));
+    try std.testing.expectEqual(@as(u32, 0x6cc227e8), try ldpFpPost(X.v(8), X.v(9), abi.PReg.sp, 32));
+    try std.testing.expectEqual(@as(u32, 0xad408440), try ldpFpWidthOff(.q128, X.v(0), X.v(1), X.r(2), 16));
+    try std.testing.expectEqual(@as(u32, 0xad010040), try stpFpWidthOff(.q128, X.v(0), X.v(0), X.r(2), 32));
+
+    // Alignment and range checks.
+    try std.testing.expectError(error.UnalignedOffset, ldpOffW(.w32, X.r(0), X.r(1), X.r(2), 2));
+    try std.testing.expectError(error.UnalignedOffset, stpFpWidthOff(.q128, X.v(0), X.v(1), X.r(2), 8));
+    try std.testing.expectError(error.ImmediateOutOfRange, ldpOff(X.r(0), X.r(1), X.r(2), 512));
+    try std.testing.expectError(error.ImmediateOutOfRange, ldpOffW(.w32, X.r(0), X.r(1), X.r(2), 256));
+    try std.testing.expectError(error.ImmediateOutOfRange, ldpFpWidthOff(.q128, X.v(0), X.v(1), X.r(2), 1024));
+    // Architectural legality: LDP duplicate destination and writeback base overlap.
+    try std.testing.expectError(error.InvalidRegister, ldpOff(X.r(3), X.r(3), X.r(2), 0));
+    try std.testing.expectError(error.InvalidRegister, ldpFpWidthOff(.q128, X.v(4), X.v(4), X.r(2), 0));
+    try std.testing.expectError(error.InvalidRegister, ldpPost(X.r(2), X.r(3), X.r(2), 16));
+}
+
+test "M05P/P3.2 AArch64 pre/post-index ldr/str GPR/FP/Q128 golden encodings and errors" {
+    const X = struct {
+        fn r(n: u8) abi.PReg {
+            return .{ .bank = .gpr, .index = n };
+        }
+        fn v(n: u8) abi.PReg {
+            return .{ .bank = .fp, .index = n };
+        }
+    };
+    // Verified against `clang -target arm64-apple-macos -c -x assembler` + `llvm-objdump -d`.
+    try std.testing.expectEqual(@as(u32, 0xf8408420), try ldrPost(.x64, X.r(0), X.r(1), 8));
+    try std.testing.expectEqual(@as(u32, 0xf8408c20), try ldrPre(.x64, X.r(0), X.r(1), 8));
+    try std.testing.expectEqual(@as(u32, 0xf81f8420), try strPost(.x64, X.r(0), X.r(1), -8));
+    try std.testing.expectEqual(@as(u32, 0xb8004c62), try strPre(.w32, X.r(2), X.r(3), 4));
+    try std.testing.expectEqual(@as(u32, 0x38401420), try ldrPost(.b8, X.r(0), X.r(1), 1));
+    try std.testing.expectEqual(@as(u32, 0x781fec20), try strPre(.h16, X.r(0), X.r(1), -2));
+    try std.testing.expectEqual(@as(u32, 0xbc404420), try ldrFpPost(.s32, X.v(0), X.r(1), 4));
+    try std.testing.expectEqual(@as(u32, 0xfc008c20), try strFpPre(.d64, X.v(0), X.r(1), 8));
+    try std.testing.expectEqual(@as(u32, 0x3cc10420), try ldrQPost(X.v(0), X.r(1), 16));
+    try std.testing.expectEqual(@as(u32, 0x3c9f0c20), try strQPre(X.v(0), X.r(1), -16));
+
+    // Range and writeback base-overlap checks.
+    try std.testing.expectError(error.ImmediateOutOfRange, ldrPost(.x64, X.r(0), X.r(1), 256));
+    try std.testing.expectError(error.ImmediateOutOfRange, strPre(.x64, X.r(0), X.r(1), -257));
+    try std.testing.expectError(error.InvalidRegister, ldrPost(.x64, X.r(1), X.r(1), 8));
+    try std.testing.expectError(error.InvalidRegister, strPre(.w32, X.r(3), X.r(3), -4));
+}
+
+test "M05P/A64Q encoder golden encodings for logical imm, shifted ALU, and fmov imm8" {
+    const X = struct {
+        fn r(n: u8) abi.PReg {
+            return .{ .bank = .gpr, .index = n };
+        }
+        fn v(n: u8) abi.PReg {
+            return .{ .bank = .fp, .index = n };
+        }
+    };
+    // Verified against `clang -target arm64-apple-macos -c -x assembler` + `llvm-objdump -d`.
+    try std.testing.expectEqual(@as(u32, 0x12000020), try andImm(.w32, X.r(0), X.r(1), encodeLogicalImm(.w32, 1).?));
+    try std.testing.expectEqual(@as(u32, 0x92401c20), try andImm(.x64, X.r(0), X.r(1), encodeLogicalImm(.x64, 0xff).?));
+    try std.testing.expectEqual(@as(u32, 0x321b00e8), try orrImm(.w32, X.r(8), X.r(7), encodeLogicalImm(.w32, 0x20).?));
+    try std.testing.expectEqual(@as(u32, 0xb200f020), try orrImm(.x64, X.r(0), X.r(1), encodeLogicalImm(.x64, 0x5555555555555555).?));
+    try std.testing.expectEqual(@as(u32, 0xd2410020), try eorImm(.x64, X.r(0), X.r(1), encodeLogicalImm(.x64, 0x8000000000000000).?));
+    try std.testing.expectEqual(@as(u32, 0x92607c20), try andImm(.x64, X.r(0), X.r(1), encodeLogicalImm(.x64, 0xffffffff00000000).?));
+    try std.testing.expectEqual(@as(u32, 0x52009c62), try eorImm(.w32, X.r(2), X.r(3), encodeLogicalImm(.w32, 0x00ff00ff).?));
+
+    try std.testing.expectEqual(@as(u32, 0x8b020c20), try addRegShifted(.x64, X.r(0), X.r(1), X.r(2), .lsl, 3));
+    try std.testing.expectEqual(@as(u32, 0xcb450c63), try subRegShifted(.x64, X.r(3), X.r(3), X.r(5), .lsr, 3));
+    try std.testing.expectEqual(@as(u32, 0xca448484), try eorRegShifted(.x64, X.r(4), X.r(4), X.r(4), .lsr, 33));
+    try std.testing.expectEqual(@as(u32, 0xca0564a5), try eorRegShifted(.x64, X.r(5), X.r(5), X.r(5), .lsl, 25));
+    try std.testing.expectEqual(@as(u32, 0x2a821c20), try orrRegShifted(.w32, X.r(0), X.r(1), X.r(2), .asr, 7));
+    try std.testing.expectEqual(@as(u32, 0x0a020420), try andRegShifted(.w32, X.r(0), X.r(1), X.r(2), .lsl, 1));
+
+    try std.testing.expectEqual(@as(u32, 0x1e2e1000), try fmovImm(.s32, X.v(0), encodeFpImm8(.s32, @as(u32, @bitCast(@as(f32, 1.0)))).?));
+    try std.testing.expectEqual(@as(u32, 0x1e6c1000), try fmovImm(.d64, X.v(0), encodeFpImm8(.d64, @as(u64, @bitCast(@as(f64, 0.5)))).?));
+    try std.testing.expectEqual(@as(u32, 0x1e711001), try fmovImm(.d64, X.v(1), encodeFpImm8(.d64, @as(u64, @bitCast(@as(f64, -3.0)))).?));
+    try std.testing.expectEqual(@as(u32, 0x1e209002), try fmovImm(.s32, X.v(2), encodeFpImm8(.s32, @as(u32, @bitCast(@as(f32, 2.5)))).?));
+    try std.testing.expectEqual(@as(u32, 0x1e681003), try fmovImm(.d64, X.v(3), encodeFpImm8(.d64, @as(u64, @bitCast(@as(f64, 0.125)))).?));
+    try std.testing.expectEqual(@as(u32, 0x1e67f004), try fmovImm(.d64, X.v(4), encodeFpImm8(.d64, @as(u64, @bitCast(@as(f64, 31.0)))).?));
+    try std.testing.expectEqual(@as(u32, 0x9e6703e0), try fmovFromGpr(.d64, .x64, X.v(0), abi.PReg.xzr));
+    try std.testing.expectEqual(@as(u32, 0x1e2703e0), try fmovFromGpr(.s32, .w32, X.v(0), abi.PReg.xzr));
+
+    // Negative cases.
+    try std.testing.expect(encodeLogicalImm(.w32, 0) == null);
+    try std.testing.expect(encodeLogicalImm(.w32, 0xffff_ffff) == null);
+    try std.testing.expect(encodeLogicalImm(.x64, 0) == null);
+    try std.testing.expect(encodeLogicalImm(.x64, 0xffff_ffff_ffff_ffff) == null);
+    try std.testing.expect(encodeLogicalImm(.w32, 0x5) == null);
+    try std.testing.expect(encodeFpImm8(.d64, @as(u64, @bitCast(@as(f64, -0.0)))) == null);
+    try std.testing.expect(encodeFpImm8(.d64, @as(u64, @bitCast(@as(f64, 32.0)))) == null);
+    try std.testing.expect(encodeFpImm8(.s32, @as(u32, @bitCast(@as(f32, 3.14)))) == null);
+    try std.testing.expectError(error.ImmediateOutOfRange, addRegShifted(.w32, X.r(0), X.r(1), X.r(2), .lsl, 32));
+}
+
+test "M05P/A64Q2 encoder golden encodings for cnt.8b, addv.8b, bit.16b, bif.16b, umov.b" {
+    const X = struct {
+        fn r(n: u8) abi.PReg {
+            return .{ .bank = .gpr, .index = n };
+        }
+        fn v(n: u8) abi.PReg {
+            return .{ .bank = .fp, .index = n };
+        }
+    };
+    // Verified against `clang -target arm64-apple-macos -c` + `objdump -d`.
+    try std.testing.expectEqual(@as(u32, 0x0e205820), try cntVec8B(X.v(0), X.v(1)));
+    try std.testing.expectEqual(@as(u32, 0x0e31b820), try addvVec8B(X.v(0), X.v(1)));
+    try std.testing.expectEqual(@as(u32, 0x6ea21c20), try bitVec16B(X.v(0), X.v(1), X.v(2)));
+    try std.testing.expectEqual(@as(u32, 0x6ee21c20), try bifVec16B(X.v(0), X.v(1), X.v(2)));
+    try std.testing.expectEqual(@as(u32, 0x0e013c20), try umovGprFromVec(.b16, X.r(0), X.v(1), 0));
 }

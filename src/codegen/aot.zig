@@ -9,17 +9,114 @@ const features_mod = @import("../target/features.zig");
 const regalloc = @import("../mir/regalloc.zig");
 const selector = @import("../targets/aarch64/selector.zig");
 const aarch64_combines = @import("../targets/aarch64/combines.zig");
+const mir_dce = @import("../mir/dce.zig");
+const branch_fuse = @import("../mir/branch_fuse.zig");
+const mir_peephole = @import("../mir/peephole.zig");
+const mir_sched = @import("../mir/sched.zig");
+const cost_mod = @import("../target/cost.zig");
+const RegInfo = @import("../mir/reginfo.zig").RegInfo;
+
+/// M05P/P3.1: compare-and-set ops whose result may be folded into the branch that tests it.
+const A64FusePolicy = struct {
+    pub fn fusable(_: A64FusePolicy, op: u16) bool {
+        const a: selector.AArch64Op = @fromBackingInt(@intCast(op));
+        return switch (a) {
+            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64 => true,
+            else => false,
+        };
+    }
+    pub fn selectFused(_: A64FusePolicy, op: u16) ?u16 {
+        const a: selector.AArch64Op = @fromBackingInt(@intCast(op));
+        return switch (a) {
+            .csel32 => @backingInt(selector.AArch64Op.csel_cmp32),
+            .csel64 => @backingInt(selector.AArch64Op.csel_cmp64),
+            else => null,
+        };
+    }
+};
+const X64FusePolicy = struct {
+    pub fn fusable(_: X64FusePolicy, op: u16) bool {
+        const x: x64_isel.X86Op = @fromBackingInt(@intCast(op));
+        return x == .cmp_set or x == .cmp_set_imm;
+    }
+    pub fn selectFused(_: X64FusePolicy, op: u16) ?u16 {
+        const x: x64_isel.X86Op = @fromBackingInt(@intCast(op));
+        return if (x == .select) @backingInt(x64_isel.X86Op.select_cmp) else null;
+    }
+};
+
+const A64SchedPolicy = struct {
+    pub fn classifyTargetOp(_: A64SchedPolicy, inst: @import("../mir/mir.zig").MInst, _: []const @import("../mir/mir.zig").MOperand, cpu: cost_mod.CpuModel) mir_sched.InstInfo {
+        const a: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
+        return switch (a) {
+            .ldr8, .ldr16, .ldr32, .ldr64, .ldrf32, .ldrf64, .ldr128 => .{ .latency = cpu.load_lat, .mem = .load },
+            .str8, .str16, .str32, .str64, .strf32, .strf64, .str128 => .{ .latency = cpu.store_lat, .mem = .store },
+            .mul32, .mul64, .msub32, .msub64, .madd32, .madd64 => .{ .latency = cpu.int_mul_lat },
+            .sdiv32, .sdiv64, .udiv32, .udiv64 => .{ .latency = cpu.int_div_lat },
+            .fadd32, .fadd64, .fsub32, .fsub64, .fmin32, .fmin64, .fmax32, .fmax64, .fminnm32, .fminnm64, .fmaxnm32, .fmaxnm64, .frintm32, .frintm64, .frintp32, .frintp64, .frintz32, .frintz64, .frintn32, .frintn64, .fcvt_s2d, .fcvt_d2s, .scvtf32, .scvtf64, .ucvtf32, .ucvtf64, .scvtf32_x, .ucvtf32_x, .scvtf64_w, .ucvtf64_w, .fcvtzs32, .fcvtzs64, .fcvtzu32, .fcvtzu64, .fcvtzs_sat32, .fcvtzs_sat64, .fcvtzu_sat32, .fcvtzu_sat64 => .{ .latency = cpu.fp_alu_lat },
+            .fmul32, .fmul64 => .{ .latency = cpu.fp_mul_lat },
+            .fmadd32, .fmadd64 => .{ .latency = cpu.fp_fma_lat },
+            .fdiv32, .fdiv64, .fsqrt32, .fsqrt64 => .{ .latency = cpu.fp_div_lat },
+            .vadd, .vsub, .vneg, .vand, .vorr, .veor, .vnot, .vdup_gpr, .vdup_fp, .vins_gpr, .vins_fp, .vins_dyn_gpr, .vins_dyn_fp, .vextract_gpr, .vextract_fp, .vextract_dyn_gpr, .vextract_dyn_fp, .vshuffle128, .vcmp, .vminmax, .vbsl, .vshift_imm => .{ .latency = cpu.vec_alu_lat },
+            .vmul => .{ .latency = cpu.vec_mul_lat },
+            .vfadd32, .vfadd64, .vfsub32, .vfsub64, .vfmul32, .vfmul64, .vfmin32, .vfmin64, .vfmax32, .vfmax64, .vscvtf32, .vucvtf32, .vscvtf64, .vucvtf64 => .{ .latency = cpu.vec_fp_lat },
+            .vfmla32, .vfmla64 => .{ .latency = cpu.fp_fma_lat },
+            .vfdiv32, .vfdiv64, .vfsqrt32, .vfsqrt64 => .{ .latency = cpu.fp_div_lat },
+            .load_in_stack, .store_out_stack, .guard_trap, .add_trap_s32, .add_trap_s64, .add_trap_u32, .add_trap_u64, .sub_trap_s32, .sub_trap_s64, .sub_trap_u32, .sub_trap_u64, .mul_trap_s32, .mul_trap_s64, .mul_trap_u32, .mul_trap_u64, .memcpy_call, .memmove_call, .memset_call, .fence, .atomic_load, .atomic_store, .atomic_rmw, .atomic_cmpxchg => .{ .barrier = true },
+            else => .{ .latency = cpu.int_alu_lat },
+        };
+    }
+};
+
+const X64SchedPolicy = struct {
+    pub fn classifyTargetOp(_: X64SchedPolicy, inst: @import("../mir/mir.zig").MInst, ops: []const @import("../mir/mir.zig").MOperand, cpu: cost_mod.CpuModel) mir_sched.InstInfo {
+        const x: x64_isel.X86Op = @fromBackingInt(@intCast(inst.target_opcode));
+        return switch (x) {
+            .load => .{ .latency = cpu.load_lat, .mem = .load },
+            .store => .{ .latency = cpu.store_lat, .mem = .store },
+            .alu => if (ops.len > 3 and ops[3].kind == .imm_u64 and ops[3].kind.imm_u64 == @backingInt(x64_isel.AluKind.mul))
+                .{ .latency = cpu.int_mul_lat }
+            else
+                .{ .latency = cpu.int_alu_lat },
+            .fbin => if (ops.len > 3 and ops[3].kind == .imm_u64) switch (@as(x64_isel.FBinKind, @fromBackingInt(@intCast(ops[3].kind.imm_u64)))) {
+                .mul => .{ .latency = cpu.fp_mul_lat },
+                .div => .{ .latency = cpu.fp_div_lat },
+                .add, .sub => .{ .latency = cpu.fp_alu_lat },
+            } else .{ .latency = cpu.fp_alu_lat },
+            .funary => if (ops.len > 4 and ops[4].kind == .imm_u64 and ops[4].kind.imm_u64 == @backingInt(x64_isel.FUnaryKind.sqrt))
+                .{ .latency = cpu.fp_div_lat }
+            else
+                .{ .latency = cpu.fp_alu_lat },
+            .fma => .{ .latency = cpu.fp_fma_lat },
+            .yfma => .{ .latency = cpu.fp_fma_lat },
+            .vsqrt, .ysqrt => .{ .latency = cpu.fp_div_lat },
+            .vmul8, .vmul32, .vmul64 => .{ .latency = cpu.vec_mul_lat },
+            .ybin => if (ops.len > 3 and ops[3].kind == .imm_u64) switch (@as(x64_isel.YBinKind, @fromBackingInt(@intCast(ops[3].kind.imm_u64)))) {
+                .divps, .divpd => .{ .latency = cpu.fp_div_lat },
+                .mulps, .mulpd, .pmulld => .{ .latency = cpu.vec_mul_lat },
+                .addps, .subps, .addpd, .subpd => .{ .latency = cpu.vec_fp_lat },
+                else => .{ .latency = cpu.vec_alu_lat },
+            } else .{ .latency = cpu.vec_alu_lat },
+            .vbin, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsplat, .vextract, .vinsert, .ysplit, .yjoin, .vlanecopy, .vcanon_const => .{ .latency = cpu.vec_alu_lat },
+            .load_in_stack, .store_out_stack, .guard, .divrem, .ovf, .sat, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
+            else => .{ .latency = cpu.int_alu_lat },
+        };
+    }
+};
 const frame = @import("../targets/aarch64/frame.zig");
 const emit = @import("../targets/aarch64/emit.zig");
 const x64_abi = @import("../targets/x86_64/abi.zig");
 const x64_codegen = @import("../targets/x86_64/codegen.zig");
 const x64_isel = @import("../targets/x86_64/isel.zig");
 const x64_mir_emit = @import("../targets/x86_64/mir_emit.zig");
+const x64_vec_combines = @import("../targets/x86_64/vec_combines.zig");
 const image = @import("../object/image.zig");
 const macho = @import("../object/macho.zig");
 const elf = @import("../object/elf.zig");
 const coff = @import("../object/coff.zig");
 const xcheck = @import("xcheck.zig");
+const profile_mod = @import("../core/profile.zig");
+const code_align = @import("../target/code_align.zig");
 
 pub const AotOptions = struct {
     opt_level: u8 = 0,
@@ -27,6 +124,8 @@ pub const AotOptions = struct {
     x86_stack_backend: bool = false,
     /// Optional x86-64 backend counters, accumulated across calls (not owned).
     x86_stats: ?*X86MirStats = null,
+    /// Optional compile-phase profile (M05P/P1.1), accumulated across calls (not owned).
+    profile: ?*profile_mod.CompileProfile = null,
 };
 
 /// Per-module x86-64 backend counters (H04 evidence): which path compiled each function (the stack
@@ -175,6 +274,20 @@ fn appendLiteralBytes(
     }
 }
 
+/// True when a global initializer contains a symbol address (directly or in an aggregate).
+fn initHasAddress(mod: *const module_mod.Module, gi: module_mod.GlobalInit) bool {
+    return switch (gi) {
+        .zero, .scalar => false,
+        .addr_sym => true,
+        .aggregate => |agg| blk: {
+            for (agg.elements.slice(module_mod.GlobalInit, mod.global_init_pool.items)) |sub| {
+                if (initHasAddress(mod, sub)) break :blk true;
+            }
+            break :blk false;
+        },
+    };
+}
+
 fn emitGlobalInitializer(
     allocator: std.mem.Allocator,
     target: target_mod.Target,
@@ -317,7 +430,13 @@ pub fn compileModuleToImageWithOptions(
             });
             try sym_map.put(name, sym_idx);
         } else {
-            const sec_kind: image.SectionKind = if (g.attrs.is_readonly) .rodata else .data;
+            // A readonly initializer holding symbol addresses needs load-time absolute relocations;
+            // in a read-only section they become text relocations, which PIE links reject
+            // (ld64: "illegal text-relocations", lld: relocation in read-only section). Such
+            // globals go to the data section: HIR `readonly` still forbids writes, only the page
+            // protection differs (an RELRO/`__DATA_CONST` section is a later refinement).
+            const ro_ok = g.attrs.is_readonly and !initHasAddress(mod, g.init.?);
+            const sec_kind: image.SectionKind = if (ro_ok) .rodata else .data;
             const sec_ptr = if (sec_kind == .rodata) &rodata_sec else &data_sec;
             const sec_name = if (sec_kind == .rodata) "__const" else "__data";
             const sec_idx = try ensureSection(&img, sec_ptr, sec_kind, sec_name, g_align);
@@ -347,20 +466,56 @@ pub fn compileModuleToImageWithOptions(
             continue;
         }
 
-        const text_align: u32 = if (target.arch == .x86_64) 16 else 4;
+        const calign = code_align.forTarget(target, opts.opt_level);
+        const text_align: u32 = calign.function_align;
         const sec_idx = try ensureSection(&img, &text_sec, .text, "__text", text_align);
         if (target.arch == .aarch64) {
+            const m_isel = profile_mod.begin(opts.profile);
             var mf = try selector.selectFunction(allocator, target, features.aarch64, mod, func);
             defer mf.deinit();
+            m_isel.end(.isel);
+            if (opts.profile) |p| p.mir_insts += mf.insts.items.len;
 
             if (opts.opt_level >= 1) {
+                const m_comb = profile_mod.begin(opts.profile);
                 _ = try aarch64_combines.run(allocator, &mf);
+                m_comb.end(.mir_combine);
+            }
+            {
+                // P3.1: one linear scan, cheap enough for O0 as well.
+                const m_fuse = profile_mod.begin(opts.profile);
+                _ = try branch_fuse.run(allocator, &mf, A64FusePolicy{});
+                m_fuse.end(.mir_combine);
             }
             const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
+            const m_ra = profile_mod.begin(opts.profile);
             const alloc_res = try regalloc.allocateWithStrategy(allocator, target, &mf, strategy);
+            m_ra.end(.regalloc);
+            if (opts.opt_level >= 1) {
+                const m_pp = profile_mod.begin(opts.profile);
+                _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
+                m_pp.end(.mir_combine);
+            }
+            if (opts.opt_level == 2 or opts.opt_level == 3) {
+                const m_sched = profile_mod.begin(opts.profile);
+                const ri = RegInfo.forTarget(target);
+                const cpu = cost_mod.CpuModel.forTune(target.arch, features.aarch64.tune);
+                _ = mir_sched.run(&mf, &ri, cpu, A64SchedPolicy{});
+                m_sched.end(.mir_combine);
+            }
+            const m_emit = profile_mod.begin(opts.profile);
             const flayout = try frame.buildFrameLayout(&mf, alloc_res, false);
-            var emitted = try emit.emitFunction(allocator, mod, &mf, &flayout);
+            var emitted = try emit.emitFunction(allocator, mod, &mf, &flayout, code_align.forTarget(target, opts.opt_level));
             defer emitted.deinit();
+            m_emit.end(.emit);
+            if (opts.profile) |p| {
+                p.functions += 1;
+                p.code_bytes += emitted.code.len;
+                p.spill_stores += alloc_res.store_count;
+                p.spill_reloads += alloc_res.reload_count;
+                p.moves_coalesced += alloc_res.moves_coalesced;
+                p.moves_left += alloc_res.moves_left;
+            }
 
             try appendCompiledFunction(
                 allocator,
@@ -377,6 +532,10 @@ pub fn compileModuleToImageWithOptions(
         } else {
             var emitted = try compileX86Function(allocator, target, features.x86_64, mod, func, opts, opts.x86_stats);
             defer emitted.deinit();
+            if (opts.profile) |p| {
+                p.functions += 1;
+                p.code_bytes += emitted.code.len;
+            }
 
             try appendCompiledFunction(
                 allocator,
@@ -393,6 +552,8 @@ pub fn compileModuleToImageWithOptions(
         }
     }
 
+    const m_fin = profile_mod.begin(opts.profile);
+    defer m_fin.end(.image_finalize);
     // 3. Resolve all pending fixups (lazily declaring implicit runtime helpers like memcpy/memmove/memset).
     for (pending.items) |pf| {
         const sec_idx: u32 = switch (pf.section_kind) {
@@ -436,14 +597,51 @@ pub fn compileX86Function(
 ) AotError!x64_codegen.EmittedX64Function {
     if (!opts.x86_stack_backend) {
         if (!features.sse2) return error.UnsupportedInstruction; // x86-64 floating point and vectors use SSE2
+        const m_isel = profile_mod.begin(opts.profile);
         var mf = x64_isel.selectFunction(allocator, target, features, mod, func) catch |err| switch (err) {
             error.MirUnsupported => return error.UnsupportedInstruction,
             else => |e| return e,
         };
         defer mf.deinit();
+        m_isel.end(.isel);
+        if (opts.opt_level >= 1) {
+            const m_comb = profile_mod.begin(opts.profile);
+            _ = try x64_vec_combines.run(allocator, &mf, features);
+            _ = try mir_dce.removeDeadConstDefs(allocator, &mf);
+            m_comb.end(.mir_combine);
+        }
+        {
+            // P3.1: one linear scan, cheap enough for O0 as well.
+            const m_fuse = profile_mod.begin(opts.profile);
+            _ = try branch_fuse.run(allocator, &mf, X64FusePolicy{});
+            m_fuse.end(.mir_combine);
+        }
         const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
+        const m_ra = profile_mod.begin(opts.profile);
         const res = try regalloc.allocateWithStrategy(allocator, target, &mf, strategy);
-        const emitted = x64_mir_emit.emitFunction(allocator, target, mod, &mf) catch |err| switch (err) {
+        m_ra.end(.regalloc);
+        if (opts.opt_level >= 1) {
+            const m_pp = profile_mod.begin(opts.profile);
+            _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
+            m_pp.end(.mir_combine);
+        }
+        if (opts.opt_level == 2 or opts.opt_level == 3) {
+            const m_sched = profile_mod.begin(opts.profile);
+            const ri = RegInfo.forTarget(target);
+            const cpu = cost_mod.CpuModel.forTune(target.arch, features.tune);
+            _ = mir_sched.run(&mf, &ri, cpu, X64SchedPolicy{});
+            m_sched.end(.mir_combine);
+        }
+        if (opts.profile) |p| {
+            p.mir_insts += mf.insts.items.len;
+            p.spill_stores += res.store_count;
+            p.spill_reloads += res.reload_count;
+            p.moves_coalesced += res.moves_coalesced;
+            p.moves_left += res.moves_left;
+        }
+        const m_emit = profile_mod.begin(opts.profile);
+        defer m_emit.end(.emit);
+        const emitted = x64_mir_emit.emitFunction(allocator, target, mod, &mf, code_align.forTarget(target, opts.opt_level), features.avx) catch |err| switch (err) {
             error.UnsupportedInstruction => return error.UnsupportedInstruction,
             error.LayoutOverflow => return error.LayoutOverflow,
             error.OutOfMemory => return error.OutOfMemory,
@@ -500,6 +698,8 @@ pub fn compileModuleToObjectWithOptions(
     }
     var img = try compileModuleToImageWithOptions(allocator, target, features, mod, opts);
     defer img.deinit();
+    const m_obj = profile_mod.begin(opts.profile);
+    defer m_obj.end(.object_write);
     return switch (target.object_format) {
         .macho => try macho.writeObject(allocator, &img),
         .elf => try elf.writeObject(allocator, &img),
@@ -1465,7 +1665,7 @@ test "V03 i128, f16/bf16 conversions, strict f64 FMA/math, native Mach-O executi
         \\    ret %r
         \\}
         \\
-        \\func @f16_roundtrip(%h_bits: i16) -> i16 [cc(c), export] {
+        \\func @f16_roundtrip(%h_bits: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
         \\entry:
         \\    %h = bitcast.f16 %h_bits
         \\    %d = fpext.f64 %h
@@ -1474,14 +1674,14 @@ test "V03 i128, f16/bf16 conversions, strict f64 FMA/math, native Mach-O executi
         \\    ret %out
         \\}
         \\
-        \\func @bf16_from_f64_bits(%d: f64) -> i16 [cc(c), export] {
+        \\func @bf16_from_f64_bits(%d: f64) -> i16 [zeroext] [cc(c), export] {
         \\entry:
         \\    %bf = fptrunc.bf16 %d
         \\    %bits = bitcast.i16 %bf
         \\    ret %bits
         \\}
         \\
-        \\func @half_to_bf16_bits(%h_bits: i16) -> i16 [cc(c), export] {
+        \\func @half_to_bf16_bits(%h_bits: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
         \\entry:
         \\    %h = bitcast.f16 %h_bits
         \\    %bf = fpconvert.bf16 %h
@@ -1515,7 +1715,7 @@ test "V03 i128, f16/bf16 conversions, strict f64 FMA/math, native Mach-O executi
     const x64_portable_src =
         \\hir 0.1
         \\module @v03_x64
-        \\func @i128_and_bf16(%pout: ptr<host>, %pa: ptr<host>, %pb: ptr<host>, %bf_bits: i16) -> i16 [cc(c), export] {
+        \\func @i128_and_bf16(%pout: ptr<host>, %pa: ptr<host>, %pb: ptr<host>, %bf_bits: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
         \\entry:
         \\    %a = load.i128 %pa [align(16)]
         \\    %b = load.i128 %pb [align(16)]
@@ -2023,20 +2223,827 @@ test "M05 HIR §5.2 NaN canonicalization: native Apple Silicon oracle at O0/O2, 
         const obj = try compileModuleToObjectWithOptions(alloc, mac, feats, &m, .{ .opt_level = @backingInt(lvl) });
         defer alloc.free(obj);
         try tmp.dir.writeFile(io, .{ .sub_path = "nan.o", .data = obj });
-        const cc = try std.process.run(alloc, io, .{
-            .argv = &.{ "/usr/bin/cc", "-std=c11", "-O0", "-ffp-contract=off", "driver.c", "nan.o", "-o", "nan_bin" },
-            .cwd = .{ .dir = tmp.dir },
-        });
-        defer alloc.free(cc.stdout);
-        defer alloc.free(cc.stderr);
-        if (!(cc.term == .exited and cc.term.exited == 0)) std.debug.print("cc stderr: {s}\n", .{cc.stderr});
-        try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
-        const run = try std.process.run(alloc, io, .{ .argv = &.{"./nan_bin"}, .cwd = .{ .dir = tmp.dir } });
-        defer alloc.free(run.stdout);
-        defer alloc.free(run.stderr);
-        if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("{s}\n", .{run.stdout});
-        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
-        try std.testing.expect(std.mem.indexOf(u8, run.stdout, ", 0 failures") != null);
+        for ([_][]const u8{ "-O0", "-O2" }) |drv_opt| {
+            const cc = try std.process.run(alloc, io, .{
+                .argv = &.{ "/usr/bin/cc", "-std=c11", drv_opt, "-ffp-contract=off", "driver.c", "nan.o", "-o", "nan_bin" },
+                .cwd = .{ .dir = tmp.dir },
+            });
+            defer alloc.free(cc.stdout);
+            defer alloc.free(cc.stderr);
+            if (!(cc.term == .exited and cc.term.exited == 0)) std.debug.print("cc {s} stderr: {s}\n", .{ drv_opt, cc.stderr });
+            try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
+            const run = try std.process.run(alloc, io, .{ .argv = &.{"./nan_bin"}, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(run.stdout);
+            defer alloc.free(run.stderr);
+            if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("nan ({s}): {s}\n", .{ drv_opt, run.stdout });
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
+            try std.testing.expect(std.mem.indexOf(u8, run.stdout, ", 0 failures") != null);
+        }
+    }
+}
+
+test "M05P/P3.2 immediates and addressing modes: native Apple Silicon oracle at O0-O3, folded x86-64/AArch64 forms" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const src = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/addr_imm.hir", alloc, .limited(1 << 20));
+    defer alloc.free(src);
+    const driver = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/addr_imm_driver.c", alloc, .limited(1 << 20));
+    defer alloc.free(driver);
+
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+
+    // Every P0 target compiles the fixture at every level (x86-64 execution runs through xcheck).
+    for ([_]target_mod.Target{ .x86_64_linux, .x86_64_windows, .aarch64_linux }) |t| {
+        for ([_]pipeline.OptLevel{ .o0, .o2 }) |lvl| {
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            const feats = features_mod.TargetFeatures.baselineFor(t);
+            _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+            const obj = try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = @backingInt(lvl) });
+            defer alloc.free(obj);
+            try std.testing.expect(obj.len > 128);
+        }
+    }
+    if (builtin.os.tag != .macos) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // x86-64 O2: indexed and displaced operands are folded, strides without a SIB scale are not.
+    {
+        const x64 = target_mod.Target.x86_64_linux;
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        const feats = features_mod.TargetFeatures.baselineFor(x64);
+        _ = try pipeline.runWithFeatures(alloc, &m, x64, feats, .o2, null);
+        const obj = try compileModuleToObjectWithOptions(alloc, x64, feats, &m, .{ .opt_level = 2 });
+        defer alloc.free(obj);
+        try tmp.dir.writeFile(io, .{ .sub_path = "x.o", .data = obj });
+        const od = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/objdump", "-d", "--no-show-raw-insn", "-M", "intel", "x.o" }, .cwd = .{ .dir = tmp.dir } });
+        defer alloc.free(od.stdout);
+        defer alloc.free(od.stderr);
+        try std.testing.expect(od.term == .exited and od.term.exited == 0);
+        for ([_][]const u8{ "qword ptr [rdi + 8*rsi]", "word ptr [rdi + 2*rsi]", "dword ptr [rdi + 4*rsi]", "qword ptr [rdi + rsi]", "qword ptr [rdi - 0x8]", "lea\trax, [rdi + 8*rsi]", "add\trax, 0x1000", "cmp\trdi, -0x1001" }) |needle| {
+            if (std.mem.indexOf(u8, od.stdout, needle) == null) {
+                std.debug.print("missing x86-64 form: {s}\n", .{needle});
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+
+    if (builtin.cpu.arch != .aarch64) return;
+    const mac = target_mod.Target.aarch64_macos;
+    try tmp.dir.writeFile(io, .{ .sub_path = "driver.c", .data = driver });
+    for ([_]pipeline.OptLevel{ .o0, .o1, .o2, .o3 }) |lvl| {
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        const feats = features_mod.TargetFeatures.baselineFor(mac);
+        _ = try pipeline.runWithFeatures(alloc, &m, mac, feats, lvl, null);
+        const obj = try compileModuleToObjectWithOptions(alloc, mac, feats, &m, .{ .opt_level = @backingInt(lvl) });
+        defer alloc.free(obj);
+        try tmp.dir.writeFile(io, .{ .sub_path = "a.o", .data = obj });
+        for ([_][]const u8{ "-O0", "-O2" }) |drv_opt| {
+            const cc = try std.process.run(alloc, io, .{
+                .argv = &.{ "/usr/bin/cc", "-std=c11", drv_opt, "-ffp-contract=off", "driver.c", "a.o", "-o", "a_bin" },
+                .cwd = .{ .dir = tmp.dir },
+            });
+            defer alloc.free(cc.stdout);
+            defer alloc.free(cc.stderr);
+            if (!(cc.term == .exited and cc.term.exited == 0)) std.debug.print("cc {s} stderr: {s}\n", .{ drv_opt, cc.stderr });
+            try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
+            const run = try std.process.run(alloc, io, .{ .argv = &.{"./a_bin"}, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(run.stdout);
+            defer alloc.free(run.stderr);
+            if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("addr_imm ({s}): {s}\n", .{ drv_opt, run.stdout });
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
+            try std.testing.expect(std.mem.indexOf(u8, run.stdout, ", 0 failures") != null);
+        }
+        if (lvl != .o2) continue;
+        const od = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/objdump", "-d", "--no-show-raw-insn", "a.o" }, .cwd = .{ .dir = tmp.dir } });
+        defer alloc.free(od.stdout);
+        defer alloc.free(od.stderr);
+        for ([_][]const u8{ "ldr\tx0, [x0, x1, lsl #3]", "ldrh\tw0, [x0, x1, lsl #1]", "ldr\tq0, [x0, x1, lsl #4]", "ldr\tx0, [x0, x1]", "ldr\tx0, [x0, #0x7ff8]", "add\tx0, x0, #0x1, lsl #12", "add\tx0, x0, x1, lsl #4" }) |needle| {
+            if (std.mem.indexOf(u8, od.stdout, needle) == null) {
+                std.debug.print("missing AArch64 form: {s}\n", .{needle});
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+}
+
+test "M05P/P3.1 compare/branch and compare/select fusion: native Apple Silicon oracle at O0-O3, fused x86-64/AArch64 forms" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const src = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/cmp_branch.hir", alloc, .limited(1 << 22));
+    defer alloc.free(src);
+    const driver = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/cmp_branch_driver.c", alloc, .limited(1 << 22));
+    defer alloc.free(driver);
+
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+
+    for ([_]target_mod.Target{ .x86_64_linux, .x86_64_windows, .aarch64_linux }) |t| {
+        for ([_]pipeline.OptLevel{ .o0, .o2 }) |lvl| {
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            const feats = features_mod.TargetFeatures.baselineFor(t);
+            _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+            const obj = try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = @backingInt(lvl) });
+            defer alloc.free(obj);
+            try std.testing.expect(obj.len > 128);
+        }
+    }
+    if (builtin.os.tag != .macos) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        const x64 = target_mod.Target.x86_64_linux;
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        const feats = features_mod.TargetFeatures.baselineFor(x64);
+        _ = try pipeline.runWithFeatures(alloc, &m, x64, feats, .o2, null);
+        const obj = try compileModuleToObjectWithOptions(alloc, x64, feats, &m, .{ .opt_level = 2 });
+        defer alloc.free(obj);
+        try tmp.dir.writeFile(io, .{ .sub_path = "x.o", .data = obj });
+        const od = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/objdump", "-d", "--no-show-raw-insn", "-M", "intel", "x.o" }, .cwd = .{ .dir = tmp.dir } });
+        defer alloc.free(od.stdout);
+        defer alloc.free(od.stderr);
+        try std.testing.expect(od.term == .exited and od.term.exited == 0);
+        for ([_][]const u8{ "cmp\tal, cl", "test\tedi, edi", "cmovg\trax, rsi", "cmp\trdi, -0x1" }) |needle| {
+            if (std.mem.indexOf(u8, od.stdout, needle) == null) {
+                std.debug.print("missing x86-64 form: {s}\n", .{needle});
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+
+    if (builtin.cpu.arch != .aarch64) return;
+    const mac = target_mod.Target.aarch64_macos;
+    try tmp.dir.writeFile(io, .{ .sub_path = "driver.c", .data = driver });
+    for ([_]pipeline.OptLevel{ .o0, .o1, .o2, .o3 }) |lvl| {
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        const feats = features_mod.TargetFeatures.baselineFor(mac);
+        _ = try pipeline.runWithFeatures(alloc, &m, mac, feats, lvl, null);
+        const obj = try compileModuleToObjectWithOptions(alloc, mac, feats, &m, .{ .opt_level = @backingInt(lvl) });
+        defer alloc.free(obj);
+        try tmp.dir.writeFile(io, .{ .sub_path = "c.o", .data = obj });
+        for ([_][]const u8{ "-O0", "-O2" }) |drv_opt| {
+            const cc = try std.process.run(alloc, io, .{
+                .argv = &.{ "/usr/bin/cc", "-std=c11", drv_opt, "-ffp-contract=off", "driver.c", "c.o", "-o", "c_bin" },
+                .cwd = .{ .dir = tmp.dir },
+            });
+            defer alloc.free(cc.stdout);
+            defer alloc.free(cc.stderr);
+            if (!(cc.term == .exited and cc.term.exited == 0)) std.debug.print("cc {s} stderr: {s}\n", .{ drv_opt, cc.stderr });
+            try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
+            const run = try std.process.run(alloc, io, .{ .argv = &.{"./c_bin"}, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(run.stdout);
+            defer alloc.free(run.stderr);
+            if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("cmp_branch ({s}): {s}\n", .{ drv_opt, run.stdout[0..@min(run.stdout.len, 4000)] });
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
+            try std.testing.expect(std.mem.indexOf(u8, run.stdout, ", 0 failures") != null);
+        }
+        if (lvl != .o2) continue;
+        const od = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/objdump", "-d", "--no-show-raw-insn", "c.o" }, .cwd = .{ .dir = tmp.dir } });
+        defer alloc.free(od.stdout);
+        defer alloc.free(od.stderr);
+        for ([_][]const u8{ "b.ge\t", "b.lo\t", "cbnz\tx0,", "cbz\tw0,", "csel\tx0, x1, x0, ls" }) |needle| {
+            if (std.mem.indexOf(u8, od.stdout, needle) == null) {
+                std.debug.print("missing AArch64 form: {s}\n", .{needle});
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+}
+
+test "M05P AArch64 constant shifts: immediate LSL/LSR/ASR without a range check at O0-Oz; out-of-range constants still trap" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const src = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/shift_imm.hir", alloc, .limited(1 << 20));
+    defer alloc.free(src);
+    const driver = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/shift_imm_driver.c", alloc, .limited(1 << 20));
+    defer alloc.free(driver);
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+
+    // The fixture's 12 out-of-range functions keep one `brk #1` each; the 65 in-range ones none
+    // (every target, every level; byte scan of the object, no host tools needed).
+    const brk1 = [_]u8{ 0x20, 0x00, 0x20, 0xd4 };
+    const levels = [_]pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os, .oz };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const native = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
+    if (native) try tmp.dir.writeFile(io, .{ .sub_path = "driver.c", .data = driver });
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux }) |t| {
+        for (levels) |lvl| {
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            const feats = features_mod.TargetFeatures.baselineFor(t);
+            _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+            const obj = try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = @backingInt(lvl) });
+            defer alloc.free(obj);
+            var brks: usize = 0;
+            var i: usize = 0;
+            while (i + 4 <= obj.len) : (i += 4) {
+                if (std.mem.eql(u8, obj[i..][0..4], &brk1)) brks += 1;
+            }
+            try std.testing.expectEqual(@as(usize, 12), brks);
+            if (!native or t.os != .macos) continue;
+
+            try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
+            for ([_][]const u8{ "-O0", "-O2" }) |drv_opt| {
+                const cc = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/cc", "-std=c11", drv_opt, "-ffp-contract=off", "driver.c", "m.o", "-o", "m_bin" }, .cwd = .{ .dir = tmp.dir } });
+                defer alloc.free(cc.stdout);
+                defer alloc.free(cc.stderr);
+                try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
+                const run = try std.process.run(alloc, io, .{ .argv = &.{"./m_bin"}, .cwd = .{ .dir = tmp.dir } });
+                defer alloc.free(run.stdout);
+                defer alloc.free(run.stderr);
+                if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("shift_imm ({s}): {s}\n", .{ drv_opt, run.stdout[0..@min(run.stdout.len, 4000)] });
+                try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
+                try std.testing.expect(std.mem.indexOf(u8, run.stdout, "4160 checks, 0 failures") != null);
+            }
+            if (lvl != .o0 and lvl != .o2) continue;
+            // Out-of-range constant amounts (== width, -1 as unsigned, width + 5) trap at run time.
+            for (0..12) |k| {
+                var kb: [4]u8 = undefined;
+                const ks = try std.fmt.bufPrint(&kb, "{d}", .{k});
+                const tr = try std.process.run(alloc, io, .{ .argv = &.{ "./m_bin", "trap", ks }, .cwd = .{ .dir = tmp.dir } });
+                defer alloc.free(tr.stdout);
+                defer alloc.free(tr.stderr);
+                if (tr.term != .signal) {
+                    std.debug.print("trap case {d} did not trap: {s}\n", .{ k, tr.stdout });
+                    return error.TestUnexpectedResult;
+                }
+            }
+        }
+    }
+}
+
+test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O2/O3 only; native results match the C oracle at O0-Oz; out-of-range loops still trap" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const src = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/vec_shift.hir", alloc, .limited(1 << 20));
+    defer alloc.free(src);
+    const driver = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/vec_shift_driver.c", alloc, .limited(1 << 20));
+    defer alloc.free(driver);
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const native = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
+    if (native) try tmp.dir.writeFile(io, .{ .sub_path = "driver.c", .data = driver });
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux }) |t| {
+        for ([_]pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os, .oz }) |lvl| {
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            const feats = features_mod.TargetFeatures.baselineFor(t);
+            _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+            const obj = try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = @backingInt(lvl) });
+            defer alloc.free(obj);
+            // 128-bit SHL/USHR/SSHR (immediate) words: Q=1, immh != 0 (byte scan, host-independent).
+            var vsh: usize = 0;
+            var i: usize = 0;
+            while (i + 4 <= obj.len) : (i += 4) {
+                const w = std.mem.readInt(u32, obj[i..][0..4], .little);
+                const immh = (w >> 19) & 0xf;
+                const form = w & 0xff80_fc00;
+                if (immh != 0 and (form == 0x4f00_5400 or form == 0x6f00_0400 or form == 0x4f00_0400)) vsh += 1;
+            }
+            // 15 hand-written vector shifts at every level; only the loop vectorizer adds more (SLP
+            // does not group shifts), at least one per vectorized kernel (56).
+            if (lvl == .o2 or lvl == .o3) try std.testing.expect(vsh >= 15 + 56) else try std.testing.expectEqual(@as(usize, 15), vsh);
+            if (!native or t.os != .macos) continue;
+
+            try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
+            const cc = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/cc", "-std=c11", "-O1", "driver.c", "m.o", "-o", "m_bin" }, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(cc.stdout);
+            defer alloc.free(cc.stderr);
+            try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
+            const run = try std.process.run(alloc, io, .{ .argv = &.{"./m_bin"}, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(run.stdout);
+            defer alloc.free(run.stderr);
+            if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("{s}\n", .{run.stdout[0..@min(run.stdout.len, 4000)]});
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
+            try std.testing.expect(std.mem.indexOf(u8, run.stdout, "1382400 checks, 0 failures") != null);
+            if (lvl != .o2 and lvl != .o3) continue;
+            for (0..3) |k| {
+                var kb: [4]u8 = undefined;
+                const ks = try std.fmt.bufPrint(&kb, "{d}", .{k});
+                const tr = try std.process.run(alloc, io, .{ .argv = &.{ "./m_bin", "trap", ks }, .cwd = .{ .dir = tmp.dir } });
+                defer alloc.free(tr.stdout);
+                defer alloc.free(tr.stderr);
+                if (tr.term != .signal) {
+                    std.debug.print("trap case {d} did not trap: {s}\n", .{ k, tr.stdout });
+                    return error.TestUnexpectedResult;
+                }
+            }
+        }
+    }
+
+    // A vector shift whose amount is not a splat constant would need per-lane range checks: both
+    // backends reject it with an error instead of emitting an unchecked shift.
+    const var_src =
+        \\hir 0.1
+        \\module @m
+        \\func @f(%p: ptr, %k: i32) -> void [cc(c), export] {
+        \\entry:
+        \\    %v = load.vec<4, i32> %p [align(4)]
+        \\    %s = splat.vec<4, i32> %k
+        \\    %r = shl %v, %s
+        \\    store %p, %r [align(4)]
+        \\    ret
+        \\}
+    ;
+    for ([_]target_mod.Target{ .aarch64_macos, .x86_64_linux }) |t| {
+        var m = try parser.parse(&ctx, var_src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        const feats = features_mod.TargetFeatures.baselineFor(t);
+        if (compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = 0 })) |obj| {
+            alloc.free(obj);
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
+}
+
+test "M05P/P4.4 if-conversion: hammock loop bodies become NEON BSL selects at O2/O3 only; native results match the C oracle at O0-Oz" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const src = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/if_conv.hir", alloc, .limited(1 << 20));
+    defer alloc.free(src);
+    const driver = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/if_conv_driver.c", alloc, .limited(1 << 20));
+    defer alloc.free(driver);
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const native = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
+    if (native) try tmp.dir.writeFile(io, .{ .sub_path = "driver.c", .data = driver });
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux }) |t| {
+        for ([_]pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os, .oz }) |lvl| {
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            const feats = features_mod.TargetFeatures.baselineFor(t);
+            _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+            const obj = try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = @backingInt(lvl) });
+            defer alloc.free(obj);
+            // 128-bit BSL/BIT/BIF words (byte scan, host-independent): the fixture has no vector
+            // selects of its own, so they come only from if-converted, vectorized loops.
+            var bsl: usize = 0;
+            var i: usize = 0;
+            while (i + 4 <= obj.len) : (i += 4) {
+                const w = std.mem.readInt(u32, obj[i..][0..4], .little);
+                const form = w & 0xffe0_fc00;
+                if (form == 0x6e60_1c00 or form == 0x6ea0_1c00 or form == 0x6ee0_1c00) bsl += 1;
+            }
+            if (lvl == .o2 or lvl == .o3) try std.testing.expect(bsl >= 20) else try std.testing.expectEqual(@as(usize, 0), bsl);
+            if (!native or t.os != .macos) continue;
+
+            try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
+            const cc = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/cc", "-std=c11", "-O1", "-ffp-contract=off", "driver.c", "m.o", "-o", "m_bin" }, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(cc.stdout);
+            defer alloc.free(cc.stderr);
+            try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
+            const run = try std.process.run(alloc, io, .{ .argv = &.{"./m_bin"}, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(run.stdout);
+            defer alloc.free(run.stderr);
+            if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("{s}\n", .{run.stdout[0..@min(run.stdout.len, 4000)]});
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
+            try std.testing.expect(std.mem.indexOf(u8, run.stdout, "531080 checks, 0 failures") != null);
+        }
+    }
+}
+
+test "M05P/P4.3 no FP contraction on any CPU model: fmul+fadd/fsub stay separate (IR, object, native result); explicit fma fuses" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const printer = @import("../hir/printer.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    // Inputs make fused and unfused results differ: (1+2^-27)^2 - (1+2^-26) is 0 unfused, 2^-54 fused.
+    const src =
+        \\hir 0.1
+        \\module @nofma
+        \\func @mac64(%a: f64, %b: f64, %c: f64) -> f64 [cc(c), export] {
+        \\entry:
+        \\    %m = fmul %a, %b
+        \\    %r = fadd %m, %c
+        \\    ret %r
+        \\}
+        \\func @msub32(%a: f32, %b: f32, %c: f32) -> f32 [cc(c), export] {
+        \\entry:
+        \\    %m = fmul %a, %b
+        \\    %r = fsub %c, %m
+        \\    ret %r
+        \\}
+        \\func @saxpy(%x: ptr, %y: ptr, %n: isize, %a: f32) -> i32 [cc(c), export] {
+        \\entry:
+        \\    jump lp(0)
+        \\lp(%i: isize):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %px = ptrindex.f32 %x, %i
+        \\    %py = ptrindex.f32 %y, %i
+        \\    %xv = load.f32 %px [align(4)]
+        \\    %yv = load.f32 %py [align(4)]
+        \\    %m = fmul %a, %xv
+        \\    %r = fadd %m, %yv
+        \\    store %py, %r [align(4)]
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1)
+        \\done:
+        \\    ret 0
+        \\}
+        \\func @fma64(%a: f64, %b: f64, %c: f64) -> f64 [cc(c), export] {
+        \\entry:
+        \\    %r = fma %a, %b, %c
+        \\    ret %r
+        \\}
+    ;
+    const driver =
+        \\#include <stdio.h>
+        \\extern double mac64(double, double, double);
+        \\extern float msub32(float, float, float);
+        \\extern int saxpy(float *, float *, long, float);
+        \\extern double fma64(double, double, double);
+        \\int main(void) {
+        \\    int fails = 0;
+        \\    double a = 1.0 + 0x1p-27, c = -(1.0 + 0x1p-26);
+        \\    if (mac64(a, a, c) != 0.0) { printf("mac64 contracted\n"); fails++; }
+        \\    if (fma64(a, a, c) != 0x1p-54) { printf("fma64 not fused\n"); fails++; }
+        \\    float fa = 1.0f + 0x1p-12f, fc = 1.0f + 0x1p-11f;
+        \\    if (msub32(fa, fa, fc) != 0.0f) { printf("msub32 contracted\n"); fails++; }
+        \\    float x[67], y[67];
+        \\    for (int n = 0; n <= 67; n += 67) {
+        \\        for (int i = 0; i < 67; i++) { x[i] = fa; y[i] = -fc; }
+        \\        saxpy(x, y, n, fa);
+        \\        for (int i = 0; i < 67; i++) if (y[i] != (i < n ? 0.0f : -fc)) { printf("saxpy[%d] n=%d\n", i, n); fails++; }
+        \\    }
+        \\    printf("nofma: %d failures\n", fails);
+        \\    return fails != 0;
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+
+    const fused = [_][]const u8{ "fmadd", "fmsub", "fnmadd", "fnmsub", "fmla", "fmls" };
+    const Cfg = struct { t: target_mod.Target, cpu: ?[]const u8 };
+    const cfgs = [_]Cfg{
+        .{ .t = .aarch64_macos, .cpu = null },       .{ .t = .aarch64_linux, .cpu = "apple-m4" },
+        .{ .t = .aarch64_linux, .cpu = null },       .{ .t = .x86_64_linux, .cpu = "znver4" },
+        .{ .t = .x86_64_linux, .cpu = "x86-64-v3" }, .{ .t = .x86_64_windows, .cpu = "znver4" },
+    };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const can_disasm = builtin.os.tag == .macos;
+    for (cfgs) |cfg| {
+        const feats = try features_mod.parseCpuAndFeatures(cfg.t, cfg.cpu, null);
+        for ([_]pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os }) |lvl| {
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            _ = try pipeline.runWithFeatures(alloc, &m, cfg.t, feats, lvl, null);
+            // The optimizer introduces no `fma`: only @fma64's explicit one survives.
+            var aw: std.Io.Writer.Allocating = .init(alloc);
+            defer aw.deinit();
+            try printer.printModule(&m, &aw.writer);
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, aw.written(), " fma "));
+            const obj = try compileModuleToObjectWithOptions(alloc, cfg.t, feats, &m, .{ .opt_level = @backingInt(lvl) });
+            defer alloc.free(obj);
+            if (!can_disasm) continue;
+            try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
+            const od = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/objdump", "-d", "--no-show-raw-insn", "m.o" }, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(od.stdout);
+            defer alloc.free(od.stderr);
+            try std.testing.expect(od.term == .exited and od.term.exited == 0);
+            // Every fused instruction lies in @fma64 (the last function in the object), and it has one.
+            const at = std.mem.indexOf(u8, od.stdout, "fma64>:") orelse return error.TestUnexpectedResult;
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, od.stdout[at..], ">:"));
+            for (fused) |needle| {
+                if (std.mem.indexOf(u8, od.stdout[0..at], needle) != null) {
+                    std.debug.print("{s} {?s} {s}: contracted {s}\n", .{ @tagName(cfg.t.arch), cfg.cpu, @tagName(lvl), needle });
+                    return error.TestUnexpectedResult;
+                }
+            }
+            var has_fused = false;
+            for (fused) |needle| {
+                if (std.mem.indexOf(u8, od.stdout[at..], needle) != null) has_fused = true;
+            }
+            try std.testing.expect(has_fused);
+
+            if (cfg.t.arch != .aarch64 or cfg.t.os != .macos or builtin.cpu.arch != .aarch64) continue;
+            try tmp.dir.writeFile(io, .{ .sub_path = "driver.c", .data = driver });
+            for ([_][]const u8{ "-O0", "-O2" }) |drv_opt| {
+                const cc = try std.process.run(alloc, io, .{
+                    .argv = &.{ "/usr/bin/cc", "-std=c11", drv_opt, "-ffp-contract=off", "driver.c", "m.o", "-o", "m_bin" },
+                    .cwd = .{ .dir = tmp.dir },
+                });
+                defer alloc.free(cc.stdout);
+                defer alloc.free(cc.stderr);
+                try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
+                const run = try std.process.run(alloc, io, .{ .argv = &.{"./m_bin"}, .cwd = .{ .dir = tmp.dir } });
+                defer alloc.free(run.stdout);
+                defer alloc.free(run.stderr);
+                if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("nofma ({s}): {s}\n", .{ drv_opt, run.stdout });
+                try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
+                try std.testing.expect(std.mem.indexOf(u8, run.stdout, "nofma: 0 failures") != null);
+            }
+        }
+    }
+}
+
+test "M05P/P4.2 min/max reductions: native Apple Silicon oracle at O0-O3 and Os, vector folds in the object; x86-64 vector reductions stay on the MIR backend" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const src = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/minmax_red.hir", alloc, .limited(1 << 20));
+    defer alloc.free(src);
+    const driver = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/minmax_red_driver.c", alloc, .limited(1 << 20));
+    defer alloc.free(driver);
+
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+
+    // x86-64 (SSE2 baseline and x86-64-v3): every function compiles through the MIR backend.
+    for ([_]?[]const u8{ null, "x86-64-v3" }) |cpu| {
+        for ([_]pipeline.OptLevel{ .o2, .o3 }) |lvl| {
+            const t = target_mod.Target.x86_64_linux;
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            const feats = try features_mod.parseCpuAndFeatures(t, cpu, null);
+            _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+            var stats: X86MirStats = .{};
+            const obj = try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = @backingInt(lvl), .x86_stats = &stats });
+            defer alloc.free(obj);
+            try std.testing.expectEqual(@as(u32, 0), stats.stack_functions);
+            try std.testing.expect(stats.mir_functions > 0);
+        }
+    }
+
+    if (builtin.os.tag != .macos or builtin.cpu.arch != .aarch64) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const mac = target_mod.Target.aarch64_macos;
+    try tmp.dir.writeFile(io, .{ .sub_path = "driver.c", .data = driver });
+    for ([_]pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os }) |lvl| {
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        const feats = features_mod.TargetFeatures.baselineFor(mac);
+        _ = try pipeline.runWithFeatures(alloc, &m, mac, feats, lvl, null);
+        const obj = try compileModuleToObjectWithOptions(alloc, mac, feats, &m, .{ .opt_level = @backingInt(lvl) });
+        defer alloc.free(obj);
+        try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
+        for ([_][]const u8{ "-O0", "-O2" }) |drv_opt| {
+            const cc = try std.process.run(alloc, io, .{
+                .argv = &.{ "/usr/bin/cc", "-std=c11", drv_opt, "-ffp-contract=off", "driver.c", "m.o", "-o", "m_bin" },
+                .cwd = .{ .dir = tmp.dir },
+            });
+            defer alloc.free(cc.stdout);
+            defer alloc.free(cc.stderr);
+            if (!(cc.term == .exited and cc.term.exited == 0)) std.debug.print("cc {s} stderr: {s}\n", .{ drv_opt, cc.stderr });
+            try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
+            const run = try std.process.run(alloc, io, .{ .argv = &.{"./m_bin"}, .cwd = .{ .dir = tmp.dir } });
+            defer alloc.free(run.stdout);
+            defer alloc.free(run.stderr);
+            if (!(run.term == .exited and run.term.exited == 0)) std.debug.print("minmax_red ({s}): {s}\n", .{ drv_opt, run.stdout[0..@min(run.stdout.len, 4000)] });
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run.term);
+            try std.testing.expect(std.mem.indexOf(u8, run.stdout, ", 0 failures") != null);
+        }
+        if (lvl != .o2) continue;
+        // Integer min/max fuse to SMIN/SMAX/UMIN/UMAX (8/16/32-bit lanes); 64-bit lanes keep the
+        // compare + select; FP min/max use FMIN/FMAX.
+        const od = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/objdump", "-d", "--no-show-raw-insn", "m.o" }, .cwd = .{ .dir = tmp.dir } });
+        defer alloc.free(od.stdout);
+        defer alloc.free(od.stderr);
+        for ([_][]const u8{ "smin.4s", "smax.4s", "umin.16b", "umax.8h", "smin.8h", "cmgt.2d", "cmhi.2d", "fmin.4s", "fmax.2d" }) |needle| {
+            if (std.mem.indexOf(u8, od.stdout, needle) == null) {
+                std.debug.print("missing AArch64 form: {s}\n", .{needle});
+                return error.TestUnexpectedResult;
+            }
+        }
+        // Copy-free .vbsl (M05P/A64Q2) emits bsl.16b, bit.16b, or bif.16b depending on dst aliasing.
+        if (std.mem.indexOf(u8, od.stdout, "bsl.16b") == null and
+            std.mem.indexOf(u8, od.stdout, "bit.16b") == null and
+            std.mem.indexOf(u8, od.stdout, "bif.16b") == null)
+        {
+            std.debug.print("missing AArch64 vector select form (bsl/bit/bif.16b)\n", .{});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "M05P/P3.6 x86-64 bitrev is straight-line: mask-and-shift swaps plus bswap, no per-bit loop" {
+    if (builtin.os.tag != .macos) return;
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const src =
+        \\hir 0.1
+        \\module @rev
+        \\func @r8(%a: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+        \\entry:
+        \\    %v = bitrev %a
+        \\    ret %v
+        \\}
+        \\func @r16(%a: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+        \\entry:
+        \\    %v = bitrev %a
+        \\    ret %v
+        \\}
+        \\func @r32(%a: i32) -> i32 [cc(c), export] {
+        \\entry:
+        \\    %v = bitrev %a
+        \\    ret %v
+        \\}
+        \\func @r64(%a: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %v = bitrev %a
+        \\    ret %v
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_]u8{ 0, 2 }) |lvl| {
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        const t = target_mod.Target.x86_64_linux;
+        const obj = try compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &m, .{ .opt_level = lvl });
+        defer alloc.free(obj);
+        try tmp.dir.writeFile(io, .{ .sub_path = "r.o", .data = obj });
+        const od = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/objdump", "-d", "--no-show-raw-insn", "-M", "intel", "r.o" }, .cwd = .{ .dir = tmp.dir } });
+        defer alloc.free(od.stdout);
+        defer alloc.free(od.stderr);
+        try std.testing.expect(od.term == .exited and od.term.exited == 0);
+        // Per function: [bswap count, shl count]; any jump fails.
+        var counts = [_][2]u32{ .{ 0, 0 }, .{ 0, 0 }, .{ 0, 0 }, .{ 0, 0 } };
+        var cur: ?usize = null;
+        var lines = std.mem.splitScalar(u8, od.stdout, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.endsWith(u8, line, ">:")) {
+                cur = null;
+                for ([_][]const u8{ "<r8>:", "<r16>:", "<r32>:", "<r64>:" }, 0..) |n, i| {
+                    if (std.mem.endsWith(u8, line, n)) cur = i;
+                }
+                continue;
+            }
+            const i = cur orelse continue;
+            const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+            const insn = std.mem.trim(u8, line[colon + 1 ..], " \t");
+            try std.testing.expect(insn.len == 0 or insn[0] != 'j');
+            if (std.mem.startsWith(u8, insn, "bswap")) counts[i][0] += 1;
+            if (std.mem.startsWith(u8, insn, "shl")) counts[i][1] += 1;
+        }
+        // Three swap steps each; bswap except for i8 (its low byte is already reversed).
+        try std.testing.expectEqual([2]u32{ 0, 3 }, counts[0]);
+        for (counts[1..]) |c| try std.testing.expectEqual([2]u32{ 1, 3 }, c);
+    }
+}
+
+test "M05P/P3.7 code alignment: x86-64 functions and loop back-edge targets on 64 bytes at O0-O3, none at Os/Oz, AArch64 unpadded" {
+    if (builtin.os.tag != .macos) return;
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+
+    const src = try std.Io.Dir.cwd().readFileAlloc(io, "benchmarks/runtime_suite.hir", alloc, .limited(1 << 22));
+    defer alloc.free(src);
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const Case = struct { t: target_mod.Target, lvl: pipeline.OptLevel, aligned: bool };
+    const cases = [_]Case{
+        .{ .t = .x86_64_linux, .lvl = .o0, .aligned = true },
+        .{ .t = .x86_64_linux, .lvl = .o2, .aligned = true },
+        .{ .t = .x86_64_windows, .lvl = .o3, .aligned = true },
+        .{ .t = .x86_64_linux, .lvl = .os, .aligned = false },
+        .{ .t = .x86_64_linux, .lvl = .oz, .aligned = false },
+        .{ .t = .aarch64_linux, .lvl = .o2, .aligned = false },
+    };
+    for (cases) |c| {
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        const feats = features_mod.TargetFeatures.baselineFor(c.t);
+        _ = try pipeline.runWithFeatures(alloc, &m, c.t, feats, c.lvl, null);
+        const obj = try compileModuleToObjectWithOptions(alloc, c.t, feats, &m, .{ .opt_level = @backingInt(c.lvl) });
+        defer alloc.free(obj);
+        try tmp.dir.writeFile(io, .{ .sub_path = "a.o", .data = obj });
+        const od = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/objdump", "-d", "--no-show-raw-insn", "a.o" }, .cwd = .{ .dir = tmp.dir } });
+        defer alloc.free(od.stdout);
+        defer alloc.free(od.stderr);
+        try std.testing.expect(od.term == .exited and od.term.exited == 0);
+
+        var funcs: u32 = 0;
+        var back_edges: u32 = 0;
+        var nops: u32 = 0;
+        var lines = std.mem.splitScalar(u8, od.stdout, '\n');
+        while (lines.next()) |line| {
+            // "0000000000000140 <name>:" starts a function.
+            if (line.len > 18 and line[16] == ' ' and line[17] == '<' and std.mem.endsWith(u8, line, ">:")) {
+                const addr = try std.fmt.parseInt(u64, line[0..16], 16);
+                funcs += 1;
+                if (c.t.arch == .x86_64) try std.testing.expectEqual(@as(u64, 0), addr % (if (c.aligned) @as(u64, 64) else 16));
+                continue;
+            }
+            const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+            const here = std.fmt.parseInt(u64, std.mem.trim(u8, line[0..colon], " "), 16) catch continue;
+            const insn = std.mem.trim(u8, line[colon + 1 ..], " \t");
+            if (std.mem.startsWith(u8, insn, "nop")) nops += 1;
+            // Unconditional block back edges ("jmp 0x... <f+0x..>" / "b 0x..."); emitter-internal
+            // loops (bit reversal, cmpxchg retry, stack probes) use conditional jumps only.
+            const is_jmp = std.mem.startsWith(u8, insn, "jmp\t0x") or std.mem.startsWith(u8, insn, "b\t0x");
+            if (!is_jmp) continue;
+            const sp = std.mem.indexOfScalar(u8, insn, '\t').?;
+            const end = std.mem.indexOfScalarPos(u8, insn, sp, ' ') orelse insn.len;
+            const target = try std.fmt.parseInt(u64, insn[sp + 3 .. end], 16);
+            if (target >= here) continue;
+            back_edges += 1;
+            if (c.aligned) try std.testing.expectEqual(@as(u64, 0), target % 64);
+        }
+        try std.testing.expect(funcs > 30);
+        try std.testing.expect(back_edges > 20);
+        if (c.aligned) try std.testing.expect(nops > 0) else try std.testing.expectEqual(@as(u32, 0), nops);
     }
 }
 
@@ -2082,10 +3089,11 @@ test "x86-64 MIR backend: register-allocated selection, no silent fallback, gold
     var stats: X86MirStats = .{};
     var madd = try compileX86Function(std.testing.allocator, target_mod.Target.x86_64_linux, feats, &mod, &mod.functions.items[0], .{}, &stats);
     defer madd.deinit();
-    // push rbp; mov rbp, rsp; mov rax, rdi; imul rax, rsi; add rax, rdx; pop rbp; ret
-    // (objdump-verified; no stack slot is touched, unlike the stack-slot backend).
+    // push rbp; mov rbp, rsp; imul rdi, rsi; mov rax, rdi; add rax, rdx; pop rbp; ret
+    // (clang/objdump-verified; P2.3 ties the product to its first source, so `imul` needs no copy;
+    // no stack slot is touched, unlike the stack-slot backend).
     try std.testing.expectEqualSlices(u8, &.{
-        0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf8, 0x48, 0x0f, 0xaf, 0xc6, 0x48, 0x01, 0xd0, 0x5d, 0xc3,
+        0x55, 0x48, 0x89, 0xe5, 0x48, 0x0f, 0xaf, 0xfe, 0x48, 0x89, 0xf8, 0x48, 0x01, 0xd0, 0x5d, 0xc3,
     }, madd.code);
     try std.testing.expectEqual(@as(u32, 1), stats.mir_functions);
 
@@ -2212,6 +3220,111 @@ test "H06 regression: AArch64 saturating/checked/trapping ops under register pre
             defer alloc.free(run_res.stderr);
             if (!(run_res.term == .exited and run_res.term.exited == 0)) std.debug.print("O{d}: {s}\n", .{ lvl, run_res.stdout });
             try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run_res.term);
+        }
+    }
+}
+
+test "P5.1 regression: AArch64 branchless full-width saturating add/sub matches the interpreter natively (boundaries, aliased operands, literal operands)" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+    const alloc = std.testing.allocator;
+
+    const ops = [_][]const u8{ "add.saturating.s", "add.saturating.u", "sub.saturating.s", "sub.saturating.u" };
+    const tys = [_][]const u8{ "i32", "i64" };
+    var src_w: std.Io.Writer.Allocating = .init(alloc);
+    defer src_w.deinit();
+    const w = &src_w.writer;
+    try w.writeAll("hir 0.1\nmodule @sat\n");
+    for (tys) |ty| {
+        for (ops, 0..) |op, k| {
+            // Two registers, the same register twice, a literal on either side.
+            try w.print("func @f{s}_{d}(%a: {s}, %b: {s}) -> {s} [cc(c), export] {{\nentry:\n    %r = {s} %a, %b\n    ret %r\n}}\n", .{ ty, k, ty, ty, ty, op });
+            try w.print("func @g{s}_{d}(%a: {s}) -> {s} [cc(c), export] {{\nentry:\n    %r = {s} %a, %a\n    ret %r\n}}\n", .{ ty, k, ty, ty, op });
+            try w.print("func @h{s}_{d}(%a: {s}) -> {s} [cc(c), export] {{\nentry:\n    %r = {s} %a, 3\n    ret %r\n}}\n", .{ ty, k, ty, ty, op });
+            try w.print("func @l{s}_{d}(%a: {s}) -> {s} [cc(c), export] {{\nentry:\n    %r = {s} -5, %a\n    ret %r\n}}\n", .{ ty, k, ty, ty, op });
+        }
+    }
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src_w.written(), &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    const mac = target_mod.Target.aarch64_macos;
+    const v64 = [_]i64{ std.math.minInt(i64), std.math.minInt(i64) + 1, std.math.minInt(i64) + 3, -5, -2, -1, 0, 1, 2, 3, 5, std.math.maxInt(i64) - 3, std.math.maxInt(i64) - 1, std.math.maxInt(i64), 0x7fffffff, -0x80000000, 0x100000000, 0x5DEECE66D, -0x3C6EF372FE94F82B };
+    const v32 = [_]i32{ std.math.minInt(i32), std.math.minInt(i32) + 1, std.math.minInt(i32) + 3, -5, -2, -1, 0, 1, 2, 3, 5, std.math.maxInt(i32) - 3, std.math.maxInt(i32) - 1, std.math.maxInt(i32), 0x10000, -0x10001, 0x5DEECE6, -0x3C6EF372 };
+
+    var drv: std.Io.Writer.Allocating = .init(alloc);
+    defer drv.deinit();
+    const d = &drv.writer;
+    try d.writeAll("#include <stdint.h>\n#include <stdio.h>\n");
+    for (tys) |ty| {
+        const cty = if (std.mem.eql(u8, ty, "i32")) "int32_t" else "int64_t";
+        for (0..ops.len) |k| {
+            try d.print("extern {s} f{s}_{d}({s}, {s});\nextern {s} g{s}_{d}({s});\nextern {s} h{s}_{d}({s});\nextern {s} l{s}_{d}({s});\n", .{ cty, ty, k, cty, cty, cty, ty, k, cty, cty, ty, k, cty, cty, ty, k, cty });
+        }
+    }
+    try d.writeAll("int main(void) {\n    int bad = 0;\n");
+    var n_checks: usize = 0;
+    for (tys) |ty| {
+        const is32 = std.mem.eql(u8, ty, "i32");
+        const cty = if (is32) "int32_t" else "int64_t";
+        const n_vals = if (is32) v32.len else v64.len;
+        for (0..ops.len) |k| {
+            for (0..n_vals) |ia| {
+                const a: interp.RuntimeValue = if (is32) .{ .i32_val = @bitCast(v32[ia]) } else .{ .i64_val = @bitCast(v64[ia]) };
+                const a_txt: i64 = if (is32) v32[ia] else v64[ia];
+                for ([_]u8{ 'g', 'h', 'l' }) |kind| {
+                    var name_buf: [16]u8 = undefined;
+                    const name = try std.fmt.bufPrint(&name_buf, "{c}{s}_{d}", .{ kind, ty, k });
+                    var r = try interp.runFunction(alloc, &mod, name, &.{a}, .{ .target = mac });
+                    defer r.deinit();
+                    const want: i64 = if (is32) @as(i32, @bitCast(r.status.returned[0].i32_val)) else @bitCast(r.status.returned[0].i64_val);
+                    try d.print("    if ({s}(({s})({d}LL)) != ({s})({d}LL)) {{ printf(\"{s} {d}\\n\"); bad = 1; }}\n", .{ name, cty, a_txt, cty, want, name, a_txt });
+                    n_checks += 1;
+                }
+                for (0..n_vals) |ib| {
+                    const b: interp.RuntimeValue = if (is32) .{ .i32_val = @bitCast(v32[ib]) } else .{ .i64_val = @bitCast(v64[ib]) };
+                    const b_txt: i64 = if (is32) v32[ib] else v64[ib];
+                    var name_buf: [16]u8 = undefined;
+                    const name = try std.fmt.bufPrint(&name_buf, "f{s}_{d}", .{ ty, k });
+                    var r = try interp.runFunction(alloc, &mod, name, &.{ a, b }, .{ .target = mac });
+                    defer r.deinit();
+                    const want: i64 = if (is32) @as(i32, @bitCast(r.status.returned[0].i32_val)) else @bitCast(r.status.returned[0].i64_val);
+                    try d.print("    if ({s}(({s})({d}LL), ({s})({d}LL)) != ({s})({d}LL)) {{ printf(\"{s} {d} {d}\\n\"); bad = 1; }}\n", .{ name, cty, a_txt, cty, b_txt, cty, want, name, a_txt, b_txt });
+                    n_checks += 1;
+                }
+            }
+        }
+    }
+    try d.writeAll("    return bad;\n}\n");
+    try std.testing.expect(n_checks > 2000);
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "driver.c", .data = drv.written() });
+    for ([_]u8{ 0, 1, 2, 3 }) |lvl| {
+        for ([_]target_mod.Target{ target_mod.Target.aarch64_linux, mac }) |t| {
+            const obj = try compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &mod, .{ .opt_level = lvl });
+            defer alloc.free(obj);
+            if (!(builtin.os.tag == .macos and builtin.cpu.arch == .aarch64) or t.os != .macos) continue;
+            try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "sat.o", .data = obj });
+            for ([_][]const u8{ "-O0", "-O2" }) |copt| {
+                const cc_res = try std.process.run(alloc, std.testing.io, .{ .argv = &.{ "/usr/bin/cc", copt, "driver.c", "sat.o", "-o", "sat" }, .cwd = .{ .dir = tmp.dir } });
+                defer alloc.free(cc_res.stdout);
+                defer alloc.free(cc_res.stderr);
+                try std.testing.expect(cc_res.term == .exited and cc_res.term.exited == 0);
+                const run_res = try std.process.run(alloc, std.testing.io, .{ .argv = &.{"./sat"}, .cwd = .{ .dir = tmp.dir } });
+                defer alloc.free(run_res.stdout);
+                defer alloc.free(run_res.stderr);
+                if (!(run_res.term == .exited and run_res.term.exited == 0)) std.debug.print("O{d} {s}: {s}\n", .{ lvl, copt, run_res.stdout });
+                try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, run_res.term);
+            }
         }
     }
 }
@@ -2347,5 +3460,136 @@ test "H07 Os/Oz size policy: code size never exceeds O1 on the benchmark kernels
             try std.testing.expect(os <= o1);
             try std.testing.expect(oz <= o1);
         }
+    }
+}
+
+fn profiledObject(
+    alloc: std.mem.Allocator,
+    t: target_mod.Target,
+    src: []const u8,
+    lvl: @import("../opt/pipeline.zig").OptLevel,
+    prof: ?*profile_mod.CompileProfile,
+) ![]u8 {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    const m_parse = profile_mod.begin(prof);
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    m_parse.end(.parse);
+    const m_ver = profile_mod.begin(prof);
+    try verifier.verify(&mod, &diags, .{});
+    m_ver.end(.verify);
+    const feats = features_mod.TargetFeatures.baselineFor(t);
+    _ = try pipeline.runProfiled(alloc, &mod, t, feats, lvl, null, prof);
+    return compileModuleToObjectWithOptions(alloc, t, feats, &mod, .{ .opt_level = @backingInt(lvl), .profile = prof });
+}
+
+test "P1.1 compile profile records every phase on all four P0 targets without changing the output" {
+    const alloc = std.testing.allocator;
+    const targets = [_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows };
+    for (targets) |t| {
+        // O3 runs every optimizer stage on these kernels (scalar, e-graph, vectorize, unroll).
+        var p = profile_mod.CompileProfile.init(std.testing.io);
+        const with = try profiledObject(alloc, t, h07_kernels, .o3, &p);
+        defer alloc.free(with);
+        const without = try profiledObject(alloc, t, h07_kernels, .o3, null);
+        defer alloc.free(without);
+        try std.testing.expectEqualSlices(u8, without, with);
+
+        // `opt_verify` runs only when a stage leaves the module unverified (verification inside a
+        // stage is part of that stage), so it is not required here.
+        const always = [_]profile_mod.Phase{ .parse, .verify, .opt_scalar, .opt_egraph, .opt_vectorize, .opt_unroll, .isel, .regalloc, .emit, .image_finalize, .object_write };
+        for (always) |ph| {
+            if (p.phaseCalls(ph) == 0) {
+                std.debug.print("phase {s} not recorded for {s}\n", .{ @tagName(ph), t.canonical_triple });
+                return error.TestUnexpectedResult;
+            }
+        }
+        // MIR combines (AArch64 combines; dead-constant removal on every target since P3.2) run at O1+.
+        try std.testing.expect(p.phaseCalls(.mir_combine) > 0);
+        try std.testing.expectEqual(p.functions, p.phaseCalls(.isel));
+        try std.testing.expectEqual(p.functions, p.phaseCalls(.regalloc));
+        try std.testing.expect(p.mir_insts > 0 and p.code_bytes > 0);
+
+        // Counters are deterministic for identical input and options.
+        var q = profile_mod.CompileProfile.init(std.testing.io);
+        const again = try profiledObject(alloc, t, h07_kernels, .o3, &q);
+        defer alloc.free(again);
+        try std.testing.expectEqual(p.mir_insts, q.mir_insts);
+        try std.testing.expectEqual(p.code_bytes, q.code_bytes);
+        try std.testing.expectEqual(p.spill_stores, q.spill_stores);
+        try std.testing.expectEqual(p.spill_reloads, q.spill_reloads);
+        try std.testing.expectEqualSlices(u32, &p.calls, &q.calls);
+    }
+    // O0 skips the optimizer entirely.
+    var p0 = profile_mod.CompileProfile.init(std.testing.io);
+    const o0 = try profiledObject(alloc, .x86_64_linux, h07_kernels, .o0, &p0);
+    defer alloc.free(o0);
+    try std.testing.expectEqual(@as(u32, 0), p0.phaseCalls(.opt_scalar));
+    try std.testing.expect(p0.phaseCalls(.isel) > 0);
+}
+
+test "P1.3 regression: readonly globals holding symbol addresses are emitted outside read-only sections" {
+    // Found by bench-runtime: a readonly function-pointer table was placed in `__const`/`.rodata`,
+    // so its absolute relocations became text relocations that PIE links reject (ld64 "illegal
+    // text-relocations"). Address-free readonly globals stay read-only.
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const src =
+        \\hir 0.1
+        \\module @ro_reloc
+        \\func @f0(%x: i64) -> i64 [cc(c)] {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\global @table: array<2, fnptr<(i64)->i64, c>> [readonly] = [addr(@f0), addr(@f0)]
+        \\global @plain: i64 [readonly] = 42
+        \\func @use(%k: isize, %x: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %t = addr @table
+        \\    %pf = ptrindex.fnptr<(i64)->i64, c> %t, %k
+        \\    %f = load.fnptr<(i64)->i64, c> %pf [align(8)]
+        \\    %r = call.indirect %f(%x)
+        \\    %pp = addr @plain
+        \\    %c = load.i64 %pp [align(8)]
+        \\    %s = add %r, %c
+        \\    ret %s
+        \\}
+    ;
+    const alloc = std.testing.allocator;
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| {
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var img = try compileModuleToImageWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &mod, .{});
+        defer img.deinit();
+        var seen: u32 = 0;
+        for (img.symbols.items) |sym| {
+            const si = sym.section_index orelse continue;
+            const kind = img.sections.items[si].kind;
+            if (std.mem.eql(u8, sym.name, "table")) {
+                try std.testing.expectEqual(image.SectionKind.data, kind);
+                seen += 1;
+            } else if (std.mem.eql(u8, sym.name, "plain")) {
+                try std.testing.expectEqual(image.SectionKind.rodata, kind);
+                seen += 1;
+            }
+        }
+        try std.testing.expectEqual(@as(u32, 2), seen);
+        // The table's relocations must not target a read-only section.
+        for (img.fixups.items) |fx| try std.testing.expect(img.sections.items[fx.section_index].kind != .rodata);
     }
 }

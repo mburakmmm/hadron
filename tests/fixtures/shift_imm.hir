@@ -1,0 +1,485 @@
+hir 0.1
+module @shift_imm
+
+func @shl_i8_0(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = shl %x, 0
+    ret %r
+}
+
+func @shl_i8_1(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = shl %x, 1
+    ret %r
+}
+
+func @shl_i8_3(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = shl %x, 3
+    ret %r
+}
+
+func @shl_i8_7(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = shl %x, 7
+    ret %r
+}
+
+func @shl_i8_cv(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %c = const.i8 5
+    %r = shl %x, %c
+    ret %r
+}
+
+func @lshr_i8_0(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = lshr %x, 0
+    ret %r
+}
+
+func @lshr_i8_1(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = lshr %x, 1
+    ret %r
+}
+
+func @lshr_i8_3(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = lshr %x, 3
+    ret %r
+}
+
+func @lshr_i8_7(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = lshr %x, 7
+    ret %r
+}
+
+func @lshr_i8_cv(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %c = const.i8 5
+    %r = lshr %x, %c
+    ret %r
+}
+
+func @ashr_i8_0(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = ashr %x, 0
+    ret %r
+}
+
+func @ashr_i8_1(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = ashr %x, 1
+    ret %r
+}
+
+func @ashr_i8_3(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = ashr %x, 3
+    ret %r
+}
+
+func @ashr_i8_7(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = ashr %x, 7
+    ret %r
+}
+
+func @ashr_i8_cv(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %c = const.i8 5
+    %r = ashr %x, %c
+    ret %r
+}
+
+func @shl_i16_0(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = shl %x, 0
+    ret %r
+}
+
+func @shl_i16_1(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = shl %x, 1
+    ret %r
+}
+
+func @shl_i16_3(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = shl %x, 3
+    ret %r
+}
+
+func @shl_i16_15(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = shl %x, 15
+    ret %r
+}
+
+func @shl_i16_cv(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %c = const.i16 9
+    %r = shl %x, %c
+    ret %r
+}
+
+func @lshr_i16_0(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = lshr %x, 0
+    ret %r
+}
+
+func @lshr_i16_1(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = lshr %x, 1
+    ret %r
+}
+
+func @lshr_i16_3(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = lshr %x, 3
+    ret %r
+}
+
+func @lshr_i16_15(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = lshr %x, 15
+    ret %r
+}
+
+func @lshr_i16_cv(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %c = const.i16 9
+    %r = lshr %x, %c
+    ret %r
+}
+
+func @ashr_i16_0(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = ashr %x, 0
+    ret %r
+}
+
+func @ashr_i16_1(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = ashr %x, 1
+    ret %r
+}
+
+func @ashr_i16_3(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = ashr %x, 3
+    ret %r
+}
+
+func @ashr_i16_15(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %r = ashr %x, 15
+    ret %r
+}
+
+func @ashr_i16_cv(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %c = const.i16 9
+    %r = ashr %x, %c
+    ret %r
+}
+
+func @shl_i32_0(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = shl %x, 0
+    ret %r
+}
+
+func @shl_i32_1(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = shl %x, 1
+    ret %r
+}
+
+func @shl_i32_3(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = shl %x, 3
+    ret %r
+}
+
+func @shl_i32_31(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = shl %x, 31
+    ret %r
+}
+
+func @shl_i32_cv(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = const.i32 17
+    %r = shl %x, %c
+    ret %r
+}
+
+func @lshr_i32_0(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = lshr %x, 0
+    ret %r
+}
+
+func @lshr_i32_1(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = lshr %x, 1
+    ret %r
+}
+
+func @lshr_i32_3(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = lshr %x, 3
+    ret %r
+}
+
+func @lshr_i32_31(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = lshr %x, 31
+    ret %r
+}
+
+func @lshr_i32_cv(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = const.i32 17
+    %r = lshr %x, %c
+    ret %r
+}
+
+func @ashr_i32_0(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = ashr %x, 0
+    ret %r
+}
+
+func @ashr_i32_1(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = ashr %x, 1
+    ret %r
+}
+
+func @ashr_i32_3(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = ashr %x, 3
+    ret %r
+}
+
+func @ashr_i32_31(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = ashr %x, 31
+    ret %r
+}
+
+func @ashr_i32_cv(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = const.i32 17
+    %r = ashr %x, %c
+    ret %r
+}
+
+func @shl_i64_0(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = shl %x, 0
+    ret %r
+}
+
+func @shl_i64_1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = shl %x, 1
+    ret %r
+}
+
+func @shl_i64_3(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = shl %x, 3
+    ret %r
+}
+
+func @shl_i64_63(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = shl %x, 63
+    ret %r
+}
+
+func @shl_i64_cv(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = const.i64 33
+    %r = shl %x, %c
+    ret %r
+}
+
+func @lshr_i64_0(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = lshr %x, 0
+    ret %r
+}
+
+func @lshr_i64_1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = lshr %x, 1
+    ret %r
+}
+
+func @lshr_i64_3(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = lshr %x, 3
+    ret %r
+}
+
+func @lshr_i64_63(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = lshr %x, 63
+    ret %r
+}
+
+func @lshr_i64_cv(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = const.i64 33
+    %r = lshr %x, %c
+    ret %r
+}
+
+func @ashr_i64_0(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = ashr %x, 0
+    ret %r
+}
+
+func @ashr_i64_1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = ashr %x, 1
+    ret %r
+}
+
+func @ashr_i64_3(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = ashr %x, 3
+    ret %r
+}
+
+func @ashr_i64_63(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = ashr %x, 63
+    ret %r
+}
+
+func @ashr_i64_cv(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = const.i64 33
+    %r = ashr %x, %c
+    ret %r
+}
+
+func @shlshr_i8(%x: i8 [signext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %a = shl %x, 3
+    %b = lshr %a, 3
+    ret %b
+}
+
+func @shlzext_i8(%x: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = shl %x, 5
+    %z = zext.i64 %a
+    ret %z
+}
+
+func @shlshr_i16(%x: i16 [signext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %a = shl %x, 3
+    %b = lshr %a, 3
+    ret %b
+}
+
+func @shlzext_i16(%x: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = shl %x, 5
+    %z = zext.i64 %a
+    ret %z
+}
+
+func @xs64(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %a1 = lshr %x, 12
+    %s1 = xor %x, %a1
+    %a2 = shl %s1, 25
+    %s2 = xor %s1, %a2
+    %a3 = lshr %s2, 27
+    %s3 = xor %s2, %a3
+    ret %s3
+}
+
+func @oob_shl_i8(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = shl %x, 8
+    ret %r
+}
+
+func @oob_lshr_i8(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = lshr %x, -1
+    ret %r
+}
+
+func @oob_ashr_i8(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = ashr %x, 13
+    ret %r
+}
+
+func @oob_shl_i16(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = shl %x, 16
+    ret %r
+}
+
+func @oob_lshr_i16(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = lshr %x, -1
+    ret %r
+}
+
+func @oob_ashr_i16(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = ashr %x, 21
+    ret %r
+}
+
+func @oob_shl_i32(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = shl %x, 32
+    ret %r
+}
+
+func @oob_lshr_i32(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = lshr %x, -1
+    ret %r
+}
+
+func @oob_ashr_i32(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = ashr %x, 37
+    ret %r
+}
+
+func @oob_shl_i64(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = shl %x, 64
+    ret %r
+}
+
+func @oob_lshr_i64(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = lshr %x, -1
+    ret %r
+}
+
+func @oob_ashr_i64(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = ashr %x, 69
+    ret %r
+}

@@ -1,6 +1,8 @@
 const std = @import("std");
 const target_mod = @import("../../target/target.zig");
 const mir = @import("../../mir/mir.zig");
+const mir_dce = @import("../../mir/dce.zig");
+const encoder = @import("encoder.zig");
 const selector = @import("selector.zig");
 const abi = @import("abi.zig");
 
@@ -89,96 +91,506 @@ pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflo
 
     const mul32_id = @backingInt(selector.AArch64Op.mul32);
     const mul64_id = @backingInt(selector.AArch64Op.mul64);
+    const add32_id = @backingInt(selector.AArch64Op.add32);
+    const add64_id = @backingInt(selector.AArch64Op.add64);
     const sub32_id = @backingInt(selector.AArch64Op.sub32);
     const sub64_id = @backingInt(selector.AArch64Op.sub64);
+
+    // Pass 2: Fused mul + add/sub -> madd/msub (`c + a * b` / `c - a * b`).
+    for (mfunc.block_order.items) |bid| {
+        const blk = &mfunc.blocks.items[bid.toIndex().?];
+        var pos: usize = 0;
+        while (pos < blk.insts.items.len) : (pos += 1) {
+            const acc_iid = blk.insts.items[pos];
+            const acc_inst = mfunc.insts.items[acc_iid.toIndex().?];
+            if (acc_inst.op != .target_op) continue;
+            const is_sub = acc_inst.target_opcode == sub32_id or acc_inst.target_opcode == sub64_id;
+            const is_add = acc_inst.target_opcode == add32_id or acc_inst.target_opcode == add64_id;
+            if (!is_sub and !is_add) continue;
+            const is_64 = acc_inst.target_opcode == sub64_id or acc_inst.target_opcode == add64_id;
+
+            const acc_ops = mfunc.instOperands(acc_iid);
+            if (acc_ops.len != 3) continue;
+            if (acc_ops[0].role != .def or acc_ops[1].role != .use or acc_ops[2].role != .use) continue;
+            if (acc_ops[0].kind != .reg or acc_ops[1].kind != .reg or acc_ops[2].kind != .reg) continue;
+            if (acc_ops[1].kind.reg != .vreg or acc_ops[2].kind.reg != .vreg) continue;
+            if (acc_ops[0].constraint != .any_in_class or acc_ops[1].constraint != .any_in_class or acc_ops[2].constraint != .any_in_class) continue;
+
+            const expect_mul_id = if (is_64) mul64_id else mul32_id;
+            const Pair = struct { c_v: mir.VReg, t_v: mir.VReg };
+            const cand_pairs: [2]Pair = if (is_add)
+                .{ .{ .c_v = acc_ops[1].kind.reg.vreg, .t_v = acc_ops[2].kind.reg.vreg }, .{ .c_v = acc_ops[2].kind.reg.vreg, .t_v = acc_ops[1].kind.reg.vreg } }
+            else
+                .{ .{ .c_v = acc_ops[1].kind.reg.vreg, .t_v = acc_ops[2].kind.reg.vreg }, .{ .c_v = acc_ops[1].kind.reg.vreg, .t_v = acc_ops[2].kind.reg.vreg } };
+
+            const pair_count: usize = if (is_add) 2 else 1;
+            for (cand_pairs[0..pair_count]) |pair| {
+                const c_v = pair.c_v;
+                const t_v = pair.t_v;
+                const t_vi = t_v.toIndex().?;
+                if (def_counts[t_vi] != 1 or use_counts[t_vi] != 1) continue;
+
+                var search = pos;
+                var found_mul_pos: ?usize = null;
+                while (search > 0) {
+                    search -= 1;
+                    const cand_iid = blk.insts.items[search];
+                    const cand_inst = mfunc.insts.items[cand_iid.toIndex().?];
+                    if (cand_inst.op == .target_op and cand_inst.target_opcode == expect_mul_id) {
+                        const m_ops = mfunc.instOperands(cand_iid);
+                        if (m_ops.len == 3 and
+                            m_ops[0].role == .def and m_ops[1].role == .use and m_ops[2].role == .use and
+                            m_ops[0].kind == .reg and m_ops[0].kind.reg == .vreg and
+                            mir.VReg.eql(m_ops[0].kind.reg.vreg, t_v) and
+                            m_ops[1].kind == .reg and m_ops[1].kind.reg == .vreg and
+                            m_ops[2].kind == .reg and m_ops[2].kind.reg == .vreg and
+                            m_ops[0].constraint == .any_in_class and
+                            m_ops[1].constraint == .any_in_class and
+                            m_ops[2].constraint == .any_in_class)
+                        {
+                            found_mul_pos = search;
+                            break;
+                        }
+                    }
+                    if (instDefsVReg(mfunc, cand_iid, c_v)) break;
+                }
+
+                const mul_pos = found_mul_pos orelse continue;
+                const mul_iid = blk.insts.items[mul_pos];
+                const mul_ops = mfunc.instOperands(mul_iid);
+                const a_v = mul_ops[1].kind.reg.vreg;
+                const b_v = mul_ops[2].kind.reg.vreg;
+
+                var clobbered = false;
+                for (blk.insts.items[mul_pos + 1 .. pos]) |mid_iid| {
+                    if (instDefsVReg(mfunc, mid_iid, a_v) or
+                        instDefsVReg(mfunc, mid_iid, b_v) or
+                        instDefsVReg(mfunc, mid_iid, c_v))
+                    {
+                        clobbered = true;
+                        break;
+                    }
+                }
+                if (clobbered) continue;
+
+                const rclass: mir.RegClass = if (is_64) .gpr64 else .gpr32;
+                const fused_op: selector.AArch64Op = if (is_sub)
+                    (if (is_64) .msub64 else .msub32)
+                else
+                    (if (is_64) .madd64 else .madd32);
+                const fused_iid = try mfunc.createInst(
+                    .{ .op = .target_op, .target_opcode = @backingInt(fused_op) },
+                    &.{
+                        acc_ops[0],
+                        .{ .kind = .{ .reg = .{ .vreg = a_v } }, .role = .use, .constraint = .{ .any_in_class = rclass } },
+                        .{ .kind = .{ .reg = .{ .vreg = b_v } }, .role = .use, .constraint = .{ .any_in_class = rclass } },
+                        .{ .kind = .{ .reg = .{ .vreg = c_v } }, .role = .use, .constraint = .{ .any_in_class = rclass } },
+                    },
+                );
+                blk.insts.items[pos] = fused_iid;
+                _ = blk.insts.orderedRemove(mul_pos);
+                pos -= 1;
+                combined += 1;
+                break;
+            }
+        }
+    }
+
+    combined += try fuseAluShift(mfunc, def_counts, use_counts);
+    combined += try fuseVecMinMax(mfunc, def_counts, use_counts);
+    combined += try cseSameBlockDiv(mfunc);
+    combined += try fuseAddImmChain(mfunc, def_counts, use_counts);
+    combined += try mir_dce.removeDeadConstDefs(allocator, mfunc);
+    return combined;
+}
+
+/// Pass 2c (M05P/A64Q2): Same-block deduplication of `sdiv32/64` and `udiv32/64` (turns
+/// `sdiv+srem` / `udiv+urem` into a single checked divide + `msub`). Fixed stack table, zero allocs.
+fn cseSameBlockDiv(mfunc: *mir.MFunction) error{ IdOverflow, OutOfMemory }!u32 {
+    const sdiv32_id = @backingInt(selector.AArch64Op.sdiv32);
+    const sdiv64_id = @backingInt(selector.AArch64Op.sdiv64);
+    const udiv32_id = @backingInt(selector.AArch64Op.udiv32);
+    const udiv64_id = @backingInt(selector.AArch64Op.udiv64);
+    const DivEntry = struct {
+        opcode: u16,
+        dst: mir.VReg,
+        lhs: mir.VReg,
+        rhs: mir.VReg,
+        bits: u64,
+        rc: mir.RegClass,
+        valid: bool = false,
+    };
+    var replaced: u32 = 0;
+
+    for (mfunc.block_order.items) |bid| {
+        const blk = &mfunc.blocks.items[bid.toIndex().?];
+        var table: [16]DivEntry = undefined;
+        var count: usize = 0;
+        var next_slot: usize = 0;
+
+        for (blk.insts.items) |*iid_ptr| {
+            const iid = iid_ptr.*;
+            const inst = mfunc.insts.items[iid.toIndex().?];
+            const ops = mfunc.instOperands(iid);
+
+            if (inst.op == .target_op and
+                (inst.target_opcode == sdiv32_id or inst.target_opcode == sdiv64_id or
+                    inst.target_opcode == udiv32_id or inst.target_opcode == udiv64_id) and
+                ops.len == 4 and
+                ops[0].role == .def and ops[0].kind == .reg and ops[0].kind.reg == .vreg and
+                ops[1].role == .use and ops[1].kind == .reg and ops[1].kind.reg == .vreg and
+                ops[2].role == .use and ops[2].kind == .reg and ops[2].kind.reg == .vreg and
+                ops[3].kind == .imm_u64 and
+                ops[0].constraint == .any_in_class)
+            {
+                const dst = ops[0].kind.reg.vreg;
+                const lhs = ops[1].kind.reg.vreg;
+                const rhs = ops[2].kind.reg.vreg;
+                const bits = ops[3].kind.imm_u64;
+                const rc = ops[0].constraint.any_in_class;
+
+                var match_dst: ?mir.VReg = null;
+                var match_rc: mir.RegClass = rc;
+                for (table[0..count]) |e| {
+                    if (!e.valid) continue;
+                    if (e.opcode == inst.target_opcode and e.bits == bits and
+                        mir.VReg.eql(e.lhs, lhs) and mir.VReg.eql(e.rhs, rhs))
+                    {
+                        match_dst = e.dst;
+                        match_rc = e.rc;
+                        break;
+                    }
+                }
+                if (match_dst) |prev_dst| {
+                    // Earlier checked divide already executed with identical operands, so traps already fired.
+                    const copy_iid = try mfunc.createInst(
+                        .{ .op = .copy },
+                        &.{
+                            ops[0],
+                            .{ .kind = .{ .reg = .{ .vreg = prev_dst } }, .role = .use, .constraint = .{ .any_in_class = match_rc } },
+                        },
+                    );
+                    iid_ptr.* = copy_iid;
+                    replaced += 1;
+                    // Invalidate entries killed by copy's def (`dst`).
+                    for (table[0..count]) |*e| {
+                        if (e.valid and (mir.VReg.eql(e.dst, dst) or mir.VReg.eql(e.lhs, dst) or mir.VReg.eql(e.rhs, dst))) {
+                            e.valid = false;
+                        }
+                    }
+                    continue;
+                }
+                // Invalidate entries killed by this divide's def before recording it.
+                for (table[0..count]) |*e| {
+                    if (e.valid and (mir.VReg.eql(e.dst, dst) or mir.VReg.eql(e.lhs, dst) or mir.VReg.eql(e.rhs, dst))) {
+                        e.valid = false;
+                    }
+                }
+                const entry: DivEntry = .{ .opcode = inst.target_opcode, .dst = dst, .lhs = lhs, .rhs = rhs, .bits = bits, .rc = rc, .valid = true };
+                if (count < table.len) {
+                    table[count] = entry;
+                    count += 1;
+                } else {
+                    table[next_slot] = entry;
+                    next_slot = (next_slot + 1) % table.len;
+                }
+                continue;
+            }
+
+            if (count > 0) {
+                for (ops) |op| {
+                    if (op.role == .use) continue;
+                    if (op.kind != .reg or op.kind.reg != .vreg) continue;
+                    const dv = op.kind.reg.vreg;
+                    for (table[0..count]) |*e| {
+                        if (e.valid and (mir.VReg.eql(e.dst, dv) or mir.VReg.eql(e.lhs, dv) or mir.VReg.eql(e.rhs, dv))) {
+                            e.valid = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return replaced;
+}
+
+/// Pass 2d (M05P/A64Q2): Collapse `v1 = add_imm v0, c1; v2 = add_imm v1, c2` (and matching `sub_imm`)
+/// within a block when `shift12 == 0`, `c1 + c2 <= 4095`, and `v1` has a single def and single use.
+fn fuseAddImmChain(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []const u32) error{ IdOverflow, OutOfMemory }!u32 {
+    const add32_id = @backingInt(selector.AArch64Op.add_imm32);
+    const add64_id = @backingInt(selector.AArch64Op.add_imm64);
+    const sub32_id = @backingInt(selector.AArch64Op.sub_imm32);
+    const sub64_id = @backingInt(selector.AArch64Op.sub_imm64);
+    var fused: u32 = 0;
 
     for (mfunc.block_order.items) |bid| {
         const blk = &mfunc.blocks.items[bid.toIndex().?];
         var pos: usize = 0;
         while (pos < blk.insts.items.len) : (pos += 1) {
-            const sub_iid = blk.insts.items[pos];
-            const sub_inst = mfunc.insts.items[sub_iid.toIndex().?];
-            if (sub_inst.op != .target_op) continue;
-            if (sub_inst.target_opcode != sub32_id and sub_inst.target_opcode != sub64_id) continue;
-            const is_64 = sub_inst.target_opcode == sub64_id;
+            const iid = blk.insts.items[pos];
+            const inst = mfunc.insts.items[iid.toIndex().?];
+            if (inst.op != .target_op) continue;
+            const opc = inst.target_opcode;
+            if (opc != add32_id and opc != add64_id and opc != sub32_id and opc != sub64_id) continue;
 
-            const sub_ops = mfunc.instOperands(sub_iid);
-            if (sub_ops.len != 3) continue;
-            if (sub_ops[0].role != .def or sub_ops[1].role != .use or sub_ops[2].role != .use) continue;
-            if (sub_ops[0].kind != .reg or sub_ops[1].kind != .reg or sub_ops[2].kind != .reg) continue;
-            if (sub_ops[1].kind.reg != .vreg or sub_ops[2].kind.reg != .vreg) continue;
-            if (sub_ops[0].constraint != .any_in_class or sub_ops[1].constraint != .any_in_class or sub_ops[2].constraint != .any_in_class) continue;
+            const ops = mfunc.instOperands(iid);
+            if (ops.len != 4) continue;
+            if (ops[0].role != .def or ops[1].role != .use) continue;
+            if (ops[0].kind != .reg or ops[1].kind != .reg or ops[1].kind.reg != .vreg) continue;
+            if (ops[2].kind != .imm_u64 or ops[3].kind != .imm_u64 or ops[3].kind.imm_u64 != 0) continue;
+            if (ops[0].constraint != .any_in_class or ops[1].constraint != .any_in_class) continue;
 
-            const c_v = sub_ops[1].kind.reg.vreg;
-            const t_v = sub_ops[2].kind.reg.vreg;
-            const t_vi = t_v.toIndex().?;
-            if (def_counts[t_vi] != 1 or use_counts[t_vi] != 1) continue;
+            const v1 = ops[1].kind.reg.vreg;
+            const v1_i = v1.toIndex().?;
+            if (def_counts[v1_i] != 1 or use_counts[v1_i] != 1) continue;
+            const c2 = ops[2].kind.imm_u64;
 
-            // Search backward in the same block for the unique `mul` producing `t_v`.
-            const expect_mul_id = if (is_64) mul64_id else mul32_id;
             var search = pos;
-            var found_mul_pos: ?usize = null;
-            while (search > 0) {
+            var steps: usize = 0;
+            var found_pos: ?usize = null;
+            while (search > 0 and steps < 16) : (steps += 1) {
                 search -= 1;
                 const cand_iid = blk.insts.items[search];
                 const cand_inst = mfunc.insts.items[cand_iid.toIndex().?];
-                if (cand_inst.op == .target_op and cand_inst.target_opcode == expect_mul_id) {
-                    const m_ops = mfunc.instOperands(cand_iid);
-                    if (m_ops.len == 3 and
-                        m_ops[0].role == .def and m_ops[1].role == .use and m_ops[2].role == .use and
-                        m_ops[0].kind == .reg and m_ops[0].kind.reg == .vreg and
-                        mir.VReg.eql(m_ops[0].kind.reg.vreg, t_v) and
-                        m_ops[1].kind == .reg and m_ops[1].kind.reg == .vreg and
-                        m_ops[2].kind == .reg and m_ops[2].kind.reg == .vreg and
-                        m_ops[0].constraint == .any_in_class and
-                        m_ops[1].constraint == .any_in_class and
-                        m_ops[2].constraint == .any_in_class)
+                if (cand_inst.op == .target_op and cand_inst.target_opcode == opc) {
+                    const cops = mfunc.instOperands(cand_iid);
+                    if (cops.len == 4 and
+                        cops[0].role == .def and cops[0].kind == .reg and cops[0].kind.reg == .vreg and
+                        mir.VReg.eql(cops[0].kind.reg.vreg, v1) and
+                        cops[1].role == .use and cops[1].kind == .reg and cops[1].kind.reg == .vreg and
+                        cops[2].kind == .imm_u64 and cops[3].kind == .imm_u64 and cops[3].kind.imm_u64 == 0 and
+                        cops[0].constraint == .any_in_class and cops[1].constraint == .any_in_class and
+                        !mir.VReg.eql(cops[1].kind.reg.vreg, v1))
                     {
-                        found_mul_pos = search;
+                        found_pos = search;
+                        break;
                     }
-                    break;
                 }
-                if (instDefsVReg(mfunc, cand_iid, c_v)) break;
+                if (instDefsVReg(mfunc, cand_iid, v1)) break;
             }
+            const def_pos = found_pos orelse continue;
+            const cops = mfunc.instOperands(blk.insts.items[def_pos]);
+            const v0 = cops[1].kind.reg.vreg;
+            const sum = std.math.add(u64, cops[2].kind.imm_u64, c2) catch continue;
+            if (sum > 4095) continue;
 
-            const mul_pos = found_mul_pos orelse continue;
-            const mul_iid = blk.insts.items[mul_pos];
-            const mul_ops = mfunc.instOperands(mul_iid);
-            const a_v = mul_ops[1].kind.reg.vreg;
-            const b_v = mul_ops[2].kind.reg.vreg;
-
-            // Ensure `a_v`, `b_v`, `c_v` are not modified between `mul_pos` and `pos`.
             var clobbered = false;
-            for (blk.insts.items[mul_pos + 1 .. pos]) |mid_iid| {
-                if (instDefsVReg(mfunc, mid_iid, a_v) or
-                    instDefsVReg(mfunc, mid_iid, b_v) or
-                    instDefsVReg(mfunc, mid_iid, c_v))
-                {
+            for (blk.insts.items[def_pos + 1 .. pos]) |mid_iid| {
+                if (instDefsVReg(mfunc, mid_iid, v0)) {
                     clobbered = true;
                     break;
                 }
             }
             if (clobbered) continue;
 
-            const rclass: mir.RegClass = if (is_64) .gpr64 else .gpr32;
-            const msub_op: selector.AArch64Op = if (is_64) .msub64 else .msub32;
-            const msub_iid = try mfunc.createInst(
-                .{ .op = .target_op, .target_opcode = @backingInt(msub_op) },
+            const new_iid = try mfunc.createInst(
+                .{ .op = .target_op, .target_opcode = opc },
                 &.{
-                    sub_ops[0],
-                    .{ .kind = .{ .reg = .{ .vreg = a_v } }, .role = .use, .constraint = .{ .any_in_class = rclass } },
-                    .{ .kind = .{ .reg = .{ .vreg = b_v } }, .role = .use, .constraint = .{ .any_in_class = rclass } },
-                    .{ .kind = .{ .reg = .{ .vreg = c_v } }, .role = .use, .constraint = .{ .any_in_class = rclass } },
+                    ops[0],
+                    cops[1],
+                    .{ .kind = .{ .imm_u64 = sum }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                    .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
                 },
             );
-            blk.insts.items[pos] = msub_iid;
-            _ = blk.insts.orderedRemove(mul_pos);
+            blk.insts.items[pos] = new_iid;
+            _ = blk.insts.orderedRemove(def_pos);
             pos -= 1;
-            combined += 1;
+            fused += 1;
         }
     }
+    return fused;
+}
 
-    return combined;
+/// Pass 2b (M05P/A64Q): `t = shift_imm rm, kind, amt` (single-def, single-use) consumed by
+/// `add/sub/and/orr/eor` in the same block folds into `alu_shift32/64`. Never commutes `sub`.
+fn fuseAluShift(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []const u32) error{ IdOverflow, OutOfMemory }!u32 {
+    const shift_id = @backingInt(selector.AArch64Op.shift_imm);
+    var fused: u32 = 0;
+
+    for (mfunc.block_order.items) |bid| {
+        const blk = &mfunc.blocks.items[bid.toIndex().?];
+        var pos: usize = 0;
+        while (pos < blk.insts.items.len) : (pos += 1) {
+            const alu_iid = blk.insts.items[pos];
+            const alu_inst = mfunc.insts.items[alu_iid.toIndex().?];
+            if (alu_inst.op != .target_op) continue;
+            const aop: selector.AArch64Op = @fromBackingInt(@intCast(alu_inst.target_opcode));
+            const Spec = struct { op: selector.AluShiftOp, is64: bool, commutes: bool };
+            const spec: Spec = switch (aop) {
+                .add32 => .{ .op = .add, .is64 = false, .commutes = true },
+                .add64 => .{ .op = .add, .is64 = true, .commutes = true },
+                .sub32 => .{ .op = .sub, .is64 = false, .commutes = false },
+                .sub64 => .{ .op = .sub, .is64 = true, .commutes = false },
+                .and32 => .{ .op = .@"and", .is64 = false, .commutes = true },
+                .and64 => .{ .op = .@"and", .is64 = true, .commutes = true },
+                .orr32 => .{ .op = .orr, .is64 = false, .commutes = true },
+                .orr64 => .{ .op = .orr, .is64 = true, .commutes = true },
+                .eor32 => .{ .op = .eor, .is64 = false, .commutes = true },
+                .eor64 => .{ .op = .eor, .is64 = true, .commutes = true },
+                else => continue,
+            };
+            const ops = mfunc.instOperands(alu_iid);
+            if (ops.len != 3) continue;
+            if (ops[0].role != .def or ops[1].role != .use or ops[2].role != .use) continue;
+            if (ops[0].kind != .reg or ops[1].kind != .reg or ops[2].kind != .reg) continue;
+            if (ops[1].kind.reg != .vreg or ops[2].kind.reg != .vreg) continue;
+            if (ops[0].constraint != .any_in_class or ops[1].constraint != .any_in_class or ops[2].constraint != .any_in_class) continue;
+
+            const Pair = struct { rn: mir.VReg, t: mir.VReg };
+            const pairs: [2]Pair = .{
+                .{ .rn = ops[1].kind.reg.vreg, .t = ops[2].kind.reg.vreg },
+                .{ .rn = ops[2].kind.reg.vreg, .t = ops[1].kind.reg.vreg },
+            };
+            const pair_count: usize = if (spec.commutes) 2 else 1;
+            for (pairs[0..pair_count]) |pair| {
+                const t_vi = pair.t.toIndex().?;
+                if (def_counts[t_vi] != 1 or use_counts[t_vi] != 1) continue;
+
+                var search = pos;
+                var found_pos: ?usize = null;
+                while (search > 0) {
+                    search -= 1;
+                    const cand_iid = blk.insts.items[search];
+                    const cand_inst = mfunc.insts.items[cand_iid.toIndex().?];
+                    if (cand_inst.op == .target_op and cand_inst.target_opcode == shift_id) {
+                        const sops = mfunc.instOperands(cand_iid);
+                        if (sops.len == 5 and
+                            sops[0].role == .def and sops[0].kind == .reg and sops[0].kind.reg == .vreg and
+                            mir.VReg.eql(sops[0].kind.reg.vreg, pair.t) and
+                            sops[1].role == .use and sops[1].kind == .reg and sops[1].kind.reg == .vreg and
+                            sops[2].kind == .imm_u64 and sops[3].kind == .imm_u64 and sops[4].kind == .imm_u64 and
+                            (sops[4].kind.imm_u64 != 0) == spec.is64 and
+                            sops[3].kind.imm_u64 < (if (spec.is64) @as(u64, 64) else 32))
+                        {
+                            found_pos = search;
+                            break;
+                        }
+                    }
+                    if (instDefsVReg(mfunc, cand_iid, pair.t)) break;
+                }
+                const sp = found_pos orelse continue;
+                const sops = mfunc.instOperands(blk.insts.items[sp]);
+                const rm = sops[1].kind.reg.vreg;
+
+                var clobbered = false;
+                for (blk.insts.items[sp + 1 .. pos]) |mid_iid| {
+                    if (instDefsVReg(mfunc, mid_iid, pair.rn) or instDefsVReg(mfunc, mid_iid, rm)) {
+                        clobbered = true;
+                        break;
+                    }
+                }
+                if (clobbered) continue;
+
+                const rc: mir.RegClass = if (spec.is64) .gpr64 else .gpr32;
+                const new_aop: selector.AArch64Op = if (spec.is64) .alu_shift64 else .alu_shift32;
+                const new_iid = try mfunc.createInst(
+                    .{ .op = .target_op, .target_opcode = @backingInt(new_aop) },
+                    &.{
+                        ops[0],
+                        .{ .kind = .{ .reg = .{ .vreg = pair.rn } }, .role = .use, .constraint = .{ .any_in_class = rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = rm } }, .role = .use, .constraint = .{ .any_in_class = rc } },
+                        .{ .kind = .{ .imm_u64 = @backingInt(spec.op) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        .{ .kind = .{ .imm_u64 = sops[2].kind.imm_u64 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        .{ .kind = .{ .imm_u64 = sops[3].kind.imm_u64 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                    },
+                );
+                blk.insts.items[pos] = new_iid;
+                _ = blk.insts.orderedRemove(sp);
+                pos -= 1;
+                fused += 1;
+                break;
+            }
+        }
+    }
+    return fused;
+}
+
+/// Pass 3 (M05P/P4.2): `m = vcmp x, y (signed/unsigned >, >=, <, <=)` used only by
+/// `vbsl dst, m, a, b` with `{a, b} == {x, y}` is a lane-wise min or max of `x` and `y` (ties pick
+/// equal values): one SMIN/SMAX/UMIN/UMAX replaces the compare, the select and its two copies.
+/// 64-bit lanes have no NEON min/max and keep the compare + select.
+fn fuseVecMinMax(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []const u32) error{ IdOverflow, OutOfMemory }!u32 {
+    const vcmp_id = @backingInt(selector.AArch64Op.vcmp);
+    const vbsl_id = @backingInt(selector.AArch64Op.vbsl);
+    var fused: u32 = 0;
+    for (mfunc.block_order.items) |bid| {
+        const blk = &mfunc.blocks.items[bid.toIndex().?];
+        var pos: usize = 0;
+        while (pos < blk.insts.items.len) : (pos += 1) {
+            const sel_iid = blk.insts.items[pos];
+            const sel = mfunc.insts.items[sel_iid.toIndex().?];
+            if (sel.op != .target_op or sel.target_opcode != vbsl_id) continue;
+            const sops = mfunc.instOperands(sel_iid);
+            if (sops.len != 4) continue;
+            var all_vreg = true;
+            for (sops) |o| all_vreg = all_vreg and o.kind == .reg and o.kind.reg == .vreg and o.constraint == .any_in_class;
+            if (!all_vreg or sops[0].role != .def) continue;
+            const m = sops[1].kind.reg.vreg;
+            if (def_counts[m.toIndex().?] != 1 or use_counts[m.toIndex().?] != 1) continue;
+            // The unique `vcmp` defining the mask, earlier in this block.
+            var cmp_pos: ?usize = null;
+            var k = pos;
+            while (k > 0) {
+                k -= 1;
+                if (instDefsVReg(mfunc, blk.insts.items[k], m)) {
+                    cmp_pos = k;
+                    break;
+                }
+            }
+            const cp = cmp_pos orelse continue;
+            const cmp_iid = blk.insts.items[cp];
+            const cmp = mfunc.insts.items[cmp_iid.toIndex().?];
+            if (cmp.op != .target_op or cmp.target_opcode != vcmp_id) continue;
+            const cops = mfunc.instOperands(cmp_iid);
+            if (cops.len != 4 or cops[3].kind != .imm_u64) continue;
+            if (cops[1].kind != .reg or cops[1].kind.reg != .vreg or cops[2].kind != .reg or cops[2].kind.reg != .vreg) continue;
+            const imm = cops[3].kind.imm_u64;
+            const sz_bits: u2 = @truncate(imm >> 8);
+            const sz: encoder.VecSize = @fromBackingInt(sz_bits);
+            if (sz == .d2) continue;
+            var x = cops[1].kind.reg.vreg;
+            var y = cops[2].kind.reg.vreg;
+            // Normalize to `m = x > y` / `x >= y`.
+            const Norm = struct { swap: bool, unsigned: bool };
+            const n: Norm = switch (@as(selector.VecCmp, @fromBackingInt(@as(u8, @truncate(imm))))) {
+                .sgt, .sge => .{ .swap = false, .unsigned = false },
+                .slt, .sle => .{ .swap = true, .unsigned = false },
+                .ugt, .uge => .{ .swap = false, .unsigned = true },
+                .ult, .ule => .{ .swap = true, .unsigned = true },
+                else => continue,
+            };
+            if (n.swap) std.mem.swap(mir.VReg, &x, &y);
+            const a = sops[2].kind.reg.vreg;
+            const b = sops[3].kind.reg.vreg;
+            // `m ? x : y` with m = x > y is max; `m ? y : x` is min.
+            const is_max = if (mir.VReg.eql(a, x) and mir.VReg.eql(b, y))
+                true
+            else if (mir.VReg.eql(a, y) and mir.VReg.eql(b, x))
+                false
+            else
+                continue;
+            var clobbered = false;
+            for (blk.insts.items[cp + 1 .. pos]) |mid| {
+                if (instDefsVReg(mfunc, mid, x) or instDefsVReg(mfunc, mid, y)) clobbered = true;
+            }
+            if (clobbered) continue;
+            const kind: selector.VecMinMax = if (n.unsigned) (if (is_max) .umax else .umin) else (if (is_max) .smax else .smin);
+            const mm_iid = try mfunc.createInst(
+                .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.vminmax) },
+                &.{
+                    sops[0],
+                    .{ .kind = .{ .reg = .{ .vreg = x } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                    .{ .kind = .{ .reg = .{ .vreg = y } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                    .{ .kind = .{ .imm_u64 = @as(u64, @backingInt(kind)) | (@as(u64, sz_bits) << 8) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                },
+            );
+            blk.insts.items[pos] = mm_iid;
+            _ = blk.insts.orderedRemove(cp);
+            pos -= 1;
+            fused += 1;
+        }
+    }
+    return fused;
 }
 
 test "aarch64 combines fuse mul+sub into msub, remove self-copies, and preserve multi-use mul" {
@@ -229,4 +641,302 @@ test "aarch64 combines fuse mul+sub into msub, remove self-copies, and preserve 
     try std.testing.expectEqual(@backingInt(selector.AArch64Op.msub64), mf.insts.items[fused_iid.toIndex().?].target_opcode);
     try mir.verifyMir(&mf, .{});
     _ = target_mod.Target.aarch64_macos;
+}
+
+test "M05P/P4.2 aarch64 combines: single-use vcmp + vbsl of its own operands becomes SMIN/SMAX/UMIN/UMAX; 64-bit lanes, other arms and shared masks stay" {
+    const Case = struct { cmp: selector.VecCmp, sz: encoder.VecSize, swap_arms: bool, second_use: bool, other_arm: bool, want: ?selector.VecMinMax };
+    const cases = [_]Case{
+        // m = x > y; m ? x : y = max; m ? y : x = min.
+        .{ .cmp = .sgt, .sz = .s4, .swap_arms = false, .second_use = false, .other_arm = false, .want = .smax },
+        .{ .cmp = .sgt, .sz = .s4, .swap_arms = true, .second_use = false, .other_arm = false, .want = .smin },
+        // m = x < y; m ? x : y = min.
+        .{ .cmp = .slt, .sz = .h8, .swap_arms = false, .second_use = false, .other_arm = false, .want = .smin },
+        .{ .cmp = .ule, .sz = .b16, .swap_arms = false, .second_use = false, .other_arm = false, .want = .umin },
+        .{ .cmp = .uge, .sz = .s4, .swap_arms = true, .second_use = false, .other_arm = false, .want = .umin },
+        .{ .cmp = .ugt, .sz = .b16, .swap_arms = false, .second_use = false, .other_arm = false, .want = .umax },
+        .{ .cmp = .sge, .sz = .d2, .swap_arms = false, .second_use = false, .other_arm = false, .want = null },
+        .{ .cmp = .eq, .sz = .s4, .swap_arms = false, .second_use = false, .other_arm = false, .want = null },
+        .{ .cmp = .sgt, .sz = .s4, .swap_arms = false, .second_use = true, .other_arm = false, .want = null },
+        .{ .cmp = .sgt, .sz = .s4, .swap_arms = false, .second_use = false, .other_arm = true, .want = null },
+    };
+    const reg = struct {
+        fn d(v: mir.VReg) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } };
+        }
+        fn u(v: mir.VReg) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } };
+        }
+    };
+    for (cases) |c| {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const x = try mf.addBlockParam(b0, .vec128);
+        const y = try mf.addBlockParam(b0, .vec128);
+        const z = try mf.addBlockParam(b0, .vec128);
+        const m = try mf.newVReg(.vec128);
+        const dst = try mf.newVReg(.vec128);
+        const dst2 = try mf.newVReg(.vec128);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.vcmp) }, &.{
+            reg.d(m),                                                                                                                                                reg.u(x), reg.u(y),
+            .{ .kind = .{ .imm_u64 = @as(u64, @backingInt(c.cmp)) | (@as(u64, @backingInt(c.sz)) << 8) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        });
+        const arm_a = if (c.other_arm) z else if (c.swap_arms) y else x;
+        const arm_b = if (c.swap_arms) x else y;
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.vbsl) }, &.{ reg.d(dst), reg.u(m), reg.u(arm_a), reg.u(arm_b) });
+        var ret_v = dst;
+        if (c.second_use) {
+            _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.vbsl) }, &.{ reg.d(dst2), reg.u(m), reg.u(z), reg.u(dst) });
+            ret_v = dst2;
+        }
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = ret_v } }, .role = .use, .constraint = .{ .fixed = abi.PReg.fp(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        if (c.want) |want| {
+            try std.testing.expectEqual(@as(usize, 2), insts.len);
+            const mm = mf.insts.items[insts[0].toIndex().?];
+            try std.testing.expectEqual(@backingInt(selector.AArch64Op.vminmax), mm.target_opcode);
+            const ops = mf.instOperands(insts[0]);
+            try std.testing.expectEqual(@as(u64, @backingInt(want)) | (@as(u64, @backingInt(c.sz)) << 8), ops[3].kind.imm_u64);
+            // The operands keep the compare's normalized order (x > y): min/max are symmetric.
+            const lhs = ops[1].kind.reg.vreg;
+            const rhs = ops[2].kind.reg.vreg;
+            try std.testing.expect((mir.VReg.eql(lhs, x) and mir.VReg.eql(rhs, y)) or (mir.VReg.eql(lhs, y) and mir.VReg.eql(rhs, x)));
+        } else {
+            try std.testing.expectEqual(@backingInt(selector.AArch64Op.vcmp), mf.insts.items[insts[0].toIndex().?].target_opcode);
+        }
+        try mir.verifyMir(&mf, .{});
+    }
+}
+
+test "M05P/A64Q combines: mul+add->madd and shift_imm+alu->alu_shift" {
+    const reg = struct {
+        fn d(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .def, .constraint = .{ .any_in_class = rc } };
+        }
+        fn u(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .use, .constraint = .{ .any_in_class = rc } };
+        }
+    };
+
+    // 1. mul64 + add64 (both orders) -> madd64
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const a = try mf.addBlockParam(b0, .gpr64);
+        const b = try mf.addBlockParam(b0, .gpr64);
+        const c = try mf.addBlockParam(b0, .gpr64);
+        const t = try mf.newVReg(.gpr64);
+        const dst = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.mul64) }, &.{ reg.d(t, .gpr64), reg.u(a, .gpr64), reg.u(b, .gpr64) });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add64) }, &.{ reg.d(dst, .gpr64), reg.u(t, .gpr64), reg.u(c, .gpr64) });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        try std.testing.expectEqual(@as(usize, 2), insts.len);
+        try std.testing.expectEqual(@backingInt(selector.AArch64Op.madd64), mf.insts.items[insts[0].toIndex().?].target_opcode);
+    }
+
+    // 2. shift_imm + eor64 -> alu_shift64
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const x = try mf.addBlockParam(b0, .gpr64);
+        const t = try mf.newVReg(.gpr64);
+        const dst = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.shift_imm) }, &.{
+            reg.d(t, .gpr64), reg.u(x, .gpr64),
+            .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } }, // lsr
+            .{ .kind = .{ .imm_u64 = 33 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+            .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } }, // is64
+        });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.eor64) }, &.{ reg.d(dst, .gpr64), reg.u(x, .gpr64), reg.u(t, .gpr64) });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        try std.testing.expectEqual(@as(usize, 2), insts.len);
+        try std.testing.expectEqual(@backingInt(selector.AArch64Op.alu_shift64), mf.insts.items[insts[0].toIndex().?].target_opcode);
+    }
+
+    // 3. Negative: non-commutative sub(shift, rn) MUST NOT fuse.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const x = try mf.addBlockParam(b0, .gpr64);
+        const y = try mf.addBlockParam(b0, .gpr64);
+        const t = try mf.newVReg(.gpr64);
+        const dst = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.shift_imm) }, &.{
+            reg.d(t, .gpr64),                                                                        reg.u(x, .gpr64),
+            .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } }, .{ .kind = .{ .imm_u64 = 2 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+            .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.sub64) }, &.{ reg.d(dst, .gpr64), reg.u(t, .gpr64), reg.u(y, .gpr64) });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        try std.testing.expectEqual(@as(usize, 3), insts.len);
+        try std.testing.expectEqual(@backingInt(selector.AArch64Op.shift_imm), mf.insts.items[insts[0].toIndex().?].target_opcode);
+    }
+
+    // 4. Negative: intervening redefine of rm MUST NOT fuse.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const x = try mf.addBlockParam(b0, .gpr64);
+        const y = try mf.addBlockParam(b0, .gpr64);
+        const t = try mf.newVReg(.gpr64);
+        const dst = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.shift_imm) }, &.{
+            reg.d(t, .gpr64),                                                                        reg.u(x, .gpr64),
+            .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } }, .{ .kind = .{ .imm_u64 = 3 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+            .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .const_int }, &.{ reg.d(x, .gpr64), .{ .kind = .{ .imm_i64 = 9 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add64) }, &.{ reg.d(dst, .gpr64), reg.u(y, .gpr64), reg.u(t, .gpr64) });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        try std.testing.expectEqual(@as(usize, 4), insts.len);
+        try std.testing.expectEqual(@backingInt(selector.AArch64Op.shift_imm), mf.insts.items[insts[0].toIndex().?].target_opcode);
+    }
+
+    // 5. Negative: multi-use shift MUST NOT fuse.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const x = try mf.addBlockParam(b0, .gpr64);
+        const t = try mf.newVReg(.gpr64);
+        const d1 = try mf.newVReg(.gpr64);
+        const d2 = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.shift_imm) }, &.{
+            reg.d(t, .gpr64),                                                                        reg.u(x, .gpr64),
+            .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } }, .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+            .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.add64) }, &.{ reg.d(d1, .gpr64), reg.u(x, .gpr64), reg.u(t, .gpr64) });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.orr64) }, &.{ reg.d(d2, .gpr64), reg.u(d1, .gpr64), reg.u(t, .gpr64) });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = d2 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        try std.testing.expectEqual(@as(usize, 4), insts.len);
+        try std.testing.expectEqual(@backingInt(selector.AArch64Op.shift_imm), mf.insts.items[insts[0].toIndex().?].target_opcode);
+    }
+}
+
+test "M05P/A64Q2 combines: same-block div CSE and add_imm chain folding" {
+    const reg = struct {
+        fn d(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .def, .constraint = .{ .any_in_class = rc } };
+        }
+        fn u(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .use, .constraint = .{ .any_in_class = rc } };
+        }
+        fn imm(val: u64) mir.MOperand {
+            return .{ .kind = .{ .imm_u64 = val }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+        }
+    };
+
+    // 1. Same-block sdiv64 CSE replaces second sdiv64 with copy.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const a = try mf.addBlockParam(b0, .gpr64);
+        const b = try mf.addBlockParam(b0, .gpr64);
+        const q1 = try mf.newVReg(.gpr64);
+        const q2 = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.sdiv64), .has_side_effects = true }, &.{ reg.d(q1, .gpr64), reg.u(a, .gpr64), reg.u(b, .gpr64), reg.imm(64) });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.sdiv64), .has_side_effects = true }, &.{ reg.d(q2, .gpr64), reg.u(a, .gpr64), reg.u(b, .gpr64), reg.imm(64) });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = q2 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        try std.testing.expectEqual(@backingInt(selector.AArch64Op.sdiv64), mf.insts.items[insts[0].toIndex().?].target_opcode);
+        try std.testing.expectEqual(mir.MOp.copy, mf.insts.items[insts[1].toIndex().?].op);
+        try std.testing.expect(mir.VReg.eql(q1, mf.instOperands(insts[1])[1].kind.reg.vreg));
+    }
+
+    // 2. Negative: redefined operand between sdiv64s MUST NOT CSE.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const a = try mf.addBlockParam(b0, .gpr64);
+        const b = try mf.addBlockParam(b0, .gpr64);
+        const q1 = try mf.newVReg(.gpr64);
+        const q2 = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.sdiv64), .has_side_effects = true }, &.{ reg.d(q1, .gpr64), reg.u(a, .gpr64), reg.u(b, .gpr64), reg.imm(64) });
+        _ = try mf.appendInst(b0, .{ .op = .const_int }, &.{ reg.d(a, .gpr64), .{ .kind = .{ .imm_i64 = 7 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.sdiv64), .has_side_effects = true }, &.{ reg.d(q2, .gpr64), reg.u(a, .gpr64), reg.u(b, .gpr64), reg.imm(64) });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = q2 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        try std.testing.expectEqual(mir.MOp.target_op, mf.insts.items[insts[2].toIndex().?].op);
+        try std.testing.expectEqual(@backingInt(selector.AArch64Op.sdiv64), mf.insts.items[insts[2].toIndex().?].target_opcode);
+    }
+
+    // 3. 4x add_imm64 #1 collapses into a single add_imm64 #4.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const x0 = try mf.addBlockParam(b0, .gpr64);
+        const x1 = try mf.newVReg(.gpr64);
+        const x2 = try mf.newVReg(.gpr64);
+        const x3 = try mf.newVReg(.gpr64);
+        const x4 = try mf.newVReg(.gpr64);
+        const add_id = @backingInt(selector.AArch64Op.add_imm64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = add_id }, &.{ reg.d(x1, .gpr64), reg.u(x0, .gpr64), reg.imm(1), reg.imm(0) });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = add_id }, &.{ reg.d(x2, .gpr64), reg.u(x1, .gpr64), reg.imm(1), reg.imm(0) });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = add_id }, &.{ reg.d(x3, .gpr64), reg.u(x2, .gpr64), reg.imm(1), reg.imm(0) });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = add_id }, &.{ reg.d(x4, .gpr64), reg.u(x3, .gpr64), reg.imm(1), reg.imm(0) });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = x4 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        try std.testing.expectEqual(@as(usize, 2), insts.len);
+        try std.testing.expectEqual(add_id, mf.insts.items[insts[0].toIndex().?].target_opcode);
+        try std.testing.expectEqual(@as(u64, 4), mf.instOperands(insts[0])[2].kind.imm_u64);
+    }
+
+    // 4. Negative: add_imm chain exceeding 4095 MUST NOT fold.
+    {
+        var mf = mir.MFunction.init(std.testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const x0 = try mf.addBlockParam(b0, .gpr64);
+        const x1 = try mf.newVReg(.gpr64);
+        const x2 = try mf.newVReg(.gpr64);
+        const add_id = @backingInt(selector.AArch64Op.add_imm64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = add_id }, &.{ reg.d(x1, .gpr64), reg.u(x0, .gpr64), reg.imm(3000), reg.imm(0) });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = add_id }, &.{ reg.d(x2, .gpr64), reg.u(x1, .gpr64), reg.imm(2000), reg.imm(0) });
+        _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = x2 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
+        });
+        _ = try run(std.testing.allocator, &mf);
+        const insts = mf.blocks.items[b0.toIndex().?].insts.items;
+        try std.testing.expectEqual(@as(usize, 3), insts.len);
+    }
 }

@@ -1,0 +1,765 @@
+hir 0.1
+module @minmax_red
+
+; M05P/P4.2 reductions. Kernels `T k(const T *p, intptr_t n, T init)` fold p[0..n) into init;
+; the loop vectorizer regroups integer min/max (icmp + select) and fmin/fmax folds, whose
+; results do not depend on the grouping (HIR §5.2: fmin/fmax return the canonical NaN when
+; any operand is NaN and order -0 below +0). Oracle: minmax_red_driver.c. `d_*` drivers fill a
+; stack buffer from a seed for interpreter differential tests.
+
+func @smin_i32(%p: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i32 %p, %i
+    %x = load.i32 %q [align(4)]
+    %c = icmp.slt %acc, %x
+    %m = select %c, %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i32):
+    ret %r
+}
+
+func @smax_i32(%p: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i32 %p, %i
+    %x = load.i32 %q [align(4)]
+    %c = icmp.sgt %x, %acc
+    %m = select %c, %x, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i32):
+    ret %r
+}
+
+func @umin_i8(%p: ptr, %n: isize, %init: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i8 %p, %i
+    %x = load.i8 %q [align(1)]
+    %c = icmp.ule %acc, %x
+    %m = select %c, %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i8):
+    ret %r
+}
+
+func @smax_i8(%p: ptr, %n: isize, %init: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i8 %p, %i
+    %x = load.i8 %q [align(1)]
+    %c = icmp.sle %acc, %x
+    %m = select %c, %x, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i8):
+    ret %r
+}
+
+func @umax_i16(%p: ptr, %n: isize, %init: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i16 %p, %i
+    %x = load.i16 %q [align(2)]
+    %c = icmp.ult %acc, %x
+    %m = select %c, %x, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i16):
+    ret %r
+}
+
+func @smin_i16(%p: ptr, %n: isize, %init: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i16 %p, %i
+    %x = load.i16 %q [align(2)]
+    %c = icmp.sgt %acc, %x
+    %m = select %c, %x, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i16):
+    ret %r
+}
+
+func @smin_i64(%p: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i64 %p, %i
+    %x = load.i64 %q [align(8)]
+    %c = icmp.sge %acc, %x
+    %m = select %c, %x, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i64):
+    ret %r
+}
+
+func @umax_i64(%p: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i64 %p, %i
+    %x = load.i64 %q [align(8)]
+    %c = icmp.ugt %x, %acc
+    %m = select %c, %x, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i64):
+    ret %r
+}
+
+func @umin_u32(%p: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i32 %p, %i
+    %x = load.i32 %q [align(4)]
+    %c = icmp.uge %x, %acc
+    %m = select %c, %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i32):
+    ret %r
+}
+
+func @fmin_f32(%p: ptr, %n: isize, %init: f32) -> f32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.f32 %p, %i
+    %x = load.f32 %q [align(4)]
+    %m = fmin %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: f32):
+    ret %r
+}
+
+func @fmax_f32(%p: ptr, %n: isize, %init: f32) -> f32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.f32 %p, %i
+    %x = load.f32 %q [align(4)]
+    %m = fmax %x, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: f32):
+    ret %r
+}
+
+func @fmin_f64(%p: ptr, %n: isize, %init: f64) -> f64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.f64 %p, %i
+    %x = load.f64 %q [align(8)]
+    %m = fmin %x, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: f64):
+    ret %r
+}
+
+func @fmax_f64(%p: ptr, %n: isize, %init: f64) -> f64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.f64 %p, %i
+    %x = load.f64 %q [align(8)]
+    %m = fmax %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: f64):
+    ret %r
+}
+
+func @fminnum_f32(%p: ptr, %n: isize, %init: f32) -> f32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.f32 %p, %i
+    %x = load.f32 %q [align(4)]
+    %m = fminnum %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: f32):
+    ret %r
+}
+
+func @fsum_f32(%p: ptr, %n: isize, %init: f32) -> f32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.f32 %p, %i
+    %x = load.f32 %q [align(4)]
+    %m = fadd %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: f32):
+    ret %r
+}
+
+func @eqsel_i32(%p: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i32 %p, %i
+    %x = load.i32 %q [align(4)]
+    %c = icmp.eq %acc, %x
+    %m = select %c, %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %m)
+done(%r: i32):
+    ret %r
+}
+
+func @mms_i32(%p: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init, %init, 0)
+lp(%i: isize, %mn: i32, %mx: i32, %s: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%mn, %mx, %s)
+body:
+    %q = ptrindex.i32 %p, %i
+    %x = load.i32 %q [align(4)]
+    %c1 = icmp.slt %x, %mn
+    %mn1 = select %c1, %x, %mn
+    %c2 = icmp.ult %mx, %x
+    %mx1 = select %c2, %x, %mx
+    %s1 = add %s, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %mn1, %mx1, %s1)
+done(%a: i32, %b: i32, %d: i32):
+    %b31 = mul %b, 31
+    %ab = xor %a, %b31
+    %r = add %ab, %d
+    ret %r
+}
+
+func @d_smin_i32(%n: isize, %seed: i64, %init: i32) -> i32 {
+entry:
+    %buf = stackalloc.i32 96 [align(4)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i32 %buf, %i
+    %v = trunc.i32 %s2
+    store %fp, %v [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @smin_i32(%buf, %n, %init)
+    ret %r
+}
+
+func @d_smax_i32(%n: isize, %seed: i64, %init: i32) -> i32 {
+entry:
+    %buf = stackalloc.i32 96 [align(4)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i32 %buf, %i
+    %v = trunc.i32 %s2
+    store %fp, %v [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @smax_i32(%buf, %n, %init)
+    ret %r
+}
+
+func @d_umin_i8(%n: isize, %seed: i64, %init: i8) -> i8 {
+entry:
+    %buf = stackalloc.i8 96 [align(1)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i8 %buf, %i
+    %v = trunc.i8 %s2
+    store %fp, %v [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @umin_i8(%buf, %n, %init)
+    ret %r
+}
+
+func @d_smax_i8(%n: isize, %seed: i64, %init: i8) -> i8 {
+entry:
+    %buf = stackalloc.i8 96 [align(1)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i8 %buf, %i
+    %v = trunc.i8 %s2
+    store %fp, %v [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @smax_i8(%buf, %n, %init)
+    ret %r
+}
+
+func @d_umax_i16(%n: isize, %seed: i64, %init: i16) -> i16 {
+entry:
+    %buf = stackalloc.i16 96 [align(2)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i16 %buf, %i
+    %v = trunc.i16 %s2
+    store %fp, %v [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @umax_i16(%buf, %n, %init)
+    ret %r
+}
+
+func @d_smin_i16(%n: isize, %seed: i64, %init: i16) -> i16 {
+entry:
+    %buf = stackalloc.i16 96 [align(2)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i16 %buf, %i
+    %v = trunc.i16 %s2
+    store %fp, %v [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @smin_i16(%buf, %n, %init)
+    ret %r
+}
+
+func @d_smin_i64(%n: isize, %seed: i64, %init: i64) -> i64 {
+entry:
+    %buf = stackalloc.i64 96 [align(8)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i64 %buf, %i
+    %v = add %s2, 0
+    store %fp, %v [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @smin_i64(%buf, %n, %init)
+    ret %r
+}
+
+func @d_umax_i64(%n: isize, %seed: i64, %init: i64) -> i64 {
+entry:
+    %buf = stackalloc.i64 96 [align(8)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i64 %buf, %i
+    %v = add %s2, 0
+    store %fp, %v [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @umax_i64(%buf, %n, %init)
+    ret %r
+}
+
+func @d_umin_u32(%n: isize, %seed: i64, %init: i32) -> i32 {
+entry:
+    %buf = stackalloc.i32 96 [align(4)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i32 %buf, %i
+    %v = trunc.i32 %s2
+    store %fp, %v [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @umin_u32(%buf, %n, %init)
+    ret %r
+}
+
+func @d_fmin_f32(%n: isize, %seed: i64, %init: f32) -> f32 {
+entry:
+    %buf = stackalloc.f32 96 [align(4)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.f32 %buf, %i
+    %sel = and %s2, 15
+    %small = ashr %s2, 52
+    %num = sitofp.f32 %small
+    %lo = trunc.i32 %s2
+    %nb = or %lo, 0x7f800001
+    %nan = bitcast.f32 %nb
+    %nz = const.f32 bits<f32>(0x80000000)
+    %is0 = icmp.eq %sel, 0
+    %is1 = icmp.eq %sel, 1
+    %v1 = select %is1, %nz, %num
+    %v = select %is0, %nan, %v1
+    store %fp, %v [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @fmin_f32(%buf, %n, %init)
+    ret %r
+}
+
+func @d_fmax_f32(%n: isize, %seed: i64, %init: f32) -> f32 {
+entry:
+    %buf = stackalloc.f32 96 [align(4)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.f32 %buf, %i
+    %sel = and %s2, 15
+    %small = ashr %s2, 52
+    %num = sitofp.f32 %small
+    %lo = trunc.i32 %s2
+    %nb = or %lo, 0x7f800001
+    %nan = bitcast.f32 %nb
+    %nz = const.f32 bits<f32>(0x80000000)
+    %is0 = icmp.eq %sel, 0
+    %is1 = icmp.eq %sel, 1
+    %v1 = select %is1, %nz, %num
+    %v = select %is0, %nan, %v1
+    store %fp, %v [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @fmax_f32(%buf, %n, %init)
+    ret %r
+}
+
+func @d_fmin_f64(%n: isize, %seed: i64, %init: f64) -> f64 {
+entry:
+    %buf = stackalloc.f64 96 [align(8)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.f64 %buf, %i
+    %sel = and %s2, 15
+    %small = ashr %s2, 52
+    %num = sitofp.f64 %small
+    %lo = add %s2, 0
+    %nb = or %lo, 0x7ff0000000000001
+    %nan = bitcast.f64 %nb
+    %nz = const.f64 bits<f64>(0x8000000000000000)
+    %is0 = icmp.eq %sel, 0
+    %is1 = icmp.eq %sel, 1
+    %v1 = select %is1, %nz, %num
+    %v = select %is0, %nan, %v1
+    store %fp, %v [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @fmin_f64(%buf, %n, %init)
+    ret %r
+}
+
+func @d_fmax_f64(%n: isize, %seed: i64, %init: f64) -> f64 {
+entry:
+    %buf = stackalloc.f64 96 [align(8)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.f64 %buf, %i
+    %sel = and %s2, 15
+    %small = ashr %s2, 52
+    %num = sitofp.f64 %small
+    %lo = add %s2, 0
+    %nb = or %lo, 0x7ff0000000000001
+    %nan = bitcast.f64 %nb
+    %nz = const.f64 bits<f64>(0x8000000000000000)
+    %is0 = icmp.eq %sel, 0
+    %is1 = icmp.eq %sel, 1
+    %v1 = select %is1, %nz, %num
+    %v = select %is0, %nan, %v1
+    store %fp, %v [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @fmax_f64(%buf, %n, %init)
+    ret %r
+}
+
+func @d_fminnum_f32(%n: isize, %seed: i64, %init: f32) -> f32 {
+entry:
+    %buf = stackalloc.f32 96 [align(4)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.f32 %buf, %i
+    %sel = and %s2, 15
+    %small = ashr %s2, 52
+    %num = sitofp.f32 %small
+    %lo = trunc.i32 %s2
+    %nb = or %lo, 0x7f800001
+    %nan = bitcast.f32 %nb
+    %nz = const.f32 bits<f32>(0x80000000)
+    %is0 = icmp.eq %sel, 0
+    %is1 = icmp.eq %sel, 1
+    %v1 = select %is1, %nz, %num
+    %v = select %is0, %nan, %v1
+    store %fp, %v [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @fminnum_f32(%buf, %n, %init)
+    ret %r
+}
+
+func @d_fsum_f32(%n: isize, %seed: i64, %init: f32) -> f32 {
+entry:
+    %buf = stackalloc.f32 96 [align(4)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.f32 %buf, %i
+    %sel = and %s2, 15
+    %small = ashr %s2, 52
+    %num = sitofp.f32 %small
+    %lo = trunc.i32 %s2
+    %nb = or %lo, 0x7f800001
+    %nan = bitcast.f32 %nb
+    %nz = const.f32 bits<f32>(0x80000000)
+    %is0 = icmp.eq %sel, 0
+    %is1 = icmp.eq %sel, 1
+    %v1 = select %is1, %nz, %num
+    %v = select %is0, %nan, %v1
+    store %fp, %v [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @fsum_f32(%buf, %n, %init)
+    ret %r
+}
+
+func @d_eqsel_i32(%n: isize, %seed: i64, %init: i32) -> i32 {
+entry:
+    %buf = stackalloc.i32 96 [align(4)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i32 %buf, %i
+    %v = trunc.i32 %s2
+    store %fp, %v [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @eqsel_i32(%buf, %n, %init)
+    ret %r
+}
+
+func @d_mms_i32(%n: isize, %seed: i64, %init: i32) -> i32 {
+entry:
+    %buf = stackalloc.i32 96 [align(4)]
+    jump fill(0, %seed)
+fill(%i: isize, %s: i64):
+    %fc = icmp.slt %i, 96
+    branch %fc, fb, run
+fb:
+    %s13 = shl %s, 13
+    %t1 = xor %s, %s13
+    %t7 = lshr %t1, 7
+    %t2 = xor %t1, %t7
+    %t17 = shl %t2, 17
+    %s2 = xor %t2, %t17
+    %fp = ptrindex.i32 %buf, %i
+    %v = trunc.i32 %s2
+    store %fp, %v [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1, %s2)
+run:
+    %r = call @mms_i32(%buf, %n, %init)
+    ret %r
+}

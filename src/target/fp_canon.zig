@@ -6,14 +6,16 @@
 //! canonicalize such results with an explicit `isnan ? canonical : x` sequence.
 //!
 //! A NaN's payload/sign is only observable through bit-preserving uses (stores, returns, calls,
-//! block arguments, bitcasts, sign operations, lane moves, selects, ...). A use that only depends on
+//! bitcasts, sign operations, lane moves, selects, ...). A use that only depends on
 //! whether the operand is NaN — arithmetic that itself canonicalizes, comparisons, classification,
 //! FP-to-int conversions — yields identical results for every NaN encoding, so a value whose uses
-//! are all of that kind may skip canonicalization. Anything unknown counts as observing.
+//! are all of that kind may skip canonicalization. Anything unknown counts as observing. Block
+//! arguments copy bits without observing them; see `plan` for where canonicalization is placed.
 const std = @import("std");
 const module_mod = @import("../hir/module.zig");
 const opcodes = @import("../hir/opcodes.zig");
 const types_mod = @import("../hir/types.zig");
+const ids = @import("../core/ids.zig");
 
 pub const canonical_f32: u32 = 0x7fc0_0000;
 pub const canonical_f64: u64 = 0x7ff8_0000_0000_0000;
@@ -56,65 +58,396 @@ pub fn fpFormat(pool: *const types_mod.TypePool, ty: anytype) ?enum { f32, f64 }
     };
 }
 
-/// Returns, per HIR value index, whether the backend must canonicalize the value right after the
-/// instruction that defines it. Caller owns the returned slice.
-pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *const module_mod.Function) ![]bool {
-    const n = func.values.items.len;
-    const observed = try allocator.alloc(bool, n);
-    defer allocator.free(observed);
-    @memset(observed, false);
+pub const HoistNeeds = struct {
+    f32_scalar: bool = false,
+    f64_scalar: bool = false,
+    f32_vec: bool = false,
+    f64_vec: bool = false,
 
-    for (func.block_order.items) |bid| {
+    pub fn any(self: HoistNeeds) bool {
+        return self.f32_scalar or self.f64_scalar or self.f32_vec or self.f64_vec;
+    }
+};
+
+fn blockOrderPos(order: []const ids.BlockId, target: ids.BlockId) ?usize {
+    for (order, 0..) |b, i| {
+        if (ids.BlockId.eql(b, target)) return i;
+    }
+    return null;
+}
+
+/// Decides which canonical-NaN constants should be materialized once in the function entry block
+/// (M05P/P3.5). Zero heap allocation: hoists a kind when at least one canonicalization of that kind
+/// sits inside a layout loop (back-edge interval) or when 2+ canonicalizations of that kind appear
+/// in the function. Never hoists if any edge targets `block_order[0]` (entry loop header).
+pub fn computeHoistNeeds(
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    nan_plan: []const bool,
+) HoistNeeds {
+    var any_needed = false;
+    for (nan_plan) |v| {
+        if (v) {
+            any_needed = true;
+            break;
+        }
+    }
+    if (!any_needed) return .{};
+
+    const Interval = struct { lo: usize, hi: usize };
+    var intervals: [64]Interval = undefined;
+    var interval_count: usize = 0;
+    var overflow = false;
+
+    const order = func.block_order.items;
+    for (order, 0..) |bid, cur_pos| {
         const blk = &func.blocks.items[bid.toIndex().?];
         if (!blk.alive) continue;
         for (blk.insts.items) |iid| {
-            const inst = func.insts.items[iid.toIndex().?];
-            if (!inst.alive) continue;
-            const op = opcodes.fromId(inst.opcode) orelse return error.InvalidOpcode;
-            const insensitive = nanInsensitiveUse(op);
-            if (func.instRichOperands(iid)) |rich| {
-                for (rich) |o| {
-                    if (o == .value and !insensitive) markValue(observed, o.value);
+            if (!func.insts.items[iid.toIndex().?].alive) continue;
+            const checkEdge = struct {
+                fn handle(
+                    ord: []const ids.BlockId,
+                    src_pos: usize,
+                    target: ids.BlockId,
+                    ivs: *[64]Interval,
+                    cnt: *usize,
+                    ovf: *bool,
+                ) bool {
+                    const t_pos = blockOrderPos(ord, target) orelse return true;
+                    if (t_pos == 0) return false;
+                    if (t_pos <= src_pos) {
+                        if (cnt.* < ivs.len) {
+                            ivs[cnt.*] = .{ .lo = t_pos, .hi = src_pos };
+                            cnt.* += 1;
+                        } else {
+                            ovf.* = true;
+                        }
+                    }
+                    return true;
                 }
-            } else if (func.instOperands(iid)) |vals| {
-                if (!insensitive) for (vals) |v| markValue(observed, v);
-            }
-            // Block arguments transfer bits unchanged: always observing.
-            const extra = func.instExtra(iid) orelse .none;
-            switch (extra) {
-                .jump => |edge| markEdge(func, edge, observed),
+            }.handle;
+            switch (func.instExtra(iid) orelse .none) {
+                .jump => |edge| {
+                    if (!checkEdge(order, cur_pos, edge.target, &intervals, &interval_count, &overflow)) return .{};
+                },
                 .branch => |br| {
-                    markEdge(func, br.then_edge, observed);
-                    markEdge(func, br.else_edge, observed);
+                    if (!checkEdge(order, cur_pos, br.then_edge.target, &intervals, &interval_count, &overflow)) return .{};
+                    if (!checkEdge(order, cur_pos, br.else_edge.target, &intervals, &interval_count, &overflow)) return .{};
                 },
                 .switch_data => |sw| {
-                    markEdge(func, sw.default_edge, observed);
-                    for (sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items)) |c| markEdge(func, c.edge, observed);
+                    if (!checkEdge(order, cur_pos, sw.default_edge.target, &intervals, &interval_count, &overflow)) return .{};
+                    for (sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items)) |c| {
+                        if (!checkEdge(order, cur_pos, c.edge.target, &intervals, &interval_count, &overflow)) return .{};
+                    }
                 },
                 else => {},
             }
         }
     }
 
-    const need = try allocator.alloc(bool, n);
-    errdefer allocator.free(need);
-    @memset(need, false);
+    var counts: [4]u32 = .{ 0, 0, 0, 0 }; // f32_scalar, f64_scalar, f32_vec, f64_vec
+    var in_loop_kind: [4]bool = .{ false, false, false, false };
+
+    const recordValue = struct {
+        fn add(
+            m: *const module_mod.Module,
+            f: *const module_mod.Function,
+            plan_slice: []const bool,
+            vid: ids.ValueId,
+            in_lp: bool,
+            cnts: *[4]u32,
+            lp_k: *[4]bool,
+        ) void {
+            const idx = vid.toIndex() orelse return;
+            if (idx >= plan_slice.len or !plan_slice[idx]) return;
+            const td = m.types.get(f.values.items[idx].ty) orelse return;
+            switch (td) {
+                .f32 => {
+                    cnts[0] += 1;
+                    if (in_lp) lp_k[0] = true;
+                },
+                .f64 => {
+                    cnts[1] += 1;
+                    if (in_lp) lp_k[1] = true;
+                },
+                .vec => |v| {
+                    const elem = m.types.get(v.elem) orelse return;
+                    const eb: u32 = switch (elem) {
+                        .f32 => 32,
+                        .f64 => 64,
+                        else => return,
+                    };
+                    const k: usize = if (eb == 64) 3 else 2;
+                    cnts[k] += if (eb * v.lanes == 256) 2 else 1;
+                    if (in_lp) lp_k[k] = true;
+                },
+                else => {},
+            }
+        }
+    }.add;
+
+    for (order, 0..) |bid, pos| {
+        const blk = &func.blocks.items[bid.toIndex().?];
+        if (!blk.alive) continue;
+        var in_loop = false;
+        if (overflow) {
+            in_loop = pos > 0;
+        } else {
+            for (intervals[0..interval_count]) |iv| {
+                if (iv.lo <= pos and pos <= iv.hi) {
+                    in_loop = true;
+                    break;
+                }
+            }
+        }
+        for (blk.params.items) |bp| recordValue(mod, func, nan_plan, bp, in_loop, &counts, &in_loop_kind);
+        for (blk.insts.items) |iid| {
+            if (!func.insts.items[iid.toIndex().?].alive) continue;
+            const results = func.instResults(iid) orelse continue;
+            for (results) |r| recordValue(mod, func, nan_plan, r, in_loop, &counts, &in_loop_kind);
+        }
+    }
+
+    return .{
+        .f32_scalar = in_loop_kind[0] or counts[0] >= 2,
+        .f64_scalar = in_loop_kind[1] or counts[1] >= 2,
+        .f32_vec = in_loop_kind[2] or counts[2] >= 2,
+        .f64_vec = in_loop_kind[3] or counts[3] >= 2,
+    };
+}
+
+/// Returns, per HIR value index, whether the backend must canonicalize that value. For the
+/// result of a NaN-producing instruction the canonicalization goes right after its definition; for
+/// a block parameter it goes at the start of its block, before the block's first instruction.
+/// Caller owns the returned slice.
+///
+/// Placement (M05P/P3.5): an edge copies bits without observing them, so a possibly
+/// non-canonical ("raw") value may travel through block parameters and be canonicalized only where
+/// a bit-observing use reads it. Canonicalizing a parameter at block entry rewrites whatever
+/// arrived, so it is only allowed for "canon-safe" parameters, whose every incoming argument is a
+/// NaN-producing result, a literal that is not a non-canonical NaN, or another canon-safe
+/// parameter. An argument flowing into any other parameter (e.g. one also fed by a load or a
+/// bitcast, whose NaN bits must survive) is observed by that edge and canonicalized at its
+/// definition, as before. A loop accumulator that is only combined arithmetically and then
+/// returned after the loop is thus canonicalized once at the exit block, not on every iteration.
+pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *const module_mod.Function) ![]bool {
+    const n = func.values.items.len;
+    const observed = try allocator.alloc(bool, n);
+    defer allocator.free(observed);
+    @memset(observed, false);
+    const raw = try allocator.alloc(bool, n);
+    defer allocator.free(raw);
+    @memset(raw, false);
+    const safe = try allocator.alloc(bool, n);
+    defer allocator.free(safe);
+    @memset(safe, false);
+    // M05P/P4.2: `splat` copies its scalar's bits into every lane, so a splat is canon-safe exactly
+    // while its operand is (refined with the parameters below). A vector accumulator started from
+    // a splatted identity can then be canonicalized where it is observed, not on every iteration.
+    const Splat = struct { res: ids.ValueId, op: module_mod.Operand };
+    var splats: std.ArrayList(Splat) = .empty;
+    defer splats.deinit(allocator);
+
+    // Direct uses, raw results and canon-safe definitions.
     for (func.block_order.items) |bid| {
         const blk = &func.blocks.items[bid.toIndex().?];
         if (!blk.alive) continue;
+        for (blk.params.items) |bp| setValue(safe, bp, true); // optimistic; refined below
         for (blk.insts.items) |iid| {
             const inst = func.insts.items[iid.toIndex().?];
             if (!inst.alive) continue;
             const op = opcodes.fromId(inst.opcode) orelse return error.InvalidOpcode;
-            if (!producesArithNan(op)) continue;
-            for (func.instResults(iid) orelse &.{}) |r| {
-                const ri = r.toIndex() orelse continue;
-                if (ri >= n) continue;
-                if (observed[ri] and fpFormat(&mod.types, func.values.items[ri].ty) != null) need[ri] = true;
+            const insensitive = nanInsensitiveUse(op);
+            const rich = func.instRichOperands(iid);
+            if (rich) |ops| {
+                for (ops) |o| {
+                    if (o == .value and !insensitive) markValue(observed, o.value);
+                }
+            } else if (func.instOperands(iid)) |vals| {
+                if (!insensitive) for (vals) |v| markValue(observed, v);
+            }
+            const results = func.instResults(iid) orelse &.{};
+            if (producesArithNan(op)) {
+                for (results) |r| {
+                    setValue(safe, r, true);
+                    if (r.toIndex()) |ri| {
+                        if (ri < n and fpFormat(&mod.types, func.values.items[ri].ty) != null) raw[ri] = true;
+                    }
+                }
+            } else if (op == .splat and results.len == 1 and rich != null and rich.?.len == 1) {
+                setValue(safe, results[0], true); // optimistic; refined below
+                try splats.append(allocator, .{ .res = results[0], .op = rich.?[0] });
+            } else if (op == .const_op and results.len == 1) {
+                const lit_ok = if (rich) |ops| ops.len == 1 and ops[0] == .literal and literalCanonSafe(&mod.types, ops[0].literal) else false;
+                setValue(safe, results[0], lit_ok);
             }
         }
     }
+
+    // Greatest fixpoint: a parameter stays canon-safe only while every incoming argument is, a
+    // splat only while its operand is.
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (splats.items) |sp| {
+            const ri = sp.res.toIndex() orelse continue;
+            if (ri < n and safe[ri] and !operandSafe(&mod.types, safe, sp.op)) {
+                safe[ri] = false;
+                changed = true;
+            }
+        }
+        var it: EdgeIter = .{ .func = func };
+        while (try it.next()) |e| {
+            for (e.args, e.params) |arg, p| {
+                const pi = p.toIndex() orelse continue;
+                if (pi < n and safe[pi] and !operandSafe(&mod.types, safe, arg)) {
+                    safe[pi] = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    // Edges into parameters that cannot be canonicalized at entry observe their arguments.
+    {
+        var it: EdgeIter = .{ .func = func };
+        while (try it.next()) |e| {
+            for (e.args, e.params) |arg, p| {
+                const pi = p.toIndex() orelse continue;
+                if (pi < n and !safe[pi] and arg == .value) markValue(observed, arg.value);
+            }
+        }
+    }
+
+    // Propagate rawness to canon-safe parameters until nothing changes (monotone).
+    changed = true;
+    while (changed) {
+        changed = false;
+        var it: EdgeIter = .{ .func = func };
+        while (try it.next()) |e| {
+            for (e.args, e.params) |arg, p| {
+                if (arg != .value or !rawOut(observed, raw, arg.value)) continue;
+                const pi = p.toIndex() orelse continue;
+                if (pi < n and safe[pi] and !raw[pi]) {
+                    raw[pi] = true;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    const need = try allocator.alloc(bool, n);
+    errdefer allocator.free(need);
+    for (need, raw, observed) |*d, r, o| d.* = r and o;
     return need;
+}
+
+/// Iterates the (arguments, target parameters) pairs of every edge of the live blocks.
+const EdgeIter = struct {
+    func: *const module_mod.Function,
+    blk_pos: usize = 0,
+    inst_pos: usize = 0,
+    edges: [2]module_mod.Edge = undefined,
+    edge_count: usize = 0,
+    edge_pos: usize = 0,
+    cases: []const module_mod.SwitchCase = &.{},
+    case_pos: usize = 0,
+
+    const Item = struct { args: []const module_mod.Operand, params: []const ids.ValueId };
+
+    fn next(self: *EdgeIter) !?Item {
+        const f = self.func;
+        while (true) {
+            if (self.edge_pos < self.edge_count) {
+                self.edge_pos += 1;
+                return try item(f, self.edges[self.edge_pos - 1]);
+            }
+            if (self.case_pos < self.cases.len) {
+                self.case_pos += 1;
+                return try item(f, self.cases[self.case_pos - 1].edge);
+            }
+            if (self.blk_pos >= f.block_order.items.len) return null;
+            const blk = &f.blocks.items[f.block_order.items[self.blk_pos].toIndex().?];
+            if (!blk.alive or self.inst_pos >= blk.insts.items.len) {
+                self.blk_pos += 1;
+                self.inst_pos = 0;
+                continue;
+            }
+            const iid = blk.insts.items[self.inst_pos];
+            self.inst_pos += 1;
+            if (!f.insts.items[iid.toIndex().?].alive) continue;
+            self.edge_count = 0;
+            self.edge_pos = 0;
+            self.cases = &.{};
+            self.case_pos = 0;
+            switch (f.instExtra(iid) orelse .none) {
+                .jump => |edge| {
+                    self.edges[0] = edge;
+                    self.edge_count = 1;
+                },
+                .branch => |br| {
+                    self.edges = .{ br.then_edge, br.else_edge };
+                    self.edge_count = 2;
+                },
+                .switch_data => |sw| {
+                    self.edges[0] = sw.default_edge;
+                    self.edge_count = 1;
+                    self.cases = sw.cases.slice(module_mod.SwitchCase, f.switch_cases.items);
+                },
+                else => {},
+            }
+        }
+    }
+
+    fn item(f: *const module_mod.Function, edge: module_mod.Edge) !Item {
+        const ti = edge.target.toIndex() orelse return error.InvalidEdge;
+        if (ti >= f.blocks.items.len) return error.InvalidEdge;
+        const params = f.blocks.items[ti].params.items;
+        const args = edge.args.slice(module_mod.Operand, f.edge_arg_pool.items);
+        if (args.len != params.len) return error.InvalidEdge;
+        return .{ .args = args, .params = params };
+    }
+};
+
+/// Whether canonicalizing a value equal to this literal is the identity: anything but a
+/// non-canonical f32/f64 NaN (integer, boolean, null and f16/bf16 literals are never canonicalized
+/// by this plan).
+fn literalCanonSafe(pool: *const types_mod.TypePool, lit: module_mod.Literal) bool {
+    return switch (lit) {
+        .float_f64 => |f| !std.math.isNan(f) or @as(u64, @bitCast(f)) == canonical_f64,
+        .float_bits => |fb| switch (fpFormat(pool, fb.ty) orelse return true) {
+            .f32 => blk: {
+                if (fb.bits >> 32 != 0) break :blk false;
+                const b: u32 = @truncate(fb.bits);
+                break :blk !std.math.isNan(@as(f32, @bitCast(b))) or b == canonical_f32;
+            },
+            .f64 => !std.math.isNan(@as(f64, @bitCast(fb.bits))) or fb.bits == canonical_f64,
+        },
+        else => true,
+    };
+}
+
+fn operandSafe(pool: *const types_mod.TypePool, safe: []const bool, o: module_mod.Operand) bool {
+    return switch (o) {
+        .value => |v| blk: {
+            const vi = v.toIndex() orelse break :blk false;
+            break :blk vi < safe.len and safe[vi];
+        },
+        .literal => |lit| literalCanonSafe(pool, lit),
+    };
+}
+
+fn setValue(arr: []bool, v: anytype, x: bool) void {
+    const vi = v.toIndex() orelse return;
+    if (vi < arr.len) arr[vi] = x;
+}
+
+/// A value leaves its definition (or block entry) still raw when it is raw and nothing there
+/// canonicalizes it, i.e. it has no bit-observing use of its own.
+fn rawOut(observed: []const bool, raw: []const bool, v: anytype) bool {
+    const vi = v.toIndex() orelse return false;
+    return vi < raw.len and raw[vi] and !observed[vi];
 }
 
 fn markValue(observed: []bool, v: anytype) void {
@@ -122,13 +455,9 @@ fn markValue(observed: []bool, v: anytype) void {
     if (vi < observed.len) observed[vi] = true;
 }
 
-fn markEdge(func: *const module_mod.Function, edge: module_mod.Edge, observed: []bool) void {
-    for (edge.args.slice(module_mod.Operand, func.edge_arg_pool.items)) |arg| {
-        if (arg == .value) markValue(observed, arg.value);
-    }
-}
-
-test "plan canonicalizes only NaN-producing FP values with bit-observing uses" {
+/// Test helper: plans `src` (one function) and returns `need` in definition order — for each
+/// block in layout order its parameters, then its instruction results.
+fn planInOrder(src: [:0]const u8, out: []bool) !usize {
     const context = @import("../core/context.zig");
     const parser = @import("../hir/parser.zig");
     const verifier = @import("../hir/verifier.zig");
@@ -137,7 +466,40 @@ test "plan canonicalizes only NaN-producing FP values with bit-observing uses" {
     defer ctx.deinit() catch unreachable;
     var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
     defer diags.deinit();
-    var mod = try parser.parse(&ctx,
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const func = &mod.functions.items[0];
+    const need = try plan(std.testing.allocator, &mod, func);
+    defer std.testing.allocator.free(need);
+    var k: usize = 0;
+    for (func.block_order.items) |bid| {
+        const blk = &func.blocks.items[bid.toIndex().?];
+        for (blk.params.items) |p| {
+            out[k] = need[p.toIndex().?];
+            k += 1;
+        }
+        for (blk.insts.items) |iid| {
+            for (func.instResults(iid) orelse &.{}) |r| {
+                out[k] = need[r.toIndex().?];
+                k += 1;
+            }
+        }
+    }
+    return k;
+}
+
+fn expectPlan(src: [:0]const u8, expected: []const bool) !void {
+    var got: [64]bool = undefined;
+    const k = try planInOrder(src, &got);
+    try std.testing.expectEqual(expected.len, k);
+    try std.testing.expectEqualSlices(bool, expected, got[0..k]);
+}
+
+test "plan canonicalizes only NaN-producing FP values with bit-observing uses" {
+    // Order: m s c q n r k t (entry), v (x param), w.
+    // %s and %t only reach %v, which is merely added: no canonicalization on the edges (P3.5).
+    try expectPlan(
         \\hir 0.1
         \\module @canon
         \\func @f(%a: f64, %b: f64, %p: ptr<host>) -> f64 {
@@ -156,24 +518,333 @@ test "plan canonicalizes only NaN-producing FP values with bit-observing uses" {
         \\    %w = fadd %v, %k
         \\    ret %w
         \\}
-    , &diags);
-    defer mod.deinit();
-    try verifier.verify(&mod, &diags, .{});
-    const func = &mod.functions.items[0];
-    const need = try plan(std.testing.allocator, &mod, func);
-    defer std.testing.allocator.free(need);
-    // Results in definition order: m s c q n r k t (entry), w (x).
-    const expected = [_]bool{ false, true, false, true, false, true, false, true, true };
-    var got: [expected.len]bool = undefined;
-    var k: usize = 0;
-    for (func.block_order.items) |bid| {
-        for (func.blocks.items[bid.toIndex().?].insts.items) |iid| {
-            for (func.instResults(iid) orelse &.{}) |r| {
-                got[k] = need[r.toIndex().?];
-                k += 1;
+    , &.{ false, false, false, true, false, true, false, false, false, true });
+}
+
+test "P3.5 plan: loop accumulator is canonicalized once at the exit block, not per iteration" {
+    // Order: z (entry), i acc go (lp), px xv m acc1 i1 (body), r bits (done): only %r.
+    try expectPlan(
+        \\hir 0.1
+        \\module @dot
+        \\func @f(%a: ptr<host>, %n: isize) -> i64 {
+        \\entry:
+        \\    %z = const.f64 0.0
+        \\    jump lp(0, %z)
+        \\lp(%i: isize, %acc: f64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%acc)
+        \\body:
+        \\    %px = ptrindex.f64 %a, %i
+        \\    %xv = load.f64 %px [align(8)]
+        \\    %m = fmul %xv, %xv
+        \\    %acc1 = fadd %acc, %m
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %acc1)
+        \\done(%r: f64):
+        \\    %bits = bitcast.i64 %r
+        \\    ret %bits
+        \\}
+    , &.{ false, false, false, false, false, false, false, false, false, true, false });
+}
+
+test "M05P/P4.2 plan: a vector accumulator started from a splatted identity is canonicalized once after the loop; a splat of bit-preserved data is not canon-safe" {
+    // Order: inf sp (entry), i acc go (lp), px x m i1 (body), r b (done): only %r.
+    try expectPlan(
+        \\hir 0.1
+        \\module @vmin
+        \\func @f(%a: ptr<host>, %n: isize) -> vec<4, f32> {
+        \\entry:
+        \\    %inf = const.f32 inf
+        \\    %sp = splat.vec<4, f32> %inf
+        \\    jump lp(0, %sp)
+        \\lp(%i: isize, %acc: vec<4, f32>):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%acc)
+        \\body:
+        \\    %px = ptrindex.f32 %a, %i
+        \\    %x = load.vec<4, f32> %px [align(4)]
+        \\    %m = fmin %acc, %x
+        \\    %i1 = add %i, 4
+        \\    jump lp(%i1, %m)
+        \\done(%r: vec<4, f32>):
+        \\    ret %r
+        \\}
+    , &.{ false, false, false, false, false, false, false, false, false, true });
+    // The splat of a loaded scalar carries that scalar's NaN bits: the accumulator parameter is not
+    // canon-safe, so the `fmin` result is canonicalized at its definition (the edge observes it).
+    try expectPlan(
+        \\hir 0.1
+        \\module @vmin2
+        \\func @f(%a: ptr<host>, %n: isize) -> vec<4, f32> {
+        \\entry:
+        \\    %s0 = load.f32 %a [align(4)]
+        \\    %sp = splat.vec<4, f32> %s0
+        \\    jump lp(0, %sp)
+        \\lp(%i: isize, %acc: vec<4, f32>):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%acc)
+        \\body:
+        \\    %px = ptrindex.f32 %a, %i
+        \\    %x = load.vec<4, f32> %px [align(4)]
+        \\    %m = fmin %acc, %x
+        \\    %i1 = add %i, 4
+        \\    jump lp(%i1, %m)
+        \\done(%r: vec<4, f32>):
+        \\    ret %r
+        \\}
+    , &.{ false, false, false, false, false, false, false, true, false, false });
+}
+
+test "P3.5 plan: a parameter observed inside the loop is canonicalized at the loop header" {
+    // Order: z (entry), i acc go (lp), px (body: store observes %acc), acc1 i1, r bits (done).
+    try expectPlan(
+        \\hir 0.1
+        \\module @hdr
+        \\func @f(%a: ptr<host>, %n: isize) -> i64 {
+        \\entry:
+        \\    %z = const.f64 0.0
+        \\    jump lp(0, %z)
+        \\lp(%i: isize, %acc: f64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%acc)
+        \\body:
+        \\    %px = ptrindex.f64 %a, %i
+        \\    store %px, %acc [align(8)]
+        \\    %acc1 = fadd %acc, %acc
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %acc1)
+        \\done(%r: f64):
+        \\    %bits = bitcast.i64 %r
+        \\    ret %bits
+        \\}
+    , &.{ false, false, true, false, false, false, false, false, false });
+}
+
+test "P3.5 plan: a parameter also fed by bit-preserved data is never canonicalized at entry" {
+    // %x carries an input NaN payload that HIR requires to survive the edge, so %v is not
+    // canon-safe: the raw %s is canonicalized at its definition instead.
+    // Order: x s (entry), v bits (j).
+    try expectPlan(
+        \\hir 0.1
+        \\module @mixed
+        \\func @f(%a: i64, %c: bool) -> i64 {
+        \\entry:
+        \\    %x = bitcast.f64 %a
+        \\    %s = fadd %x, %x
+        \\    branch %c, j(%s), j(%x)
+        \\j(%v: f64):
+        \\    %bits = bitcast.i64 %v
+        \\    ret %bits
+        \\}
+    , &.{ false, true, false, false });
+}
+
+test "P3.5 plan: non-canonical NaN literals block entry canonicalization, canonical ones do not" {
+    // Order: lp(i acc) go, body(acc1 i1), done(r bits). Entry has no values.
+    const tmpl_bad =
+        \\hir 0.1
+        \\module @lit
+        \\func @f(%n: i64) -> i32 {
+        \\entry:
+        \\    jump lp(0, bits<f32>(0x7fc00001))
+        \\lp(%i: i64, %acc: f32):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%acc)
+        \\body:
+        \\    %acc1 = fadd %acc, %acc
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %acc1)
+        \\done(%r: f32):
+        \\    %bits = bitcast.i32 %r
+        \\    ret %bits
+        \\}
+    ;
+    // The payload literal must reach %r unchanged when %n <= 0: %acc1 canonicalized per def.
+    try expectPlan(tmpl_bad, &.{ false, false, false, true, false, false, false });
+    const tmpl_ok =
+        \\hir 0.1
+        \\module @lit
+        \\func @f(%n: i64) -> i32 {
+        \\entry:
+        \\    jump lp(0, bits<f32>(0x7fc00000))
+        \\lp(%i: i64, %acc: f32):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%acc)
+        \\body:
+        \\    %acc1 = fadd %acc, %acc
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %acc1)
+        \\done(%r: f32):
+        \\    %bits = bitcast.i32 %r
+        \\    ret %bits
+        \\}
+    ;
+    try expectPlan(tmpl_ok, &.{ false, false, false, false, false, true, false });
+}
+
+test "P3.5 plan: rawness flows through a chain of parameters to the observing one" {
+    // Order: s (entry), p (b1), q bits (b2).
+    try expectPlan(
+        \\hir 0.1
+        \\module @chain
+        \\func @f(%x: f32) -> i32 {
+        \\entry:
+        \\    %s = fsqrt %x
+        \\    jump b1(%s)
+        \\b1(%p: f32):
+        \\    jump b2(%p)
+        \\b2(%q: f32):
+        \\    %bits = bitcast.i32 %q
+        \\    ret %bits
+        \\}
+    , &.{ false, false, true, false });
+}
+
+test "M05P/P3.5 computeHoistNeeds: single exit skipped, in-loop & repeated hoisted, entry-loop guarded" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const diag = @import("../core/diag.zig");
+
+    const analyze = struct {
+        fn run(src: [:0]const u8) !HoistNeeds {
+            var ctx = context.Context.init(std.testing.allocator, .{});
+            defer ctx.deinit() catch unreachable;
+            var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+            defer diags.deinit();
+            var mod = try parser.parse(&ctx, src, &diags);
+            defer mod.deinit();
+            try verifier.verify(&mod, &diags, .{});
+            const func = &mod.functions.items[0];
+            const p = try plan(std.testing.allocator, &mod, func);
+            defer std.testing.allocator.free(p);
+            return computeHoistNeeds(&mod, func, p);
+        }
+    }.run;
+
+    // 1. Single exit-block canonicalization -> NOT hoisted (acc starts from canonical literal 0.0).
+    const h_exit = try analyze(
+        \\hir 0.1
+        \\module @t1
+        \\func @f(%n: i64, %x: f64) -> i64 {
+        \\entry:
+        \\    jump lp(0, 0.0)
+        \\lp(%i: i64, %acc: f64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%acc)
+        \\body:
+        \\    %acc1 = fadd %acc, %x
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %acc1)
+        \\done(%r: f64):
+        \\    %bits = bitcast.i64 %r
+        \\    ret %bits
+        \\}
+    );
+    try std.testing.expect(!h_exit.any());
+
+    // 2. In-loop canonicalization (observed via bitcast inside loop) -> hoisted.
+    const h_loop = try analyze(
+        \\hir 0.1
+        \\module @t2
+        \\func @f(%n: i64, %x: f32) -> i32 {
+        \\entry:
+        \\    jump lp(0, 0)
+        \\lp(%i: i64, %sum: i32):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%sum)
+        \\body:
+        \\    %s = fadd %x, %x
+        \\    %bs = bitcast.i32 %s
+        \\    %sum1 = add %sum, %bs
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %sum1)
+        \\done(%r: i32):
+        \\    ret %r
+        \\}
+    );
+    try std.testing.expect(h_loop.f32_scalar);
+    try std.testing.expect(!h_loop.f64_scalar and !h_loop.f32_vec and !h_loop.f64_vec);
+
+    // 3. Two non-loop canonicalizations -> hoisted.
+    const h_two = try analyze(
+        \\hir 0.1
+        \\module @t3
+        \\func @f(%x: f64, %y: f64) -> i64 {
+        \\entry:
+        \\    %a = fadd %x, %x
+        \\    %b = fadd %y, %y
+        \\    %ba = bitcast.i64 %a
+        \\    %bb = bitcast.i64 %b
+        \\    %s = add %ba, %bb
+        \\    ret %s
+        \\}
+    );
+    try std.testing.expect(h_two.f64_scalar);
+
+    // 4. In-loop vec<4, f32> canonicalization -> hoisted.
+    const h_vec = try analyze(
+        \\hir 0.1
+        \\module @t4
+        \\requires [simd]
+        \\func @f(%n: i64, %x: vec<4, f32>) -> i32 {
+        \\entry:
+        \\    jump lp(0, 0)
+        \\lp(%i: i64, %sum: i32):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%sum)
+        \\body:
+        \\    %s = fadd %x, %x
+        \\    %e = extractlane %s, 0
+        \\    %be = bitcast.i32 %e
+        \\    %sum1 = add %sum, %be
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %sum1)
+        \\done(%r: i32):
+        \\    ret %r
+        \\}
+    );
+    try std.testing.expect(h_vec.f32_vec);
+
+    // 5. Defensive guard: even if a CFG has a back-edge targeting block_order[0], NEVER hoist.
+    {
+        var ctx = context.Context.init(std.testing.allocator, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx,
+            \\hir 0.1
+            \\module @t5
+            \\func @f(%n: i64, %x: f32) -> i32 {
+            \\entry:
+            \\    jump lp(0, 0)
+            \\lp(%i: i64, %sum: i32):
+            \\    %go = icmp.slt %i, %n
+            \\    branch %go, body, done(%sum)
+            \\body:
+            \\    %s = fadd %x, %x
+            \\    %bs = bitcast.i32 %s
+            \\    %sum1 = add %sum, %bs
+            \\    %i1 = add %i, 1
+            \\    jump lp(%i1, %sum1)
+            \\done(%r: i32):
+            \\    ret %r
+            \\}
+        , &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        const func = &mod.functions.items[0];
+        const p = try plan(std.testing.allocator, &mod, func);
+        defer std.testing.allocator.free(p);
+        // Point the latch jump in `body` at block_order[0] (`entry`) to exercise the t_pos == 0 guard.
+        const entry_bid = func.block_order.items[0];
+        for (func.blocks.items[func.block_order.items[2].toIndex().?].insts.items) |iid| {
+            const idx = iid.toIndex().?;
+            if (func.inst_extras.items[idx] == .jump) {
+                func.inst_extras.items[idx].jump.target = entry_bid;
             }
         }
+        const h_entry = computeHoistNeeds(&mod, func, p);
+        try std.testing.expect(!h_entry.any());
     }
-    try std.testing.expectEqual(expected.len, k);
-    try std.testing.expectEqualSlices(bool, &expected, &got);
 }

@@ -300,10 +300,14 @@ const Parser = struct {
             _ = try self.expect(.l_paren, "'('");
             var params: std.ArrayList(ids.TypeId) = .empty;
             defer params.deinit(self.ctx.allocator);
+            var param_exts: std.ArrayList(types.AbiExt) = .empty;
+            defer param_exts.deinit(self.ctx.allocator);
             if (self.peek().kind != .r_paren) {
                 while (true) {
                     const p = try self.parseType(false);
+                    const p_ext = try self.parseOptionalAbiExt();
                     try params.append(self.ctx.allocator, p);
+                    try param_exts.append(self.ctx.allocator, p_ext);
                     if (self.peek().kind == .comma) {
                         _ = self.advance();
                     } else break;
@@ -314,13 +318,15 @@ const Parser = struct {
 
             var results: std.ArrayList(ids.TypeId) = .empty;
             defer results.deinit(self.ctx.allocator);
-            try self.parseResultTypes(&results);
+            var result_exts: std.ArrayList(types.AbiExt) = .empty;
+            defer result_exts.deinit(self.ctx.allocator);
+            try self.parseResultTypes(&results, &result_exts);
 
             _ = try self.expect(.comma, "','");
             const cc_tok = try self.expect(.ident, "calling convention");
             const cc = try self.parseCallingConv(cc_tok);
             _ = try self.expect(.r_angle, "'>'");
-            return try self.mod.types.internFnPtr(params.items, results.items, cc);
+            return try self.mod.types.internFnPtrExt(params.items, param_exts.items, results.items, result_exts.items, cc);
         }
 
         return self.fail("HIR-E005", error.SyntaxError, head_tok.span, "unknown type '{s}'", .{name});
@@ -337,18 +343,43 @@ const Parser = struct {
         return self.fail("HIR-E009", error.SyntaxError, tok.span, "unknown calling convention '{s}'", .{tok.lexeme});
     }
 
-    fn parseResultTypes(self: *Parser, out: *std.ArrayList(ids.TypeId)) ParseError!void {
+    fn parseOptionalAbiExt(self: *Parser) ParseError!types.AbiExt {
+        if (self.peek().kind != .l_bracket) return .none;
+        const next_tok = self.peekAt(1);
+        if (next_tok.kind != .ident) return .none;
+        const ext: types.AbiExt = if (std.mem.eql(u8, next_tok.lexeme, "signext"))
+            .signext
+        else if (std.mem.eql(u8, next_tok.lexeme, "zeroext"))
+            .zeroext
+        else
+            return .none;
+        const lb = self.advance();
+        try self.enterNesting(lb.span);
+        defer self.leaveNesting();
+        _ = self.advance();
+        if (self.peek().kind != .r_bracket) {
+            return self.fail("HIR-E009", error.SyntaxError, self.peek().span, "expected ']' after ABI extension attribute (only one of signext/zeroext allowed)", .{});
+        }
+        _ = self.advance();
+        return ext;
+    }
+
+    fn parseResultTypes(self: *Parser, out: *std.ArrayList(ids.TypeId), out_exts: *std.ArrayList(types.AbiExt)) ParseError!void {
         if (self.peek().kind == .l_paren) {
             const lp = self.advance();
             try self.enterNesting(lp.span);
             defer self.leaveNesting();
 
             const first = try self.parseType(false);
+            const first_ext = try self.parseOptionalAbiExt();
             try out.append(self.ctx.allocator, first);
+            try out_exts.append(self.ctx.allocator, first_ext);
             _ = try self.expect(.comma, "',' in multi-result signature");
             while (true) {
                 const ty = try self.parseType(false);
+                const ty_ext = try self.parseOptionalAbiExt();
                 try out.append(self.ctx.allocator, ty);
+                try out_exts.append(self.ctx.allocator, ty_ext);
                 if (self.peek().kind == .comma) {
                     _ = self.advance();
                 } else break;
@@ -357,8 +388,12 @@ const Parser = struct {
             return;
         }
         const single = try self.parseType(true);
+        const single_ext = try self.parseOptionalAbiExt();
         if (!ids.TypeId.eql(single, types.TypePool.void_id)) {
             try out.append(self.ctx.allocator, single);
+            try out_exts.append(self.ctx.allocator, single_ext);
+        } else if (single_ext != .none) {
+            return self.fail("HIR-E021", error.SyntaxError, self.peek().span, "void result cannot carry signext/zeroext attribute", .{});
         }
     }
 
@@ -727,6 +762,8 @@ const Parser = struct {
         defer param_names.deinit(self.ctx.allocator);
         var param_types: std.ArrayList(ids.TypeId) = .empty;
         defer param_types.deinit(self.ctx.allocator);
+        var param_exts: std.ArrayList(types.AbiExt) = .empty;
+        defer param_exts.deinit(self.ctx.allocator);
 
         if (self.peek().kind != .r_paren) {
             while (true) {
@@ -741,8 +778,10 @@ const Parser = struct {
                 }
                 _ = try self.expect(.colon, "':'");
                 const p_ty = try self.parseType(false);
+                const p_ext = try self.parseOptionalAbiExt();
                 try param_names.append(self.ctx.allocator, p_name.lexeme);
                 try param_types.append(self.ctx.allocator, p_ty);
+                try param_exts.append(self.ctx.allocator, p_ext);
                 if (self.peek().kind == .comma) {
                     _ = self.advance();
                 } else break;
@@ -754,7 +793,9 @@ const Parser = struct {
         _ = try self.expect(.arrow, "'->'");
         var result_types: std.ArrayList(ids.TypeId) = .empty;
         defer result_types.deinit(self.ctx.allocator);
-        try self.parseResultTypes(&result_types);
+        var result_exts: std.ArrayList(types.AbiExt) = .empty;
+        defer result_exts.deinit(self.ctx.allocator);
+        try self.parseResultTypes(&result_types, &result_exts);
 
         const attrs = try self.parseSymbolAttrs(false, true);
         const cc: types.CallingConv = attrs.cc orelse .internal;
@@ -773,6 +814,10 @@ const Parser = struct {
         for (param_names.items, 0..) |p_name, idx| {
             const sym = try self.mod.internSymbol(p_name);
             func.setFuncParamName(idx, sym);
+            func.setParamExt(idx, param_exts.items[idx]);
+        }
+        for (result_exts.items, 0..) |r_ext, idx| {
+            func.setResultExt(idx, r_ext);
         }
 
         if (is_extern) return;

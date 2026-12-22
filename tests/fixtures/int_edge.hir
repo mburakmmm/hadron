@@ -1,343 +1,343 @@
 hir 0.1
 module @int_edge
 
-func @add_s8_v(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @add_s8_v(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v, %o = add.checked.s %a, %b
     ret %v
 }
 
-func @add_s8_f(%a: i8, %b: i8) -> bool [cc(c), export] {
+func @add_s8_f(%a: i8 [signext], %b: i8 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = add.checked.s %a, %b
     ret %o
 }
 
-func @add_ts8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @add_ts8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = add.trap.s %a, %b
     ret %v
 }
 
-func @add_u8_v(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @add_u8_v(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v, %o = add.checked.u %a, %b
     ret %v
 }
 
-func @add_u8_f(%a: i8, %b: i8) -> bool [cc(c), export] {
+func @add_u8_f(%a: i8 [signext], %b: i8 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = add.checked.u %a, %b
     ret %o
 }
 
-func @add_tu8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @add_tu8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = add.trap.u %a, %b
     ret %v
 }
 
-func @sub_s8_v(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @sub_s8_v(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v, %o = sub.checked.s %a, %b
     ret %v
 }
 
-func @sub_s8_f(%a: i8, %b: i8) -> bool [cc(c), export] {
+func @sub_s8_f(%a: i8 [signext], %b: i8 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = sub.checked.s %a, %b
     ret %o
 }
 
-func @sub_ts8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @sub_ts8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = sub.trap.s %a, %b
     ret %v
 }
 
-func @sub_u8_v(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @sub_u8_v(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v, %o = sub.checked.u %a, %b
     ret %v
 }
 
-func @sub_u8_f(%a: i8, %b: i8) -> bool [cc(c), export] {
+func @sub_u8_f(%a: i8 [signext], %b: i8 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = sub.checked.u %a, %b
     ret %o
 }
 
-func @sub_tu8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @sub_tu8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = sub.trap.u %a, %b
     ret %v
 }
 
-func @mul_s8_v(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @mul_s8_v(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v, %o = mul.checked.s %a, %b
     ret %v
 }
 
-func @mul_s8_f(%a: i8, %b: i8) -> bool [cc(c), export] {
+func @mul_s8_f(%a: i8 [signext], %b: i8 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = mul.checked.s %a, %b
     ret %o
 }
 
-func @mul_ts8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @mul_ts8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = mul.trap.s %a, %b
     ret %v
 }
 
-func @mul_u8_v(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @mul_u8_v(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v, %o = mul.checked.u %a, %b
     ret %v
 }
 
-func @mul_u8_f(%a: i8, %b: i8) -> bool [cc(c), export] {
+func @mul_u8_f(%a: i8 [signext], %b: i8 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = mul.checked.u %a, %b
     ret %o
 }
 
-func @mul_tu8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @mul_tu8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = mul.trap.u %a, %b
     ret %v
 }
 
-func @sdiv8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @sdiv8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = sdiv %a, %b
     ret %v
 }
 
-func @udiv8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @udiv8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = udiv %a, %b
     ret %v
 }
 
-func @srem8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @srem8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = srem %a, %b
     ret %v
 }
 
-func @urem8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @urem8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = urem %a, %b
     ret %v
 }
 
-func @shl8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @shl8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = shl %a, %b
     ret %v
 }
 
-func @lshr8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @lshr8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = lshr %a, %b
     ret %v
 }
 
-func @ashr8(%a: i8, %b: i8) -> i8 [cc(c), export] {
+func @ashr8(%a: i8 [signext], %b: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = ashr %a, %b
     ret %v
 }
 
-func @neg8(%a: i8) -> i8 [cc(c), export] {
+func @neg8(%a: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = neg %a
     ret %v
 }
 
-func @bit_not8(%a: i8) -> i8 [cc(c), export] {
+func @bit_not8(%a: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = not %a
     ret %v
 }
 
-func @bitrev8(%a: i8) -> i8 [cc(c), export] {
+func @bitrev8(%a: i8 [signext]) -> i8 [signext] [cc(c), export] {
 entry:
     %v = bitrev %a
     ret %v
 }
 
-func @add_s16_v(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @add_s16_v(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v, %o = add.checked.s %a, %b
     ret %v
 }
 
-func @add_s16_f(%a: i16, %b: i16) -> bool [cc(c), export] {
+func @add_s16_f(%a: i16 [signext], %b: i16 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = add.checked.s %a, %b
     ret %o
 }
 
-func @add_ts16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @add_ts16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = add.trap.s %a, %b
     ret %v
 }
 
-func @add_u16_v(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @add_u16_v(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v, %o = add.checked.u %a, %b
     ret %v
 }
 
-func @add_u16_f(%a: i16, %b: i16) -> bool [cc(c), export] {
+func @add_u16_f(%a: i16 [signext], %b: i16 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = add.checked.u %a, %b
     ret %o
 }
 
-func @add_tu16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @add_tu16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = add.trap.u %a, %b
     ret %v
 }
 
-func @sub_s16_v(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @sub_s16_v(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v, %o = sub.checked.s %a, %b
     ret %v
 }
 
-func @sub_s16_f(%a: i16, %b: i16) -> bool [cc(c), export] {
+func @sub_s16_f(%a: i16 [signext], %b: i16 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = sub.checked.s %a, %b
     ret %o
 }
 
-func @sub_ts16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @sub_ts16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = sub.trap.s %a, %b
     ret %v
 }
 
-func @sub_u16_v(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @sub_u16_v(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v, %o = sub.checked.u %a, %b
     ret %v
 }
 
-func @sub_u16_f(%a: i16, %b: i16) -> bool [cc(c), export] {
+func @sub_u16_f(%a: i16 [signext], %b: i16 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = sub.checked.u %a, %b
     ret %o
 }
 
-func @sub_tu16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @sub_tu16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = sub.trap.u %a, %b
     ret %v
 }
 
-func @mul_s16_v(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @mul_s16_v(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v, %o = mul.checked.s %a, %b
     ret %v
 }
 
-func @mul_s16_f(%a: i16, %b: i16) -> bool [cc(c), export] {
+func @mul_s16_f(%a: i16 [signext], %b: i16 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = mul.checked.s %a, %b
     ret %o
 }
 
-func @mul_ts16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @mul_ts16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = mul.trap.s %a, %b
     ret %v
 }
 
-func @mul_u16_v(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @mul_u16_v(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v, %o = mul.checked.u %a, %b
     ret %v
 }
 
-func @mul_u16_f(%a: i16, %b: i16) -> bool [cc(c), export] {
+func @mul_u16_f(%a: i16 [signext], %b: i16 [signext]) -> bool [cc(c), export] {
 entry:
     %v, %o = mul.checked.u %a, %b
     ret %o
 }
 
-func @mul_tu16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @mul_tu16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = mul.trap.u %a, %b
     ret %v
 }
 
-func @sdiv16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @sdiv16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = sdiv %a, %b
     ret %v
 }
 
-func @udiv16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @udiv16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = udiv %a, %b
     ret %v
 }
 
-func @srem16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @srem16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = srem %a, %b
     ret %v
 }
 
-func @urem16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @urem16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = urem %a, %b
     ret %v
 }
 
-func @shl16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @shl16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = shl %a, %b
     ret %v
 }
 
-func @lshr16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @lshr16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = lshr %a, %b
     ret %v
 }
 
-func @ashr16(%a: i16, %b: i16) -> i16 [cc(c), export] {
+func @ashr16(%a: i16 [signext], %b: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = ashr %a, %b
     ret %v
 }
 
-func @neg16(%a: i16) -> i16 [cc(c), export] {
+func @neg16(%a: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = neg %a
     ret %v
 }
 
-func @bit_not16(%a: i16) -> i16 [cc(c), export] {
+func @bit_not16(%a: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = not %a
     ret %v
 }
 
-func @bitrev16(%a: i16) -> i16 [cc(c), export] {
+func @bitrev16(%a: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = bitrev %a
     ret %v
 }
 
-func @bswap16(%a: i16) -> i16 [cc(c), export] {
+func @bswap16(%a: i16 [signext]) -> i16 [signext] [cc(c), export] {
 entry:
     %v = bswap %a
     ret %v

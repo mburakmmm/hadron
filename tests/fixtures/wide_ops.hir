@@ -97,7 +97,7 @@ exit(%r: i128):
     ret
 }
 
-func @bf16_ops(%bits: i16, %x: f32, %po: ptr<host>) -> i16 [cc(c), export] {
+func @bf16_ops(%bits: i16 [zeroext], %x: f32, %po: ptr<host>) -> i16 [zeroext] [cc(c), export] {
 entry:
     %bf = bitcast.bf16 %bits
     %f = fpext.f32 %bf
@@ -119,7 +119,7 @@ entry:
     ret %r
 }
 
-func @f16_sign(%bits: i16, %po: ptr<host>) -> i16 [cc(c), export] {
+func @f16_sign(%bits: i16 [zeroext], %po: ptr<host>) -> i16 [zeroext] [cc(c), export] {
 entry:
     %h = bitcast.f16 %bits
     %ab = fabs %h
@@ -219,5 +219,38 @@ entry:
     %t64 = add %b64, %y64
     %o3 = ptradd %o, 96
     store %o3, %t64 [align(8)]
+    ret
+}
+
+; M05P/P4.4: 256-bit shifts by splat constants (SSE2: two xmm halves; AVX2: vpsll/vpsrl/vpsra ymm).
+func @v8_shifts(%p: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(4)]
+    %c3 = const.i32 3
+    %s3 = splat.vec<8, i32> %c3
+    %a = lshr %x, %s3
+    store %o, %a [align(4)]
+    %c31 = const.i32 31
+    %s31 = splat.vec<8, i32> %c31
+    %b = shl %x, %s31
+    %o1 = ptrindex.i32 %o, 8
+    store %o1, %b [align(4)]
+    %c29 = const.i32 29
+    %s29 = splat.vec<8, i32> %c29
+    %c = ashr %x, %s29
+    %o2 = ptrindex.i32 %o, 16
+    store %o2, %c [align(4)]
+    %y = load.vec<16, i16> %p [align(2)]
+    %c9 = const.i16 9
+    %s9 = splat.vec<16, i16> %c9
+    %d = lshr %y, %s9
+    %o3 = ptrindex.i32 %o, 24
+    store %o3, %d [align(2)]
+    %z = load.vec<4, i64> %p [align(8)]
+    %c63 = const.i64 63
+    %s63 = splat.vec<4, i64> %c63
+    %e = shl %z, %s63
+    %o4 = ptrindex.i32 %o, 32
+    store %o4, %e [align(8)]
     ret
 }

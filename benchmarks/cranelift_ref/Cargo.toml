@@ -1,0 +1,17 @@
+# M05P/P1.4 optional external reference: compiles Hadron-exported CLIF (bench-reference) to a
+# native object with Cranelift. Development-only; never a Hadron build or runtime dependency.
+[package]
+name = "hadron-cranelift-ref"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+cranelift-codegen = { version = "=0.138.1", features = ["x86", "arm64"] }
+cranelift-reader = "=0.138.1"
+cranelift-module = "=0.138.1"
+cranelift-object = "=0.138.1"
+
+[profile.release]
+debug = false

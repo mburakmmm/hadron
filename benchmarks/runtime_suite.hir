@@ -1,0 +1,1446 @@
+hir 0.1
+module @runtime_suite requires [simd]
+
+; M05P/P1.3 runtime suite. Every exported kernel has the C signature
+;   uint64_t h_<case>(const void *a, void *b, intptr_t n)
+; and a semantically identical C reference `r_<case>` in runtime_suite_ref.c (wrapping unsigned
+; integers, no FP contraction or reassociation). `a` is the case's read-only input, `b` its
+; output/scratch buffer (reset by the driver before every checked call), `n` its element count.
+
+type @P = struct<i64, i64, i32, i32>
+
+; ---------------------------------------------------------------- scalar / bitwise
+
+func @h_hash_mix(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x0 = load.i64 %p [align(8)]
+    %x1 = xor %x0, %acc
+    %s1 = lshr %x1, 33
+    %x2 = xor %x1, %s1
+    %x3 = mul %x2, 0xff51afd7ed558ccd
+    %s2 = lshr %x3, 33
+    %x4 = xor %x3, %s2
+    %x5 = mul %x4, 0xc4ceb9fe1a85ec53
+    %s3 = lshr %x5, 33
+    %x6 = xor %x5, %s3
+    %acc1 = add %acc, %x6
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @h_bitcount(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %o = or %x, 1
+    %pc = popcnt %x
+    %tz = ctz %o
+    %lz = clz %o
+    %t3 = mul %tz, 3
+    %s0 = add %pc, %t3
+    %s1 = add %s0, %lz
+    %acc1 = add %acc, %s1
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @h_bitrev(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %r1 = bitrev %x
+    %r2 = bswap %x
+    %s = add %r1, %r2
+    %t = xor %acc, %s
+    %acc1 = rotl %t, 7
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @h_xorshift(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %s0 = or %x, 1
+    jump rnd(0, %s0)
+rnd(%k: i64, %s: i64):
+    %more = icmp.ult %k, 8
+    branch %more, step, next
+step:
+    %a1 = lshr %s, 12
+    %s1 = xor %s, %a1
+    %a2 = shl %s1, 25
+    %s2 = xor %s1, %a2
+    %a3 = lshr %s2, 27
+    %s3 = xor %s2, %a3
+    %s4 = mul %s3, 0x2545f4914f6cdd1d
+    %k1 = add %k, 1
+    jump rnd(%k1, %s4)
+next:
+    %acc1 = add %acc, %s
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @h_gcd(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %v = load.i64 %p [align(8)]
+    %lo = and %v, 0xffffffff
+    %x0 = or %lo, 1
+    %hi = lshr %v, 32
+    %y0 = or %hi, 1
+    jump eu(%x0, %y0)
+eu(%x: i64, %y: i64):
+    %nz = icmp.ne %y, 0
+    branch %nz, estep, efin
+estep:
+    %t = urem %x, %y
+    jump eu(%y, %t)
+efin:
+    %acc1 = add %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @h_divmix(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v = ashr %x, 8
+    %dl = and %x, 0xff
+    %d = or %dl, 1
+    %q = sdiv %v, %d
+    %r0 = srem %v, %d
+    %m = xor %q, %r0
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+; ---------------------------------------------------------------- branches
+
+func @h_collatz(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %v = load.i64 %p [align(8)]
+    %m = and %v, 0xfffff
+    %x0 = or %m, 1
+    jump cl(%x0, 0)
+cl(%x: i64, %st: i64):
+    %ne = icmp.ne %x, 1
+    branch %ne, step, fin
+step:
+    %st1 = add %st, 1
+    %lb = and %x, 1
+    %odd = icmp.ne %lb, 0
+    branch %odd, oddb, evenb
+oddb:
+    %t = mul %x, 3
+    %t1 = add %t, 1
+    jump cl(%t1, %st1)
+evenb:
+    %h = lshr %x, 1
+    jump cl(%h, %st1)
+fin:
+    %acc1 = add %acc, %st
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+; `b` holds a sorted table S[j] = 3j + 1, j < n.
+func @h_bsearch(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %v = load.i64 %p [align(8)]
+    %k = and %v, 0x3fff
+    jump bs(0, %n)
+bs(%lo: isize, %hi: isize):
+    %open = icmp.slt %lo, %hi
+    branch %open, probe, found
+probe:
+    %sum = add %lo, %hi
+    %mid = lshr %sum, 1
+    %pm = ptrindex.i64 %b, %mid
+    %sv = load.i64 %pm [align(8)]
+    %less = icmp.ult %sv, %k
+    branch %less, golo, gohi
+golo:
+    %mid1 = add %mid, 1
+    jump bs(%mid1, %hi)
+gohi:
+    jump bs(%lo, %mid)
+found:
+    %lo64 = sext.i64 %lo
+    %acc1 = add %acc, %lo64
+    %inr = icmp.slt %lo, %n
+    branch %inr, chk, nx(%acc1)
+chk:
+    %pl = ptrindex.i64 %b, %lo
+    %sl = load.i64 %pl [align(8)]
+    %eq = icmp.eq %sl, %k
+    %k1000 = const.i64 1000
+    %k0 = const.i64 0
+    %bonus = select %eq, %k1000, %k0
+    %acc2 = add %acc1, %bonus
+    jump nx(%acc2)
+nx(%acc3: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %acc3)
+done(%r: i64):
+    ret %r
+}
+
+func @h_switch(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %c = lshr %x, 61
+    switch %c, cdef, [0: c0, 1: c1, 2: c2, 3: c3, 4: c4, 5: c5]
+c0:
+    %x0 = and %x, 0xff
+    %r0 = add %acc, %x0
+    jump nx(%r0)
+c1:
+    %r1 = xor %acc, %x
+    jump nx(%r1)
+c2:
+    %r2 = mul %acc, 3
+    jump nx(%r2)
+c3:
+    %x3 = lshr %x, 3
+    %r3 = sub %acc, %x3
+    jump nx(%r3)
+c4:
+    %r4 = add %acc, 17
+    jump nx(%r4)
+c5:
+    %r5 = rotl %acc, 1
+    jump nx(%r5)
+cdef:
+    %sh = lshr %acc, 5
+    %rd = xor %acc, %sh
+    jump nx(%rd)
+nx(%acc1: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @h_parity(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %lb = and %x, 1
+    %odd = icmp.ne %lb, 0
+    branch %odd, ob, eb
+ob:
+    %x3 = lshr %x, 3
+    %ra = add %acc, %x3
+    jump top(%ra)
+eb:
+    %x1 = shl %x, 1
+    %rb = xor %acc, %x1
+    jump top(%rb)
+top(%t: i64):
+    %neg = icmp.slt %x, 0
+    branch %neg, nb, nx(%t)
+nb:
+    %t7 = add %t, 7
+    jump nx(%t7)
+nx(%acc1: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+; Runs of equal low two bits in the byte view of `a` (8n bytes).
+func @h_runs(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %len = mul %n, 8
+    %p0 = ptrindex.i8 %a, 0
+    %b0 = load.i8 %p0 [align(1)]
+    %prev0 = and %b0, 3
+    jump lp(1, %prev0, 1, 0, 0)
+lp(%i: isize, %prev: i8, %run: i64, %maxr: i64, %cnt: i64):
+    %go = icmp.slt %i, %len
+    branch %go, body, done
+body:
+    %p = ptrindex.i8 %a, %i
+    %bv = load.i8 %p [align(1)]
+    %cur = and %bv, 3
+    %same = icmp.eq %cur, %prev
+    %i1 = add %i, 1
+    branch %same, ext, brk
+ext:
+    %run1 = add %run, 1
+    jump lp(%i1, %cur, %run1, %maxr, %cnt)
+brk:
+    %gt = icmp.ugt %run, %maxr
+    %m1 = select %gt, %run, %maxr
+    %c1 = add %cnt, 1
+    jump lp(%i1, %cur, 1, %m1, %c1)
+done:
+    %hi = shl %cnt, 16
+    %r = add %hi, %maxr
+    ret %r
+}
+
+; ---------------------------------------------------------------- calls
+
+func @fib(%n: i64) -> i64 [cc(c)] {
+entry:
+    %small = icmp.slt %n, 2
+    branch %small, base, rec
+base:
+    ret %n
+rec:
+    %n1 = sub %n, 1
+    %n2 = sub %n, 2
+    %f1 = call @fib(%n1)
+    %f2 = call @fib(%n2)
+    %s = add %f1, %f2
+    ret %s
+}
+
+func @h_fib(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x = load.i64 %a [align(8)]
+    %lb = and %x, 1
+    %k = add %lb, 24
+    %r = call @fib(%k)
+    ret %r
+}
+
+func @tak(%x: i64, %y: i64, %z: i64) -> i64 [cc(c)] {
+entry:
+    %lt = icmp.slt %y, %x
+    branch %lt, rec, base
+base:
+    ret %z
+rec:
+    %x1 = sub %x, 1
+    %y1 = sub %y, 1
+    %z1 = sub %z, 1
+    %t1 = call @tak(%x1, %y, %z)
+    %t2 = call @tak(%y1, %z, %x)
+    %t3 = call @tak(%z1, %x, %y)
+    %r = call @tak(%t1, %t2, %t3)
+    ret %r
+}
+
+func @h_tak(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x = load.i64 %a [align(8)]
+    %lb = and %x, 1
+    %k = add %lb, 18
+    %r = call @tak(%k, 12, 6)
+    ret %r
+}
+
+func @mix8(%p0: i64, %p1: i64, %p2: i64, %p3: i64, %p4: i64, %p5: i64, %p6: i64, %p7: i64) -> i64 [cc(c)] {
+entry:
+    %t0 = mul %p0, 3
+    %t1 = add %t0, %p1
+    %t2 = shl %p2, 1
+    %t3 = xor %t1, %t2
+    %t4 = mul %p3, %p4
+    %t5 = add %t3, %t4
+    %t6 = xor %p5, %p6
+    %t7 = sub %t5, %t6
+    %t8 = mul %p7, 7
+    %t9 = add %t7, %t8
+    %u0 = lshr %t9, 17
+    %u1 = xor %t9, %u0
+    %u2 = mul %u1, 0x9e3779b97f4a7c15
+    %u3 = lshr %u2, 29
+    %u4 = xor %u2, %u3
+    %u5 = rotl %u4, 11
+    %u6 = add %u5, %p0
+    %u7 = xor %u6, %p7
+    ret %u7
+}
+
+func @h_args8(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %x1 = add %x, 1
+    %i64 = sext.i64 %i
+    %x3 = lshr %x, 3
+    %x5 = lshr %x, 5
+    %a7 = lshr %acc, 7
+    %r = call @mix8(%x, %x1, %acc, %i64, %x3, %x5, %a7, 9)
+    %acc1 = add %acc, %r
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%res: i64):
+    ret %res
+}
+
+func @f_k0(%x: i64) -> i64 [cc(c)] {
+entry:
+    %r = add %x, 0x9e3779b9
+    ret %r
+}
+func @f_k1(%x: i64) -> i64 [cc(c)] {
+entry:
+    %r = mul %x, 5
+    ret %r
+}
+func @f_k2(%x: i64) -> i64 [cc(c)] {
+entry:
+    %s = lshr %x, 7
+    %r = xor %x, %s
+    ret %r
+}
+func @f_k3(%x: i64) -> i64 [cc(c)] {
+entry:
+    %r = rotl %x, 13
+    ret %r
+}
+
+global @ktable: array<4, fnptr<(i64)->i64, c>> [readonly] = [addr(@f_k0), addr(@f_k1), addr(@f_k2), addr(@f_k3)]
+
+func @h_indirect(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %t = addr @ktable
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %k64 = and %x, 3
+    %k = trunc.isize %k64
+    %pf = ptrindex.fnptr<(i64)->i64, c> %t, %k
+    %f = load.fnptr<(i64)->i64, c> %pf [align(8)]
+    %arg = xor %x, %acc
+    %r = call.indirect %f(%arg)
+    %acc1 = add %acc, %r
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%res: i64):
+    ret %res
+}
+
+func @is_even(%x: i64) -> i64 [cc(c)] {
+entry:
+    %z = icmp.eq %x, 0
+    branch %z, yes, rec
+yes:
+    ret 1
+rec:
+    %x1 = sub %x, 1
+    %r = call @is_odd(%x1)
+    ret %r
+}
+
+func @is_odd(%x: i64) -> i64 [cc(c)] {
+entry:
+    %z = icmp.eq %x, 0
+    branch %z, no, rec
+no:
+    ret 0
+rec:
+    %x1 = sub %x, 1
+    %r = call @is_even(%x1)
+    ret %r
+}
+
+func @h_evenodd(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %d = and %x, 255
+    %r = call @is_even(%d)
+    %acc1 = add %acc, %r
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%res: i64):
+    ret %res
+}
+
+; ---------------------------------------------------------------- memory
+
+; `n` is a power of two.
+func @h_gather(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %mask = sub %n, 1
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %s = lshr %x, 7
+    %j64 = trunc.isize %s
+    %j = and %j64, %mask
+    %pj = ptrindex.i64 %a, %j
+    %y = load.i64 %pj [align(8)]
+    %acc1 = add %acc, %y
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%res: i64):
+    ret %res
+}
+
+; `b` holds a single-cycle permutation of 0..n-1 (i64 entries).
+func @h_chase(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0, 0)
+lp(%i: isize, %cur: i64, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %ci = trunc.isize %cur
+    %p = ptrindex.i64 %b, %ci
+    %nx = load.i64 %p [align(8)]
+    %acc1 = add %acc, %nx
+    %i1 = add %i, 1
+    jump lp(%i1, %nx, %acc1)
+done(%res: i64):
+    ret %res
+}
+
+func @h_histogram(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump zl(0)
+zl(%j: isize):
+    %zgo = icmp.slt %j, 256
+    branch %zgo, zb, cnt
+zb:
+    %pz = ptrindex.i32 %b, %j
+    %zero = const.i32 0
+    store %pz, %zero [align(4)]
+    %j1 = add %j, 1
+    jump zl(%j1)
+cnt:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, sum
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %bk64 = and %x, 255
+    %bk = trunc.isize %bk64
+    %ph = ptrindex.i32 %b, %bk
+    %h = load.i32 %ph [align(4)]
+    %h1 = add %h, 1
+    store %ph, %h1 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+sum:
+    jump sl(0, 0)
+sl(%k: isize, %acc: i64):
+    %sgo = icmp.slt %k, 256
+    branch %sgo, sb, done(%acc)
+sb:
+    %ps = ptrindex.i32 %b, %k
+    %hv = load.i32 %ps [align(4)]
+    %hv64 = zext.i64 %hv
+    %k64 = sext.i64 %k
+    %w = add %k64, 1
+    %t = mul %hv64, %w
+    %acc1 = add %acc, %t
+    %k1 = add %k, 1
+    jump sl(%k1, %acc1)
+done(%res: i64):
+    ret %res
+}
+
+func @h_aos(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump il(0)
+il(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, ib, upd
+ib:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %e = ptrindex.@P %b, %i
+    %fx = fieldaddr.@P %e, 0
+    %fv = fieldaddr.@P %e, 1
+    %fid = fieldaddr.@P %e, 2
+    %ffl = fieldaddr.@P %e, 3
+    store %fx, %x [align(8)]
+    %v = ashr %x, 3
+    store %fv, %v [align(8)]
+    %i32 = trunc.i32 %i
+    store %fid, %i32 [align(4)]
+    %fl64 = and %x, 1
+    %fl = trunc.i32 %fl64
+    store %ffl, %fl [align(4)]
+    %i1 = add %i, 1
+    jump il(%i1)
+upd:
+    jump ul(0, 0)
+ul(%k: isize, %acc: i64):
+    %ugo = icmp.slt %k, %n
+    branch %ugo, ub, done(%acc)
+ub:
+    %e2 = ptrindex.@P %b, %k
+    %gx = fieldaddr.@P %e2, 0
+    %gv = fieldaddr.@P %e2, 1
+    %gid = fieldaddr.@P %e2, 2
+    %gfl = fieldaddr.@P %e2, 3
+    %xv = load.i64 %gx [align(8)]
+    %vv = load.i64 %gv [align(8)]
+    %idv = load.i32 %gid [align(4)]
+    %flv = load.i32 %gfl [align(4)]
+    %on = icmp.ne %flv, 0
+    %xa = add %xv, %vv
+    %xs = sub %xv, %vv
+    %xn = select %on, %xa, %xs
+    store %gx, %xn [align(8)]
+    %id64 = zext.i64 %idv
+    %m = xor %xn, %id64
+    %acc1 = add %acc, %m
+    %k1 = add %k, 1
+    jump ul(%k1, %acc1)
+done(%res: i64):
+    ret %res
+}
+
+; `n` is a multiple of 256.
+func @h_stackbuf(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %buf = stackalloc.i64 256 [align(8)]
+    jump rl(0, 0)
+rl(%base: isize, %acc: i64):
+    %go = icmp.slt %base, %n
+    branch %go, fill(0), done(%acc)
+fill(%j: isize):
+    %fgo = icmp.slt %j, 256
+    branch %fgo, fb, red(0, %acc)
+fb:
+    %idx = add %base, %j
+    %pa = ptrindex.i64 %a, %idx
+    %x = load.i64 %pa [align(8)]
+    %j64 = sext.i64 %j
+    %v = xor %x, %j64
+    %pb = ptrindex.i64 %buf, %j
+    store %pb, %v [align(8)]
+    %j1 = add %j, 1
+    jump fill(%j1)
+red(%k: isize, %acc2: i64):
+    %rgo = icmp.slt %k, 256
+    branch %rgo, rb, nxt(%acc2)
+rb:
+    %rev = sub 255, %k
+    %pr = ptrindex.i64 %buf, %rev
+    %y = load.i64 %pr [align(8)]
+    %k64 = sext.i64 %k
+    %t = mul %y, %k64
+    %acc3 = add %acc2, %t
+    %k1 = add %k, 1
+    jump red(%k1, %acc3)
+nxt(%acc4: i64):
+    %base1 = add %base, 256
+    jump rl(%base1, %acc4)
+done(%res: i64):
+    ret %res
+}
+
+; `n` is a power of two.
+func @h_strided(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %mask = sub %n, 1
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %m = mul %i, 17
+    %j = and %m, %mask
+    %pa = ptrindex.i64 %a, %j
+    %x = load.i64 %pa [align(8)]
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %x [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    %last = sub %n, 1
+    %pl = ptrindex.i64 %b, %last
+    %r = load.i64 %pl [align(8)]
+    ret %r
+}
+
+; ---------------------------------------------------------------- loops
+
+func @h_prefix(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%s)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %s1 = add %s, %x
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %s1 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %s1)
+done(%r: i64):
+    ret %r
+}
+
+; 32x32 u32 matrices: A = a32[0..1024), B = a32[1024..2048), C = b32[0..1024).
+func @h_matmul_i32(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %bm = ptrindex.i32 %a, 1024
+    jump li(0)
+li(%i: isize):
+    %igo = icmp.slt %i, 32
+    branch %igo, lj(0), done
+lj(%j: isize):
+    %jgo = icmp.slt %j, 32
+    branch %jgo, lk(0, 0), inext
+lk(%k: isize, %acc: i32):
+    %kgo = icmp.slt %k, 32
+    branch %kgo, kb, kdone
+kb:
+    %ri = mul %i, 32
+    %ai = add %ri, %k
+    %pa = ptrindex.i32 %a, %ai
+    %x = load.i32 %pa [align(4)]
+    %rk = mul %k, 32
+    %bi = add %rk, %j
+    %pb = ptrindex.i32 %bm, %bi
+    %y = load.i32 %pb [align(4)]
+    %m = mul %x, %y
+    %acc1 = add %acc, %m
+    %k1 = add %k, 1
+    jump lk(%k1, %acc1)
+kdone:
+    %ri2 = mul %i, 32
+    %ci = add %ri2, %j
+    %pc = ptrindex.i32 %b, %ci
+    store %pc, %acc [align(4)]
+    %j1 = add %j, 1
+    jump lj(%j1)
+inext:
+    %i1 = add %i, 1
+    jump li(%i1)
+done:
+    %pl = ptrindex.i32 %b, 1023
+    %r32 = load.i32 %pl [align(4)]
+    %r = zext.i64 %r32
+    ret %r
+}
+
+; u32 view of `a` with m = 2n elements.
+func @h_stencil(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %m = mul %n, 2
+    %end = sub %m, 1
+    jump lp(1)
+lp(%i: isize):
+    %go = icmp.slt %i, %end
+    branch %go, body, done
+body:
+    %im = sub %i, 1
+    %ip = add %i, 1
+    %p0 = ptrindex.i32 %a, %im
+    %p1 = ptrindex.i32 %a, %i
+    %p2 = ptrindex.i32 %a, %ip
+    %x0 = load.i32 %p0 [align(4)]
+    %x1 = load.i32 %p1 [align(4)]
+    %x2 = load.i32 %p2 [align(4)]
+    %d = mul %x1, 2
+    %s0 = add %x0, %d
+    %s1 = add %s0, %x2
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %s1 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    %pl = ptrindex.i32 %b, 1
+    %r32 = load.i32 %pl [align(4)]
+    %r = zext.i64 %r32
+    ret %r
+}
+
+; First 256 elements of `a`.
+func @h_triangle(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump li(0, 0)
+li(%i: isize, %acc: i64):
+    %igo = icmp.slt %i, 256
+    branch %igo, ib, done(%acc)
+ib:
+    %pi = ptrindex.i64 %a, %i
+    %xi = load.i64 %pi [align(8)]
+    %j0 = add %i, 1
+    jump lj(%j0, %acc)
+lj(%j: isize, %acc2: i64):
+    %jgo = icmp.slt %j, 256
+    branch %jgo, jb, inext(%acc2)
+jb:
+    %pj = ptrindex.i64 %a, %j
+    %xj = load.i64 %pj [align(8)]
+    %x = xor %xi, %xj
+    %j64 = sext.i64 %j
+    %sh = and %j64, 7
+    %t = lshr %x, %sh
+    %acc3 = add %acc2, %t
+    %j1 = add %j, 1
+    jump lj(%j1, %acc3)
+inext(%acc4: i64):
+    %i1 = add %i, 1
+    jump li(%i1, %acc4)
+done(%r: i64):
+    ret %r
+}
+
+; Byte view of `a` (8n bytes) holding zero-terminated runs.
+func @h_zsplit(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %len = mul %n, 8
+    jump lp(0, 0, 0)
+lp(%i: isize, %cur: i64, %acc: i64):
+    %go = icmp.slt %i, %len
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i8 %a, %i
+    %c = load.i8 %p [align(1)]
+    %z = icmp.eq %c, 0
+    %i1 = add %i, 1
+    branch %z, term, more
+term:
+    %sq = mul %cur, %cur
+    %acc1 = add %acc, %sq
+    jump lp(%i1, 0, %acc1)
+more:
+    %cur1 = add %cur, 1
+    jump lp(%i1, %cur1, %acc)
+done(%r: i64):
+    ret %r
+}
+
+; ---------------------------------------------------------------- floating point / SIMD
+
+; f64 views: x = a[0..n), y = a[n..2n).
+func @h_dot_f64(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %y = ptrindex.f64 %a, %n
+    %z = const.f64 0.0
+    jump lp(0, %z)
+lp(%i: isize, %acc: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %px = ptrindex.f64 %a, %i
+    %py = ptrindex.f64 %y, %i
+    %xv = load.f64 %px [align(8)]
+    %yv = load.f64 %py [align(8)]
+    %m = fmul %xv, %yv
+    %acc1 = fadd %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: f64):
+    %bits = bitcast.i64 %r
+    ret %bits
+}
+
+; f32 views: x = a[0..n), y = a[n..2n); writes b[0..n).
+func @h_saxpy(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %y = ptrindex.f32 %a, %n
+    %alpha = const.f32 2.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %px = ptrindex.f32 %a, %i
+    %py = ptrindex.f32 %y, %i
+    %xv = load.f32 %px [align(4)]
+    %yv = load.f32 %py [align(4)]
+    %m = fmul %alpha, %xv
+    %s = fadd %m, %yv
+    %pb = ptrindex.f32 %b, %i
+    store %pb, %s [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+func @h_horner(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %c5 = const.f64 0.5
+    %c4 = const.f64 -1.25
+    %c3 = const.f64 2.0
+    %c2 = const.f64 -0.75
+    %c1 = const.f64 1.0
+    %z = const.f64 0.0
+    jump lp(0, %z)
+lp(%i: isize, %acc: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %px = ptrindex.f64 %a, %i
+    %x = load.f64 %px [align(8)]
+    %t0 = fmul %c5, %x
+    %t1 = fadd %t0, %c4
+    %t2 = fmul %t1, %x
+    %t3 = fadd %t2, %c3
+    %t4 = fmul %t3, %x
+    %t5 = fadd %t4, %c2
+    %t6 = fmul %t5, %x
+    %t7 = fadd %t6, %c1
+    %acc1 = fadd %acc, %t7
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: f64):
+    %bits = bitcast.i64 %r
+    ret %bits
+}
+
+func @h_dist(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %y = ptrindex.f32 %a, %n
+    %z = const.f32 0.0
+    jump lp(0, %z)
+lp(%i: isize, %acc: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %px = ptrindex.f32 %a, %i
+    %py = ptrindex.f32 %y, %i
+    %xv = load.f32 %px [align(4)]
+    %yv = load.f32 %py [align(4)]
+    %xx = fmul %xv, %xv
+    %yy = fmul %yv, %yv
+    %s = fadd %xx, %yy
+    %d = fsqrt %s
+    %acc1 = fadd %acc, %d
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: f32):
+    %b32 = bitcast.i32 %r
+    %bits = zext.i64 %b32
+    ret %bits
+}
+
+; Explicit 4-lane vectors; `n` is a multiple of 4. b[i] = (x[i] + y[i]) * 0.5 - y[i].
+func @h_vec4(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %y = ptrindex.f32 %a, %n
+    %h = const.f32 0.5
+    %hv = splat.vec<4, f32> %h
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %px = ptrindex.f32 %a, %i
+    %py = ptrindex.f32 %y, %i
+    %xv = load.vec<4, f32> %px [align(4)]
+    %yv = load.vec<4, f32> %py [align(4)]
+    %s = fadd %xv, %yv
+    %m = fmul %s, %hv
+    %r = fsub %m, %yv
+    %pb = ptrindex.f32 %b, %i
+    store %pb, %r [align(4)]
+    %i1 = add %i, 4
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+; 48x48 grid, at most 64 iterations per point.
+func @h_mandel(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %g = const.f64 48.0
+    %span = const.f64 2.5
+    %step = fdiv %span, %g
+    %two = const.f64 2.0
+    %four = const.f64 4.0
+    %off = const.f64 1.25
+    %zf = const.f64 0.0
+    jump ly(0, 0)
+ly(%py: i64, %acc: i64):
+    %ygo = icmp.slt %py, 48
+    branch %ygo, lx(0, %acc), done(%acc)
+lx(%px: i64, %acc2: i64):
+    %xgo = icmp.slt %px, 48
+    branch %xgo, pt, ynext(%acc2)
+pt:
+    %fx = sitofp.f64 %px
+    %fy = sitofp.f64 %py
+    %sx = fmul %fx, %step
+    %cr = fsub %sx, %two
+    %sy = fmul %fy, %step
+    %ci = fsub %sy, %off
+    jump it(0, %zf, %zf)
+it(%k: i64, %zr: f64, %zi: f64):
+    %kgo = icmp.slt %k, 64
+    branch %kgo, ib, pdone(%k)
+ib:
+    %zr2 = fmul %zr, %zr
+    %zi2 = fmul %zi, %zi
+    %mag = fadd %zr2, %zi2
+    %esc = fcmp.ogt %mag, %four
+    branch %esc, pdone(%k), upd
+upd:
+    %m1 = fmul %two, %zr
+    %m2 = fmul %m1, %zi
+    %nzi = fadd %m2, %ci
+    %d = fsub %zr2, %zi2
+    %nzr = fadd %d, %cr
+    %k1 = add %k, 1
+    jump it(%k1, %nzr, %nzi)
+pdone(%iters: i64):
+    %acc3 = add %acc2, %iters
+    %px1 = add %px, 1
+    jump lx(%px1, %acc3)
+ynext(%acc4: i64):
+    %py1 = add %py, 1
+    jump ly(%py1, %acc4)
+done(%r: i64):
+    ret %r
+}
+
+; ---------------------------------------------------------------- application-like
+
+; 32x32 f32: A = a32[0..1024), B = a32[1024..2048), C = b32[0..1024).
+func @h_matmul_f32(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %bm = ptrindex.f32 %a, 1024
+    %zf = const.f32 0.0
+    jump li(0)
+li(%i: isize):
+    %igo = icmp.slt %i, 32
+    branch %igo, lj(0), done
+lj(%j: isize):
+    %jgo = icmp.slt %j, 32
+    branch %jgo, lk(0, %zf), inext
+lk(%k: isize, %acc: f32):
+    %kgo = icmp.slt %k, 32
+    branch %kgo, kb, kdone
+kb:
+    %ri = mul %i, 32
+    %ai = add %ri, %k
+    %pa = ptrindex.f32 %a, %ai
+    %x = load.f32 %pa [align(4)]
+    %rk = mul %k, 32
+    %bi = add %rk, %j
+    %pb = ptrindex.f32 %bm, %bi
+    %y = load.f32 %pb [align(4)]
+    %m = fmul %x, %y
+    %acc1 = fadd %acc, %m
+    %k1 = add %k, 1
+    jump lk(%k1, %acc1)
+kdone:
+    %ri2 = mul %i, 32
+    %ci = add %ri2, %j
+    %pc = ptrindex.f32 %b, %ci
+    store %pc, %acc [align(4)]
+    %j1 = add %j, 1
+    jump lj(%j1)
+inext:
+    %i1 = add %i, 1
+    jump li(%i1)
+done:
+    ret 0
+}
+
+; 64 damped springs (x, v in b: x = b[0..64), v = b[64..128)), 64 steps; initial state from a (f64).
+func @h_springs(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %vb = ptrindex.f64 %b, 64
+    %va = ptrindex.f64 %a, 64
+    %kc = const.f64 0.75
+    %cc = const.f64 0.0625
+    %dt = const.f64 0.015625
+    %zf = const.f64 0.0
+    jump il(0)
+il(%i: isize):
+    %igo = icmp.slt %i, 64
+    branch %igo, ib, steps(0)
+ib:
+    %pax = ptrindex.f64 %a, %i
+    %pav = ptrindex.f64 %va, %i
+    %x0 = load.f64 %pax [align(8)]
+    %v0 = load.f64 %pav [align(8)]
+    %pbx = ptrindex.f64 %b, %i
+    %pbv = ptrindex.f64 %vb, %i
+    store %pbx, %x0 [align(8)]
+    store %pbv, %v0 [align(8)]
+    %i1 = add %i, 1
+    jump il(%i1)
+steps(%s: i64):
+    %sgo = icmp.slt %s, 64
+    branch %sgo, pl(0), sum(0, %zf)
+pl(%p: isize):
+    %pgo = icmp.slt %p, 64
+    branch %pgo, pb, snext
+pb:
+    %px = ptrindex.f64 %b, %p
+    %pv = ptrindex.f64 %vb, %p
+    %x = load.f64 %px [align(8)]
+    %v = load.f64 %pv [align(8)]
+    %kx = fmul %kc, %x
+    %nkx = fneg %kx
+    %cv = fmul %cc, %v
+    %f = fsub %nkx, %cv
+    %fdt = fmul %f, %dt
+    %v1 = fadd %v, %fdt
+    %vdt = fmul %v1, %dt
+    %x1 = fadd %x, %vdt
+    store %pv, %v1 [align(8)]
+    store %px, %x1 [align(8)]
+    %p1 = add %p, 1
+    jump pl(%p1)
+snext:
+    %s1 = add %s, 1
+    jump steps(%s1)
+sum(%q: isize, %acc: f64):
+    %qgo = icmp.slt %q, 64
+    branch %qgo, qb, done(%acc)
+qb:
+    %pq = ptrindex.f64 %b, %q
+    %xq = load.f64 %pq [align(8)]
+    %acc1 = fadd %acc, %xq
+    %q1 = add %q, 1
+    jump sum(%q1, %acc1)
+done(%r: f64):
+    %bits = bitcast.i64 %r
+    ret %bits
+}
+
+; Tokenizer over the byte view of `a` (8n bytes): identifiers [A-Za-z_][A-Za-z0-9_]*, numbers
+; [0-9]+, punctuation = any other non-space byte; state 0 = between tokens, 1 = identifier,
+; 2 = number.
+func @h_tokens(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %len = mul %n, 8
+    jump lp(0, 0, 0, 0, 0)
+lp(%i: isize, %st: i64, %ids: i64, %nums: i64, %pun: i64):
+    %go = icmp.slt %i, %len
+    branch %go, body, done
+body:
+    %p = ptrindex.i8 %a, %i
+    %c = load.i8 %p [align(1)]
+    %i1 = add %i, 1
+    %lc = or %c, 32
+    %la = sub %lc, 97
+    %isl0 = icmp.ult %la, 26
+    %isus = icmp.eq %c, 95
+    %isl = or %isl0, %isus
+    %dd = sub %c, 48
+    %isd = icmp.ult %dd, 10
+    branch %isl, letter, notl
+letter:
+    %inid = icmp.eq %st, 1
+    %inn = icmp.eq %st, 2
+    %cont = or %inid, %inn
+    branch %cont, lp(%i1, %st, %ids, %nums, %pun), newid
+newid:
+    %ids1 = add %ids, 1
+    jump lp(%i1, 1, %ids1, %nums, %pun)
+notl:
+    branch %isd, digit, other
+digit:
+    %z = icmp.eq %st, 0
+    branch %z, newnum, lp(%i1, %st, %ids, %nums, %pun)
+newnum:
+    %nums1 = add %nums, 1
+    jump lp(%i1, 2, %ids, %nums1, %pun)
+other:
+    %sp = icmp.eq %c, 32
+    branch %sp, lp(%i1, 0, %ids, %nums, %pun), punct
+punct:
+    %pun1 = add %pun, 1
+    jump lp(%i1, 0, %ids, %nums, %pun1)
+done:
+    %n1 = shl %nums, 20
+    %p1 = shl %pun, 40
+    %s = add %ids, %n1
+    %r = add %s, %p1
+    ret %r
+}
+
+; Copies a32[0..256) to b32 and insertion-sorts it ascending (unsigned).
+func @h_isort(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump cl(0)
+cl(%i: isize):
+    %cgo = icmp.slt %i, 256
+    branch %cgo, cb, sl(1)
+cb:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %x [align(4)]
+    %i1 = add %i, 1
+    jump cl(%i1)
+sl(%k: isize):
+    %sgo = icmp.slt %k, 256
+    branch %sgo, sb, done
+sb:
+    %pk = ptrindex.i32 %b, %k
+    %key = load.i32 %pk [align(4)]
+    jump inner(%k)
+inner(%j: isize):
+    %pos = icmp.sgt %j, 0
+    branch %pos, cmpb, place(%j)
+cmpb:
+    %jm = sub %j, 1
+    %pj = ptrindex.i32 %b, %jm
+    %v = load.i32 %pj [align(4)]
+    %gt = icmp.ugt %v, %key
+    branch %gt, shift, place(%j)
+shift:
+    %pd = ptrindex.i32 %b, %j
+    store %pd, %v [align(4)]
+    jump inner(%jm)
+place(%jj: isize):
+    %pp = ptrindex.i32 %b, %jj
+    store %pp, %key [align(4)]
+    %k1 = add %k, 1
+    jump sl(%k1)
+done:
+    %pm = ptrindex.i32 %b, 128
+    %m = load.i32 %pm [align(4)]
+    %r = zext.i64 %m
+    ret %r
+}
+
+; ---------------------------------------------------------------- reductions (M05P/P4.2)
+
+; Signed min, unsigned max and wrapping sum over the 4n i32 lanes of `a`.
+func @h_minmax_i32(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %m = mul %n, 4
+    jump lp(0, 2147483647, 0, 0)
+lp(%i: isize, %mn: i32, %mx: i32, %s: i32):
+    %go = icmp.slt %i, %m
+    branch %go, body, done(%mn, %mx, %s)
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %c1 = icmp.slt %x, %mn
+    %mn1 = select %c1, %x, %mn
+    %c2 = icmp.ugt %x, %mx
+    %mx1 = select %c2, %x, %mx
+    %s1 = add %s, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %mn1, %mx1, %s1)
+done(%rmn: i32, %rmx: i32, %rs: i32):
+    %zmn = zext.i64 %rmn
+    %zmx = zext.i64 %rmx
+    %hi = shl %zmx, 32
+    %lo = xor %zmn, %hi
+    %zs = zext.i64 %rs
+    %r = add %lo, %zs
+    ret %r
+}
+
+; HIR fmin/fmax range of the 2n f32 values of `a` (canonical NaN if any is NaN, -0 below +0).
+func @h_range_f32(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %m = mul %n, 2
+    jump lp(0, inf, -inf)
+lp(%i: isize, %mn: f32, %mx: f32):
+    %go = icmp.slt %i, %m
+    branch %go, body, done(%mn, %mx)
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %mn1 = fmin %mn, %x
+    %mx1 = fmax %mx, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %mn1, %mx1)
+done(%rmn: f32, %rmx: f32):
+    %bmn = bitcast.i32 %rmn
+    %bmx = bitcast.i32 %rmx
+    %zmn = zext.i64 %bmn
+    %zmx = zext.i64 %bmx
+    %hi = shl %zmx, 32
+    %r = or %zmn, %hi
+    ret %r
+}
+
+; M05P/P4.4: lane-wise constant shifts (logical, arithmetic, left) over i32 — vectorizes once the
+; loop vectorizer accepts shifts by constant in-range amounts.
+func @h_shiftmix(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %m = mul %n, 4
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %m
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %u = lshr %x, 3
+    %l = shl %x, 5
+    %s = ashr %x, 7
+    %t = xor %u, %l
+    %r = add %t, %s
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    %p1 = ptrindex.i32 %b, 1
+    %r1 = load.i32 %p1 [align(4)]
+    %ml = sub %m, 1
+    %p2 = ptrindex.i32 %b, %ml
+    %r2 = load.i32 %p2 [align(4)]
+    %z1 = zext.i64 %r1
+    %z2 = zext.i64 %r2
+    %sh = shl %z2, 32
+    %res = or %z1, %sh
+    ret %res
+}
+
+; M05P/P4.4 conditional bodies: a nested if/else per element (if-converted into selects).
+func @h_clampsel(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %m = mul %n, 4
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %m
+    branch %go, body, done
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %neg = icmp.slt %x, 0
+    branch %neg, nb, pb
+nb:
+    %y1 = sub 0, %x
+    jump st(%y1)
+pb:
+    %big = icmp.sgt %x, 1000000
+    branch %big, cb, sb
+cb:
+    jump st(1000000)
+sb:
+    %y2 = mul %x, 3
+    jump st(%y2)
+st(%y: i32):
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %y [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    %p1 = ptrindex.i32 %b, 1
+    %r1 = load.i32 %p1 [align(4)]
+    %ml = sub %m, 1
+    %p2 = ptrindex.i32 %b, %ml
+    %r2 = load.i32 %p2 [align(4)]
+    %z1 = zext.i64 %r1
+    %z2 = zext.i64 %r2
+    %sh = shl %z2, 32
+    %res = or %z1, %sh
+    ret %res
+}
+
+; M05P/P4.4 conditional reduction: sum of the elements above a threshold.
+func @h_condsum(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %m = mul %n, 4
+    jump lp(0, 0)
+lp(%i: isize, %s: i32):
+    %go = icmp.slt %i, %m
+    branch %go, body, done(%s)
+body:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %c = icmp.sgt %x, 1000
+    branch %c, ad, nx(%s)
+ad:
+    %s2 = add %s, %x
+    jump nx(%s2)
+nx(%s3: i32):
+    %i1 = add %i, 1
+    jump lp(%i1, %s3)
+done(%r: i32):
+    %z = zext.i64 %r
+    ret %z
+}

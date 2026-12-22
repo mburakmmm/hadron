@@ -153,3 +153,96 @@ entry:
     %r = bitcast.i32 %s
     ret %r
 }
+
+; M05P/P3.5 placement: raw results travel through block parameters and are canonicalized where
+; a bit-observing use reads them (exit block, loop header), never where bits must survive.
+func @f64_acc(%a: i64, %b: i64, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %y = bitcast.f64 %b
+    %z = const.f64 0.0
+    jump lp(0, %z)
+lp(%i: isize, %acc: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %m = fmul %x, %y
+    %acc1 = fadd %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: f64):
+    %bits = bitcast.i64 %r
+    ret %bits
+}
+
+func @f32_mixed(%a: i32, %c: bool) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %s = fadd %x, %x
+    branch %c, j(%s), j(%x)
+j(%v: f32):
+    %bits = bitcast.i32 %v
+    ret %bits
+}
+
+func @f32_litloop(%n: isize) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, bits<f32>(0x7fc00001))
+lp(%i: isize, %acc: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %acc1 = fadd %acc, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: f32):
+    %bits = bitcast.i32 %r
+    ret %bits
+}
+
+func @f32_sqrtchain(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %s = fsqrt %x
+    jump b1(%s)
+b1(%p: f32):
+    jump b2(%p)
+b2(%q: f32):
+    %bits = bitcast.i32 %q
+    ret %bits
+}
+
+func @v4_acc(%p: ptr<host>, %n: isize, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %v = load.vec<4, f32> %p [align(4)]
+    %init = fadd %v, %v
+    jump lp(0, %init)
+lp(%i: isize, %acc: vec<4, f32>):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %acc1 = fadd %acc, %v
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: vec<4, f32>):
+    store %o, %r [align(4)]
+    ret
+}
+
+func @f32_hdr(%a: i32, %n: isize, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %s = fadd %x, %x
+    jump lp(0, %s)
+lp(%i: isize, %acc: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %po = ptrindex.f32 %o, %i
+    store %po, %acc [align(4)]
+    %acc1 = fadd %acc, %x
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret
+}

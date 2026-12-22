@@ -69,6 +69,10 @@ pub const MOp = enum(u16) {
     spill_reload,
     jump,
     branch_cond,
+    /// M05P/P3.1 fused compare and conditional branch: `[block then, block else, <compare operands>]`
+    /// where `target_opcode` names the target's flag-setting compare (its operand layout without
+    /// the boolean result). Produced only by `branch_fuse.run`; clobbers flags.
+    cmp_branch,
     call,
     ret,
     trap,
@@ -85,6 +89,12 @@ pub const MInst = struct {
     is_terminator: bool = false,
     is_call: bool = false,
     has_side_effects: bool = false,
+    /// M05P/P2.3 two-address hint: operand index (into this instruction's operands) of the use the
+    /// allocator should try to place in the same register as operand 0 (the def), 0 = none. A hint
+    /// only: the emitter must accept every assignment the operand roles allow.
+    tie_src: u8 = 0,
+    /// The use at `tie_src + 1` is an equally good partner (commutative operation).
+    tie_commutes: bool = false,
 };
 
 pub const MEdge = struct {

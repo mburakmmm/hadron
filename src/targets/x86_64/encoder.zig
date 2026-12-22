@@ -58,8 +58,21 @@ pub const SymFixup = struct {
 };
 
 /// Direct x86-64 machine-code encoder buffer with branch patching and symbolic ELF fixups.
+/// Index part of a memory operand: `reg * (1 << scale)` (M05P/P3.2).
+pub const MemIndex = struct { reg: abi.Gpr, scale: u2 };
+
+fn idxRaw(index: ?MemIndex) u4 {
+    return if (index) |ix| @backingInt(ix.reg) else 0;
+}
+
 pub const X64Buffer = struct {
     allocator: std.mem.Allocator,
+    /// M05P/P4.4: emit every 128-bit SSE instruction in its VEX.128 form (targets with AVX). A
+    /// legacy-SSE instruction executed while the upper half of a ymm register is dirty pays the
+    /// SSE/AVX transition penalty (measured ~100x on an i5-12450H loop mixing both); VEX.128 forms
+    /// have the same low-128-bit results and zero bits 255:128 of the destination, which no
+    /// 128-bit value depends on.
+    vex128: bool = false,
     bytes: std.ArrayList(u8) = .empty,
     branch_fixups: std.ArrayList(BranchFixup) = .empty,
     sym_fixups: std.ArrayList(SymFixup) = .empty,
@@ -128,6 +141,29 @@ pub const X64Buffer = struct {
         } else {
             try self.emitByte((0b10 << 6) | (@as(u8, reg3) << 3) | base3);
             if (needs_sib) try self.emitByte(0x24);
+            _ = try self.emitI32(disp);
+        }
+    }
+
+    /// ModRM + SIB for `[base + index * (1 << scale) + disp]` (M05P/P3.2); without an index this
+    /// is `emitModRmDisp`. `rsp` cannot be an index register.
+    fn emitModRmMem(self: *X64Buffer, reg: u4, base: abi.Gpr, index: ?MemIndex, disp: i32) !void {
+        const ix = index orelse return self.emitModRmDisp(reg, base, disp);
+        if (ix.reg == .rsp) return error.UnsupportedInstruction; // no SIB encoding
+        const base3: u3 = @truncate(@backingInt(base));
+        const idx3: u3 = @truncate(@backingInt(ix.reg));
+        const reg3: u3 = @truncate(reg);
+        const sib: u8 = (@as(u8, ix.scale) << 6) | (@as(u8, idx3) << 3) | base3;
+        if (disp == 0 and base3 != 5) { // rbp / r13 need an explicit displacement
+            try self.emitByte((0b00 << 6) | (@as(u8, reg3) << 3) | 0b100);
+            try self.emitByte(sib);
+        } else if (disp >= -128 and disp <= 127) {
+            try self.emitByte((0b01 << 6) | (@as(u8, reg3) << 3) | 0b100);
+            try self.emitByte(sib);
+            try self.emitByte(@bitCast(@as(i8, @intCast(disp))));
+        } else {
+            try self.emitByte((0b10 << 6) | (@as(u8, reg3) << 3) | 0b100);
+            try self.emitByte(sib);
             _ = try self.emitI32(disp);
         }
     }
@@ -215,11 +251,16 @@ pub const X64Buffer = struct {
     }
 
     pub fn leaDisp(self: *X64Buffer, dst: abi.Gpr, base: abi.Gpr, disp: i32) !void {
+        return self.leaMem(dst, base, null, disp);
+    }
+
+    /// `lea dst, [base + index * scale + disp]` (64-bit).
+    pub fn leaMem(self: *X64Buffer, dst: abi.Gpr, base: abi.Gpr, index: ?MemIndex, disp: i32) !void {
         const d = @backingInt(dst);
         const b = @backingInt(base);
-        try self.emitRex(true, d, 0, b, false);
+        try self.emitRex(true, d, idxRaw(index), b, false);
         try self.emitByte(0x8d);
-        try self.emitModRmDisp(d, base, disp);
+        try self.emitModRmMem(d, base, index, disp);
     }
 
     pub fn leaRipRel(self: *X64Buffer, dst: abi.Gpr, symbol_name: []const u8) !void {
@@ -237,76 +278,82 @@ pub const X64Buffer = struct {
     }
 
     pub fn loadGpr(self: *X64Buffer, sz: MemSize, dst: abi.Gpr, base: abi.Gpr, disp: i32) !void {
+        return self.loadGprMem(sz, dst, base, null, disp);
+    }
+
+    pub fn loadGprMem(self: *X64Buffer, sz: MemSize, dst: abi.Gpr, base: abi.Gpr, index: ?MemIndex, disp: i32) !void {
+        const x = idxRaw(index);
         const d = @backingInt(dst);
         const b = @backingInt(base);
         switch (sz) {
             .b8 => {
                 // Zero-extend 8-bit load into 32-bit GPR cleanly.
-                try self.emitRex(false, d, 0, b, false);
+                try self.emitRex(false, d, x, b, false);
                 try self.emitByte(0x0f);
                 try self.emitByte(0xb6);
             },
             .b16 => {
                 // Zero-extend 16-bit load into 32-bit GPR cleanly.
-                try self.emitRex(false, d, 0, b, false);
+                try self.emitRex(false, d, x, b, false);
                 try self.emitByte(0x0f);
                 try self.emitByte(0xb7);
             },
             .b32 => {
-                try self.emitRex(false, d, 0, b, false);
+                try self.emitRex(false, d, x, b, false);
                 try self.emitByte(0x8b);
             },
             .b64 => {
-                try self.emitRex(true, d, 0, b, false);
+                try self.emitRex(true, d, x, b, false);
                 try self.emitByte(0x8b);
             },
         }
-        try self.emitModRmDisp(d, base, disp);
+        try self.emitModRmMem(d, base, index, disp);
     }
 
     pub fn storeGpr(self: *X64Buffer, sz: MemSize, base: abi.Gpr, disp: i32, src: abi.Gpr) !void {
+        return self.storeGprMem(sz, base, null, disp, src);
+    }
+
+    pub fn storeGprMem(self: *X64Buffer, sz: MemSize, base: abi.Gpr, index: ?MemIndex, disp: i32, src: abi.Gpr) !void {
+        const x = idxRaw(index);
         const s = @backingInt(src);
         const b = @backingInt(base);
         switch (sz) {
             .b8 => {
-                try self.emitRex(false, s, 0, b, s >= 4);
+                try self.emitRex(false, s, x, b, s >= 4);
                 try self.emitByte(0x88);
             },
             .b16 => {
                 try self.emitByte(0x66);
-                try self.emitRex(false, s, 0, b, false);
+                try self.emitRex(false, s, x, b, false);
                 try self.emitByte(0x89);
             },
             .b32 => {
-                try self.emitRex(false, s, 0, b, false);
+                try self.emitRex(false, s, x, b, false);
                 try self.emitByte(0x89);
             },
             .b64 => {
-                try self.emitRex(true, s, 0, b, false);
+                try self.emitRex(true, s, x, b, false);
                 try self.emitByte(0x89);
             },
         }
-        try self.emitModRmDisp(s, base, disp);
+        try self.emitModRmMem(s, base, index, disp);
     }
 
     pub fn loadXmm(self: *X64Buffer, fw: FpWidth, dst: abi.Xmm, base: abi.Gpr, disp: i32) !void {
-        const d = @backingInt(dst);
-        const b = @backingInt(base);
-        try self.emitByte(if (fw == .f64) 0xf2 else 0xf3);
-        try self.emitRex(false, d, 0, b, false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x10);
-        try self.emitModRmDisp(d, base, disp);
+        return self.loadXmmMem(fw, dst, base, null, disp);
+    }
+
+    pub fn loadXmmMem(self: *X64Buffer, fw: FpWidth, dst: abi.Xmm, base: abi.Gpr, index: ?MemIndex, disp: i32) !void {
+        try self.emitSse(if (fw == .f64) 0xf2 else 0xf3, null, 0x10, false, @backingInt(dst), .{ .mem = .{ .base = base, .index = index, .disp = disp } });
     }
 
     pub fn storeXmm(self: *X64Buffer, fw: FpWidth, base: abi.Gpr, disp: i32, src: abi.Xmm) !void {
-        const s = @backingInt(src);
-        const b = @backingInt(base);
-        try self.emitByte(if (fw == .f64) 0xf2 else 0xf3);
-        try self.emitRex(false, s, 0, b, false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x11);
-        try self.emitModRmDisp(s, base, disp);
+        return self.storeXmmMem(fw, base, null, disp, src);
+    }
+
+    pub fn storeXmmMem(self: *X64Buffer, fw: FpWidth, base: abi.Gpr, index: ?MemIndex, disp: i32, src: abi.Xmm) !void {
+        try self.emitSse(if (fw == .f64) 0xf2 else 0xf3, null, 0x11, false, @backingInt(src), .{ .mem = .{ .base = base, .index = index, .disp = disp } });
     }
 
     fn emitAluReg(self: *X64Buffer, w: Width, opcode: u8, dst: abi.Gpr, src: abi.Gpr) !void {
@@ -596,16 +643,74 @@ pub const X64Buffer = struct {
         try self.emitModRmReg(d, s);
     }
 
+    /// Register or memory r/m operand of an SSE instruction.
+    const SseRm = union(enum) {
+        reg: u4,
+        mem: struct { base: abi.Gpr, index: ?MemIndex, disp: i32 },
+    };
+
+    /// Whether the VEX form of this legacy SSE instruction takes its first source in VEX.vvvv
+    /// (two-operand `dst = dst op src` becomes `dst = dst op src`, and scalar ops that keep the
+    /// destination's upper lanes take them from vvvv = dst); otherwise vvvv = 1111.
+    fn sseVexNds(pp: ?u8, map2: ?u8, opcode: u8, rm_is_mem: bool) bool {
+        const scalar = pp != null and (pp.? == 0xf2 or pp.? == 0xf3);
+        if (map2 == null) return switch (opcode) {
+            // movss/movsd: register merge keeps the destination's upper lanes; memory forms do not.
+            0x10, 0x11 => scalar and !rm_is_mem,
+            // cvtsi2ss/sd, sqrtss/sd, cvtss2sd/cvtsd2ss: scalar forms merge into the destination.
+            0x2a => true,
+            0x51, 0x5a => scalar,
+            // Moves, unary ops, extracts and compares into flags.
+            0x28, 0x29, 0x2c, 0x2d, 0x2e, 0x2f, 0x50, 0x5b, 0x6e, 0x6f, 0x70, 0x7e, 0x7f, 0xc5, 0xd6, 0xd7, 0xe6 => false,
+            else => true,
+        };
+        if (map2.? == 0x38) return switch (opcode) {
+            0x17, 0x1c, 0x1d, 0x1e, 0x20...0x25, 0x30...0x35 => false, // ptest, pabs, pmovsx/zx
+            else => true,
+        };
+        return switch (opcode) { // 0F 3A
+            0x08, 0x09, 0x14, 0x15, 0x16, 0x17 => false, // roundps/pd, pextrb/w/d, extractps
+            else => true,
+        };
+    }
+
+    /// Emits `[pp] [REX] 0F [map2] opcode modrm` or, with `vex128`, the VEX.128 form.
+    fn emitSse(self: *X64Buffer, pp: ?u8, map2: ?u8, opcode: u8, w: bool, reg: u4, rm: SseRm) !void {
+        const rm_base: u4 = switch (rm) {
+            .reg => |r| r,
+            .mem => |m| @backingInt(m.base),
+        };
+        const x: u4 = switch (rm) {
+            .reg => 0,
+            .mem => |m| idxRaw(m.index),
+        };
+        if (self.vex128) {
+            const vpp: u2 = if (pp) |p| switch (p) {
+                0x66 => 1,
+                0xf3 => 2,
+                0xf2 => 3,
+                else => unreachable,
+            } else 0;
+            const map_sel: u5 = if (map2) |m| (if (m == 0x38) 2 else 3) else 1;
+            const vvvv: u4 = if (sseVexNds(pp, map2, opcode, rm == .mem)) reg else 0;
+            try self.emitVexX(w, false, vpp, map_sel, reg, x, vvvv, rm_base);
+        } else {
+            if (pp) |p| try self.emitByte(p);
+            try self.emitRex(w, reg, x, rm_base, false);
+            try self.emitByte(0x0f);
+            if (map2) |m2| try self.emitByte(m2);
+        }
+        try self.emitByte(opcode);
+        switch (rm) {
+            .reg => |r| try self.emitModRmReg(reg, r),
+            .mem => |m| try self.emitModRmMem(reg, m.base, m.index, m.disp),
+        }
+    }
+
     // --- Scalar SSE2 FP ---
 
     fn emitSseScalar(self: *X64Buffer, fw: FpWidth, opcode: u8, dst: abi.Xmm, src: abi.Xmm) !void {
-        const d = @backingInt(dst);
-        const s = @backingInt(src);
-        try self.emitByte(if (fw == .f64) 0xf2 else 0xf3);
-        try self.emitRex(false, d, 0, s, false);
-        try self.emitByte(0x0f);
-        try self.emitByte(opcode);
-        try self.emitModRmReg(d, s);
+        try self.emitSse(if (fw == .f64) 0xf2 else 0xf3, null, opcode, false, @backingInt(dst), .{ .reg = @backingInt(src) });
     }
 
     pub fn movFp(self: *X64Buffer, fw: FpWidth, dst: abi.Xmm, src: abi.Xmm) !void {
@@ -628,33 +733,15 @@ pub const X64Buffer = struct {
     }
 
     pub fn ucomis(self: *X64Buffer, fw: FpWidth, lhs: abi.Xmm, rhs: abi.Xmm) !void {
-        const l = @backingInt(lhs);
-        const r = @backingInt(rhs);
-        if (fw == .f64) try self.emitByte(0x66);
-        try self.emitRex(false, l, 0, r, false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x2e);
-        try self.emitModRmReg(l, r);
+        try self.emitSse(if (fw == .f64) 0x66 else null, null, 0x2e, false, @backingInt(lhs), .{ .reg = @backingInt(rhs) });
     }
 
     pub fn cvtsi2s(self: *X64Buffer, fw: FpWidth, int_w: Width, dst: abi.Xmm, src: abi.Gpr) !void {
-        const d = @backingInt(dst);
-        const s = @backingInt(src);
-        try self.emitByte(if (fw == .f64) 0xf2 else 0xf3);
-        try self.emitRex(int_w == .w64, d, 0, s, false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x2a);
-        try self.emitModRmReg(d, s);
+        try self.emitSse(if (fw == .f64) 0xf2 else 0xf3, null, 0x2a, int_w == .w64, @backingInt(dst), .{ .reg = @backingInt(src) });
     }
 
     pub fn cvttfp2si(self: *X64Buffer, int_w: Width, fw: FpWidth, dst: abi.Gpr, src: abi.Xmm) !void {
-        const d = @backingInt(dst);
-        const s = @backingInt(src);
-        try self.emitByte(if (fw == .f64) 0xf2 else 0xf3);
-        try self.emitRex(int_w == .w64, d, 0, s, false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x2c);
-        try self.emitModRmReg(d, s);
+        try self.emitSse(if (fw == .f64) 0xf2 else 0xf3, null, 0x2c, int_w == .w64, @backingInt(dst), .{ .reg = @backingInt(src) });
     }
 
     pub fn cvtss2sd(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {
@@ -666,33 +753,15 @@ pub const X64Buffer = struct {
     }
 
     pub fn movGprToXmm(self: *X64Buffer, w: Width, dst: abi.Xmm, src: abi.Gpr) !void {
-        const d = @backingInt(dst);
-        const s = @backingInt(src);
-        try self.emitByte(0x66);
-        try self.emitRex(w == .w64, d, 0, s, false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x6e);
-        try self.emitModRmReg(d, s);
+        try self.emitSse(0x66, null, 0x6e, w == .w64, @backingInt(dst), .{ .reg = @backingInt(src) });
     }
 
     pub fn movXmmToGpr(self: *X64Buffer, w: Width, dst: abi.Gpr, src: abi.Xmm) !void {
-        const d = @backingInt(dst);
-        const s = @backingInt(src);
-        try self.emitByte(0x66);
-        try self.emitRex(w == .w64, s, 0, d, false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x7e);
-        try self.emitModRmReg(s, d);
+        try self.emitSse(0x66, null, 0x7e, w == .w64, @backingInt(src), .{ .reg = @backingInt(dst) });
     }
 
     pub fn xorFp(self: *X64Buffer, fw: FpWidth, dst: abi.Xmm, src: abi.Xmm) !void {
-        const d = @backingInt(dst);
-        const s = @backingInt(src);
-        if (fw == .f64) try self.emitByte(0x66);
-        try self.emitRex(false, d, 0, s, false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x57);
-        try self.emitModRmReg(d, s);
+        try self.emitSse(if (fw == .f64) 0x66 else null, null, 0x57, false, @backingInt(dst), .{ .reg = @backingInt(src) });
     }
 
     // --- Control / Trap ---
@@ -773,6 +842,28 @@ pub const X64Buffer = struct {
         try self.emitByte(0x90);
     }
 
+    /// M05P/P3.7: `n` bytes of padding as the fewest recommended multi-byte NOPs (Intel SDM
+    /// "NOP" table, 1..9 bytes; longer runs are split into 9-byte NOPs plus a remainder).
+    pub fn nopPad(self: *X64Buffer, n: u32) !void {
+        const seqs = [_][]const u8{
+            &.{0x90},
+            &.{ 0x66, 0x90 },
+            &.{ 0x0f, 0x1f, 0x00 },
+            &.{ 0x0f, 0x1f, 0x40, 0x00 },
+            &.{ 0x0f, 0x1f, 0x44, 0x00, 0x00 },
+            &.{ 0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00 },
+            &.{ 0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00 },
+            &.{ 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00 },
+            &.{ 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00 },
+        };
+        var left = n;
+        while (left > 0) {
+            const k = @min(left, 9);
+            for (seqs[k - 1]) |b| try self.emitByte(b);
+            left -= k;
+        }
+    }
+
     pub fn mfence(self: *X64Buffer) !void {
         try self.emitByte(0x0f);
         try self.emitByte(0xae);
@@ -827,12 +918,7 @@ pub const X64Buffer = struct {
     // --- SSE2 / SSE4.1 128-bit ---
 
     fn emitSseRegRm(self: *X64Buffer, pp: ?u8, map_byte2: ?u8, opcode: u8, reg: u4, rm: u4) !void {
-        if (pp) |p| try self.emitByte(p);
-        try self.emitRex(false, reg, 0, rm, false);
-        try self.emitByte(0x0f);
-        if (map_byte2) |m2| try self.emitByte(m2);
-        try self.emitByte(opcode);
-        try self.emitModRmReg(reg, rm);
+        try self.emitSse(pp, map_byte2, opcode, false, reg, .{ .reg = rm });
     }
 
     /// Any 66-prefixed packed-integer or packed-FP reg,reg operation (`map_byte2` 0x38 for SSSE3/SSE4).
@@ -872,7 +958,33 @@ pub const X64Buffer = struct {
             .srldq => .{ 0x73, 3 },
             .slldq => .{ 0x73, 7 },
         };
-        try self.emitSseRegRm(0x66, null, op, sub, @backingInt(dst));
+        if (self.vex128) {
+            // VEX.128.66.0F 71/72/73 /n ib: destination in vvvv, source in r/m.
+            try self.emitVex(false, false, 1, 1, sub, @backingInt(dst), @backingInt(dst));
+            try self.emitByte(op);
+            try self.emitModRmReg(sub, @backingInt(dst));
+        } else {
+            try self.emitSseRegRm(0x66, null, op, sub, @backingInt(dst));
+        }
+        try self.emitByte(amount);
+    }
+    /// AVX2 packed shift by immediate, 256-bit: `vpsll/vpsrl/vpsra{w,d,q} ymm_dst, ymm_src, imm8`
+    /// (VEX.256.66.0F 71/72/73 /n ib; the destination is VEX.vvvv). M05P/P4.4.
+    pub fn psImm256(self: *X64Buffer, kind: PackedShift, dst: abi.Xmm, src: abi.Xmm, amount: u8) !void {
+        const op: u8, const sub: u4 = switch (kind) {
+            .srlw => .{ 0x71, 2 },
+            .sraw => .{ 0x71, 4 },
+            .sllw => .{ 0x71, 6 },
+            .srld => .{ 0x72, 2 },
+            .srad => .{ 0x72, 4 },
+            .slld => .{ 0x72, 6 },
+            .srlq => .{ 0x73, 2 },
+            .sllq => .{ 0x73, 6 },
+            .srldq, .slldq => return error.UnsupportedInstruction,
+        };
+        try self.emitVex(false, true, 1, 1, sub, @backingInt(dst), @backingInt(src));
+        try self.emitByte(op);
+        try self.emitModRmReg(sub, @backingInt(src));
         try self.emitByte(amount);
     }
     /// CMPPS/CMPPD with an explicit predicate (0 eq, 1 lt, 2 le, 3 unord, 4 neq, 5 nlt, 6 nle, 7 ord).
@@ -882,32 +994,23 @@ pub const X64Buffer = struct {
     }
 
     fn emitSsePacked(self: *X64Buffer, pp: ?u8, map_byte2: ?u8, opcode: u8, dst: abi.Xmm, src: abi.Xmm) !void {
-        const d = @backingInt(dst);
-        const s = @backingInt(src);
-        if (pp) |p| try self.emitByte(p);
-        try self.emitRex(false, d, 0, s, false);
-        try self.emitByte(0x0f);
-        if (map_byte2) |m2| try self.emitByte(m2);
-        try self.emitByte(opcode);
-        try self.emitModRmReg(d, s);
+        try self.emitSse(pp, map_byte2, opcode, false, @backingInt(dst), .{ .reg = @backingInt(src) });
     }
 
     pub fn movdquLoad(self: *X64Buffer, dst: abi.Xmm, base: abi.Gpr, disp: i32) !void {
-        const d = @backingInt(dst);
-        try self.emitByte(0xf3);
-        try self.emitRex(false, d, 0, @backingInt(base), false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x6f);
-        try self.emitModRmDisp(d, base, disp);
+        return self.movdquLoadMem(dst, base, null, disp);
+    }
+
+    pub fn movdquLoadMem(self: *X64Buffer, dst: abi.Xmm, base: abi.Gpr, index: ?MemIndex, disp: i32) !void {
+        try self.emitSse(0xf3, null, 0x6f, false, @backingInt(dst), .{ .mem = .{ .base = base, .index = index, .disp = disp } });
     }
 
     pub fn movdquStore(self: *X64Buffer, base: abi.Gpr, disp: i32, src: abi.Xmm) !void {
-        const s = @backingInt(src);
-        try self.emitByte(0xf3);
-        try self.emitRex(false, s, 0, @backingInt(base), false);
-        try self.emitByte(0x0f);
-        try self.emitByte(0x7f);
-        try self.emitModRmDisp(s, base, disp);
+        return self.movdquStoreMem(base, null, disp, src);
+    }
+
+    pub fn movdquStoreMem(self: *X64Buffer, base: abi.Gpr, index: ?MemIndex, disp: i32, src: abi.Xmm) !void {
+        try self.emitSse(0xf3, null, 0x7f, false, @backingInt(src), .{ .mem = .{ .base = base, .index = index, .disp = disp } });
     }
 
     pub fn movdqaReg(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {
@@ -1035,13 +1138,18 @@ pub const X64Buffer = struct {
     // --- VEX (AVX / AVX2 / FMA) 128-bit & 256-bit ---
 
     fn emitVex(self: *X64Buffer, w: bool, l_256: bool, pp: u2, map_sel: u5, reg: u4, vvvv: u4, rm: u4) !void {
+        return self.emitVexX(w, l_256, pp, map_sel, reg, 0, vvvv, rm);
+    }
+
+    /// VEX prefix with an index register (`x`, 0 when none) for SIB memory operands.
+    fn emitVexX(self: *X64Buffer, w: bool, l_256: bool, pp: u2, map_sel: u5, reg: u4, x: u4, vvvv: u4, rm: u4) !void {
         const r_n: u8 = if (reg < 8) 1 else 0;
-        const x_n: u8 = 1;
+        const x_n: u8 = if (x < 8) 1 else 0;
         const b_n: u8 = if (rm < 8) 1 else 0;
         const vvvv_n: u8 = @as(u4, ~vvvv);
         const l_bit: u8 = if (l_256) 1 else 0;
 
-        if (map_sel == 1 and !w and b_n == 1) {
+        if (map_sel == 1 and !w and b_n == 1 and x_n == 1) {
             try self.emitByte(0xc5);
             try self.emitByte((r_n << 7) | (vvvv_n << 3) | (l_bit << 2) | pp);
         } else {
@@ -1521,6 +1629,28 @@ test "x86-64 narrow compare and any-register narrow rotate goldens verified agai
     }, xb.bytes.items);
 }
 
+test "M05P/P4.4 x86-64 AVX2 packed shift by immediate (VEX.256) and SSE2 word/qword forms: goldens verified against clang/objdump" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.psImm256(.slld, .xmm1, .xmm2, 5); // vpslld ymm1, ymm2, 5
+    try xb.psImm256(.srld, .xmm1, .xmm2, 3); // vpsrld ymm1, ymm2, 3
+    try xb.psImm256(.srad, .xmm1, .xmm2, 7); // vpsrad ymm1, ymm2, 7
+    try xb.psImm256(.sllw, .xmm0, .xmm15, 15); // vpsllw ymm0, ymm15, 15
+    try xb.psImm256(.srlw, .xmm8, .xmm9, 1); // vpsrlw ymm8, ymm9, 1
+    try xb.psImm256(.sraw, .xmm12, .xmm3, 0); // vpsraw ymm12, ymm3, 0
+    try xb.psImm256(.sllq, .xmm0, .xmm0, 63); // vpsllq ymm0, ymm0, 63
+    try xb.psImm256(.srlq, .xmm15, .xmm8, 32); // vpsrlq ymm15, ymm8, 32
+    try xb.psImm(.sllw, .xmm9, 4); // psllw xmm9, 4
+    try xb.psImm(.srlq, .xmm1, 63); // psrlq xmm1, 63
+    try std.testing.expectEqualSlices(u8, &.{
+        0xc5, 0xf5, 0x72, 0xf2, 0x05, 0xc5, 0xf5, 0x72, 0xd2, 0x03, 0xc5, 0xf5, 0x72, 0xe2, 0x07,
+        0xc4, 0xc1, 0x7d, 0x71, 0xf7, 0x0f, 0xc4, 0xc1, 0x3d, 0x71, 0xd1, 0x01, 0xc5, 0x9d, 0x71,
+        0xe3, 0x00, 0xc5, 0xfd, 0x73, 0xf0, 0x3f, 0xc4, 0xc1, 0x05, 0x73, 0xd0, 0x20, 0x66, 0x41,
+        0x0f, 0x71, 0xf1, 0x04, 0x66, 0x0f, 0x73, 0xd1, 0x3f,
+    }, xb.bytes.items);
+    try std.testing.expectError(error.UnsupportedInstruction, xb.psImm256(.srldq, .xmm0, .xmm1, 4));
+}
+
 test "x86-64 SSE2 lane, mask, packed-shift and compare goldens verified against clang/objdump" {
     var xb = X64Buffer.init(std.testing.allocator);
     defer xb.deinit();
@@ -1570,4 +1700,172 @@ test "x86-64 immediate ALU, immediate shift and unsigned mul goldens verified ag
         0x83, 0xf6, 0x01, 0x49, 0xc1, 0xeb, 0x20, 0x48, 0xc1, 0xe7, 0x03, 0xc1, 0xf9, 0x10, 0x41, 0xc1, 0xe8,
         0x10, 0x48, 0xf7, 0xe1, 0x49, 0xf7, 0xe4, 0x48, 0x11, 0xc0,
     }, xb.bytes.items);
+}
+
+test "P3.2 x86-64 SIB memory-operand goldens verified against clang/objdump" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.loadGprMem(.b64, .rax, .rbx, .{ .reg = .rcx, .scale = 3 }, 0); // mov rax,[rbx+rcx*8]
+    try xb.loadGprMem(.b64, .rax, .r13, .{ .reg = .r12, .scale = 2 }, 0); // mov rax,[r13+r12*4]
+    try xb.loadGprMem(.b32, .rax, .rbp, .{ .reg = .rsi, .scale = 0 }, 0x10); // mov eax,[rbp+rsi+0x10]
+    try xb.loadGprMem(.b8, .rax, .rdi, .{ .reg = .r9, .scale = 0 }, 0x200); // movzx eax,byte [rdi+r9+0x200]
+    try xb.loadGprMem(.b16, .rax, .rsi, .{ .reg = .rdx, .scale = 1 }, 0); // movzx eax,word [rsi+rdx*2]
+    try xb.storeGprMem(.b64, .rax, .{ .reg = .rdx, .scale = 3 }, -8, .r10); // mov [rax+rdx*8-8],r10
+    try xb.storeGprMem(.b32, .r8, .{ .reg = .rcx, .scale = 2 }, 0, .r9); // mov [r8+rcx*4],r9d
+    try xb.storeGprMem(.b16, .rcx, .{ .reg = .rdx, .scale = 1 }, 0, .rax); // mov [rcx+rdx*2],ax
+    try xb.storeGprMem(.b8, .rcx, .{ .reg = .rdx, .scale = 0 }, 0, .rsi); // mov [rcx+rdx],sil
+    try xb.loadXmmMem(.f64, .xmm9, .r8, .{ .reg = .r11, .scale = 3 }, 0); // movsd xmm9,[r8+r11*8]
+    try xb.storeXmmMem(.f32, .rsp, .{ .reg = .rax, .scale = 2 }, 0, .xmm1); // movss [rsp+rax*4],xmm1
+    try xb.storeXmmMem(.f64, .rbx, .{ .reg = .rcx, .scale = 3 }, 0x400, .xmm2); // movsd [rbx+rcx*8+0x400],xmm2
+    try xb.movdquLoadMem(.xmm0, .rax, .{ .reg = .rbx, .scale = 1 }, 0); // movdqu xmm0,[rax+rbx*2]
+    try xb.movdquStoreMem(.r12, .{ .reg = .r15, .scale = 3 }, 0x7f, .xmm14); // movdqu [r12+r15*8+0x7f],xmm14
+    try xb.leaMem(.rax, .rbx, .{ .reg = .rcx, .scale = 3 }, 0x40); // lea rax,[rbx+rcx*8+0x40]
+    try xb.leaMem(.r8, .r13, .{ .reg = .rax, .scale = 0 }, 0); // lea r8,[r13+rax]
+    const expected = [_]u8{
+        0x48, 0x8b, 0x04, 0xcb,
+        0x4b, 0x8b, 0x44, 0xa5,
+        0x00, 0x8b, 0x44, 0x35,
+        0x10, 0x42, 0x0f, 0xb6,
+        0x84, 0x0f, 0x00, 0x02,
+        0x00, 0x00, 0x0f, 0xb7,
+        0x04, 0x56, 0x4c, 0x89,
+        0x54, 0xd0, 0xf8, 0x45,
+        0x89, 0x0c, 0x88, 0x66,
+        0x89, 0x04, 0x51, 0x40,
+        0x88, 0x34, 0x11, 0xf2,
+        0x47, 0x0f, 0x10, 0x0c,
+        0xd8, 0xf3, 0x0f, 0x11,
+        0x0c, 0x84, 0xf2, 0x0f,
+        0x11, 0x94, 0xcb, 0x00,
+        0x04, 0x00, 0x00, 0xf3,
+        0x0f, 0x6f, 0x04, 0x58,
+        0xf3, 0x47, 0x0f, 0x7f,
+        0x74, 0xfc, 0x7f, 0x48,
+        0x8d, 0x44, 0xcb, 0x40,
+        0x4d, 0x8d, 0x44, 0x05,
+        0x00,
+    };
+    try std.testing.expectEqualSlices(u8, &expected, xb.bytes.items);
+    // `rsp` has no index encoding.
+    try std.testing.expectError(error.UnsupportedInstruction, xb.loadGprMem(.b64, .rax, .rbx, .{ .reg = .rsp, .scale = 0 }, 0));
+}
+
+test "P3.7 x86-64 multi-byte NOP padding verified against clang/objdump" {
+    // Each 1..9-byte run is one NOP instruction (objdump: nop / nop dword ptr [rax] /
+    // nop dword ptr [rax + rax] / nop word ptr [rax + rax]); longer runs are 9-byte NOPs plus one.
+    const want = [_][]const u8{
+        &.{0x90},
+        &.{ 0x66, 0x90 },
+        &.{ 0x0f, 0x1f, 0x00 },
+        &.{ 0x0f, 0x1f, 0x40, 0x00 },
+        &.{ 0x0f, 0x1f, 0x44, 0x00, 0x00 },
+        &.{ 0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00 },
+        &.{ 0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00 },
+        &.{ 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00 },
+        &.{ 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00 },
+    };
+    for (want, 1..) |w, n| {
+        var xb = X64Buffer.init(std.testing.allocator);
+        defer xb.deinit();
+        try xb.nopPad(@intCast(n));
+        try std.testing.expectEqualSlices(u8, w, xb.bytes.items);
+    }
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.nopPad(0);
+    try std.testing.expectEqual(@as(usize, 0), xb.bytes.items.len);
+    try xb.nopPad(63);
+    try std.testing.expectEqual(@as(usize, 63), xb.bytes.items.len);
+    // 7 x 9-byte NOPs, nothing else.
+    for (0..7) |k| try std.testing.expectEqualSlices(u8, want[8], xb.bytes.items[9 * k ..][0..9]);
+    xb.bytes.clearRetainingCapacity();
+    try xb.nopPad(11);
+    try std.testing.expectEqualSlices(u8, want[8], xb.bytes.items[0..9]);
+    try std.testing.expectEqualSlices(u8, want[1], xb.bytes.items[9..]);
+}
+
+test "M05P/P4.4 x86-64 VEX.128 forms of every SSE emitter (AVX targets) match clang -mavx encodings" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    xb.vex128 = true;
+    try xb.movFp(.f64, .xmm1, .xmm2);
+    try xb.addFp(.f64, .xmm9, .xmm3);
+    try xb.sqrtFp(.f32, .xmm4, .xmm12);
+    try xb.cvtss2sd(.xmm0, .xmm15);
+    try xb.ucomis(.f64, .xmm8, .xmm1);
+    try xb.ucomis(.f32, .xmm2, .xmm10);
+    try xb.cvtsi2s(.f64, .w64, .xmm5, .rax);
+    try xb.cvtsi2s(.f32, .w32, .xmm11, .r9);
+    try xb.cvttfp2si(.w64, .f64, .r10, .xmm3);
+    try xb.cvttfp2si(.w32, .f32, .rax, .xmm13);
+    try xb.movGprToXmm(.w64, .xmm6, .rcx);
+    try xb.movGprToXmm(.w32, .xmm14, .r8);
+    try xb.movXmmToGpr(.w64, .rdx, .xmm7);
+    try xb.movXmmToGpr(.w32, .r12, .xmm9);
+    try xb.xorFp(.f64, .xmm1, .xmm2);
+    try xb.xorFp(.f32, .xmm10, .xmm11);
+    try xb.loadXmm(.f64, .xmm2, .rbp, -16);
+    try xb.loadXmmMem(.f32, .xmm12, .r13, .{ .reg = .r14, .scale = 3 }, 4);
+    try xb.storeXmm(.f64, .rsp, 8, .xmm3);
+    try xb.storeXmmMem(.f32, .rax, .{ .reg = .r11, .scale = 2 }, 0, .xmm15);
+    try xb.movdquLoad(.xmm4, .rdi, 0);
+    try xb.movdquLoadMem(.xmm9, .rsi, .{ .reg = .r12, .scale = 3 }, -32);
+    try xb.movdquStore(.r8, 256, .xmm1);
+    try xb.movdqaReg(.xmm3, .xmm11);
+    try xb.paddd(.xmm1, .xmm2);
+    try xb.pmulld(.xmm8, .xmm9);
+    try xb.sse66(0x38, 0x29, .xmm2, .xmm3);
+    try xb.sse66(0x38, 0x39, .xmm0, .xmm1);
+    try xb.roundScalar(.f64, .xmm1, .xmm2, 11);
+    try xb.cmpUnordPacked(.f64, .xmm5, .xmm5);
+    try xb.cmpPacked(.f32, .xmm2, .xmm3, 1);
+    try xb.pshufd(.xmm3, .xmm10, 0x44);
+    try xb.shufps(.xmm1, .xmm2, 0x88);
+    try xb.punpcklqdq(.xmm12, .xmm12);
+    try xb.sqrtpd(.xmm6, .xmm7);
+    try xb.cvtdq2ps(.xmm1, .xmm9);
+    try xb.pextrw(.rax, .xmm3, 5);
+    try xb.pinsrw(.xmm2, .rcx, 3);
+    try xb.pmovmskb(.rdx, .xmm11);
+    try xb.psImm(.srld, .xmm4, 3);
+    try xb.psImm(.sllq, .xmm13, 63);
+    try xb.psImm(.sraw, .xmm1, 15);
+    try xb.psImm(.srldq, .xmm2, 8);
+    try xb.maxps(.xmm3, .xmm4);
+    try xb.pandn(.xmm9, .xmm10);
+    // `clang -c --target=x86_64-linux-gnu` on the matching `vmovsd xmm1, xmm1, xmm2` ... `vpandn
+    // xmm9, xmm9, xmm10` (Intel syntax; destructive SSE ops take vvvv = dst). `vmovdqa xmm3,
+    // xmm11` uses the 6F (load) form; clang picks 7F, both decode to the same instruction.
+    const expected = [_]u8{
+        0xc5, 0xf3, 0x10, 0xca, 0xc5, 0x33, 0x58, 0xcb,
+        0xc4, 0xc1, 0x5a, 0x51, 0xe4, 0xc4, 0xc1, 0x7a,
+        0x5a, 0xc7, 0xc5, 0x79, 0x2e, 0xc1, 0xc4, 0xc1,
+        0x78, 0x2e, 0xd2, 0xc4, 0xe1, 0xd3, 0x2a, 0xe8,
+        0xc4, 0x41, 0x22, 0x2a, 0xd9, 0xc4, 0x61, 0xfb,
+        0x2c, 0xd3, 0xc4, 0xc1, 0x7a, 0x2c, 0xc5, 0xc4,
+        0xe1, 0xf9, 0x6e, 0xf1, 0xc4, 0x41, 0x79, 0x6e,
+        0xf0, 0xc4, 0xe1, 0xf9, 0x7e, 0xfa, 0xc4, 0x41,
+        0x79, 0x7e, 0xcc, 0xc5, 0xf1, 0x57, 0xca, 0xc4,
+        0x41, 0x28, 0x57, 0xd3, 0xc5, 0xfb, 0x10, 0x55,
+        0xf0, 0xc4, 0x01, 0x7a, 0x10, 0x64, 0xf5, 0x04,
+        0xc5, 0xfb, 0x11, 0x5c, 0x24, 0x08, 0xc4, 0x21,
+        0x7a, 0x11, 0x3c, 0x98, 0xc5, 0xfa, 0x6f, 0x27,
+        0xc4, 0x21, 0x7a, 0x6f, 0x4c, 0xe6, 0xe0, 0xc4,
+        0xc1, 0x7a, 0x7f, 0x88, 0x00, 0x01, 0x00, 0x00,
+        0xc4, 0xc1, 0x79, 0x6f, 0xdb, 0xc5, 0xf1, 0xfe,
+        0xca, 0xc4, 0x42, 0x39, 0x40, 0xc1, 0xc4, 0xe2,
+        0x69, 0x29, 0xd3, 0xc4, 0xe2, 0x79, 0x39, 0xc1,
+        0xc4, 0xe3, 0x71, 0x0b, 0xca, 0x0b, 0xc5, 0xd1,
+        0xc2, 0xed, 0x03, 0xc5, 0xe8, 0xc2, 0xd3, 0x01,
+        0xc4, 0xc1, 0x79, 0x70, 0xda, 0x44, 0xc5, 0xf0,
+        0xc6, 0xca, 0x88, 0xc4, 0x41, 0x19, 0x6c, 0xe4,
+        0xc5, 0xf9, 0x51, 0xf7, 0xc4, 0xc1, 0x78, 0x5b,
+        0xc9, 0xc5, 0xf9, 0xc5, 0xc3, 0x05, 0xc5, 0xe9,
+        0xc4, 0xd1, 0x03, 0xc4, 0xc1, 0x79, 0xd7, 0xd3,
+        0xc5, 0xd9, 0x72, 0xd4, 0x03, 0xc4, 0xc1, 0x11,
+        0x73, 0xf5, 0x3f, 0xc5, 0xf1, 0x71, 0xe1, 0x0f,
+        0xc5, 0xe9, 0x73, 0xda, 0x08, 0xc5, 0xe0, 0x5f,
+        0xdc, 0xc4, 0x41, 0x31, 0xdf, 0xca,
+    };
+    try std.testing.expectEqualSlices(u8, &expected, xb.bytes.items);
 }

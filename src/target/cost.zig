@@ -48,6 +48,163 @@ pub const TargetCostModel = struct {
     }
 };
 
+/// Per-CPU tuning model (M05P/P4.3) selected by `TargetFeatures.*.tune` (`--cpu`). It decides only
+/// how much of an already-legal transform to do (interleaved vector copies, unroll factor); it never
+/// enables an instruction, so every tuning produces code that is correct on every CPU of the
+/// target's feature set. Floating-point contraction is not a tuning choice: no model enables it, and
+/// fused multiply-add is only selected from an explicit HIR `fma` (HIR §5.2).
+pub const CpuModel = struct {
+    tune: features_mod.Tune,
+    /// Issue resources the interleave/unroll choices are derived from (vendor optimization guides;
+    /// `generic` keeps the pre-P4.3 decisions).
+    /// SIMD/FP pipes that can each start an independent vector add per cycle.
+    vec_pipes: u32,
+    /// Latency in cycles of a dependent vector integer add / FP add (a reduction's loop-carried chain).
+    vec_add_latency: u32,
+    /// Vector loads per cycle.
+    load_ports: u32,
+    /// O3 interleaved vector copies per vector-loop trip (split reduction accumulators).
+    interleave: u32,
+    /// More than 2 interleaved copies only for loop bodies of at most this many vector operations.
+    wide_interleave_max_ops: u32 = 8,
+    /// ... and only while (distinct base pointers) * copies fits this many address registers: the
+    /// GPRs left after the stack/frame pointers, the induction variable and the bound (x86-64: 16 - 4;
+    /// AArch64: 31 minus x18, fp, lr and those two = 24). Beyond it the register allocator, which
+    /// spills whole live ranges, starts spilling pointers that later hot loops use.
+    wide_interleave_addr_regs: u32 = 24,
+    /// O3 scalar loop unrolling bounds (`loop_unroll.Options`).
+    unroll_max_factor: u32,
+    unroll_max_insts: u32,
+    /// M05P/P3.4 post-allocation list-scheduler issue width and instruction latencies (cycles).
+    issue_width: u8 = 4,
+    int_alu_lat: u8 = 1,
+    int_mul_lat: u8 = 3,
+    int_div_lat: u8 = 12,
+    load_lat: u8 = 4,
+    store_lat: u8 = 1,
+    fp_alu_lat: u8 = 3,
+    fp_mul_lat: u8 = 3,
+    fp_fma_lat: u8 = 4,
+    fp_div_lat: u8 = 10,
+    vec_alu_lat: u8 = 2,
+    vec_fp_lat: u8 = 3,
+    vec_mul_lat: u8 = 3,
+
+    pub fn forFeatures(features: features_mod.TargetFeatures) CpuModel {
+        return switch (features) {
+            .aarch64 => |f| forTune(.aarch64, f.tune),
+            .x86_64 => |f| forTune(.x86_64, f.tune),
+        };
+    }
+
+    /// Values measured on the runtime suite (ROADMAP P4.3): interleave 4 and an unroll budget of
+    /// 128 instructions won on Apple M4 and on an Alder Lake P-core (SSE2 and AVX2 objects). Generic
+    /// AArch64 keeps the pre-P4.3 choices (2, 64): no non-Apple AArch64 core was measured. Zen 4 uses
+    /// the generic x86-64 choices until measured on Zen 4 hardware.
+    pub fn forTune(arch: target_mod.Arch, tune: features_mod.Tune) CpuModel {
+        return switch (arch) {
+            .aarch64 => switch (tune) {
+                // Firestorm-class cores: 4 SIMD/FP pipes, 3 loads per cycle, vector FP add 3 cycles.
+                .apple_m => .{
+                    .tune = .apple_m,
+                    .vec_pipes = 4,
+                    .vec_add_latency = 3,
+                    .load_ports = 3,
+                    .interleave = 4,
+                    .unroll_max_factor = 4,
+                    .unroll_max_insts = 128,
+                    .issue_width = 6,
+                    .int_alu_lat = 1,
+                    .int_mul_lat = 3,
+                    .int_div_lat = 12,
+                    .load_lat = 4,
+                    .store_lat = 1,
+                    .fp_alu_lat = 3,
+                    .fp_mul_lat = 3,
+                    .fp_fma_lat = 4,
+                    .fp_div_lat = 10,
+                    .vec_alu_lat = 2,
+                    .vec_fp_lat = 3,
+                    .vec_mul_lat = 3,
+                },
+                // `zen4` is rejected for AArch64 by `parseCpuAndFeatures`.
+                .generic, .zen4 => .{
+                    .tune = .generic,
+                    .vec_pipes = 2,
+                    .vec_add_latency = 3,
+                    .load_ports = 2,
+                    .interleave = 2,
+                    .unroll_max_factor = 4,
+                    .unroll_max_insts = 64,
+                    .issue_width = 3,
+                    .int_alu_lat = 1,
+                    .int_mul_lat = 3,
+                    .int_div_lat = 12,
+                    .load_lat = 4,
+                    .store_lat = 1,
+                    .fp_alu_lat = 3,
+                    .fp_mul_lat = 4,
+                    .fp_fma_lat = 4,
+                    .fp_div_lat = 12,
+                    .vec_alu_lat = 2,
+                    .vec_fp_lat = 3,
+                    .vec_mul_lat = 4,
+                },
+            },
+            .x86_64 => switch (tune) {
+                // Zen 4: FP0-3 (two FP adders), 3 loads per cycle, vector FP add 3 cycles.
+                .zen4 => .{
+                    .tune = .zen4,
+                    .vec_pipes = 2,
+                    .vec_add_latency = 3,
+                    .load_ports = 3,
+                    .interleave = 4,
+                    .unroll_max_factor = 4,
+                    .unroll_max_insts = 128,
+                    .wide_interleave_addr_regs = 12,
+                    .issue_width = 6,
+                    .int_alu_lat = 1,
+                    .int_mul_lat = 3,
+                    .int_div_lat = 16,
+                    .load_lat = 4,
+                    .store_lat = 1,
+                    .fp_alu_lat = 3,
+                    .fp_mul_lat = 3,
+                    .fp_fma_lat = 4,
+                    .fp_div_lat = 11,
+                    .vec_alu_lat = 1,
+                    .vec_fp_lat = 3,
+                    .vec_mul_lat = 3,
+                },
+                // `apple_m` is rejected for x86-64 by `parseCpuAndFeatures`.
+                .generic, .apple_m => .{
+                    .tune = .generic,
+                    .vec_pipes = 2,
+                    .vec_add_latency = 3,
+                    .load_ports = 2,
+                    .interleave = 4,
+                    .unroll_max_factor = 4,
+                    .unroll_max_insts = 128,
+                    .wide_interleave_addr_regs = 12,
+                    .issue_width = 4,
+                    .int_alu_lat = 1,
+                    .int_mul_lat = 3,
+                    .int_div_lat = 16,
+                    .load_lat = 4,
+                    .store_lat = 1,
+                    .fp_alu_lat = 3,
+                    .fp_mul_lat = 4,
+                    .fp_fma_lat = 4,
+                    .fp_div_lat = 12,
+                    .vec_alu_lat = 1,
+                    .vec_fp_lat = 3,
+                    .vec_mul_lat = 4,
+                },
+            },
+        };
+    }
+};
+
 /// Vector/scalar operation classes priced by `VectorCostModel` for SLP and loop vectorizer
 /// profitability decisions.
 pub const VecOpClass = enum {
@@ -60,6 +217,18 @@ pub const VecOpClass = enum {
     splat,
     reduce_add,
     extract_lane,
+    /// Integer min/max as lane compare + select (M05P/P4.2 reductions).
+    int_minmax,
+    /// HIR `fmin`/`fmax` (NaN-propagating, -0 < +0).
+    fp_minmax,
+    /// `shl`/`lshr` by a constant amount below the element width (M05P/P4.4).
+    shift_imm,
+    /// `ashr` by a constant amount below the element width.
+    ashr_imm,
+    /// M05P/P4.4 lane-mask compare (`icmp`/`fcmp` feeding `vselect`).
+    vcmp,
+    /// M05P/P4.4 lane-wise `vselect` on a compare mask.
+    vselect,
 };
 
 /// Fixed-width vector cost model. Costs are deterministic integer weights tied to the lowering the
@@ -116,6 +285,14 @@ pub const VectorCostModel = struct {
             .store => s.store_cost,
             .splat, .extract_lane => s.alu_cost,
             .reduce_add => s.alu_cost,
+            .int_minmax => 2 * s.alu_cost,
+            .shift_imm, .ashr_imm => s.alu_cost,
+            .vcmp, .vselect => s.alu_cost,
+            // Scalar HIR fmin/fmax: AArch64 has it natively; x86-64 needs NaN/zero fix-ups.
+            .fp_minmax => switch (self.target.arch) {
+                .aarch64 => s.fp_alu_cost,
+                .x86_64 => s.fp_alu_cost + 4,
+            },
         };
     }
 
@@ -136,6 +313,9 @@ pub const VectorCostModel = struct {
     /// 128-bit operations between a `vextractf128` split and a `vinsertf128` join.
     fn ymmCost(self: VectorCostModel, class: VecOpClass, elem_bits: u16, is_float: bool, lanes: u32) ?u32 {
         const s = self.scalar;
+        // 256-bit lane masks (compare + select) and the ymm `fmin`/`fmax` fix-up sequence are not
+        // lowered; such loops use 128-bit vectors.
+        if (class == .int_minmax or class == .fp_minmax or class == .vcmp or class == .vselect) return null;
         const native: ?u32 = switch (class) {
             .load => s.load_cost,
             .store => s.store_cost,
@@ -185,6 +365,40 @@ pub const VectorCostModel = struct {
                 .x86_64 => lanes * (s.alu_cost + s.load_cost),
             },
             .extract_lane => s.alu_cost + 1,
+            .int_minmax => if (is_float) null else switch (self.target.arch) {
+                // `cmgt`/`cmhi` + `bsl`.
+                .aarch64 => 2 * s.alu_cost,
+                // `pcmpgt` + and/andn/or; unsigned compares bias both inputs; i64 compares without
+                // SSE4.2 are emulated from 32-bit halves.
+                .x86_64 => if (elem_bits == 64) 10 * s.alu_cost else 6 * s.alu_cost,
+            },
+            .fp_minmax => if (!is_float) null else switch (self.target.arch) {
+                .aarch64 => s.fp_alu_cost,
+                // NaN and signed-zero fix-up around `minps`/`maxps`.
+                .x86_64 => s.fp_alu_cost + 6,
+            },
+            // NEON `shl`/`ushr`/`sshr #n` for every lane size; SSE2 `psll/psrl w/d/q` and
+            // `psra w/d` (copy + shift): no byte shifts and no 64-bit arithmetic right shift.
+            .shift_imm => if (is_float) null else switch (self.target.arch) {
+                .aarch64 => s.alu_cost,
+                .x86_64 => if (elem_bits == 8) null else s.alu_cost + 1,
+            },
+            .ashr_imm => if (is_float) null else switch (self.target.arch) {
+                .aarch64 => s.alu_cost,
+                .x86_64 => if (elem_bits == 8 or elem_bits == 64) null else s.alu_cost + 1,
+            },
+            // NEON `cmeq/cmgt/cmhi/fcmgt...` (a second compare + `orr`/`mvn` for ne/one/ueq/ord).
+            // SSE2 `pcmpeq/pcmpgt` (unsigned: biased inputs; i64 without SSE4.2: 32-bit halves),
+            // `cmpps/cmppd` (one/ueq: two compares).
+            .vcmp => switch (self.target.arch) {
+                .aarch64 => if (is_float) s.fp_alu_cost + 1 else s.alu_cost + 1,
+                .x86_64 => if (is_float) s.fp_alu_cost + 2 else if (elem_bits == 64) 8 * s.alu_cost else 3 * s.alu_cost,
+            },
+            // NEON `bsl`; SSE2 and/andn/or.
+            .vselect => switch (self.target.arch) {
+                .aarch64 => s.alu_cost,
+                .x86_64 => 3 * s.alu_cost,
+            },
         };
     }
 };
@@ -199,4 +413,36 @@ test "TargetCostModel returns distinct baseline costs for aarch64 and x86_64" {
     try std.testing.expect(arm.spill_cost > arm.alu_cost);
     try std.testing.expect(x64.div_cost > arm.div_cost);
     try std.testing.expect(x64.call_cost >= arm.call_cost);
+}
+
+test "M05P/P4.3 CpuModel: per-CPU interleave/unroll choices; generic AArch64 keeps the pre-P4.3 values" {
+    const arm = target_mod.Target.aarch64_linux;
+    const x64 = target_mod.Target.x86_64_linux;
+    const g_arm = CpuModel.forFeatures(features_mod.TargetFeatures.baselineFor(arm));
+    try std.testing.expectEqual(features_mod.Tune.generic, g_arm.tune);
+    try std.testing.expectEqual(@as(u32, 2), g_arm.interleave);
+    try std.testing.expectEqual(@as(u32, 4), g_arm.unroll_max_factor);
+    try std.testing.expectEqual(@as(u32, 64), g_arm.unroll_max_insts);
+    const mac = CpuModel.forFeatures(features_mod.TargetFeatures.baselineFor(.aarch64_macos));
+    try std.testing.expectEqual(features_mod.Tune.apple_m, mac.tune);
+    try std.testing.expectEqual(@as(u32, 4), mac.interleave);
+    try std.testing.expectEqual(@as(u32, 128), mac.unroll_max_insts);
+    const m4 = CpuModel.forFeatures(try features_mod.parseCpuAndFeatures(arm, "apple-m4", null));
+    try std.testing.expectEqual(mac, m4);
+    const g_x = CpuModel.forFeatures(features_mod.TargetFeatures.baselineFor(x64));
+    try std.testing.expectEqual(@as(u32, 4), g_x.interleave);
+    try std.testing.expectEqual(@as(u32, 128), g_x.unroll_max_insts);
+    const z4 = CpuModel.forFeatures(try features_mod.parseCpuAndFeatures(x64, "znver4", null));
+    try std.testing.expectEqual(features_mod.Tune.zen4, z4.tune);
+    // Every model stays within the vectorizer's and unroller's hard caps.
+    for ([_]CpuModel{ g_arm, mac, g_x, z4 }) |m| {
+        try std.testing.expect(m.interleave >= 1 and m.interleave <= 4);
+        try std.testing.expect(m.unroll_max_factor >= 2 and m.unroll_max_factor <= 4);
+        try std.testing.expect(m.wide_interleave_max_ops > 0);
+        try std.testing.expect(m.issue_width >= 1 and m.load_lat > m.int_alu_lat);
+    }
+    try std.testing.expect(mac.issue_width > g_arm.issue_width);
+    try std.testing.expect(mac.fp_mul_lat < g_arm.fp_mul_lat);
+    try std.testing.expect(z4.issue_width > g_x.issue_width);
+    try std.testing.expect(z4.fp_div_lat < g_x.fp_div_lat);
 }

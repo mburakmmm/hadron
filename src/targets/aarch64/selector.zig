@@ -6,6 +6,7 @@ const opcodes = @import("../../hir/opcodes.zig");
 const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
 const layout_mod = @import("../../target/layout.zig");
+const addr_fold = @import("../../target/addr_fold.zig");
 const features_mod = @import("../../target/features.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const mir = @import("../../mir/mir.zig");
@@ -250,6 +251,8 @@ pub const AArch64Op = enum(u16) {
     vreduce_fstrict,
     /// Lane-mask compare: dst, a, b, imm = `VecCmp` | VecSize << 8.
     vcmp,
+    /// [def dst, use a, use b, imm kind | size << 8]: SMIN/SMAX/UMIN/UMAX (kind: `VecMinMax`).
+    vminmax,
     /// dst = mask ? a : b (lane-wise), operands dst, mask, a, b.
     vbsl,
     vmask_any,
@@ -265,7 +268,50 @@ pub const AArch64Op = enum(u16) {
     atomic_store,
     atomic_rmw,
     atomic_cmpxchg,
+    // M05P/P3.2 immediate and addressing forms.
+    /// `[def, use n, imm imm12, imm shift12]`: `add rd, rn, #imm12{, lsl #12}`.
+    add_imm32,
+    add_imm64,
+    /// `[def, use n, imm imm12, imm shift12]`: `sub rd, rn, #imm12{, lsl #12}`.
+    sub_imm32,
+    sub_imm64,
+    /// `[def bool, use n, imm imm12, imm shift12, imm cmn, imm cond]`: `cmp`/`cmn n, #imm` + `cset`.
+    cmp_set_imm32,
+    cmp_set_imm64,
+    /// `[def, use base, use idx, imm amount]`: `add rd, base, idx, lsl #amount`.
+    add_lsl64,
+    /// `[def, use n, use m, use a]`: `madd rd, n, m, a` (`n * m + a`).
+    madd64,
+    // M05P/P3.1 (produced by `mir/branch_fuse`): select with its compare folded in:
+    // [def, use t, use f, imm compare op (cmp_set*/cmp_set_imm*), <compare operands>].
+    csel_cmp32,
+    csel_cmp64,
+    // M05P/P4.3 follow-up: shift by a constant in-range amount, `LSL/LSR/ASR #n` (UBFM/SBFM).
+    // [def, use src, imm ShiftImmKind, imm amount, imm is64]. No range check, so no trap.
+    shift_imm,
+    /// M05P/P4.4: vector shift by a splat constant below the lane width: `SHL/USHR/SSHR Vd.T, Vn.T, #n`.
+    /// [def dst, use src, imm ShiftImmKind | VecSize << 8 | amount << 16]. Amount 0 is `SHL #0`.
+    vshift_imm,
+    // M05P/A64Q: logical bitmask immediates, 32-bit madd, and shifted-register ALU.
+    /// `[def, use rn, imm raw_val]`: `and/orr/eor rd, rn, #bitmask`.
+    and_imm32,
+    and_imm64,
+    orr_imm32,
+    orr_imm64,
+    eor_imm32,
+    eor_imm64,
+    /// `[def, use n, use m, use a]`: `madd wd, wn, wm, wa`.
+    madd32,
+    /// `[def, use rn, use rm, imm AluShiftOp, imm AluShiftKind, imm amount]`.
+    alu_shift32,
+    alu_shift64,
 };
+
+/// Kind operand of `AArch64Op.shift_imm`.
+pub const ShiftImmKind = enum(u8) { lsl, lsr, asr };
+
+/// Operation operand of `AArch64Op.alu_shift32/64`.
+pub const AluShiftOp = enum(u8) { add, sub, @"and", orr, eor };
 
 pub const SelectError = error{
     ModuleNotVerified,
@@ -291,6 +337,7 @@ fn vecSizeForElemData(data: types.TypeData) ?encoder.VecSize {
 
 /// Compare kinds of `.vcmp` (lane masks); `*_u` FP kinds are the unordered predicates.
 pub const VecCmp = enum(u8) { eq, ne, sgt, sge, slt, sle, ugt, uge, ult, ule, oeq, one, ogt, oge, olt, ole, ord, ueq, une, ugt_u, uge_u, ult_u, ule_u, uno };
+pub const VecMinMax = enum(u8) { smin, smax, umin, umax };
 pub const VecIntReduce = enum(u8) { and_, or_, xor, mul, min_s, min_u, max_s, max_u };
 
 /// `vec<N, bool>` is held in a vec128 register as N all-ones/zero lanes of 128/N bits, the form
@@ -642,6 +689,139 @@ fn materializeLiteral(
     return dst;
 }
 
+// --- M05P/P3.2: immediate operands and addressing-mode folding ---
+
+const intConstOf = addr_fold.intConstOf;
+const signedAt = addr_fold.signedAt;
+
+const ArithImm = struct { imm12: u32, shift12: bool };
+
+/// Encodable add/sub immediate: `0..4095`, or a multiple of 4096 up to `4095 << 12`.
+fn arithImm(v: u64) ?ArithImm {
+    if (v <= 0xfff) return .{ .imm12 = @intCast(v), .shift12 = false };
+    if (v & 0xfff == 0 and (v >> 12) <= 0xfff) return .{ .imm12 = @intCast(v >> 12), .shift12 = true };
+    return null;
+}
+
+/// Signed immediate `sv` as `op #imm` (`negate` false) or the opposite op `#-sv` (`negate` true).
+fn signedArithImm(sv: i64) ?struct { imm: ArithImm, negate: bool } {
+    if (sv >= 0) return .{ .imm = arithImm(@intCast(sv)) orelse return null, .negate = false };
+    if (sv == std.math.minInt(i64)) return null;
+    return .{ .imm = arithImm(@intCast(-sv)) orelse return null, .negate = true };
+}
+
+/// Folded address of a load/store: `[base, idx{, lsl #log2(access)}]` or `[base, #off]`.
+const AddrMode = union(enum) {
+    reg: struct { base: ids.ValueId, idx: ids.ValueId, scaled: bool },
+    uoff: struct { base: ids.ValueId, off: u32 },
+};
+
+/// Access size of a load/store of `ty` that has a register-offset/unsigned-offset form.
+fn accessSize(pool: *const types.TypePool, ty: ids.TypeId) ?u32 {
+    const td = pool.get(ty) orelse return null;
+    return switch (td) {
+        .bool, .i8 => 1,
+        .i16, .f16, .bf16 => 2,
+        .i32, .f32 => 4,
+        .i64, .isize, .ptr, .fnptr, .f64 => 8,
+        .vec => if (regClassForType(pool, ty) == .vec128) 16 else null,
+        else => null,
+    };
+}
+
+fn uoffMode(base: ids.ValueId, off: i128, access: u32) ?AddrMode {
+    if (off < 0 or off > std.math.maxInt(u32)) return null;
+    const o: u32 = @intCast(off);
+    if (o % access != 0 or o / access > 0xfff) return null;
+    return .{ .uoff = .{ .base = base, .off = o } };
+}
+
+/// Addressing mode that absorbs the `ptrindex`/`ptradd`/`fieldaddr` defining `ptr` for an access
+/// of `access` bytes, or null when the address must be computed into a register.
+fn addrModeFor(target: target_mod.Target, mod: *const module_mod.Module, func: *const module_mod.Function, ptr: ids.ValueId, access: u32) ?AddrMode {
+    var buf: [2]module_mod.Operand = undefined;
+    const d = addr_fold.addrDef(func, ptr, &buf) orelse return null;
+    const inst = func.insts.items[d.inst.toIndex().?];
+    const base = d.ops[0].value;
+    switch (d.op) {
+        .ptrindex, .ptradd => {
+            if (d.ops.len != 2) return null;
+            const stride: u64 = if (d.op == .ptradd) 1 else (layout_mod.layoutOf(target, &mod.types, inst.ty) catch return null).size;
+            if (intConstOf(func, d.ops[1])) |k| {
+                const off = std.math.mul(i128, k, @intCast(stride)) catch return null;
+                return uoffMode(base, off, access);
+            }
+            if (d.ops[1] != .value) return null;
+            if (stride == access) return .{ .reg = .{ .base = base, .idx = d.ops[1].value, .scaled = access != 1 } };
+            if (stride == 1) return .{ .reg = .{ .base = base, .idx = d.ops[1].value, .scaled = false } };
+            return null;
+        },
+        .fieldaddr => {
+            if (d.ops.len != 1) return null;
+            const extra = func.instExtra(d.inst) orelse return null;
+            if (extra != .field_index) return null;
+            const off = layout_mod.fieldOffset(target, &mod.types, inst.ty, extra.field_index) catch return null;
+            return uoffMode(base, off, access);
+        },
+        else => return null,
+    }
+}
+
+/// `addr_fold.computeFolds` policy: the access has a register/immediate-offset form.
+const AddrFolder = struct {
+    target: target_mod.Target,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+
+    pub fn foldable(self: AddrFolder, ptr: ids.ValueId, access_ty: ids.TypeId) bool {
+        const a = accessSize(&self.mod.types, access_ty) orelse return false;
+        return addrModeFor(self.target, self.mod, self.func, ptr, a) != null;
+    }
+};
+
+/// Trailing load/store operands for `mode` (see `emit.emitLdSt`).
+fn addrOperands(mode: AddrMode, val_to_vreg: []const mir.VReg, base_out: *mir.VReg, buf: *[2]mir.MOperand) []const mir.MOperand {
+    switch (mode) {
+        .reg => |r| {
+            base_out.* = val_to_vreg[r.base.toIndex().?];
+            buf[0] = .{ .kind = .{ .reg = .{ .vreg = val_to_vreg[r.idx.toIndex().?] } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+            buf[1] = .{ .kind = .{ .imm_u64 = @intFromBool(r.scaled) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+            return buf[0..2];
+        },
+        .uoff => |u| {
+            base_out.* = val_to_vreg[u.base.toIndex().?];
+            if (u.off == 0) return buf[0..0];
+            buf[0] = .{ .kind = .{ .imm_u64 = u.off }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+            return buf[0..1];
+        },
+    }
+}
+
+fn immOp(v: u64) mir.MOperand {
+    return .{ .kind = .{ .imm_u64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+}
+
+fn vregDef(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
+    return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .def, .constraint = .{ .any_in_class = rc } };
+}
+
+fn vregUse(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
+    return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .use, .constraint = .{ .any_in_class = rc } };
+}
+
+/// `dst = src + v` (64-bit) with an immediate when encodable, else through a register.
+fn emitAddConst64(mfunc: *mir.MFunction, blk: mir.MBlockId, dst: mir.VReg, src: mir.VReg, v: i128, pool: *const types.TypePool) !void {
+    if (v >= std.math.minInt(i64) and v <= std.math.maxInt(i64)) {
+        if (signedArithImm(@intCast(v))) |si| {
+            const aop: AArch64Op = if (si.negate) .sub_imm64 else .add_imm64;
+            _ = try mfunc.appendInst(blk, targetInst(aop, false), &.{ vregDef(dst, .gpr64), vregUse(src, .gpr64), immOp(si.imm.imm12), immOp(@intFromBool(si.imm.shift12)) });
+            return;
+        }
+    }
+    const k = try materializeLiteral(mfunc, blk, .{ .int = v }, types.TypePool.isize_id, pool);
+    _ = try mfunc.appendInst(blk, targetInst(.add64, false), &.{ vregDef(dst, .gpr64), vregUse(src, .gpr64), vregUse(k, .gpr64) });
+}
+
 fn materializeOperand(
     mfunc: *mir.MFunction,
     blk_id: mir.MBlockId,
@@ -861,6 +1041,56 @@ pub fn selectFunction(
         else => return error.UnsupportedInstruction,
     };
     defer allocator.free(nan_plan);
+    // M05P/P3.5: materialize canonical-NaN constants once in the entry block when used in a loop
+    // or >= 2 times.
+    const hoist = fp_canon.computeHoistNeeds(mod, func, nan_plan);
+    var canon_f32: mir.VReg = .invalid;
+    var canon_f64: mir.VReg = .invalid;
+    var canon_vf32: mir.VReg = .invalid;
+    var canon_vf64: mir.VReg = .invalid;
+    if (hoist.f32_scalar) {
+        canon_f32 = try mfunc.newVReg(.fp32);
+        _ = try mfunc.appendInst(entry_mblk, .{ .op = .const_fp }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = canon_f32 } }, .role = .def, .constraint = .{ .any_in_class = .fp32 } },
+            .{ .kind = .{ .imm_u64 = fp_canon.canonical_f32 }, .role = .use, .constraint = .{ .any_in_class = .fp32 } },
+        });
+    }
+    if (hoist.f64_scalar) {
+        canon_f64 = try mfunc.newVReg(.fp64);
+        _ = try mfunc.appendInst(entry_mblk, .{ .op = .const_fp }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = canon_f64 } }, .role = .def, .constraint = .{ .any_in_class = .fp64 } },
+            .{ .kind = .{ .imm_u64 = fp_canon.canonical_f64 }, .role = .use, .constraint = .{ .any_in_class = .fp64 } },
+        });
+    }
+    if (hoist.f32_vec) {
+        const tmp = try mfunc.newVReg(.gpr32);
+        canon_vf32 = try mfunc.newVReg(.vec128);
+        _ = try mfunc.appendInst(entry_mblk, .{ .op = .const_int }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = tmp } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+            .{ .kind = .{ .imm_i64 = @intCast(fp_canon.canonical_f32) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        });
+        _ = try mfunc.appendInst(entry_mblk, targetInst(.vdup_gpr, false), &.{
+            .{ .kind = .{ .reg = .{ .vreg = canon_vf32 } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+            .{ .kind = .{ .reg = .{ .vreg = tmp } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+            .{ .kind = .{ .imm_u64 = @backingInt(encoder.VecSize.s4) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        });
+    }
+    if (hoist.f64_vec) {
+        const tmp = try mfunc.newVReg(.gpr64);
+        canon_vf64 = try mfunc.newVReg(.vec128);
+        _ = try mfunc.appendInst(entry_mblk, .{ .op = .const_int }, &.{
+            .{ .kind = .{ .reg = .{ .vreg = tmp } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_i64 = @intCast(fp_canon.canonical_f64) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        _ = try mfunc.appendInst(entry_mblk, targetInst(.vdup_gpr, false), &.{
+            .{ .kind = .{ .reg = .{ .vreg = canon_vf64 } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+            .{ .kind = .{ .reg = .{ .vreg = tmp } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            .{ .kind = .{ .imm_u64 = @backingInt(encoder.VecSize.d2) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        });
+    }
+    // M05P/P3.2: address computations absorbed into the addressing mode of every load/store using them.
+    const fold_addr = try addr_fold.computeFolds(allocator, func, AddrFolder{ .target = target, .mod = mod, .func = func });
+    defer allocator.free(fold_addr);
     const PendingCanon = struct { value: usize, raw: mir.VReg, dst: mir.VReg, op: AArch64Op, class: mir.RegClass };
     var pending_canon: ?PendingCanon = null;
 
@@ -869,6 +1099,42 @@ pub fn selectFunction(
         const hir_blk = &func.blocks.items[b_idx];
         if (!hir_blk.alive) continue;
         const cur_mblk = block_map[b_idx];
+
+        // HIR §5.2 / P3.5: raw FP block parameters with bit-observing uses are canonicalized at
+        // block entry; the incoming edges carried them unchanged.
+        for (hir_blk.params.items) |bp| {
+            const pi = bp.toIndex().?;
+            if (!nan_plan[pi]) continue;
+            const raw = val_to_vreg[pi];
+            const class = mfunc.vregs.items[raw.toIndex().?];
+            const is64 = fp_canon.fpFormat(&mod.types, func.values.items[pi].ty).? == .f64;
+            const cop: AArch64Op = switch (class) {
+                .fp32, .fp64 => if (is64) .fcanon64 else .fcanon32,
+                .vec128 => if (is64) .vfcanon64 else .vfcanon32,
+                else => return error.UnsupportedInstruction,
+            };
+            const dst = try mfunc.newVReg(class);
+            const cv = switch (cop) {
+                .fcanon32 => canon_f32,
+                .fcanon64 => canon_f64,
+                .vfcanon32 => canon_vf32,
+                .vfcanon64 => canon_vf64,
+                else => mir.VReg.invalid,
+            };
+            if (cv.isValid()) {
+                _ = try mfunc.appendInst(cur_mblk, targetInst(cop, false), &.{
+                    .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = class } },
+                    .{ .kind = .{ .reg = .{ .vreg = raw } }, .role = .use, .constraint = .{ .any_in_class = class } },
+                    .{ .kind = .{ .reg = .{ .vreg = cv } }, .role = .use, .constraint = .{ .any_in_class = class } },
+                });
+            } else {
+                _ = try mfunc.appendInst(cur_mblk, targetInst(cop, false), &.{
+                    .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = class } },
+                    .{ .kind = .{ .reg = .{ .vreg = raw } }, .role = .use, .constraint = .{ .any_in_class = class } },
+                });
+            }
+            val_to_vreg[pi] = dst;
+        }
 
         for (hir_blk.insts.items) |inst_id| {
             const inst = func.insts.items[inst_id.toIndex().?];
@@ -879,10 +1145,25 @@ pub fn selectFunction(
             const extra = func.instExtra(inst_id) orelse .none;
 
             if (pending_canon) |pc| {
-                _ = try mfunc.appendInst(cur_mblk, targetInst(pc.op, false), &.{
-                    .{ .kind = .{ .reg = .{ .vreg = pc.dst } }, .role = .def, .constraint = .{ .any_in_class = pc.class } },
-                    .{ .kind = .{ .reg = .{ .vreg = pc.raw } }, .role = .use, .constraint = .{ .any_in_class = pc.class } },
-                });
+                const cv = switch (pc.op) {
+                    .fcanon32 => canon_f32,
+                    .fcanon64 => canon_f64,
+                    .vfcanon32 => canon_vf32,
+                    .vfcanon64 => canon_vf64,
+                    else => mir.VReg.invalid,
+                };
+                if (cv.isValid()) {
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(pc.op, false), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = pc.dst } }, .role = .def, .constraint = .{ .any_in_class = pc.class } },
+                        .{ .kind = .{ .reg = .{ .vreg = pc.raw } }, .role = .use, .constraint = .{ .any_in_class = pc.class } },
+                        .{ .kind = .{ .reg = .{ .vreg = cv } }, .role = .use, .constraint = .{ .any_in_class = pc.class } },
+                    });
+                } else {
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(pc.op, false), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = pc.dst } }, .role = .def, .constraint = .{ .any_in_class = pc.class } },
+                        .{ .kind = .{ .reg = .{ .vreg = pc.raw } }, .role = .use, .constraint = .{ .any_in_class = pc.class } },
+                    });
+                }
                 val_to_vreg[pc.value] = pc.dst;
                 pending_canon = null;
             }
@@ -1041,6 +1322,26 @@ pub fn selectFunction(
                     if (rc == .vec128) {
                         const v_td = mod.types.get(res_ty).?.vec;
                         const vec_sz = vecSizeForElemData(mod.types.get(v_td.elem).?) orelse return error.UnsupportedInstruction;
+                        if (hir_op == .shl or hir_op == .lshr or hir_op == .ashr) {
+                            // Only splat-constant in-range amounts: a variable or out-of-range amount
+                            // would need per-lane trap checks (HIR: amount >= W traps).
+                            const lane_bits: u32 = @as(u32, 8) << @intCast(@backingInt(vec_sz));
+                            const cv = addr_fold.splatIntConstOf(func, ops[1]) orelse return error.UnsupportedInstruction;
+                            const amt: u128 = @as(u128, @bitCast(cv)) & ((@as(u128, 1) << @intCast(lane_bits)) - 1);
+                            if (amt >= lane_bits) return error.UnsupportedInstruction;
+                            const kind: ShiftImmKind = if (amt == 0) .lsl else switch (hir_op) {
+                                .shl => .lsl,
+                                .lshr => .lsr,
+                                else => .asr,
+                            };
+                            const packed_imm: u64 = @as(u64, @backingInt(kind)) | (@as(u64, @backingInt(vec_sz)) << 8) | (@as(u64, @intCast(amt)) << 16);
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.vshift_imm, false), &.{
+                                .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                                .{ .kind = .{ .reg = .{ .vreg = val_to_vreg[ops[0].value.toIndex().?] } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                                .{ .kind = .{ .imm_u64 = packed_imm }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            });
+                            continue;
+                        }
                         const lhs = val_to_vreg[ops[0].value.toIndex().?];
                         const rhs = val_to_vreg[ops[1].value.toIndex().?];
                         const aop: AArch64Op = switch (hir_op) {
@@ -1062,6 +1363,107 @@ pub fn selectFunction(
                     }
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const is64 = is64BitClass(rc);
+                    // P3.2: `x ± c` with an encodable constant becomes `add/sub rd, rn, #imm`.
+                    if ((hir_op == .add or hir_op == .sub) and (bits == 32 or bits == 64)) imm_blk: {
+                        var x_op = ops[0];
+                        var c = intConstOf(func, ops[1]);
+                        if (c == null and hir_op == .add) {
+                            c = intConstOf(func, ops[0]);
+                            x_op = ops[1];
+                        }
+                        const cv = c orelse break :imm_blk;
+                        if (x_op != .value) break :imm_blk;
+                        const si = signedArithImm(signedAt(cv, bits)) orelse break :imm_blk;
+                        const is_add = (hir_op == .add) != si.negate;
+                        const aop: AArch64Op = if (is_add) (if (is64) .add_imm64 else .add_imm32) else (if (is64) .sub_imm64 else .sub_imm32);
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                            vregDef(dst, rc), vregUse(val_to_vreg[x_op.value.toIndex().?], rc), immOp(si.imm.imm12), immOp(@intFromBool(si.imm.shift12)),
+                        });
+                        continue;
+                    }
+                    // M05P/A64Q: logical bitmask immediate folding (`and`/`orr`/`eor rd, rn, #bitmask`).
+                    if (hir_op == .bit_and or hir_op == .bit_or or hir_op == .bit_xor) imm_blk: {
+                        var c = intConstOf(func, ops[1]);
+                        var x_op = ops[0];
+                        if (c == null) {
+                            c = intConstOf(func, ops[0]);
+                            x_op = ops[1];
+                        }
+                        const cv = c orelse break :imm_blk;
+                        if (x_op != .value) break :imm_blk;
+                        const mask_u128: u128 = if (bits >= 64) std.math.maxInt(u64) else (@as(u128, 1) << @intCast(bits)) - 1;
+                        const raw_val: u64 = @intCast(@as(u128, @bitCast(cv)) & mask_u128);
+                        if (encoder.encodeLogicalImm(if (is64) .x64 else .w32, raw_val) == null) break :imm_blk;
+                        const aop: AArch64Op = switch (hir_op) {
+                            .bit_and => if (is64) .and_imm64 else .and_imm32,
+                            .bit_or => if (is64) .orr_imm64 else .orr_imm32,
+                            .bit_xor => if (is64) .eor_imm64 else .eor_imm32,
+                            else => unreachable,
+                        };
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                            vregDef(dst, rc), vregUse(val_to_vreg[x_op.value.toIndex().?], rc), immOp(raw_val),
+                        });
+                        continue;
+                    }
+                    // M05P/A64Q2: constant `mul` strength reduction (`2^k` -> `lsl`, `2^k + 1` -> `add x, x, x, lsl #k`).
+                    if (hir_op == .mul and (bits == 32 or bits == 64)) mul_blk: {
+                        var c = intConstOf(func, ops[1]);
+                        var x_op = ops[0];
+                        if (c == null) {
+                            c = intConstOf(func, ops[0]);
+                            x_op = ops[1];
+                        }
+                        const cv = c orelse break :mul_blk;
+                        if (x_op != .value) break :mul_blk;
+                        const mask_u128: u128 = if (bits >= 64) std.math.maxInt(u64) else (@as(u128, 1) << @intCast(bits)) - 1;
+                        const uval: u64 = @intCast(@as(u128, @bitCast(cv)) & mask_u128);
+                        const x_v = val_to_vreg[x_op.value.toIndex().?];
+                        if (uval >= 2 and (uval & (uval - 1)) == 0) {
+                            const k: u6 = @intCast(@ctz(uval));
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.shift_imm, false), &.{
+                                vregDef(dst, rc),                     vregUse(x_v, rc),
+                                immOp(@backingInt(ShiftImmKind.lsl)), immOp(k),
+                                immOp(@intFromBool(is64)),
+                            });
+                            continue;
+                        }
+                        if (uval >= 3 and ((uval - 1) & (uval - 2)) == 0) {
+                            const k: u6 = @intCast(@ctz(uval - 1));
+                            if (k < bits) {
+                                const aop: AArch64Op = if (is64) .alu_shift64 else .alu_shift32;
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                                    vregDef(dst, rc),                             vregUse(x_v, rc),
+                                    vregUse(x_v, rc),                             immOp(@backingInt(AluShiftOp.add)),
+                                    immOp(@backingInt(encoder.AluShiftKind.lsl)), immOp(k),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    // A constant amount below the width cannot trap (HIR: amounts are unsigned, a
+                    // shift by >= width traps): `LSL/LSR/ASR #n`, no range check. Out-of-range
+                    // constants keep the checked register form below, which traps.
+                    if (hir_op == .shl or hir_op == .lshr or hir_op == .ashr) imm_blk: {
+                        const cv = intConstOf(func, ops[1]) orelse break :imm_blk;
+                        const amt: u128 = @as(u128, @bitCast(cv)) & ((@as(u128, 1) << @intCast(bits)) - 1);
+                        if (amt >= bits) break :imm_blk;
+                        const src_v = try materializeOperand(&mfunc, cur_mblk, ops[0], res_ty, val_to_vreg, &mod.types);
+                        const lhs = if (hir_op == .ashr) try emitSignExtendForOp(&mfunc, cur_mblk, src_v, bits, rc) else src_v;
+                        const kind: ShiftImmKind = switch (hir_op) {
+                            .shl => .lsl,
+                            .lshr => .lsr,
+                            else => .asr,
+                        };
+                        const out_v = if (bits == 8 or bits == 16) try mfunc.newVReg(.gpr32) else dst;
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.shift_imm, false), &.{
+                            vregDef(out_v, rc), vregUse(lhs, rc), immOp(@backingInt(kind)), immOp(@intCast(amt)), immOp(@intFromBool(is64)),
+                        });
+                        if (bits == 8 or bits == 16) {
+                            const mask_op: AArch64Op = if (bits == 8) .uxtb32 else .uxth32;
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(mask_op, false), &.{ vregDef(dst, .gpr32), vregUse(out_v, .gpr32) });
+                        }
+                        continue;
+                    }
                     const raw_lhs = try materializeOperand(&mfunc, cur_mblk, ops[0], res_ty, val_to_vreg, &mod.types);
                     const raw_rhs = try materializeOperand(&mfunc, cur_mblk, ops[1], res_ty, val_to_vreg, &mod.types);
 
@@ -1505,6 +1907,13 @@ pub fn selectFunction(
                             .{ .kind = .{ .reg = .{ .vreg = sh } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
                             .{ .kind = .{ .imm_u64 = 32 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
                         });
+                    } else if (hir_op == .bit_not and bits == 1) {
+                        const one = try materializeLiteral(&mfunc, cur_mblk, .{ .int = 1 }, types.TypePool.i32_id, &mod.types);
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.eor32, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                            .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                            .{ .kind = .{ .reg = .{ .vreg = one } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        });
                     } else {
                         const aop: AArch64Op = switch (hir_op) {
                             .neg => if (is64) .neg64 else .neg32,
@@ -1656,6 +2065,25 @@ pub fn selectFunction(
                     const cmp_rc = regClassForType(&mod.types, cmp_ty) orelse return error.UnsupportedInstruction;
                     const cmp_bits = intBitWidth(&mod.types, cmp_ty, target);
                     const is_signed_cmp = (hir_op == .icmp_slt or hir_op == .icmp_sle or hir_op == .icmp_sgt or hir_op == .icmp_sge);
+                    // P3.2: `icmp x, c` with an encodable constant becomes `cmp/cmn x, #imm` + `cset`.
+                    // M05P/A64Q2: extend to unsigned/equality subword compares using zero-extended constant.
+                    if ((cmp_bits == 32 or cmp_bits == 64 or (!is_signed_cmp and (cmp_bits == 8 or cmp_bits == 16))) and ops[0] == .value) imm_blk: {
+                        const cv = intConstOf(func, ops[1]) orelse break :imm_blk;
+                        const imm_val: i64 = if (cmp_bits == 8 or cmp_bits == 16) blk: {
+                            const mask: u128 = (@as(u128, 1) << @intCast(cmp_bits)) - 1;
+                            break :blk @as(i64, @intCast(@as(u128, @bitCast(cv)) & mask));
+                        } else signedAt(cv, cmp_bits);
+                        const si = signedArithImm(imm_val) orelse break :imm_blk;
+                        const aop: AArch64Op = if (is64BitClass(cmp_rc)) .cmp_set_imm64 else .cmp_set_imm32;
+                        var mi = targetInst(aop, false);
+                        mi.clobbers_flags = true;
+                        _ = try mfunc.appendInst(cur_mblk, mi, &.{
+                            vregDef(dst, .gpr32),           vregUse(val_to_vreg[ops[0].value.toIndex().?], cmp_rc),
+                            immOp(si.imm.imm12),            immOp(@intFromBool(si.imm.shift12)),
+                            immOp(@intFromBool(si.negate)), immOp(@backingInt(icmpToCond(hir_op))),
+                        });
+                        continue;
+                    }
                     const raw_lhs = try materializeOperand(&mfunc, cur_mblk, ops[0], cmp_ty, val_to_vreg, &mod.types);
                     const raw_rhs = try materializeOperand(&mfunc, cur_mblk, ops[1], cmp_ty, val_to_vreg, &mod.types);
                     const lhs = if (is_signed_cmp) try emitSignExtendForOp(&mfunc, cur_mblk, raw_lhs, cmp_bits, cmp_rc) else raw_lhs;
@@ -2232,8 +2660,13 @@ pub fn selectFunction(
                 },
 
                 .ptradd => {
+                    if (fold_addr[results[0].toIndex().?]) continue;
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const base = val_to_vreg[ops[0].value.toIndex().?];
+                    if (intConstOf(func, ops[1])) |k| {
+                        try emitAddConst64(&mfunc, cur_mblk, dst, base, k, &mod.types);
+                        continue;
+                    }
                     const off = try materializeOperand(&mfunc, cur_mblk, ops[1], types.TypePool.isize_id, val_to_vreg, &mod.types);
                     _ = try mfunc.appendInst(cur_mblk, targetInst(.add64, false), &.{
                         .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
@@ -2243,28 +2676,42 @@ pub fn selectFunction(
                 },
 
                 .ptrindex => {
+                    if (fold_addr[results[0].toIndex().?]) continue;
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const base = val_to_vreg[ops[0].value.toIndex().?];
-                    const idx_v = try materializeOperand(&mfunc, cur_mblk, ops[1], types.TypePool.isize_id, val_to_vreg, &mod.types);
                     const tl = layout_mod.layoutOf(target, &mod.types, inst.ty) catch return error.LayoutOverflow;
+                    if (intConstOf(func, ops[1])) |k| {
+                        const off = std.math.mul(i128, k, @intCast(tl.size)) catch return error.LayoutOverflow;
+                        try emitAddConst64(&mfunc, cur_mblk, dst, base, off, &mod.types);
+                        continue;
+                    }
+                    const idx_v = try materializeOperand(&mfunc, cur_mblk, ops[1], types.TypePool.isize_id, val_to_vreg, &mod.types);
+                    if (tl.size == 0) {
+                        _ = try mfunc.appendInst(cur_mblk, .{ .op = .copy }, &.{ vregDef(dst, .gpr64), vregUse(base, .gpr64) });
+                        continue;
+                    }
+                    if (std.math.isPowerOfTwo(tl.size) and tl.size <= (1 << 31)) {
+                        // `base + idx << log2(size)` in one shifted-register add.
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.add_lsl64, false), &.{
+                            vregDef(dst, .gpr64), vregUse(base, .gpr64), vregUse(idx_v, .gpr64), immOp(std.math.log2_int(u64, tl.size)),
+                        });
+                        continue;
+                    }
                     const stride_v = try materializeLiteral(&mfunc, cur_mblk, .{ .int = @intCast(tl.size) }, types.TypePool.isize_id, &mod.types);
-                    const scaled = try mfunc.newVReg(.gpr64);
-                    _ = try mfunc.appendInst(cur_mblk, targetInst(.mul64, false), &.{
-                        .{ .kind = .{ .reg = .{ .vreg = scaled } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
-                        .{ .kind = .{ .reg = .{ .vreg = idx_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                        .{ .kind = .{ .reg = .{ .vreg = stride_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                    });
-                    _ = try mfunc.appendInst(cur_mblk, targetInst(.add64, false), &.{
-                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
-                        .{ .kind = .{ .reg = .{ .vreg = base } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                        .{ .kind = .{ .reg = .{ .vreg = scaled } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.madd64, false), &.{
+                        vregDef(dst, .gpr64), vregUse(idx_v, .gpr64), vregUse(stride_v, .gpr64), vregUse(base, .gpr64),
                     });
                 },
 
                 .fieldaddr => {
+                    if (fold_addr[results[0].toIndex().?]) continue;
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const base = val_to_vreg[ops[0].value.toIndex().?];
                     const f_off = layout_mod.fieldOffset(target, &mod.types, inst.ty, extra.field_index) catch return error.LayoutOverflow;
+                    if (f_off <= std.math.maxInt(i64)) {
+                        try emitAddConst64(&mfunc, cur_mblk, dst, base, f_off, &mod.types);
+                        continue;
+                    }
                     const off_v = try materializeLiteral(&mfunc, cur_mblk, .{ .int = @intCast(f_off) }, types.TypePool.isize_id, &mod.types);
                     _ = try mfunc.appendInst(cur_mblk, targetInst(.add64, false), &.{
                         .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
@@ -2298,6 +2745,13 @@ pub fn selectFunction(
                     }
                     const dst = val_to_vreg[res_idx];
                     const dst_rc = mfunc.vregs.items[dst.toIndex().?];
+                    var addr_base = ptr_v;
+                    var addr_buf: [2]mir.MOperand = undefined;
+                    var addr_extra: []const mir.MOperand = &.{};
+                    if (fold_addr[ops[0].value.toIndex().?]) {
+                        const mode = addrModeFor(target, mod, func, ops[0].value, accessSize(&mod.types, inst.ty).?).?;
+                        addr_extra = addrOperands(mode, val_to_vreg, &addr_base, &addr_buf);
+                    }
                     const aop: AArch64Op = switch (load_data) {
                         .bool, .i8 => .ldr8,
                         .i16, .f16, .bf16 => .ldr16,
@@ -2308,10 +2762,11 @@ pub fn selectFunction(
                         .vec => if (dst_rc == .vec128) .ldr128 else return error.UnsupportedInstruction,
                         else => return error.UnsupportedInstruction,
                     };
-                    _ = try mfunc.appendInst(cur_mblk, targetInst(aop, true), &.{
-                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
-                        .{ .kind = .{ .reg = .{ .vreg = ptr_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                    });
+                    var ld_ops: [4]mir.MOperand = undefined;
+                    ld_ops[0] = .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } };
+                    ld_ops[1] = .{ .kind = .{ .reg = .{ .vreg = addr_base } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+                    @memcpy(ld_ops[2 .. 2 + addr_extra.len], addr_extra);
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(aop, true), ld_ops[0 .. 2 + addr_extra.len]);
                 },
 
                 .store => {
@@ -2339,6 +2794,13 @@ pub fn selectFunction(
                     }
                     const val_v = val_to_vreg[val_idx];
                     const val_rc = mfunc.vregs.items[val_v.toIndex().?];
+                    var addr_base = ptr_v;
+                    var addr_buf: [2]mir.MOperand = undefined;
+                    var addr_extra: []const mir.MOperand = &.{};
+                    if (fold_addr[ops[0].value.toIndex().?]) {
+                        const mode = addrModeFor(target, mod, func, ops[0].value, accessSize(&mod.types, func.values.items[val_idx].ty).?).?;
+                        addr_extra = addrOperands(mode, val_to_vreg, &addr_base, &addr_buf);
+                    }
                     const aop: AArch64Op = switch (val_ty) {
                         .bool, .i8 => .str8,
                         .i16, .f16, .bf16 => .str16,
@@ -2349,26 +2811,35 @@ pub fn selectFunction(
                         .vec => if (val_rc == .vec128) .str128 else return error.UnsupportedInstruction,
                         else => return error.UnsupportedInstruction,
                     };
-                    _ = try mfunc.appendInst(cur_mblk, targetInst(aop, true), &.{
-                        .{ .kind = .{ .reg = .{ .vreg = ptr_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                        .{ .kind = .{ .reg = .{ .vreg = val_v } }, .role = .use, .constraint = .{ .any_in_class = val_rc } },
-                    });
+                    var st_ops: [4]mir.MOperand = undefined;
+                    st_ops[0] = .{ .kind = .{ .reg = .{ .vreg = addr_base } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+                    st_ops[1] = .{ .kind = .{ .reg = .{ .vreg = val_v } }, .role = .use, .constraint = .{ .any_in_class = val_rc } };
+                    @memcpy(st_ops[2 .. 2 + addr_extra.len], addr_extra);
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(aop, true), st_ops[0 .. 2 + addr_extra.len]);
                 },
 
                 .call, .call_indirect => {
                     const is_indirect = (hir_op == .call_indirect);
                     var call_param_tys: std.ArrayList(ids.TypeId) = .empty;
                     defer call_param_tys.deinit(allocator);
+                    var call_param_exts: std.ArrayList(types.AbiExt) = .empty;
+                    defer call_param_exts.deinit(allocator);
                     var call_res_tys: std.ArrayList(ids.TypeId) = .empty;
                     defer call_res_tys.deinit(allocator);
+                    var call_res_exts: std.ArrayList(types.AbiExt) = .empty;
+                    defer call_res_exts.deinit(allocator);
                     var call_cc: types.CallingConv = .internal;
 
                     if (is_indirect) {
                         const fn_ty_id = func.values.items[ops[0].value.toIndex().?].ty;
                         const fn_ty = mod.types.get(fn_ty_id).?.fnptr;
                         call_cc = fn_ty.cc;
-                        try call_param_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.params));
-                        try call_res_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.results));
+                        const p_slice = mod.types.listSlice(fn_ty.params);
+                        try call_param_tys.appendSlice(allocator, p_slice);
+                        for (0..p_slice.len) |i| try call_param_exts.append(allocator, mod.types.extAt(fn_ty.param_exts, i));
+                        const r_slice = mod.types.listSlice(fn_ty.results);
+                        try call_res_tys.appendSlice(allocator, r_slice);
+                        for (0..r_slice.len) |i| try call_res_exts.append(allocator, mod.types.extAt(fn_ty.result_exts, i));
                     } else {
                         var callee_opt: ?*const module_mod.Function = null;
                         for (mod.functions.items) |*f| {
@@ -2379,8 +2850,14 @@ pub fn selectFunction(
                         }
                         const callee = callee_opt.?;
                         call_cc = callee.cc;
-                        for (callee.params.items) |pv| try call_param_tys.append(allocator, callee.values.items[pv.toIndex().?].ty);
-                        try call_res_tys.appendSlice(allocator, callee.result_types.items);
+                        for (callee.params.items, 0..) |pv, i| {
+                            try call_param_tys.append(allocator, callee.values.items[pv.toIndex().?].ty);
+                            try call_param_exts.append(allocator, callee.paramExt(i));
+                        }
+                        for (callee.result_types.items, 0..) |rt, i| {
+                            try call_res_tys.append(allocator, rt);
+                            try call_res_exts.append(allocator, callee.resultExt(i));
+                        }
                     }
 
                     var csig = abi.classifySignature(allocator, target, &mod.types, call_param_tys.items, call_res_tys.items, call_cc) catch {
@@ -2407,15 +2884,31 @@ pub fn selectFunction(
                         });
                     }
 
-                    for (arg_ops, call_param_tys.items, csig.params) |arg_op, p_ty, loc| {
-                        const arg_vr = try materializeOperand(&mfunc, cur_mblk, arg_op, p_ty, val_to_vreg, &mod.types);
+                    for (arg_ops, call_param_tys.items, call_param_exts.items, csig.params) |arg_op, p_ty, p_ext, loc| {
+                        var arg_vr = try materializeOperand(&mfunc, cur_mblk, arg_op, p_ty, val_to_vreg, &mod.types);
                         const rc = mfunc.vregs.items[arg_vr.toIndex().?];
+                        const p_bits = intBitWidth(&mod.types, p_ty, target);
                         switch (loc) {
-                            .reg => |preg| try call_mops.append(allocator, .{
-                                .kind = .{ .reg = .{ .vreg = arg_vr } },
-                                .role = .use,
-                                .constraint = .{ .fixed = preg },
-                            }),
+                            .reg => |preg| {
+                                if (target.abi == .apple_arm64 and call_cc == .c and (p_bits == 8 or p_bits == 16) and p_ext != .none) {
+                                    const ext_op: AArch64Op = switch (p_ext) {
+                                        .signext => if (p_bits == 8) .sxtb32 else .sxth32,
+                                        .zeroext => if (p_bits == 8) .uxtb32 else .uxth32,
+                                        .none => unreachable,
+                                    };
+                                    const ext_vr = try mfunc.newVReg(.gpr32);
+                                    _ = try mfunc.appendInst(cur_mblk, targetInst(ext_op, false), &.{
+                                        .{ .kind = .{ .reg = .{ .vreg = ext_vr } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                        .{ .kind = .{ .reg = .{ .vreg = arg_vr } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                    });
+                                    arg_vr = ext_vr;
+                                }
+                                try call_mops.append(allocator, .{
+                                    .kind = .{ .reg = .{ .vreg = arg_vr } },
+                                    .role = .use,
+                                    .constraint = .{ .fixed = preg },
+                                });
+                            },
                             .stack => |st| {
                                 _ = try mfunc.appendInst(cur_mblk, targetInst(.store_out_stack, true), &.{
                                     .{ .kind = .{ .reg = .{ .vreg = arg_vr } }, .role = .use, .constraint = .{ .any_in_class = rc } },
@@ -2426,13 +2919,34 @@ pub fn selectFunction(
                         }
                     }
 
-                    for (results, csig.results) |res_id, loc| {
+                    const NarrowFixup = struct { tmp: mir.VReg, dst: mir.VReg, op: AArch64Op };
+                    var narrow_fixups: std.ArrayList(NarrowFixup) = .empty;
+                    defer narrow_fixups.deinit(allocator);
+
+                    for (results, call_res_tys.items, csig.results) |res_id, r_ty, loc| {
                         const res_vr = val_to_vreg[res_id.toIndex().?];
-                        try call_mops.append(allocator, .{
-                            .kind = .{ .reg = .{ .vreg = res_vr } },
-                            .role = .def,
-                            .constraint = .{ .fixed = loc.reg },
-                        });
+                        const r_bits = intBitWidth(&mod.types, r_ty, target);
+                        if (call_cc == .c and (r_bits == 8 or r_bits == 16)) {
+                            // C callees may return sign-extended (or garbage upper bits) for i8/i16;
+                            // normalize back to HIR's signless zero-extended invariant.
+                            const raw_vr = try mfunc.newVReg(.gpr32);
+                            try narrow_fixups.append(allocator, .{
+                                .tmp = raw_vr,
+                                .dst = res_vr,
+                                .op = if (r_bits == 8) .uxtb32 else .uxth32,
+                            });
+                            try call_mops.append(allocator, .{
+                                .kind = .{ .reg = .{ .vreg = raw_vr } },
+                                .role = .def,
+                                .constraint = .{ .fixed = loc.reg },
+                            });
+                        } else {
+                            try call_mops.append(allocator, .{
+                                .kind = .{ .reg = .{ .vreg = res_vr } },
+                                .role = .def,
+                                .constraint = .{ .fixed = loc.reg },
+                            });
+                        }
                     }
 
                     mfunc.has_calls = true;
@@ -2445,6 +2959,13 @@ pub fn selectFunction(
                         .is_call = true,
                         .has_side_effects = true,
                     }, call_mops.items);
+
+                    for (narrow_fixups.items) |fx| {
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(fx.op, false), &.{
+                            .{ .kind = .{ .reg = .{ .vreg = fx.dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                            .{ .kind = .{ .reg = .{ .vreg = fx.tmp } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        });
+                    }
                 },
 
                 .jump => {
@@ -2502,8 +3023,25 @@ pub fn selectFunction(
                 .ret => {
                     var ret_mops: std.ArrayList(mir.MOperand) = .empty;
                     defer ret_mops.deinit(allocator);
-                    for (ops, func.result_types.items, fn_sig.results) |rv_op, r_ty, loc| {
-                        const vr = try materializeOperand(&mfunc, cur_mblk, rv_op, r_ty, val_to_vreg, &mod.types);
+                    for (ops, func.result_types.items, fn_sig.results, 0..) |rv_op, r_ty, loc, r_idx| {
+                        var vr = try materializeOperand(&mfunc, cur_mblk, rv_op, r_ty, val_to_vreg, &mod.types);
+                        if (target.abi == .apple_arm64 and func.cc == .c) {
+                            const r_bits = intBitWidth(&mod.types, r_ty, target);
+                            const r_ext = func.resultExt(r_idx);
+                            if ((r_bits == 8 or r_bits == 16) and r_ext != .none) {
+                                const ext_op: AArch64Op = switch (r_ext) {
+                                    .signext => if (r_bits == 8) .sxtb32 else .sxth32,
+                                    .zeroext => if (r_bits == 8) .uxtb32 else .uxth32,
+                                    .none => unreachable,
+                                };
+                                const ext_vr = try mfunc.newVReg(.gpr32);
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(ext_op, false), &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = ext_vr } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = vr } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                });
+                                vr = ext_vr;
+                            }
+                        }
                         try ret_mops.append(allocator, .{
                             .kind = .{ .reg = .{ .vreg = vr } },
                             .role = .use,
@@ -2749,6 +3287,18 @@ pub fn selectFunction(
                     const a = val_to_vreg[ops[1].value.toIndex().?];
                     const b = val_to_vreg[ops[2].value.toIndex().?];
                     if (mfunc.vregs.items[dst.toIndex().?] != .vec128 or mfunc.vregs.items[m.toIndex().?] != .vec128) return error.UnsupportedInstruction;
+                    // M05P/A64Q2: vselect(mask, a, 0) -> vand(mask, a) (integer splat 0 only, never -0.0).
+                    if (addr_fold.splatIntConstOf(func, ops[2])) |cv| {
+                        if (cv == 0) {
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.vand, false), &.{
+                                .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                                .{ .kind = .{ .reg = .{ .vreg = m } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                                .{ .kind = .{ .reg = .{ .vreg = a } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                                immOp(@backingInt(encoder.VecSize.b16)),
+                            });
+                            continue;
+                        }
+                    }
                     _ = try mfunc.appendInst(cur_mblk, targetInst(.vbsl, false), &.{
                         .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
                         .{ .kind = .{ .reg = .{ .vreg = m } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
@@ -3054,4 +3604,274 @@ test "aarch64 selector lowers @sum, FP, memory/stackalloc, and rejects unsupport
         error.UnsupportedInstruction,
         selectFunction(std.testing.allocator, t, f, &mod, &mod.functions.items[3]),
     );
+}
+
+fn countAArch64Op(mf: *const mir.MFunction, aop: AArch64Op) usize {
+    var count: usize = 0;
+    const raw = @backingInt(aop);
+    for (mf.insts.items) |inst| {
+        if (inst.op == .target_op and inst.target_opcode == raw) count += 1;
+    }
+    return count;
+}
+
+fn expectAArch64OpFreshDef(mf: *const mir.MFunction, aop: AArch64Op) !void {
+    const raw = @backingInt(aop);
+    var found: usize = 0;
+    for (mf.insts.items) |inst| {
+        if (inst.op != .target_op or inst.target_opcode != raw) continue;
+        const ops = inst.operands.slice(mir.MOperand, mf.operand_pool.items);
+        try std.testing.expect(ops.len >= 2);
+        try std.testing.expect(ops[0].kind == .reg and ops[0].kind.reg == .vreg);
+        try std.testing.expect(ops[1].kind == .reg and ops[1].kind.reg == .vreg);
+        try std.testing.expect(!mir.VReg.eql(ops[0].kind.reg.vreg, ops[1].kind.reg.vreg));
+        found += 1;
+    }
+    try std.testing.expect(found > 0);
+}
+
+test "aarch64 narrow ABI signext/zeroext and bool not lowering" {
+    const context = @import("../../core/context.zig");
+    const diag = @import("../../core/diag.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+
+    const src =
+        \\hir 0.1
+        \\module @arm64_abi_ext_test
+        \\extern func @ext_s(%a: i8 [signext], %b: i16 [signext]) -> i8 [signext] [cc(c)]
+        \\extern func @ext_u(%a: i8 [zeroext], %b: i16 [zeroext]) -> i16 [zeroext] [cc(c)]
+        \\func @ext_n(%a: i8, %b: i16) -> i8 [cc(c)] {
+        \\entry:
+        \\    ret %a
+        \\}
+        \\func @ret_s8(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\func @ret_s16(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\func @ret_u8(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\func @ret_none(%x: i8) -> i8 [cc(c)] {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\func @call_s(%a: i8 [signext], %b: i16 [signext]) -> i8 [signext] [cc(c), export] {
+        \\entry:
+        \\    %r = call @ext_s(%a, %b)
+        \\    ret %r
+        \\}
+        \\func @call_u(%a: i8 [zeroext], %b: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+        \\entry:
+        \\    %r = call @ext_u(%a, %b)
+        \\    ret %r
+        \\}
+        \\func @call_n(%a: i8, %b: i16) -> i8 [cc(c)] {
+        \\entry:
+        \\    %r = call @ext_n(%a, %b)
+        \\    ret %r
+        \\}
+        \\func @bnot_bool(%a: bool) -> bool [cc(c), export] {
+        \\entry:
+        \\    %r = not %a
+        \\    ret %r
+        \\}
+    ;
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    const mac_t = target_mod.Target.aarch64_macos;
+    const mac_f = features_mod.AArch64Features.appleBaseline();
+    const lin_t = target_mod.Target.aarch64_linux;
+    const lin_f = features_mod.AArch64Features.linuxBaseline();
+
+    // Functions 0..1 are extern decls; 2=ext_n, 3=ret_s8, 4=ret_s16, 5=ret_u8, 6=ret_none,
+    // 7=call_s, 8=call_u, 9=call_n, 10=bnot_bool.
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[3]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .sxtb32));
+        try expectAArch64OpFreshDef(&mf, .sxtb32);
+        // Entry param is re-zero-extended to preserve HIR's internal invariant even with [signext].
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .uxtb32));
+        var mf_lin = try selectFunction(std.testing.allocator, lin_t, lin_f, &mod, &mod.functions.items[3]);
+        defer mf_lin.deinit();
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf_lin, .sxtb32));
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf_lin, .uxtb32));
+    }
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[4]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .sxth32));
+        try expectAArch64OpFreshDef(&mf, .sxth32);
+        var mf_lin = try selectFunction(std.testing.allocator, lin_t, lin_f, &mod, &mod.functions.items[4]);
+        defer mf_lin.deinit();
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf_lin, .sxth32));
+    }
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[5]);
+        defer mf.deinit();
+        // 1 for entry param zero-ext + 1 for explicit [zeroext] ret.
+        try std.testing.expectEqual(@as(usize, 2), countAArch64Op(&mf, .uxtb32));
+        var mf_lin = try selectFunction(std.testing.allocator, lin_t, lin_f, &mod, &mod.functions.items[5]);
+        defer mf_lin.deinit();
+        // Linux only has entry param zero-ext, no [zeroext] ret ext.
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf_lin, .uxtb32));
+    }
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[6]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf, .sxtb32));
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .uxtb32)); // entry only
+    }
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[7]);
+        defer mf.deinit();
+        // 1 for call arg %a + 1 for [signext] ret %r.
+        try std.testing.expectEqual(@as(usize, 2), countAArch64Op(&mf, .sxtb32));
+        try expectAArch64OpFreshDef(&mf, .sxtb32);
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .sxth32));
+        try expectAArch64OpFreshDef(&mf, .sxth32);
+        // Incoming C narrow return zero-extended with uxtb32 (entry has 1 uxtb32 + call result has 1).
+        try std.testing.expectEqual(@as(usize, 2), countAArch64Op(&mf, .uxtb32));
+        var mf_lin = try selectFunction(std.testing.allocator, lin_t, lin_f, &mod, &mod.functions.items[7]);
+        defer mf_lin.deinit();
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf_lin, .sxtb32));
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf_lin, .sxth32));
+        try std.testing.expectEqual(@as(usize, 2), countAArch64Op(&mf_lin, .uxtb32));
+    }
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[8]);
+        defer mf.deinit();
+        // entry uxtb32 + call arg uxtb32 = 2; entry uxth32 + call arg uxth32 + call result uxth32 + ret uxth32 = 4.
+        try std.testing.expectEqual(@as(usize, 2), countAArch64Op(&mf, .uxtb32));
+        try std.testing.expectEqual(@as(usize, 4), countAArch64Op(&mf, .uxth32));
+    }
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[9]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf, .sxtb32));
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf, .sxth32));
+        // entry uxtb32 + call result uxtb32 (no extra arg ext for .none).
+        try std.testing.expectEqual(@as(usize, 2), countAArch64Op(&mf, .uxtb32));
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .uxth32));
+    }
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[10]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .eor32));
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf, .mvn32));
+    }
+}
+
+test "M05P/A64Q2 selector mul strength reduction, vselect zero, and subword icmp imm" {
+    const context = @import("../../core/context.zig");
+    const diag = @import("../../core/diag.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+
+    const src =
+        \\hir 0.1
+        \\module @a64q2_sel
+        \\func @mul_pow2(%x: i64) -> i64 {
+        \\entry:
+        \\  %r = mul %x, 32
+        \\  ret %r
+        \\}
+        \\func @mul_17(%x: i64) -> i64 {
+        \\entry:
+        \\  %r = mul %x, 17
+        \\  ret %r
+        \\}
+        \\func @mul_7(%x: i64) -> i64 {
+        \\entry:
+        \\  %r = mul %x, 7
+        \\  ret %r
+        \\}
+        \\func @vsel_zero(%a: vec<4, i32>, %b: vec<4, i32>) -> vec<4, i32> {
+        \\entry:
+        \\  %m = icmp.sgt %a, %b
+        \\  %z = splat.vec<4, i32> 0
+        \\  %r = vselect %m, %a, %z
+        \\  ret %r
+        \\}
+        \\func @i8_eq_255(%x: i8) -> bool {
+        \\entry:
+        \\  %r = icmp.eq %x, 255
+        \\  ret %r
+        \\}
+        \\func @i8_slt_neg(%x: i8) -> bool {
+        \\entry:
+        \\  %r = icmp.slt %x, 255
+        \\  ret %r
+        \\}
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+
+    const mac_t = target_mod.Target.aarch64_macos;
+    const mac_f = features_mod.AArch64Features.appleBaseline();
+
+    // mul *32 -> shift_imm; mul *17 -> alu_shift64; mul *7 -> mul64.
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[0]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .shift_imm));
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf, .mul64));
+    }
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[1]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .alu_shift64));
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf, .mul64));
+    }
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[2]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .mul64));
+    }
+    // vselect(m, a, splat 0) -> vand (no vbsl).
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[3]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .vand));
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf, .vbsl));
+    }
+    // i8 icmp_eq 255 -> cmp_set_imm32 with imm=255, cmn=0 (NOT -1).
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[4]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .cmp_set_imm32));
+        for (mf.insts.items, 0..) |inst, i| {
+            if (inst.op == .target_op and inst.target_opcode == @backingInt(AArch64Op.cmp_set_imm32)) {
+                const ops = mf.instOperands(@fromBackingInt(@intCast(i)));
+                try std.testing.expectEqual(@as(u64, 255), ops[2].kind.imm_u64);
+                try std.testing.expectEqual(@as(u64, 0), ops[4].kind.imm_u64);
+            }
+        }
+    }
+    // i8 icmp_slt stays cmp_set32 (signed subword comparison must not mis-fold).
+    {
+        var mf = try selectFunction(std.testing.allocator, mac_t, mac_f, &mod, &mod.functions.items[5]);
+        defer mf.deinit();
+        try std.testing.expectEqual(@as(usize, 0), countAArch64Op(&mf, .cmp_set_imm32));
+        try std.testing.expectEqual(@as(usize, 1), countAArch64Op(&mf, .cmp_set32));
+    }
 }

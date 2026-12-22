@@ -1,0 +1,266 @@
+hir 0.1
+module @narrow_abi
+
+type @FnS8 = fnptr<(i8 [signext])->i8 [signext], c>
+type @FnS8ToI32 = fnptr<(i8 [signext])->i32, c>
+type @FnS16ToI32 = fnptr<(i16 [signext])->i32, c>
+type @FnU16 = fnptr<(i16 [zeroext])->i16 [zeroext], c>
+
+extern func @c_check_s8(%x: i8 [signext]) -> i32 [cc(c)]
+extern func @c_check_u8(%x: i8 [zeroext]) -> i32 [cc(c)]
+extern func @c_check_s16(%x: i16 [signext]) -> i32 [cc(c)]
+extern func @c_check_u16(%x: i16 [zeroext]) -> i32 [cc(c)]
+extern func @c_check_mixed(%a: i8 [signext], %b: i8 [zeroext], %c: i16 [signext], %d: i16 [zeroext]) -> i32 [cc(c)]
+
+extern func @c_ret_s8(%x: i32) -> i8 [signext] [cc(c)]
+extern func @c_ret_u8(%x: i32) -> i8 [zeroext] [cc(c)]
+extern func @c_ret_s16(%x: i32) -> i16 [signext] [cc(c)]
+extern func @c_ret_u16(%x: i32) -> i16 [zeroext] [cc(c)]
+
+extern func @c_stack_args(%d0: i64, %d1: i64, %d2: i64, %d3: i64, %d4: i64, %d5: i64, %d6: i64, %d7: i64, %a: i8 [signext], %b: i16 [zeroext], %c: i8 [zeroext], %d: i16 [signext]) -> i32 [cc(c)]
+
+func @ret_s8(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %c1 = const.i8 1
+    %y = add %x, %c1
+    %z = sub %y, %c1
+    ret %z
+}
+
+func @ret_u8(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %c1 = const.i8 1
+    %y = add %x, %c1
+    %z = sub %y, %c1
+    ret %z
+}
+
+func @ret_s16(%x: i16 [signext]) -> i16 [signext] [cc(c), export] {
+entry:
+    %c1 = const.i16 1
+    %y = add %x, %c1
+    %z = sub %y, %c1
+    ret %z
+}
+
+func @ret_u16(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %c1 = const.i16 1
+    %y = add %x, %c1
+    %z = sub %y, %c1
+    ret %z
+}
+
+func @ret_s8_masked(%x: i32) -> i8 [signext] [cc(c), export] {
+entry:
+    %t = trunc.i8 %x
+    ret %t
+}
+
+func @ret_u8_masked(%x: i32) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %t = trunc.i8 %x
+    ret %t
+}
+
+func @ret_s16_masked(%x: i32) -> i16 [signext] [cc(c), export] {
+entry:
+    %t = trunc.i16 %x
+    ret %t
+}
+
+func @ret_u16_masked(%x: i32) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %t = trunc.i16 %x
+    ret %t
+}
+
+func @call_c_s8(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %t = trunc.i8 %x
+    %r = call @c_check_s8(%t)
+    ret %r
+}
+
+func @call_c_u8(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %t = trunc.i8 %x
+    %r = call @c_check_u8(%t)
+    ret %r
+}
+
+func @call_c_s16(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %t = trunc.i16 %x
+    %r = call @c_check_s16(%t)
+    ret %r
+}
+
+func @call_c_u16(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %t = trunc.i16 %x
+    %r = call @c_check_u16(%t)
+    ret %r
+}
+
+func @call_c_mixed(%a: i32, %b: i32, %c: i32, %d: i32) -> i32 [cc(c), export] {
+entry:
+    %ta = trunc.i8 %a
+    %tb = trunc.i8 %b
+    %tc = trunc.i16 %c
+    %td = trunc.i16 %d
+    %r = call @c_check_mixed(%ta, %tb, %tc, %td)
+    ret %r
+}
+
+func @consume_c_s8_zext(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %v = call @c_ret_s8(%x)
+    %z = zext.i64 %v
+    ret %z
+}
+
+func @consume_c_s8_sext(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %v = call @c_ret_s8(%x)
+    %s = sext.i64 %v
+    ret %s
+}
+
+func @consume_c_u8_lshr(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %v = call @c_ret_u8(%x)
+    %sh = lshr %v, 1
+    %z = zext.i64 %sh
+    ret %z
+}
+
+func @consume_c_s16_zext(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %v = call @c_ret_s16(%x)
+    %z = zext.i64 %v
+    ret %z
+}
+
+func @consume_c_s16_sext(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %v = call @c_ret_s16(%x)
+    %s = sext.i64 %v
+    ret %s
+}
+
+func @consume_c_u16_lshr(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %v = call @c_ret_u16(%x)
+    %sh = lshr %v, 1
+    %z = zext.i64 %sh
+    ret %z
+}
+
+func @ind_s8_i32(%fn: @FnS8ToI32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %t = trunc.i8 %x
+    %r = call.indirect %fn(%t)
+    ret %r
+}
+
+func @ind_s16_i32(%fn: @FnS16ToI32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %t = trunc.i16 %x
+    %r = call.indirect %fn(%t)
+    ret %r
+}
+
+func @ind_s8_rt(%fn: @FnS8, %x: i32) -> i64 [cc(c), export] {
+entry:
+    %t = trunc.i8 %x
+    %v = call.indirect %fn(%t)
+    %z = zext.i64 %v
+    ret %z
+}
+
+func @ind_u16_rt(%fn: @FnU16, %x: i32) -> i64 [cc(c), export] {
+entry:
+    %t = trunc.i16 %x
+    %v = call.indirect %fn(%t)
+    %z = zext.i64 %v
+    ret %z
+}
+
+func @call_c_stack(%a: i32, %b: i32, %c: i32, %d: i32) -> i32 [cc(c), export] {
+entry:
+    %z = const.i64 0
+    %ta = trunc.i8 %a
+    %tb = trunc.i16 %b
+    %tc = trunc.i8 %c
+    %td = trunc.i16 %d
+    %r = call @c_stack_args(%z, %z, %z, %z, %z, %z, %z, %z, %ta, %tb, %tc, %td)
+    ret %r
+}
+
+func @h_stack_ret(%d0: i64, %d1: i64, %d2: i64, %d3: i64, %d4: i64, %d5: i64, %d6: i64, %d7: i64, %a: i8 [signext], %b: i16 [zeroext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %bi = trunc.i8 %b
+    %r = xor %a, %bi
+    ret %r
+}
+
+func @entry_s8_zext(%x: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %z = zext.i64 %x
+    ret %z
+}
+
+func @entry_s16_zext(%x: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %z = zext.i64 %x
+    ret %z
+}
+
+func @call_and_reuse_s8(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %t = trunc.i8 %x
+    %r = call @c_check_s8(%t)
+    %r64 = zext.i64 %r
+    %hi = shl %r64, 20
+    %tz = zext.i64 %t
+    %out = or %hi, %tz
+    ret %out
+}
+
+func @call_and_reuse_s16(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %t = trunc.i16 %x
+    %r = call @c_check_s16(%t)
+    %r64 = zext.i64 %r
+    %hi = shl %r64, 20
+    %tz = zext.i64 %t
+    %out = or %hi, %tz
+    ret %out
+}
+
+func @inline_s8(%x: i8 [signext]) -> i8 [signext] {
+entry:
+    %c = const.i8 1
+    %y = add %x, %c
+    ret %y
+}
+
+func @inline_u16(%x: i16 [zeroext]) -> i16 [zeroext] {
+entry:
+    %c = const.i16 3
+    %y = add %x, %c
+    ret %y
+}
+
+func @call_inlined_s8(%x: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = call @inline_s8(%x)
+    ret %r
+}
+
+func @call_inlined_u16(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = call @inline_u16(%x)
+    ret %r
+}

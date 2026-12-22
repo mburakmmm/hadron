@@ -6,13 +6,16 @@
 //!
 //! Transform with factor `U`:
 //!
-//!     P:  jump UH(init...)
-//!     UH(p...): %r = sub %n, %iv ; run = (%iv < %n) & (%r >=u U) ; branch run, UB, H(p...)
+//!     P:  %lim = sub.saturating.s|u %n, U-1 ; jump UH(init...)
+//!     UH(p...): branch (%iv < %lim), UB, H(p...)
 //!     UB: U copies of B in order, copy k reading the latch values of copy k-1; jump UH(...)
 //!
-//! The original loop stays as the epilogue for the last `< U` iterations. `%iv < %n` holds before
-//! `%n - %iv` is read, so the difference is the exact remaining trip count; with `>= U` remaining,
-//! every copied iteration would also have passed the original exit test. Copies execute the body's
+//! The original loop stays as the epilogue for the last `< U` iterations. The unrolled trip must
+//! run exactly when `%iv < %n` and at least `U` iterations remain, i.e. when `%iv + U <= %n` over
+//! the mathematical integers (`U >= 1`). Without saturation `%lim = %n - (U-1)` exactly, so
+//! `%iv < %lim` is that condition; when `%n - (U-1)` saturates to the type's minimum, `%iv <= %n - U`
+//! is unsatisfiable and `%iv < min` is false as well. The bound is loop-invariant, so `%lim` is
+//! computed once in the preheader and the per-trip guard is one compare. Copies execute the body's
 //! instructions in their original order, so memory effects, traps, atomics and FP semantics are
 //! untouched: this only removes `U - 1` compare/branch pairs per `U` iterations.
 const std = @import("std");
@@ -50,6 +53,7 @@ pub fn skipKey(func_idx: usize, block: ids.BlockId) u64 {
 const Candidate = struct {
     header: ids.BlockId,
     body: ids.BlockId,
+    pre: ids.BlockId,
     pre_term: ids.InstId,
     iv_idx: usize,
     iv_ty: ids.TypeId,
@@ -167,6 +171,7 @@ fn analyze(func: *const module_mod.Function, pool: *const types.TypePool, ud: *c
     return .{
         .header = h,
         .body = b,
+        .pre = pre,
         .pre_term = pre_term,
         .iv_idx = ivk,
         .iv_ty = iv_ty,
@@ -201,13 +206,31 @@ fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modul
     defer param_ops.deinit(allocator);
     for (params.items) |p| try param_ops.append(allocator, .{ .value = p });
 
-    // Unrolled header.
+    // Preheader: `%lim = sub.saturating %n, U-1`, placed before the preheader's terminator (the
+    // bound dominates the header, hence also its unique outside predecessor).
+    var bp: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = c.pre };
+    // A literal bound is first given its type (two untyped literals are ambiguous in HIR).
+    var n_added: usize = 1;
+    const bound: Operand = switch (c.bound) {
+        .literal => |l| blk: {
+            n_added += 1;
+            break :blk .{ .value = try bp.constant(c.iv_ty, l) };
+        },
+        else => c.bound,
+    };
+    const lim = try bp.binop(if (c.signed) .sub_saturating_s else .sub_saturating_u, bound, .{ .literal = .{ .int = c.factor - 1 } }, c.iv_ty);
+    {
+        // Move the appended instructions (after the terminator) in front of it, in order.
+        const pre_insts = &func.blocks.items[c.pre.toIndex().?].insts;
+        const term = pre_insts.items[pre_insts.items.len - 1 - n_added];
+        std.mem.copyForwards(ids.InstId, pre_insts.items[pre_insts.items.len - 1 - n_added .. pre_insts.items.len - 1], pre_insts.items[pre_insts.items.len - n_added ..]);
+        pre_insts.items[pre_insts.items.len - 1] = term;
+    }
+
+    // Unrolled header: one compare against the precomputed limit.
     var bh: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = uh };
     const ivu: Operand = .{ .value = params.items[c.iv_idx] };
-    const c_lt = try bh.binop(if (c.signed) .icmp_slt else .icmp_ult, ivu, c.bound, types.TypePool.bool_id);
-    const rem = try bh.binop(.sub, c.bound, ivu, c.iv_ty);
-    const c_ge = try bh.binop(.icmp_uge, .{ .value = rem }, .{ .literal = .{ .int = c.factor } }, types.TypePool.bool_id);
-    const go = try bh.binop(.bit_and, .{ .value = c_lt }, .{ .value = c_ge }, types.TypePool.bool_id);
+    const go = try bh.binop(if (c.signed) .icmp_slt else .icmp_ult, ivu, .{ .value = lim }, types.TypePool.bool_id);
     try bh.branch(go, ub, &.{}, h, param_ops.items);
 
     // Unrolled body: `factor` copies of B.
@@ -381,7 +404,7 @@ const unroll_fixture =
     \\    %r = load.i32 %pl [align(4)]
     \\    ret %r
     \\}
-    \\func @bytes(%lo: i8, %hi: i8) -> i32 [cc(c), export] {
+    \\func @bytes(%lo: i8 [zeroext], %hi: i8 [zeroext]) -> i32 [cc(c), export] {
     \\entry:
     \\    jump lp(%lo, 0)
     \\lp(%i: i8, %acc: i32):
@@ -391,6 +414,36 @@ const unroll_fixture =
     \\    %e = zext.i32 %i
     \\    %m = mul %acc, 31
     \\    %acc1 = add %m, %e
+    \\    %i1 = add %i, 1
+    \\    jump lp(%i1, %acc1)
+    \\done(%r: i32):
+    \\    ret %r
+    \\}
+    \\func @sbytes(%lo: i8 [signext], %hi: i8 [signext]) -> i32 [cc(c), export] {
+    \\entry:
+    \\    jump lp(%lo, 0)
+    \\lp(%i: i8, %acc: i32):
+    \\    %go = icmp.slt %i, %hi
+    \\    branch %go, body, done(%acc)
+    \\body:
+    \\    %e = sext.i32 %i
+    \\    %m = mul %acc, 31
+    \\    %acc1 = add %m, %e
+    \\    %i1 = add %i, 1
+    \\    jump lp(%i1, %acc1)
+    \\done(%r: i32):
+    \\    ret %r
+    \\}
+    \\func @lit(%lo: isize) -> i32 [cc(c), export] {
+    \\entry:
+    \\    jump lp(%lo, 0)
+    \\lp(%i: isize, %acc: i32):
+    \\    %go = icmp.slt %i, 10
+    \\    branch %go, body, done(%acc)
+    \\body:
+    \\    %t = trunc.i32 %i
+    \\    %m = mul %acc, 7
+    \\    %acc1 = add %m, %t
     \\    %i1 = add %i, 1
     \\    jump lp(%i1, %acc1)
     \\done(%r: i32):
@@ -476,11 +529,15 @@ test "H06 unroll: counted loops unroll by 4 with scalar remainder; FP order, tra
     var budget = budget_mod.WorkBudget.forOptLevel(3);
     var total: u32 = 0;
     for (un.functions.items, 0..) |_, fi| total += try run(testing.allocator, &un, fi, .{}, null, &budget, &rl);
-    // fsum, divs, prefix, bytes; not `calls` (call in body) nor `short` (3 < 4 iterations).
-    try testing.expectEqual(@as(u32, 4), total);
+    // fsum, divs, prefix, bytes, sbytes, lit; not `calls` (call in body) nor `short` (3 < 4
+    // iterations).
+    try testing.expectEqual(@as(u32, 6), total);
     var diags = diag_mod.DiagnosticBag.init(testing.allocator, 32);
     defer diags.deinit();
-    try verifier.verify(&un, &diags, .{});
+    verifier.verify(&un, &diags, .{}) catch |err| {
+        for (diags.items.items) |d| std.debug.print("{s} {s}: {s}\n", .{ d.code, d.function orelse "-", d.message });
+        return err;
+    };
 
     var n: i64 = -2;
     while (n <= 23) : (n += 1) {
@@ -514,6 +571,51 @@ test "H06 unroll: counted loops unroll by 4 with scalar remainder; FP order, tra
             try expectSame(rb, ru);
         }
     }
+    // Signed i8 bounds: `%hi - 3` saturates to -128 for `%hi <= -126` (the unrolled trip must then
+    // never run), and stays exact one step above.
+    for ([_]i8{ -128, -127, -126, -125, -124, -1, 0, 3, 120, 123, 124, 126, 127 }) |lo| {
+        for ([_]i8{ -128, -127, -126, -125, -124, -121, -1, 0, 1, 4, 5, 124, 126, 127 }) |hi| {
+            const a4 = [_]interp.RuntimeValue{ .{ .i8_val = @bitCast(lo) }, .{ .i8_val = @bitCast(hi) } };
+            var rb = try interp.runFunction(testing.allocator, &base, "sbytes", &a4, .{ .target = tgt });
+            defer rb.deinit();
+            var ru = try interp.runFunction(testing.allocator, &un, "sbytes", &a4, .{ .target = tgt });
+            defer ru.deinit();
+            try expectSame(rb, ru);
+        }
+    }
+    // Literal bound: the limit `10 - 3` is formed from two literals.
+    var lo_l: i64 = -9;
+    while (lo_l <= 14) : (lo_l += 1) {
+        const a5 = [_]interp.RuntimeValue{.{ .isize_val = @bitCast(lo_l) }};
+        var rb = try interp.runFunction(testing.allocator, &base, "lit", &a5, .{ .target = tgt });
+        defer rb.deinit();
+        var ru = try interp.runFunction(testing.allocator, &un, "lit", &a5, .{ .target = tgt });
+        defer ru.deinit();
+        try expectSame(rb, ru);
+    }
+    // Guard shape: each unrolled loop computes its limit once (one `sub.saturating`) and its
+    // unrolled header is a single compare against it plus the branch.
+    var n_sat: u32 = 0;
+    var n_guard_hdr: u32 = 0;
+    for (un.functions.items) |*f| {
+        for (f.insts.items, 0..) |inst, ii| {
+            if (!inst.alive) continue;
+            const op = va.opcodeOf(f, @fromBackingInt(@intCast(ii))) orelse continue;
+            if (op == .sub_saturating_s or op == .sub_saturating_u) {
+                n_sat += 1;
+                const lim = f.instResults(@fromBackingInt(@intCast(ii))).?[0];
+                for (f.blocks.items) |blk| {
+                    if (blk.insts.items.len != 2) continue;
+                    var gs: [4]Operand = undefined;
+                    const gops = va.instOps(f, blk.insts.items[0], &gs) orelse continue;
+                    if (gops.len == 2 and gops[1] == .value and ids.ValueId.eql(gops[1].value, lim)) n_guard_hdr += 1;
+                }
+            }
+        }
+    }
+    try testing.expectEqual(@as(u32, 6), n_sat);
+    try testing.expectEqual(@as(u32, 6), n_guard_hdr);
+
     var sb = try interp.runFunction(testing.allocator, &base, "short", &.{}, .{ .target = tgt });
     defer sb.deinit();
     var su = try interp.runFunction(testing.allocator, &un, "short", &.{}, .{ .target = tgt });
@@ -524,7 +626,7 @@ test "H06 unroll: counted loops unroll by 4 with scalar remainder; FP order, tra
     for (rl.items.items) |e| {
         if (std.mem.eql(u8, e.pass_id, pass_id) and e.kind == .applied) applied += 1;
     }
-    try testing.expectEqual(@as(u32, 4), applied);
+    try testing.expectEqual(@as(u32, 6), applied);
 }
 
 test "H06 unroll: size bound halves the factor and rejects large bodies; budget exhaustion is reported" {

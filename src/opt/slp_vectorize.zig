@@ -129,6 +129,7 @@ const Builder = struct {
         }
 
         const lane_op = va.LaneOp.fromOpcode(op0) orelse return null;
+        if (lane_op.isShift()) return null; // per-lane amounts have no immediate vector form
         if (lane_op.isFloat() != self.elem.is_float) return null;
         var left: [max_lanes]Operand = undefined;
         var right: [max_lanes]Operand = undefined;

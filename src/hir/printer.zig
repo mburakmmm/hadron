@@ -84,6 +84,7 @@ pub fn writeType(pool: *const types.TypePool, ty_id: ids.TypeId, w: *std.Io.Writ
             for (params, 0..) |p, i| {
                 if (i > 0) try w.writeAll(", ");
                 try writeType(pool, p, w);
+                try writeAbiExt(pool.extAt(f.param_exts, i), w);
             }
             try w.writeAll(")->");
             const results = pool.listSlice(f.results);
@@ -91,11 +92,13 @@ pub fn writeType(pool: *const types.TypePool, ty_id: ids.TypeId, w: *std.Io.Writ
                 try w.writeAll("void");
             } else if (results.len == 1) {
                 try writeType(pool, results[0], w);
+                try writeAbiExt(pool.extAt(f.result_exts, 0), w);
             } else {
                 try w.writeByte('(');
                 for (results, 0..) |r, i| {
                     if (i > 0) try w.writeAll(", ");
                     try writeType(pool, r, w);
+                    try writeAbiExt(pool.extAt(f.result_exts, i), w);
                 }
                 try w.writeByte(')');
             }
@@ -184,6 +187,14 @@ fn writeSymbolAttrs(attrs: module_mod.SymbolAttrs, is_global: bool, w: *std.Io.W
         try w.writeAll("export");
     }
     try w.writeByte(']');
+}
+
+fn writeAbiExt(ext: types.AbiExt, w: *std.Io.Writer) !void {
+    switch (ext) {
+        .none => {},
+        .signext => try w.writeAll(" [signext]"),
+        .zeroext => try w.writeAll(" [zeroext]"),
+    }
 }
 
 fn writeMemAttrs(attrs: module_mod.MemAttrs, w: *std.Io.Writer) !void {
@@ -312,17 +323,20 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
             try writeValueName(mod, func, p_val, w);
             try w.writeAll(": ");
             try writeType(&mod.types, func.values.items[p_val.toIndex().?].ty, w);
+            try writeAbiExt(func.paramExt(p_idx), w);
         }
         try w.writeAll(") -> ");
         if (func.result_types.items.len == 0) {
             try w.writeAll("void");
         } else if (func.result_types.items.len == 1) {
             try writeType(&mod.types, func.result_types.items[0], w);
+            try writeAbiExt(func.resultExt(0), w);
         } else {
             try w.writeByte('(');
             for (func.result_types.items, 0..) |rt, r_idx| {
                 if (r_idx > 0) try w.writeAll(", ");
                 try writeType(&mod.types, rt, w);
+                try writeAbiExt(func.resultExt(r_idx), w);
             }
             try w.writeByte(')');
         }
@@ -889,5 +903,58 @@ test "parser and printer round-trip requires atomics and atomic instructions" {
     defer w2.deinit();
     try printModule(&mod2, &w2.writer);
 
+    try std.testing.expectEqualStrings(w1.written(), w2.written());
+}
+
+test "parser and printer round-trip narrow integer signext/zeroext ABI attributes" {
+    const src =
+        \\hir 0.1
+        \\module @abi_ext_rt
+        \\type @Cb = fnptr<(i8 [signext], i16 [zeroext])->i8 [signext], c>
+        \\extern func @ext_s8(%x: i8 [signext]) -> i8 [signext] [cc(c)]
+        \\func @single_with_attrs(%a: i16 [signext]) -> i16 [signext] [cc(c), export] {
+        \\entry:
+        \\    ret %a
+        \\}
+        \\func @single_no_attrs(%a: i8 [signext]) -> i16 [zeroext] {
+        \\entry:
+        \\    %z = zext.i16 %a
+        \\    ret %z
+        \\}
+        \\func @pair_with_attrs(%a: i16 [signext], %b: i8 [zeroext], %fn: @Cb) -> (i8 [signext], i16 [zeroext]) [cc(c), export] {
+        \\entry:
+        \\    %r0 = call.indirect %fn(%b, %a)
+        \\    ret %r0, %a
+        \\}
+        \\func @pair_no_attrs(%a: i8 [zeroext], %b: i16 [signext]) -> (i8 [zeroext], i16 [signext]) {
+        \\entry:
+        \\    ret %a, %b
+        \\}
+    ;
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+
+    var mod1 = try parser.parse(&ctx, src, &diags);
+    defer mod1.deinit();
+
+    var w1: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w1.deinit();
+    try printModule(&mod1, &w1.writer);
+
+    try std.testing.expect(std.mem.indexOf(u8, w1.written(), "fnptr<(i8 [signext], i16 [zeroext])->i8 [signext], c>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w1.written(), "extern func @ext_s8(%x: i8 [signext]) -> i8 [signext] [cc(c)]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w1.written(), "func @single_with_attrs(%a: i16 [signext]) -> i16 [signext] [cc(c), export]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w1.written(), "func @single_no_attrs(%a: i8 [signext]) -> i16 [zeroext] {") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w1.written(), "func @pair_with_attrs(%a: i16 [signext], %b: i8 [zeroext], %fn: fnptr<(i8 [signext], i16 [zeroext])->i8 [signext], c>) -> (i8 [signext], i16 [zeroext]) [cc(c), export]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w1.written(), "func @pair_no_attrs(%a: i8 [zeroext], %b: i16 [signext]) -> (i8 [zeroext], i16 [signext]) {") != null);
+
+    var mod2 = try parser.parse(&ctx, w1.written(), &diags);
+    defer mod2.deinit();
+    var w2: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer w2.deinit();
+    try printModule(&mod2, &w2.writer);
     try std.testing.expectEqualStrings(w1.written(), w2.written());
 }

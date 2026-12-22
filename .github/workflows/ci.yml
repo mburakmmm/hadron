@@ -135,6 +135,7 @@ jobs:
 
       - name: Cross-host execution matrix (xcheck fixtures, all levels and CPU profiles)
         shell: bash
+        timeout-minutes: 60
         run: |
           set -euo pipefail
           zig build xcheck -Doptimize=ReleaseSafe
@@ -194,6 +195,7 @@ jobs:
 
       - name: Cross-host execution matrix (xcheck fixtures, all levels)
         shell: bash
+        timeout-minutes: 60
         run: |
           set -euo pipefail
           zig build xcheck -Doptimize=ReleaseSafe

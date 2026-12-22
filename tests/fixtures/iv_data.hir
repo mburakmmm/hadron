@@ -1,0 +1,412 @@
+hir 0.1
+module @iv_data
+
+; M05P/P4.4 induction variable used as data and loop-invariant address base offset (base + iv).
+; All C-boundary i8/i16 parameters and results carry explicit [signext]/[zeroext].
+
+func @direct_iv_red_i32(%n: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i32, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %c = const.i32 3
+    %v = mul %i, %c
+    %acc1 = add %acc, %v
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i32):
+    ret %r
+}
+
+func @direct_iv_red_i64(%n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i64, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %c = const.i64 0x9e37
+    %v = mul %i, %c
+    %acc1 = xor %acc, %v
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @direct_iv_red_i8(%n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i8, %acc: i8):
+    %go = icmp.ult %i, %n
+    branch %go, body, done(%acc)
+body:
+    %v = xor %i, 0x5a
+    %acc1 = add %acc, %v
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i8):
+    ret %r
+}
+
+func @direct_iv_red_i16(%n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i16, %acc: i16):
+    %go = icmp.ult %i, %n
+    branch %go, body, done(%acc)
+body:
+    %v = add %i, 100
+    %acc1 = add %acc, %v
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i16):
+    ret %r
+}
+
+func @isize_sext_i64(%a: ptr<host>, %b: ptr<host>, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %i64 = sext.i64 %i
+    %y = xor %x, %i64
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @isize_zext_i64(%a: ptr<host>, %b: ptr<host>, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.ult %i, %n
+    branch %go, body, done
+body:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %i64 = zext.i64 %i
+    %y = add %x, %i64
+    %pb = ptrindex.i64 %b, %i
+    store %pb, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @isize_trunc_i32(%out: ptr<host>, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %v = trunc.i32 %i
+    %w = mul %v, 7
+    %p = ptrindex.i32 %out, %i
+    store %p, %w [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @isize_trunc_i16(%out: ptr<host>, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %v = trunc.i16 %i
+    %w = add %v, 3
+    %p = ptrindex.i16 %out, %i
+    store %p, %w [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @isize_trunc_i8(%out: ptr<host>, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %v = trunc.i8 %i
+    %w = xor %v, 0x33
+    %p = ptrindex.i8 %out, %i
+    store %p, %w [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @isize_red_sext_i64(%a: ptr<host>, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %i64 = sext.i64 %i
+    %t = mul %x, %i64
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @i32_signed_sext_neg(%out: ptr<host>, %start: i32, %end: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(%start, 0)
+lp(%i: i32, %acc: i64):
+    %go = icmp.slt %i, %end
+    branch %go, body, done(%acc)
+body:
+    %i64 = sext.i64 %i
+    %acc1 = add %acc, %i64
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @i32_unsigned_zext_mid(%start: i32, %end: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(%start, 0)
+lp(%i: i32, %acc: i64):
+    %go = icmp.ult %i, %end
+    branch %go, body, done(%acc)
+body:
+    %i64 = zext.i64 %i
+    %acc1 = add %acc, %i64
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+; Negative legality: signed icmp.slt with zext.i64 crossing 0 (must stay scalar, exact result!).
+func @neg_signed_zext_cross0(%start: i32, %end: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(%start, 0)
+lp(%i: i32, %acc: i64):
+    %go = icmp.slt %i, %end
+    branch %go, body, done(%acc)
+body:
+    %i64 = zext.i64 %i
+    %acc1 = add %acc, %i64
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+; Negative legality: unsigned icmp.ult with sext.i64 crossing INT32_MAX (must stay scalar, exact result!).
+func @neg_unsigned_sext_crossmax(%start: i32, %end: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(%start, 0)
+lp(%i: i32, %acc: i64):
+    %go = icmp.ult %i, %end
+    branch %go, body, done(%acc)
+body:
+    %i64 = sext.i64 %i
+    %acc1 = add %acc, %i64
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+; stackbuf-like pattern: base + iv into stackalloc buffer, then reverse read.
+func @stackbuf_like(%a: ptr<host>, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %buf = stackalloc.i64 256 [align(8)]
+    jump rl(0, 0)
+rl(%base: isize, %acc: i64):
+    %go = icmp.slt %base, %n
+    branch %go, fill(0), done(%acc)
+fill(%j: isize):
+    %fgo = icmp.slt %j, 256
+    branch %fgo, fb, red(0, %acc)
+fb:
+    %idx = add %base, %j
+    %pa = ptrindex.i64 %a, %idx
+    %x = load.i64 %pa [align(8)]
+    %j64 = sext.i64 %j
+    %v = xor %x, %j64
+    %pb = ptrindex.i64 %buf, %j
+    store %pb, %v [align(8)]
+    %j1 = add %j, 1
+    jump fill(%j1)
+red(%k: isize, %acc2: i64):
+    %rgo = icmp.slt %k, 256
+    branch %rgo, rb, nxt(%acc2)
+rb:
+    %rev = sub 255, %k
+    %pr = ptrindex.i64 %buf, %rev
+    %y = load.i64 %pr [align(8)]
+    %k64 = sext.i64 %k
+    %t = mul %y, %k64
+    %acc3 = add %acc2, %t
+    %k1 = add %k, 1
+    jump red(%k1, %acc3)
+nxt(%acc4: i64):
+    %base1 = add %base, 256
+    jump rl(%base1, %acc4)
+done(%res: i64):
+    ret %res
+}
+
+func @base_plus_iv_load(%a: ptr<host>, %base: isize, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%j: isize, %acc: i64):
+    %go = icmp.slt %j, %n
+    branch %go, body, done(%acc)
+body:
+    %idx = add %base, %j
+    %pa = ptrindex.i64 %a, %idx
+    %x = load.i64 %pa [align(8)]
+    %j64 = sext.i64 %j
+    %v = xor %x, %j64
+    %acc1 = add %acc, %v
+    %j1 = add %j, 1
+    jump lp(%j1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @rev_copy_i8(%a: ptr<host>, %b: ptr<host>, %n: isize) -> void [cc(c), export] {
+entry:
+    %buf = stackalloc.i8 80 [align(1)]
+    jump fill(0)
+fill(%i: isize):
+    %fgo = icmp.slt %i, 80
+    branch %fgo, fb, rev(0)
+fb:
+    %pa = ptrindex.i8 %a, %i
+    %x = load.i8 %pa [align(1)]
+    %pb = ptrindex.i8 %buf, %i
+    store %pb, %x [align(1)]
+    %i1 = add %i, 1
+    jump fill(%i1)
+rev(%k: isize):
+    %rgo = icmp.slt %k, %n
+    branch %rgo, rb, done
+rb:
+    %ri = sub 79, %k
+    %pr = ptrindex.i8 %buf, %ri
+    %y = load.i8 %pr [align(1)]
+    %po = ptrindex.i8 %b, %k
+    store %po, %y [align(1)]
+    %k1 = add %k, 1
+    jump rev(%k1)
+done:
+    ret
+}
+
+func @rev_copy_i16(%a: ptr<host>, %b: ptr<host>, %n: isize) -> void [cc(c), export] {
+entry:
+    %buf = stackalloc.i16 80 [align(2)]
+    jump fill(0)
+fill(%i: isize):
+    %fgo = icmp.slt %i, 80
+    branch %fgo, fb, rev(0)
+fb:
+    %pa = ptrindex.i16 %a, %i
+    %x = load.i16 %pa [align(2)]
+    %pb = ptrindex.i16 %buf, %i
+    store %pb, %x [align(2)]
+    %i1 = add %i, 1
+    jump fill(%i1)
+rev(%k: isize):
+    %rgo = icmp.slt %k, %n
+    branch %rgo, rb, done
+rb:
+    %ri = sub 79, %k
+    %pr = ptrindex.i16 %buf, %ri
+    %y = load.i16 %pr [align(2)]
+    %po = ptrindex.i16 %b, %k
+    store %po, %y [align(2)]
+    %k1 = add %k, 1
+    jump rev(%k1)
+done:
+    ret
+}
+
+func @rev_copy_i32(%a: ptr<host>, %b: ptr<host>, %n: isize) -> void [cc(c), export] {
+entry:
+    %buf = stackalloc.i32 80 [align(4)]
+    jump fill(0)
+fill(%i: isize):
+    %fgo = icmp.slt %i, 80
+    branch %fgo, fb, rev(0)
+fb:
+    %pa = ptrindex.i32 %a, %i
+    %x = load.i32 %pa [align(4)]
+    %pb = ptrindex.i32 %buf, %i
+    store %pb, %x [align(4)]
+    %i1 = add %i, 1
+    jump fill(%i1)
+rev(%k: isize):
+    %rgo = icmp.slt %k, %n
+    branch %rgo, rb, done
+rb:
+    %ri = sub 79, %k
+    %pr = ptrindex.i32 %buf, %ri
+    %y = load.i32 %pr [align(4)]
+    %po = ptrindex.i32 %b, %k
+    store %po, %y [align(4)]
+    %k1 = add %k, 1
+    jump rev(%k1)
+done:
+    ret
+}
+
+func @rev_red_i64(%a: ptr<host>, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %buf = stackalloc.i64 80 [align(8)]
+    jump fill(0)
+fill(%i: isize):
+    %fgo = icmp.slt %i, 80
+    branch %fgo, fb, rev(0, 0)
+fb:
+    %pa = ptrindex.i64 %a, %i
+    %x = load.i64 %pa [align(8)]
+    %pb = ptrindex.i64 %buf, %i
+    store %pb, %x [align(8)]
+    %i1 = add %i, 1
+    jump fill(%i1)
+rev(%k: isize, %acc: i64):
+    %rgo = icmp.slt %k, %n
+    branch %rgo, rb, done(%acc)
+rb:
+    %ri = sub 79, %k
+    %pr = ptrindex.i64 %buf, %ri
+    %y = load.i64 %pr [align(8)]
+    %k64 = sext.i64 %k
+    %t = mul %y, %k64
+    %acc1 = add %acc, %t
+    %k1 = add %k, 1
+    jump rev(%k1, %acc1)
+done(%r: i64):
+    ret %r
+}

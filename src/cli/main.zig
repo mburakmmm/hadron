@@ -286,7 +286,7 @@ fn writeHelp(writer: *std.Io.Writer) !void {
         \\      --emit=obj|exe                             Output artifact kind (default: obj)
         \\      -o <path>, --output=<path>                 Output file path
         \\      --target=<triple>                          Target triple (default: native)
-        \\      --cpu=<name>                               Target CPU profile (e.g. generic, apple-m1, x86-64-v2)
+        \\      --cpu=<name>                               Target CPU profile (e.g. generic, apple-m4, x86-64-v3, znver4)
         \\      --features=<+f,-f,...>                     Target ISA feature toggles
         \\      -O0, -O1, -O2, -O3, -Os, -Oz               Optimization level (O2/O3 add loop+SLP vectorization; Os/Oz SLP only)
         \\      --linker=<path>                            Explicit platform linker executable

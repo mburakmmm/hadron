@@ -936,9 +936,11 @@ pub fn run(
     const func = &mod.functions.items[f_idx];
     if (func.is_declaration or budget.exhausted) return false;
 
-    const val_to_class = try allocator.alloc(EClassId, func.values.items.len);
+    // Rewrites materialize new values/instructions and `replaceAllUses` redirects uses in later
+    // blocks to them, so both tables are regrown per block to the function's current size.
+    var val_to_class = try allocator.alloc(EClassId, func.values.items.len);
     defer allocator.free(val_to_class);
-    const orig_cost = try allocator.alloc(u32, func.insts.items.len);
+    var orig_cost = try allocator.alloc(u32, func.insts.items.len);
     defer allocator.free(orig_cost);
 
     var any_changed = false;
@@ -949,6 +951,8 @@ pub fn run(
         const blk = &func.blocks.items[b_idx];
         if (!blk.alive or blk.insts.items.len == 0) continue;
 
+        if (val_to_class.len < func.values.items.len) val_to_class = try allocator.realloc(val_to_class, func.values.items.len);
+        if (orig_cost.len < func.insts.items.len) orig_cost = try allocator.realloc(orig_cost, func.insts.items.len);
         @memset(val_to_class, invalid_eclass);
         @memset(orig_cost, 0);
 
@@ -1234,6 +1238,71 @@ test "bounded e-graph simplifies distributive, associative, and De Morgan expres
             var rb = try interp.runFunction(std.testing.allocator, &mod_base, "exprs", &.{ .{ .i64_val = @bitCast(xv) }, .{ .i64_val = @bitCast(yv) } }, .{ .target = tgt });
             defer rb.deinit();
             var ro = try interp.runFunction(std.testing.allocator, &mod_opt1, "exprs", &.{ .{ .i64_val = @bitCast(xv) }, .{ .i64_val = @bitCast(yv) } }, .{ .target = tgt });
+            defer ro.deinit();
+            try std.testing.expectEqual(rb.status.returned[0].i64_val, ro.status.returned[0].i64_val);
+        }
+    }
+}
+
+test "P1.2 regression: a value materialized in an earlier block and used by a later block stays in bounds" {
+    // Found by bench-compile on a 400-function generated module at O2: rewriting `entry` creates new
+    // values and `replaceAllUses` points the later blocks at them; the per-block tables were sized
+    // once from the original value count, so the later blocks indexed past them.
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+
+    const src =
+        \\hir 0.1
+        \\module @egraph_cross_block
+        \\func @f(%x: i64, %y: i64) -> i64 {
+        \\entry:
+        \\    %m3 = mul %x, 3
+        \\    %m5 = mul %x, 5
+        \\    %s = add %m3, %m5
+        \\    %a1 = add %s, 10
+        \\    %a2 = add %a1, 20
+        \\    %c = icmp.slt %x, %y
+        \\    branch %c, lt, ge
+        \\lt:
+        \\    %u = add %a2, %y
+        \\    %u2 = mul %u, 3
+        \\    %u3 = add %u2, %a2
+        \\    ret %u3
+        \\ge:
+        \\    %w = sub %a2, %y
+        \\    %w2 = xor %w, %s
+        \\    %w3 = add %w2, %s
+        \\    ret %w3
+        \\}
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var base = try parser.parse(&ctx, src, &diags);
+    defer base.deinit();
+    try verifier.verify(&base, &diags, .{});
+    var opt = try parser.parse(&ctx, src, &diags);
+    defer opt.deinit();
+    try verifier.verify(&opt, &diags, .{});
+    const n_values_before = opt.functions.items[0].values.items.len;
+
+    const tgt = target_mod.Target.x86_64_linux;
+    var b = budget_mod.WorkBudget.forOptLevel(2);
+    try std.testing.expect(try run(std.testing.allocator, &opt, @fromBackingInt(0), tgt, .{}, &b, null));
+    // The rewrite did add values that later blocks now use.
+    try std.testing.expect(opt.functions.items[0].values.items.len > n_values_before);
+    try verifier.verify(&opt, &diags, .{});
+
+    const samples = [_]i64{ -7, -1, 0, 1, 2, 9, std.math.minInt(i64), std.math.maxInt(i64) };
+    for (samples) |xv| {
+        for (samples) |yv| {
+            var rb = try interp.runFunction(std.testing.allocator, &base, "f", &.{ .{ .i64_val = @bitCast(xv) }, .{ .i64_val = @bitCast(yv) } }, .{ .target = tgt });
+            defer rb.deinit();
+            var ro = try interp.runFunction(std.testing.allocator, &opt, "f", &.{ .{ .i64_val = @bitCast(xv) }, .{ .i64_val = @bitCast(yv) } }, .{ .target = tgt });
             defer ro.deinit();
             try std.testing.expectEqual(rb.status.returned[0].i64_val, ro.status.returned[0].i64_val);
         }

@@ -2,6 +2,7 @@ const std = @import("std");
 const ids = @import("../core/ids.zig");
 const opcodes = @import("../hir/opcodes.zig");
 const module_mod = @import("../hir/module.zig");
+const types = @import("../hir/types.zig");
 
 /// Conservative side-effect, memory, trap, and nontermination properties of an HIR instruction.
 pub const EffectFlags = struct {
@@ -79,6 +80,11 @@ pub fn classifyInst(func: *const module_mod.Function, inst_id: ids.InstId) Effec
         .stackalloc => {
             flags.is_allocation = true;
         },
+        // HIR §4: a shift traps only when its amount is >= the width. A constant amount below
+        // the width of a scalar integer cannot trap (M05P/P4.1: lets DCE/LICM treat it as pure).
+        .shl, .lshr, .ashr => if (constShiftInRange(func, inst_id)) {
+            flags.may_trap = false;
+        },
         .call, .call_indirect => {
             flags.reads_memory = true;
             flags.writes_memory = true;
@@ -107,6 +113,84 @@ pub fn classifyInst(func: *const module_mod.Function, inst_id: ids.InstId) Effec
         else => {},
     }
     return flags;
+}
+
+/// Narrowest width a scalar integer type can have on any target (`isize` is at least 32 bits).
+fn minScalarIntBits(ty: ids.TypeId) ?u64 {
+    const P = types.TypePool;
+    if (ids.TypeId.eql(ty, P.i8_id)) return 8;
+    if (ids.TypeId.eql(ty, P.i16_id)) return 16;
+    if (ids.TypeId.eql(ty, P.i32_id)) return 32;
+    if (ids.TypeId.eql(ty, P.i64_id)) return 64;
+    if (ids.TypeId.eql(ty, P.i128_id)) return 128;
+    if (ids.TypeId.eql(ty, P.isize_id)) return 32;
+    return null;
+}
+
+fn constShiftInRange(func: *const module_mod.Function, inst_id: ids.InstId) bool {
+    const res = func.instResults(inst_id) orelse return false;
+    if (res.len != 1) return false;
+    const width = minScalarIntBits(func.values.items[res[0].toIndex() orelse return false].ty) orelse return false;
+    var amount_op: module_mod.Operand = undefined;
+    if (func.instRichOperands(inst_id)) |rich| {
+        if (rich.len != 2) return false;
+        amount_op = rich[1];
+    } else if (func.instOperands(inst_id)) |plain| {
+        if (plain.len != 2) return false;
+        amount_op = .{ .value = plain[1] };
+    } else return false;
+    const lit: module_mod.Literal = switch (amount_op) {
+        .literal => |l| l,
+        .value => |v| blk: {
+            const vd = func.values.items[v.toIndex() orelse return false];
+            if (vd.def != .inst_result) return false;
+            const d = vd.def.inst_result.inst;
+            const dinst = func.insts.items[d.toIndex().?];
+            if (!dinst.alive or opcodes.fromId(dinst.opcode) != .const_op) return false;
+            const rich = func.instRichOperands(d) orelse return false;
+            if (rich.len != 1 or rich[0] != .literal) return false;
+            break :blk rich[0].literal;
+        },
+    };
+    return switch (lit) {
+        .int => |x| x >= 0 and x < width,
+        else => false,
+    };
+}
+
+test "M05P/P4.1 effects: constant in-range shifts cannot trap; out-of-range, variable and i8-wide ones may" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const src =
+        \\hir 0.1
+        \\module @shift_effects
+        \\func @f(%a: i64, %b: i64, %c: i8, %d: isize) -> i64 {
+        \\entry:
+        \\    %s0 = shl %a, 3
+        \\    %s1 = lshr %a, 63
+        \\    %s2 = ashr %a, 64
+        \\    %s3 = shl %a, %b
+        \\    %s4 = shl %c, 7
+        \\    %s5 = shl %c, 8
+        \\    %s6 = shl %d, 31
+        \\    %s7 = shl %d, 32
+        \\    ret %s0
+        \\}
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+    defer diags.deinit();
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try verifier.verify(&m, &diags, .{});
+    const func = &m.functions.items[0];
+    const want = [_]bool{ false, false, true, true, false, true, false, true };
+    for (want, 0..) |w, k| {
+        try std.testing.expectEqual(w, classifyInst(func, func.blocks.items[0].insts.items[k]).may_trap);
+    }
 }
 
 test "effects classification distinguishes pure, trapping, volatile, memory, and call barriers" {

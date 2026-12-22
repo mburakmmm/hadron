@@ -7,6 +7,7 @@ pub const limits = @import("core/limits.zig");
 pub const arena = @import("core/arena.zig");
 pub const context = @import("core/context.zig");
 pub const diag = @import("core/diag.zig");
+pub const profile = @import("core/profile.zig");
 
 /// Target descriptors, target-driven layout, and feature/legalization tables.
 pub const target = struct {
@@ -17,6 +18,8 @@ pub const target = struct {
     pub const vec_legalize = @import("target/vec_legalize.zig");
     pub const math_helpers = @import("target/math_helpers.zig");
     pub const fp_canon = @import("target/fp_canon.zig");
+    pub const addr_fold = @import("target/addr_fold.zig");
+    pub const code_align = @import("target/code_align.zig");
 };
 
 /// HIR representation, schema, lexer, parser, printer, verifier, and ownership modules.
@@ -50,7 +53,9 @@ pub const targets = struct {
     pub const x86_64 = struct {
         pub const abi = @import("targets/x86_64/abi.zig");
         pub const encoder = @import("targets/x86_64/encoder.zig");
+        pub const isel = @import("targets/x86_64/isel.zig");
         pub const codegen = @import("targets/x86_64/codegen.zig");
+        pub const vec_combines = @import("targets/x86_64/vec_combines.zig");
     };
 };
 
@@ -65,8 +70,14 @@ pub const codegen = struct {
 pub const mir = struct {
     pub const ir = @import("mir/mir.zig");
     pub const parallel_copy = @import("mir/parallel_copy.zig");
+    pub const dce = @import("mir/dce.zig");
+    pub const branch_fuse = @import("mir/branch_fuse.zig");
+    pub const peephole = @import("mir/peephole.zig");
+    pub const sched = @import("mir/sched.zig");
     pub const regalloc = @import("mir/regalloc.zig");
     pub const reginfo = @import("mir/reginfo.zig");
+    pub const split = @import("mir/split.zig");
+    pub const remat = @import("mir/remat.zig");
 };
 
 /// Optimizer analysis manager, CFG/dominance, use-def, effects, work budgets, and optimization passes.
@@ -96,6 +107,7 @@ pub const opt = struct {
     pub const loop_vectorize = @import("opt/loop_vectorize.zig");
     pub const slp_vectorize = @import("opt/slp_vectorize.zig");
     pub const loop_unroll = @import("opt/loop_unroll.zig");
+    pub const lsr = @import("opt/lsr.zig");
     pub const vectorize = @import("opt/vectorize.zig");
 };
 

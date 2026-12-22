@@ -1,0 +1,2492 @@
+hir 0.1
+module @cmp_branch
+
+func @br_eq8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_eq8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_eq8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_ne8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ne8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ne8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_slt8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_slt8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_slt8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_sle8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sle8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sle8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_sgt8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sgt8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sgt8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_sge8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sge8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sge8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_ult8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ult8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ult8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_ule8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ule8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ule8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_ugt8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ugt8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ugt8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_uge8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_uge8(%a: i8 [signext], %b: i8 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_uge8(%a: i8 [signext], %b: i8 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_eq16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_eq16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_eq16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_ne16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ne16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ne16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_slt16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_slt16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_slt16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_sle16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sle16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sle16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_sgt16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sgt16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sgt16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_sge16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sge16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sge16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_ult16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ult16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ult16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_ule16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ule16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ule16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_ugt16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ugt16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ugt16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_uge16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_uge16(%a: i16 [signext], %b: i16 [signext]) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_uge16(%a: i16 [signext], %b: i16 [signext], %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @br_eq32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_eq32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_eq32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_eq32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_eq32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_eq32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_eq32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_eq32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_eq32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_eq32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_eq32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_ne32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ne32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ne32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_ne32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ne32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ne32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ne32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ne32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ne32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ne32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ne32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_slt32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_slt32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_slt32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_slt32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_slt32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_slt32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_slt32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_slt32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_slt32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_slt32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_slt32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_sle32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sle32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sle32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_sle32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sle32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sle32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sle32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sle32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sle32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sle32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sle32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_sgt32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sgt32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sgt32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_sgt32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sgt32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sgt32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sgt32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sgt32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sgt32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sgt32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sgt32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_sge32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sge32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sge32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_sge32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sge32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sge32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sge32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sge32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sge32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sge32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sge32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_ult32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ult32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ult32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_ult32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ult32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ult32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ult32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ult32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ult32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ult32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ult32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_ule32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ule32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ule32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_ule32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ule32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ule32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ule32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ule32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ule32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ule32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ule32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_ugt32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ugt32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ugt32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_ugt32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ugt32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ugt32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ugt32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ugt32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ugt32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ugt32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ugt32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_uge32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_uge32(%a: i32, %b: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_uge32(%a: i32, %b: i32, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_uge32_0(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_uge32_0(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_uge32_4095(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_uge32_4095(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_uge32_n1(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_uge32_n1(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_uge32_4096(%a: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_uge32_4096(%a: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_eq64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_eq64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_eq64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_eq64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_eq64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_eq64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_eq64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_eq64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_eq64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_eq64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_eq64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_ne64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ne64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ne64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_ne64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ne64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ne64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ne64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ne64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ne64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ne64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ne64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_slt64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_slt64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_slt64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_slt64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_slt64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_slt64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_slt64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_slt64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_slt64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_slt64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_slt64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_sle64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sle64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sle64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_sle64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sle64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sle64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sle64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sle64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sle64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sle64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sle64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_sgt64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sgt64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sgt64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_sgt64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sgt64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sgt64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sgt64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sgt64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sgt64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sgt64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sgt64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_sge64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_sge64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_sge64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_sge64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sge64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sge64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sge64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sge64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sge64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_sge64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_sge64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_ult64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ult64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ult64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_ult64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ult64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ult64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ult64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ult64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ult64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ult64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ult64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_ule64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ule64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ule64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_ule64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ule64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ule64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ule64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ule64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ule64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ule64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ule64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_ugt64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_ugt64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_ugt64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_ugt64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ugt64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ugt64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ugt64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ugt64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ugt64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_ugt64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_ugt64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @br_uge64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @brr_uge64(%a: i64, %b: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    branch %c, yes, no
+no:
+    ret 22
+yes:
+    ret 11
+}
+
+func @sel_uge64(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %r = select %c, %x, %y
+    ret %r
+}
+
+func @bri_uge64_0(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 0
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_uge64_0(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 0
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_uge64_4095(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 4095
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_uge64_4095(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 4095
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_uge64_n1(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, -1
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_uge64_n1(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, -1
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @bri_uge64_4096(%a: i64) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 4096
+    branch %c, yes, no
+yes:
+    ret 11
+no:
+    ret 22
+}
+
+func @seli_uge64_4096(%a: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 4096
+    %r = select %c, %x, %a
+    ret %r
+}
+
+func @shared(%a: i64, %b: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    branch %c, yes(%c), no(%c)
+yes(%p: bool):
+    %r1 = select %p, %a, %b
+    ret %r1
+no(%q: bool):
+    %r2 = select %q, %a, %b
+    %r3 = sub %r2, 1000
+    ret %r3
+}
+
+func @same_target(%a: i64, %b: i64, %x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    branch %c, j(%x), j(%y)
+j(%v: i64):
+    ret %v
+}
+
+func @count_lt(%p: ptr<host>, %n: isize, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%acc)
+body:
+    %q = ptrindex.i64 %p, %i
+    %x = load.i64 %q
+    %lt = icmp.slt %x, %k
+    %k1 = const.i64 1
+    %k0 = const.i64 0
+    %one = select %lt, %k1, %k0
+    %acc1 = add %acc, %one
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done(%r: i64):
+    ret %r
+}
+
+func @alias_sel(%a: i64, %b: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %r = select %c, %b, %a
+    %d = icmp.eq %r, 0
+    %s = select %d, %a, %r
+    ret %s
+}

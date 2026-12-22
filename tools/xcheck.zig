@@ -3,7 +3,7 @@
 //! hosts (x86-64 Linux/Windows, AArch64 Linux) that are not the build machine.
 //!
 //! Outputs: `vec_driver.c` (interpreter-derived expectations), `nan_canon_driver.c`,
-//! `atomics_litmus_driver.c` (pthread) and `avx2_vec_driver.c` (copied oracles; AVX2 objects only for `x86-64-v3`), and `<fixture>-<triple>-<cpu>-<level>.{o,obj}` for each combination.
+//! `addr_imm_driver.c`, `cmp_branch_driver.c`, `minmax_red_driver.c`, `shift_imm_driver.c`, `vec_shift_driver.c`, `if_conv_driver.c`, `iv_data_driver.c`, `narrow_abi_driver.c`, `atomics_litmus_driver.c` (pthread) and `avx2_vec_driver.c` (copied oracles; AVX2 objects only for `x86-64-v3`), and `<fixture>-<triple>-<cpu>-<level>.{o,obj}` for each combination.
 //! `fuzz*` are seeded random modules (`hadron.codegen.fuzz_gen`, H02) whose drivers hold
 //! interpreter results, all with the full operation profile: `fuzz` for AArch64, `fuzz_x86` and
 //! `fuzz_x86_sse2` (no FP rounding, so the SSE2 baseline runs too) for x86-64. The modules are also
@@ -46,6 +46,14 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "avx2_vec")) return "avx2_vec_driver.c";
     if (std.mem.eql(u8, fixture, "conv_edge")) return "conv_edge_driver.c";
     if (std.mem.eql(u8, fixture, "int_edge")) return "int_edge_driver.c";
+    if (std.mem.eql(u8, fixture, "addr_imm")) return "addr_imm_driver.c";
+    if (std.mem.eql(u8, fixture, "cmp_branch")) return "cmp_branch_driver.c";
+    if (std.mem.eql(u8, fixture, "minmax_red")) return "minmax_red_driver.c";
+    if (std.mem.eql(u8, fixture, "shift_imm")) return "shift_imm_driver.c";
+    if (std.mem.eql(u8, fixture, "vec_shift")) return "vec_shift_driver.c";
+    if (std.mem.eql(u8, fixture, "if_conv")) return "if_conv_driver.c";
+    if (std.mem.eql(u8, fixture, "iv_data")) return "iv_data_driver.c";
+    if (std.mem.eql(u8, fixture, "narrow_abi")) return "narrow_abi_driver.c";
     if (std.mem.eql(u8, fixture, "wide_ops")) return "wide_ops_driver.c";
     if (std.mem.eql(u8, fixture, "fuzz")) return "fuzz_driver.c";
     if (std.mem.eql(u8, fixture, "fuzz_x86")) return "fuzz_x86_driver.c";
@@ -97,6 +105,46 @@ pub fn main(init: std.process.Init) !void {
     const wide_driver = try cwd.readFileAlloc(io, "tests/fixtures/wide_ops_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(wide_driver);
     try out.writeFile(io, .{ .sub_path = "wide_ops_driver.c", .data = wide_driver });
+    const addr_src = try cwd.readFileAlloc(io, "tests/fixtures/addr_imm.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(addr_src);
+    const addr_driver = try cwd.readFileAlloc(io, "tests/fixtures/addr_imm_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(addr_driver);
+    try out.writeFile(io, .{ .sub_path = "addr_imm_driver.c", .data = addr_driver });
+    const cmpbr_src = try cwd.readFileAlloc(io, "tests/fixtures/cmp_branch.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(cmpbr_src);
+    const cmpbr_driver = try cwd.readFileAlloc(io, "tests/fixtures/cmp_branch_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(cmpbr_driver);
+    try out.writeFile(io, .{ .sub_path = "cmp_branch_driver.c", .data = cmpbr_driver });
+    const mmr_src = try cwd.readFileAlloc(io, "tests/fixtures/minmax_red.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(mmr_src);
+    const mmr_driver = try cwd.readFileAlloc(io, "tests/fixtures/minmax_red_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(mmr_driver);
+    try out.writeFile(io, .{ .sub_path = "minmax_red_driver.c", .data = mmr_driver });
+    const shi_src = try cwd.readFileAlloc(io, "tests/fixtures/shift_imm.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(shi_src);
+    const shi_driver = try cwd.readFileAlloc(io, "tests/fixtures/shift_imm_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(shi_driver);
+    try out.writeFile(io, .{ .sub_path = "shift_imm_driver.c", .data = shi_driver });
+    const vsh_src = try cwd.readFileAlloc(io, "tests/fixtures/vec_shift.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(vsh_src);
+    const vsh_driver = try cwd.readFileAlloc(io, "tests/fixtures/vec_shift_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(vsh_driver);
+    try out.writeFile(io, .{ .sub_path = "vec_shift_driver.c", .data = vsh_driver });
+    const ic_src = try cwd.readFileAlloc(io, "tests/fixtures/if_conv.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(ic_src);
+    const ic_driver = try cwd.readFileAlloc(io, "tests/fixtures/if_conv_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(ic_driver);
+    try out.writeFile(io, .{ .sub_path = "if_conv_driver.c", .data = ic_driver });
+    const ivd_src = try cwd.readFileAlloc(io, "tests/fixtures/iv_data.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(ivd_src);
+    const ivd_driver = try cwd.readFileAlloc(io, "tests/fixtures/iv_data_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(ivd_driver);
+    try out.writeFile(io, .{ .sub_path = "iv_data_driver.c", .data = ivd_driver });
+    const nabi_src = try cwd.readFileAlloc(io, "tests/fixtures/narrow_abi.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(nabi_src);
+    const nabi_driver = try cwd.readFileAlloc(io, "tests/fixtures/narrow_abi_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(nabi_driver);
+    try out.writeFile(io, .{ .sub_path = "narrow_abi_driver.c", .data = nabi_driver });
 
     const Target = hadron.target.descriptor.Target;
     const targets = [_]Target{ Target.x86_64_linux, Target.x86_64_windows, Target.aarch64_linux, Target.aarch64_macos };
@@ -147,6 +195,18 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "atomics_litmus", .src = atomics_src },
                     .{ .name = "conv_edge", .src = conv_src },
                     .{ .name = "int_edge", .src = int_src },
+                    // M05P/P3.2 immediate operands and folded addressing modes.
+                    .{ .name = "addr_imm", .src = addr_src },
+                    // M05P/P3.1 compare/branch and compare/select fusion.
+                    .{ .name = "cmp_branch", .src = cmpbr_src },
+                    // M05P/P4.2 integer and fmin/fmax min/max reductions (vectorized at O2/O3).
+                    .{ .name = "minmax_red", .src = mmr_src },
+                    .{ .name = "shift_imm", .src = shi_src },
+                    // M05P/P4.4 loop-vectorized constant shifts (SSE2 / AVX2 / NEON immediates).
+                    .{ .name = "vec_shift", .src = vsh_src },
+                    .{ .name = "if_conv", .src = ic_src },
+                    .{ .name = "iv_data", .src = ivd_src },
+                    .{ .name = "narrow_abi", .src = nabi_src },
                     .{ .name = "fuzz", .src = fuzz_srcs[0], .arch = .aarch64 },
                     .{ .name = "fuzz_x86", .src = fuzz_srcs[1], .arch = .x86_64 },
                     .{ .name = "fuzz_x86_sse2", .src = fuzz_srcs[2], .arch = .x86_64 },

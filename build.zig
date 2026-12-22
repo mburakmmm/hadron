@@ -143,18 +143,24 @@ pub fn build(b: *std.Build) void {
     }).step);
 
     const test_step = b.step("test", "Run unit tests and C ABI smoke tests");
+    // Development aid (e.g. mutation runs): only run tests whose name contains one of these
+    // strings. Unset, every test runs, as the gates require.
+    const test_filters = b.option([]const []const u8, "test-filter", "Run only tests whose name contains this string (repeatable; development use)") orelse &.{};
 
     const mod_tests = b.addTest(.{
+        .filters = test_filters,
         .root_module = hadron_mod,
     });
     test_step.dependOn(&b.addRunArtifact(mod_tests).step);
 
     const c_api_tests = b.addTest(.{
+        .filters = test_filters,
         .root_module = createCApiModule(b, target, optimize, hadron_mod),
     });
     test_step.dependOn(&b.addRunArtifact(c_api_tests).step);
 
     const exe_tests = b.addTest(.{
+        .filters = test_filters,
         .root_module = exe.root_module,
     });
     test_step.dependOn(&b.addRunArtifact(exe_tests).step);
@@ -174,9 +180,22 @@ pub fn build(b: *std.Build) void {
         },
     });
     const fuzz_tests = b.addTest(.{
+        .filters = test_filters,
         .root_module = fuzz_mod,
     });
     test_step.dependOn(&b.addRunArtifact(fuzz_tests).step);
+
+    // M05P/P1.4: the reference exporter (LLVM IR / CLIF / QBE) used by bench-reference.
+    const ref_export_tests = b.addTest(.{
+        .filters = test_filters,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("benchmarks/reference_export.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(ref_export_tests).step);
 
     const bench_exe = b.addExecutable(.{
         .name = "m01-bench",
@@ -236,9 +255,57 @@ pub fn build(b: *std.Build) void {
     const bench_vec_step = b.step("bench-vec", "Run M05 SIMD kernel suite: Hadron O0..Oz vs host LLVM-based cc -O2 (optional reference)");
     bench_vec_step.dependOn(&b.addRunArtifact(bench_vec_exe).step);
 
+    // M05P/P1.2: cold compile-time / per-phase / peak-heap / size benchmark over a frozen corpus.
+    const bench_compile_exe = b.addExecutable(.{
+        .name = "compile-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("benchmarks/compile_bench.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
+        }),
+    });
+    const bench_compile_run = b.addRunArtifact(bench_compile_exe);
+    bench_compile_run.addPassthruArgs();
+    const bench_compile_step = b.step("bench-compile", "Run the M05P compile-time benchmark: per-phase time, peak heap and size for all P0 targets and O0..Oz (args: [--samples N] [--fixtures DIR] [--out FILE] [--baseline FILE])");
+    bench_compile_step.dependOn(&bench_compile_run.step);
+
+    // M05P/P1.3: native runtime suite vs the host C reference (37 checked cases, 7 groups).
+    const bench_runtime_exe = b.addExecutable(.{
+        .name = "runtime-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("benchmarks/runtime_bench.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
+        }),
+    });
+    const bench_runtime_run = b.addRunArtifact(bench_runtime_exe);
+    bench_runtime_run.addPassthruArgs();
+    const bench_runtime_step = b.step("bench-runtime", "Run the M05P runtime suite: Hadron per level vs host C reference, results checked (args: [--runs N] [--levels o1,o2] [--out FILE] [--baseline FILE])");
+    bench_runtime_step.dependOn(&bench_runtime_run.step);
+
+    // M05P/P1.4: the runtime suite through optional external references (LLVM/Cranelift/QBE).
+    const bench_reference_exe = b.addExecutable(.{
+        .name = "reference-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("benchmarks/reference_bench.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
+        }),
+    });
+    const bench_reference_run = b.addRunArtifact(bench_reference_exe);
+    bench_reference_run.addPassthruArgs();
+    const bench_reference_step = b.step("bench-reference", "Run the M05P runtime suite through Hadron and optional external references (env: HADRON_BENCH_LLVM_CLANG, HADRON_BENCH_CRANELIFT, HADRON_BENCH_QBE; args: [--runs N] [--compile-runs N] [--out FILE] [--keep DIR])");
+    bench_reference_step.dependOn(&bench_reference_run.step);
+
     // H08: install the timed benchmarks without running them, so they can be cross-compiled
     // (`-Dtarget=x86_64-linux-gnu`) and executed on a host that has no Zig toolchain.
     const bench_install_step = b.step("bench-install", "Install bench-vec and bench-native executables without running them (cross-host benchmarking)");
     bench_install_step.dependOn(&b.addInstallArtifact(bench_vec_exe, .{}).step);
     bench_install_step.dependOn(&b.addInstallArtifact(bench_native_exe, .{}).step);
+    bench_install_step.dependOn(&b.addInstallArtifact(bench_compile_exe, .{}).step);
+    bench_install_step.dependOn(&b.addInstallArtifact(bench_runtime_exe, .{}).step);
+    bench_install_step.dependOn(&b.addInstallArtifact(bench_reference_exe, .{}).step);
 }
