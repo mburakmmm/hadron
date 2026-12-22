@@ -161,7 +161,9 @@ pub fn main(init: std.process.Init) !void {
         defer mod.deinit();
         try hadron.hir.verifier.verify(&mod, &diags, .{});
         _ = try hadron.opt.pipeline.runWithFeatures(gpa, &mod, tgt, tf, lvl, null);
-        const obj = try hadron.codegen.aot.compileModuleToObjectWithOptions(gpa, tgt, tf, &mod, .{ .opt_level = @backingInt(lvl) });
+        var img = try hadron.codegen.aot.compileModuleToImageWithOptions(gpa, tgt, tf, &mod, .{ .opt_level = @backingInt(lvl) });
+        defer img.deinit();
+        const obj = try hadron.codegen.aot.writeObjectFromImage(gpa, &img);
         defer gpa.free(obj);
         try d.writeFile(io, .{ .sub_path = "suite.o", .data = obj });
         gpa.free(try run(gpa, io, d, &.{ cc, "-O2", "driver.c", "suite.o", "ref.o", "-o", "suite_bin" }));
@@ -208,7 +210,11 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
             all_log += @log(ratio);
-            try w.print("      {{ \"name\": \"{s}\", \"group\": \"{s}\", \"hadron_ns\": {d:.1}, \"reference_ns\": {d:.1}, \"ratio\": {d:.4}, \"hadron_spread\": {d:.4} }}{s}\n", .{ c.name, c.group, hm, rm, ratio, sh, if (ci + 1 < cases.items.len) "," else "" });
+            // `code_hash`: the kernel's machine code plus everything it calls (P5.2 uses it to tell
+            // a layout-only timing change from a code change); "" when the symbol is not found.
+            var hbuf: [16]u8 = undefined;
+            const hash_txt: []const u8 = if (try kernelCodeHash(arena, &img, c.name)) |h| try std.fmt.bufPrint(&hbuf, "{x:0>16}", .{h}) else "";
+            try w.print("      {{ \"name\": \"{s}\", \"group\": \"{s}\", \"hadron_ns\": {d:.1}, \"reference_ns\": {d:.1}, \"ratio\": {d:.4}, \"hadron_spread\": {d:.4}, \"code_hash\": \"{s}\" }}{s}\n", .{ c.name, c.group, hm, rm, ratio, sh, hash_txt, if (ci + 1 < cases.items.len) "," else "" });
         }
         try w.writeAll("    ], \"group_geomean\": {");
         for (groups, 0..) |g, gi| {
@@ -239,6 +245,61 @@ fn num(v: std.json.Value, key: []const u8) f64 {
         .float => |f| f,
         else => 0,
     };
+}
+
+/// Hash of the defined text symbol `h_<case>` and, transitively, of every defined text symbol its
+/// fixups reach (calls, address loads): the bytes of each function plus its fixups (offset within
+/// the function, kind, addend, target name), never absolute placement. Equal hashes mean the kernel
+/// executes the same instructions; only its address can differ.
+fn kernelCodeHash(arena: std.mem.Allocator, img: *const hadron.object.image.EncodedImage, case_name: []const u8) !?u64 {
+    const want = try std.fmt.allocPrint(arena, "h_{s}", .{case_name});
+    const root = findTextSymbol(img, want) orelse return null;
+    const seen = try arena.alloc(bool, img.symbols.items.len);
+    @memset(seen, false);
+    var h = std.hash.Wyhash.init(0x5032_5f68_6173_6801);
+    hashSymbol(img, root, seen, &h);
+    return h.final();
+}
+
+fn findTextSymbol(img: *const hadron.object.image.EncodedImage, name: []const u8) ?u32 {
+    for (img.symbols.items, 0..) |sym, i| {
+        const si = sym.section_index orelse continue;
+        if (img.sections.items[si].kind != .text) continue;
+        if (std.mem.eql(u8, sym.name, name) or (sym.name.len == name.len + 1 and sym.name[0] == '_' and std.mem.eql(u8, sym.name[1..], name))) return @intCast(i);
+    }
+    return null;
+}
+
+fn hashSymbol(img: *const hadron.object.image.EncodedImage, si: u32, seen: []bool, h: *std.hash.Wyhash) void {
+    if (seen[si]) return;
+    seen[si] = true;
+    const sym = img.symbols.items[si];
+    const sec_i = sym.section_index.?;
+    const bytes = img.sections.items[sec_i].bytes.items;
+    const lo: usize = @intCast(sym.offset);
+    const hi: usize = @intCast(@min(sym.offset + sym.size, bytes.len));
+    h.update(sym.name);
+    h.update(bytes[lo..hi]);
+    for (img.fixups.items) |fx| {
+        if (fx.section_index != sec_i or fx.offset < lo or fx.offset >= hi) continue;
+        const rel_off: u64 = fx.offset - lo;
+        h.update(std.mem.asBytes(&rel_off));
+        h.update(@tagName(fx.kind));
+        h.update(std.mem.asBytes(&fx.addend));
+        const tgt = img.symbols.items[fx.target_symbol];
+        h.update(tgt.name);
+        if (tgt.section_index) |ts| {
+            const tsec = img.sections.items[ts];
+            if (tsec.kind == .text) {
+                hashSymbol(img, fx.target_symbol, seen, h);
+            } else if (tsec.kind != .bss and tgt.size > 0) {
+                // Constant-pool / data contents the code reads.
+                const dlo: usize = @intCast(@min(tgt.offset, tsec.bytes.items.len));
+                const dhi: usize = @intCast(@min(tgt.offset + tgt.size, tsec.bytes.items.len));
+                h.update(tsec.bytes.items[dlo..dhi]);
+            }
+        }
+    }
 }
 
 /// Per level and case: Hadron time change against `baseline_path` (previous commit). A change is

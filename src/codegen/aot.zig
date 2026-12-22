@@ -700,10 +700,15 @@ pub fn compileModuleToObjectWithOptions(
     defer img.deinit();
     const m_obj = profile_mod.begin(opts.profile);
     defer m_obj.end(.object_write);
-    return switch (target.object_format) {
-        .macho => try macho.writeObject(allocator, &img),
-        .elf => try elf.writeObject(allocator, &img),
-        .coff => try coff.writeObject(allocator, &img),
+    return writeObjectFromImage(allocator, &img);
+}
+
+/// Writes an already encoded image as a relocatable object in its target's object format.
+pub fn writeObjectFromImage(allocator: std.mem.Allocator, img: *const image.EncodedImage) AotError![]u8 {
+    return switch (img.target.object_format) {
+        .macho => try macho.writeObject(allocator, img),
+        .elf => try elf.writeObject(allocator, img),
+        .coff => try coff.writeObject(allocator, img),
     };
 }
 

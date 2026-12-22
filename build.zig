@@ -270,6 +270,19 @@ pub fn build(b: *std.Build) void {
     const bench_compile_step = b.step("bench-compile", "Run the M05P compile-time benchmark: per-phase time, peak heap and size for all P0 targets and O0..Oz (args: [--samples N] [--fixtures DIR] [--out FILE] [--baseline FILE])");
     bench_compile_step.dependOn(&bench_compile_run.step);
 
+    // M05P/P5.2: performance regression gate over bench-runtime / bench-compile reports.
+    const perf_gate_mod = b.createModule(.{
+        .root_source_file = b.path("benchmarks/perf_gate.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const perf_gate_exe = b.addExecutable(.{ .name = "perf-gate", .root_module = perf_gate_mod });
+    const perf_gate_run = b.addRunArtifact(perf_gate_exe);
+    perf_gate_run.addPassthruArgs();
+    const perf_gate_step = b.step("perf-gate", "Compare bench-runtime/bench-compile reports with a base build and fail on regressions beyond benchmarks/perf_gate_policy.json (args: --policy FILE --profile NAME --runtime BASE:CUR ... [--compile BASE:CUR] [--report-only])");
+    perf_gate_step.dependOn(&perf_gate_run.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = perf_gate_mod })).step);
+
     // M05P/P1.3: native runtime suite vs the host C reference (37 checked cases, 7 groups).
     const bench_runtime_exe = b.addExecutable(.{
         .name = "runtime-bench",
@@ -308,4 +321,5 @@ pub fn build(b: *std.Build) void {
     bench_install_step.dependOn(&b.addInstallArtifact(bench_compile_exe, .{}).step);
     bench_install_step.dependOn(&b.addInstallArtifact(bench_runtime_exe, .{}).step);
     bench_install_step.dependOn(&b.addInstallArtifact(bench_reference_exe, .{}).step);
+    bench_install_step.dependOn(&b.addInstallArtifact(perf_gate_exe, .{}).step);
 }

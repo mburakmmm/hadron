@@ -1,0 +1,120 @@
+{
+ "schema": "hadron-perf-gate-policy/1",
+ "note": "P5.2 thresholds per host class, fractions (0.08 = 8%). Calibration (ROADMAP P5.2): tools/perf_gate.sh -R -r 3 -l o2,o3 HEAD on an idle host compares the tree with itself; kernel threshold = max(kernel_slowdown, 2 x the largest self-vs-self median change over the rounds), rounded up to a whole percent; kernels below the default need no override. Re-calibrate after changing the suite, the harness or the host.",
+ "profiles": {
+  "apple-m4": {
+   "calibration": "Apple M4 (Mac16,x), macOS, 3 self-vs-self rounds of o0..oz on 2026-12-22: per-round geomean change within +-1.4%, compile e2e -3.9..-0.8% (systematic), heap/code exact 0.0%",
+   "runtime_levels": [
+    "o2",
+    "o3"
+   ],
+   "geomean_drop": 0.02,
+   "kernel_slowdown": 0.08,
+   "kernel_spread_factor": 0.0,
+   "kernel_overrides": [
+    {
+     "level": "o2",
+     "kernel": "divmix",
+     "slowdown": 0.61
+    },
+    {
+     "level": "o2",
+     "kernel": "vec4",
+     "slowdown": 0.24
+    },
+    {
+     "level": "o2",
+     "kernel": "aos",
+     "slowdown": 0.11
+    },
+    {
+     "level": "o2",
+     "kernel": "gcd",
+     "slowdown": 0.1
+    },
+    {
+     "level": "o3",
+     "kernel": "gcd",
+     "slowdown": 0.3
+    },
+    {
+     "level": "o3",
+     "kernel": "divmix",
+     "slowdown": 0.13
+    },
+    {
+     "level": "o3",
+     "kernel": "stencil",
+     "slowdown": 0.13
+    },
+    {
+     "level": "o3",
+     "kernel": "hash_mix",
+     "slowdown": 0.09
+    }
+   ],
+   "compile_levels": [
+    "o1",
+    "o2",
+    "o3"
+   ],
+   "compile_slowdown": 0.05,
+   "compile_warn": 0.03,
+   "compile_spread_factor": 0.5,
+   "heap_growth": 0.01,
+   "size_growth": [
+    {
+     "level": "os",
+     "growth": 0.005
+    },
+    {
+     "level": "oz",
+     "growth": 0.005
+    }
+   ],
+   "min_rounds": 2
+  },
+  "ci": {
+   "calibration": "provisional: GitHub-hosted runners are shared and uncalibrated; widen or narrow from the first self-vs-self CI runs; kernel overrides start from the apple-m4 ones that exceed the CI default",
+   "runtime_levels": [
+    "o2",
+    "o3"
+   ],
+   "geomean_drop": 0.05,
+   "kernel_slowdown": 0.25,
+   "kernel_spread_factor": 0.0,
+   "kernel_overrides": [
+    {
+     "level": "o2",
+     "kernel": "divmix",
+     "slowdown": 0.61
+    },
+    {
+     "level": "o3",
+     "kernel": "gcd",
+     "slowdown": 0.3
+    }
+   ],
+   "compile_levels": [
+    "o1",
+    "o2",
+    "o3"
+   ],
+   "compile_slowdown": 0.15,
+   "compile_warn": 0.05,
+   "compile_spread_factor": 0.5,
+   "heap_growth": 0.01,
+   "size_growth": [
+    {
+     "level": "os",
+     "growth": 0.005
+    },
+    {
+     "level": "oz",
+     "growth": 0.005
+    }
+   ],
+   "min_rounds": 2
+  }
+ }
+}

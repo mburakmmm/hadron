@@ -150,8 +150,9 @@ for i in "${!objs[@]}"; do
                 { echo fail; echo "FAIL link $obj (-$dopt driver):"; cat "$work/err.$i.$dopt"; } >"$work/res.$i"
                 exit 0
             fi
-            if ! out=$(run_limited "$bin" 2>&1); then
-                rc=$?
+            rc=0
+            out=$(run_limited "$bin" 2>&1) || rc=$?
+            if [ "$rc" -ne 0 ]; then
                 if [ "$rc" -eq 124 ]; then
                     { echo fail; echo "TIMEOUT $obj (-$dopt driver, killed after ${timeout_s}s):"; printf '%s\n' "$out" | tail -n 20; } >"$work/res.$i"
                 else

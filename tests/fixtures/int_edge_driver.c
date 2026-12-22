@@ -8,10 +8,14 @@
  * Overflow is computed with __builtin_*_overflow on the exact C type of each width. Traps are
  * checked in a forked child on POSIX hosts (the child must die); Windows evaluates non-trapping
  * inputs only. Exit status 0 = all checks passed; otherwise 1 (each failure is printed). */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L /* sigaction under -std=c11 with glibc */
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #ifndef _WIN32
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -96,18 +100,35 @@ static void check(const char *what, long long a, long long b, unsigned long long
 }
 
 #ifndef _WIN32
+/* A trap is a hardware fault signal in the child. The child turns it into exit status TRAP_EXIT
+ * instead of dying, so thousands of expected traps never reach the host's core-dump handler
+ * (e.g. apport on Ubuntu CI runners, which made this driver exceed its time limit). */
+#define TRAP_EXIT 86
+static void trap_exit(int sig) { (void)sig; _exit(TRAP_EXIT); }
+static void trap_child_setup(void) {
+    static const int sigs[] = { SIGILL, SIGFPE, SIGSEGV, SIGBUS, SIGTRAP };
+    struct sigaction sa;
+    sa.sa_handler = trap_exit;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    for (unsigned k = 0; k < sizeof sigs / sizeof sigs[0]; k++) sigaction(sigs[k], &sa, 0);
+}
+static bool child_trapped(pid_t pid) {
+    int st = 0;
+    if (pid < 0 || waitpid(pid, &st, 0) != pid) return false;
+    return WIFSIGNALED(st) || (WIFEXITED(st) && WEXITSTATUS(st) == TRAP_EXIT);
+}
 #define EXPECT_TRAP(what, a, b, expr)                                                         \
     do {                                                                                     \
         checks++;                                                                            \
         fflush(stdout);                                                                      \
         pid_t pid_ = fork();                                                                 \
         if (pid_ == 0) {                                                                     \
+            trap_child_setup();                                                              \
             (void)(expr);                                                                    \
             _exit(0);                                                                        \
         }                                                                                    \
-        int st_ = 0;                                                                         \
-        waitpid(pid_, &st_, 0);                                                              \
-        if (WIFEXITED(st_)) {                                                                \
+        if (!child_trapped(pid_)) {                                                          \
             failures++;                                                                      \
             printf("int_edge mismatch: %s(%lld, %lld) did not trap\n", what, (long long)(a), (long long)(b)); \
         }                                                                                    \

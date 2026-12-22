@@ -321,3 +321,51 @@ jobs:
           ./sdk_static
           cc -std=c11 -Wall -Wextra -Werror -Izig-out/include tests/c_abi_smoke.c -Lzig-out/lib -lhadron -Wl,-rpath,"$PWD/zig-out/lib" -o sdk_shared
           ./sdk_shared
+
+  perf-gate:
+    # M05P/P5.2: runtime (O2/O3, two interleaved rounds) and compile-time comparison with the base
+    # commit on the same runner; thresholds: benchmarks/perf_gate_policy.json profile `ci`.
+    name: Performance regression gate (${{ matrix.os }})
+    if: github.event_name != 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository (with history for the base commit)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install pinned Zig 0.17.1
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Gate against the base commit
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -uo pipefail
+          base="${BASE_SHA:-}"
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            base=$(git rev-parse HEAD~1)
+          fi
+          # The bench tools and the policy exist from 8aca623 on; older bases cannot be measured.
+          if ! git merge-base --is-ancestor 8aca623 "$base"; then
+            echo "base $base predates the M05P bench tools; gate skipped"
+            exit 0
+          fi
+          tools/perf_gate.sh -p ci -o perf-gate-out "$base"
+
+      - name: Upload perf-gate reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-gate-${{ matrix.os }}
+          path: perf-gate-out/
+          if-no-files-found: ignore
+
