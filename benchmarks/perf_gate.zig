@@ -39,6 +39,8 @@ pub const Policy = struct {
     heap_growth: f64,
     size_growth: []const LevelLimit = &.{},
     min_rounds: u32 = 1,
+    /// P6.0a: a target is declared met only on a checkpoint of at least this many rounds.
+    checkpoint_rounds: u32 = 3,
 
     pub const Override = struct { level: []const u8, kernel: []const u8, slowdown: f64 };
     pub const LevelLimit = struct { level: []const u8, growth: f64 };
@@ -137,6 +139,18 @@ fn checkSame(res: *Result, base: Json, cur: Json, keys: []const []const u8) Erro
         };
         if (!same) return refuse(res, "base and current reports differ in suite/corpus version, target, CPU or build mode");
     }
+    // P6.0a: reports that carry an environment block must come from the same machine state.
+    if (field(base, "environment")) |be| if (field(cur, "environment")) |ce| {
+        for ([_][]const u8{ "cpu_model", "os", "pinning" }) |k| {
+            const x = str(be, k) orelse return refuse(res, "environment field missing");
+            const y = str(ce, k) orelse return refuse(res, "environment field missing");
+            if (!std.mem.eql(u8, x, y)) return refuse(res, "base and current reports come from different hosts, OSes or CPU pinning");
+        }
+    };
+    // P6.0b: dev and held-out kernel sets are never compared (reports before P6.0b are dev).
+    const ks_base = str(base, "kernel_set") orelse "dev";
+    const ks_cur = str(cur, "kernel_set") orelse "dev";
+    if (!std.mem.eql(u8, ks_base, ks_cur)) return refuse(res, "base and current reports measure different kernel sets (dev vs heldout)");
     const mode = str(base, "hadron_build_mode") orelse return refuse(res, "report field missing");
     // `@tagName(builtin.mode)` is "fast" in Zig 0.17 ("ReleaseFast" in older releases).
     if (!std.mem.eql(u8, mode, "fast") and !std.mem.eql(u8, mode, "ReleaseFast")) return refuse(res, "reports must come from ReleaseFast builds");
@@ -267,6 +281,80 @@ pub fn evaluateCompile(gpa: std.mem.Allocator, policy: Policy, base: Json, cur: 
     }
 }
 
+/// P6.0a contract: a difference counts only beyond `max(3 %, 2 x self-vs-self noise)`.
+pub const noise_floor: f64 = 0.03;
+
+fn ceilPct(x: f64) f64 {
+    return @ceil(x * 100.0 - 1e-9) / 100.0;
+}
+
+/// Derives a host profile from self-vs-self reports (the same build measured against itself):
+/// noise = the largest change any round shows; thresholds = max(3 %, 2 x noise), rounded up to a
+/// whole percent; the kernel default covers the 90th percentile of kernels, the rest get overrides.
+pub fn calibrate(gpa: std.mem.Allocator, rounds: []const [2]Json, compile: ?[2]Json, w: *std.Io.Writer) !void {
+    if (rounds.len < 3) return error.NeedThreeRounds;
+    const lvls = [_][]const u8{ "o2", "o3" };
+    var geo_noise: f64 = 0;
+    var knoise: std.ArrayList(struct { lvl: []const u8, name: []const u8, n: f64 }) = .empty;
+    defer knoise.deinit(gpa);
+    for (lvls) |lvl| {
+        for (rounds, 0..) |r, ri| {
+            const bl = findBy(arr(r[0], "levels") orelse return error.BadReport, "opt_level", lvl) orelse return error.BadReport;
+            const cl = findBy(arr(r[1], "levels") orelse return error.BadReport, "opt_level", lvl) orelse return error.BadReport;
+            geo_noise = @max(geo_noise, @abs((num(cl, "overall_geomean") orelse return error.BadReport) / (num(bl, "overall_geomean") orelse return error.BadReport) - 1.0));
+            for (arr(bl, "cases") orelse return error.BadReport) |bk| {
+                const name = str(bk, "name") orelse return error.BadReport;
+                const ck = findBy(arr(cl, "cases") orelse return error.BadReport, "name", name) orelse return error.BadReport;
+                const d = @abs((num(ck, "hadron_ns") orelse return error.BadReport) / (num(bk, "hadron_ns") orelse return error.BadReport) - 1.0);
+                if (ri == 0) {
+                    try knoise.append(gpa, .{ .lvl = lvl, .name = name, .n = d });
+                } else {
+                    const idx = blk: {
+                        for (knoise.items, 0..) |kn, j| if (std.mem.eql(u8, kn.lvl, lvl) and std.mem.eql(u8, kn.name, name)) break :blk j;
+                        return error.BadReport; // kernel sets differ between rounds
+                    };
+                    knoise.items[idx].n = @max(knoise.items[idx].n, d);
+                }
+            }
+        }
+    }
+    var sorted = try gpa.alloc(f64, knoise.items.len);
+    defer gpa.free(sorted);
+    for (knoise.items, 0..) |kn, i| sorted[i] = kn.n;
+    std.mem.sort(f64, sorted, {}, std.sort.asc(f64));
+    const p90 = sorted[(sorted.len * 9) / 10 -| 1];
+    const kdef = ceilPct(@max(noise_floor, 2 * p90));
+    var cnoise: f64 = 0;
+    if (compile) |c| {
+        for (arr(c[1], "results") orelse return error.BadReport) |cr| {
+            for (arr(c[0], "results") orelse return error.BadReport) |br| {
+                if (std.mem.eql(u8, str(br, "target") orelse "", str(cr, "target") orelse "") and std.mem.eql(u8, str(br, "opt_level") orelse "", str(cr, "opt_level") orelse ""))
+                    cnoise = @max(cnoise, @abs((num(cr, "e2e_median_ns") orelse return error.BadReport) / (num(br, "e2e_median_ns") orelse return error.BadReport) - 1.0));
+            }
+        }
+    }
+    const env = field(rounds[0][1], "environment");
+    try w.print("{{\n \"calibration\": \"perf-gate --calibrate: {d} self-vs-self rounds on {s} ({s}, {s}); noise: geomean {d:.2}%, kernel p90 {d:.2}% max {d:.2}%, compile {d:.2}%\",\n", .{
+        rounds.len,
+        if (env) |e| str(e, "cpu_model") orelse "?" else "?",
+        if (env) |e| str(e, "os") orelse "?" else "?",
+        if (env) |e| str(e, "pinning") orelse "?" else "?",
+        geo_noise * 100,
+        p90 * 100,
+        sorted[sorted.len - 1] * 100,
+        cnoise * 100,
+    });
+    try w.print(" \"runtime_levels\": [\"o2\", \"o3\"], \"geomean_drop\": {d:.2}, \"kernel_slowdown\": {d:.2}, \"kernel_spread_factor\": 0.0,\n \"kernel_overrides\": [", .{ ceilPct(@max(noise_floor, 2 * geo_noise)), kdef });
+    var first = true;
+    for (knoise.items) |kn| {
+        const t = ceilPct(@max(noise_floor, 2 * kn.n));
+        if (t <= kdef) continue;
+        try w.print("{s}\n  {{\"level\": \"{s}\", \"kernel\": \"{s}\", \"slowdown\": {d:.2}}}", .{ if (first) "" else ",", kn.lvl, kn.name, t });
+        first = false;
+    }
+    try w.print("],\n \"compile_levels\": [\"o1\", \"o2\", \"o3\"], \"compile_slowdown\": {d:.2}, \"compile_warn\": 0.03, \"compile_spread_factor\": 0.5,\n \"heap_growth\": 0.01, \"size_growth\": [{{\"level\": \"os\", \"growth\": 0.005}}, {{\"level\": \"oz\", \"growth\": 0.005}}], \"min_rounds\": 2, \"checkpoint_rounds\": 3\n}}\n", .{ceilPct(@max(noise_floor, 2 * cnoise))});
+}
+
 fn readJson(arena: std.mem.Allocator, io: std.Io, path: []const u8) !Json {
     const src = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(64 << 20));
     return std.json.parseFromSliceLeaky(Json, arena, src, .{});
@@ -285,6 +373,8 @@ pub fn main(init: std.process.Init) !u8 {
     var policy_path: ?[]const u8 = null;
     var profile: ?[]const u8 = null;
     var report_only = false;
+    var calibrate_mode = false;
+    var checkpoint = false;
     var rt_pairs: std.ArrayList([2][]const u8) = .empty;
     var ct_pair: ?[2][]const u8 = null;
     var ai: usize = 1;
@@ -292,6 +382,14 @@ pub fn main(init: std.process.Init) !u8 {
         const a = args[ai];
         if (std.mem.eql(u8, a, "--report-only")) {
             report_only = true;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "--calibrate")) {
+            calibrate_mode = true;
+            continue;
+        }
+        if (std.mem.eql(u8, a, "--checkpoint")) {
+            checkpoint = true;
             continue;
         }
         if (ai + 1 >= args.len) return usage();
@@ -306,6 +404,19 @@ pub fn main(init: std.process.Init) !u8 {
         } else if (std.mem.eql(u8, a, "--compile")) {
             ct_pair = splitPair(v) orelse return usage();
         } else return usage();
+    }
+    if (calibrate_mode) {
+        var rounds: std.ArrayList([2]Json) = .empty;
+        for (rt_pairs.items) |p| try rounds.append(arena, .{ try readJson(arena, io, p[0]), try readJson(arena, io, p[1]) });
+        const cp: ?[2]Json = if (ct_pair) |p| .{ try readJson(arena, io, p[0]), try readJson(arena, io, p[1]) } else null;
+        var buf: [4096]u8 = undefined;
+        var fw: std.Io.File.Writer = .init(.stdout(), io, &buf);
+        calibrate(arena, rounds.items, cp, &fw.interface) catch |e| {
+            std.debug.print("perf-gate --calibrate: {s} (needs >= 3 self-vs-self --runtime rounds with o2 and o3)\n", .{@errorName(e)});
+            return 2;
+        };
+        try fw.interface.flush();
+        return 0;
     }
     const pp = policy_path orelse return usage();
     const pname = profile orelse return usage();
@@ -325,6 +436,10 @@ pub fn main(init: std.process.Init) !u8 {
         return 2;
     };
 
+    if (checkpoint and rt_pairs.items.len < policy.checkpoint_rounds) {
+        std.debug.print("perf-gate: a checkpoint needs {d} runtime rounds, got {d}\n", .{ policy.checkpoint_rounds, rt_pairs.items.len });
+        return 2;
+    }
     var res: Result = .{};
     var rounds: std.ArrayList([2]Json) = .empty;
     for (rt_pairs.items) |p| try rounds.append(arena, .{ try readJson(arena, io, p[0]), try readJson(arena, io, p[1]) });
@@ -354,7 +469,7 @@ pub fn main(init: std.process.Init) !u8 {
 }
 
 fn usage() u8 {
-    std.debug.print("usage: perf-gate --policy FILE --profile NAME --runtime BASE:CUR [--runtime ...] [--compile BASE:CUR] [--report-only]\n", .{});
+    std.debug.print("usage: perf-gate --policy FILE --profile NAME --runtime BASE:CUR [--runtime ...] [--compile BASE:CUR] [--report-only] [--checkpoint]\n       perf-gate --calibrate --runtime BASE:CUR (x3 or more, self-vs-self) [--compile BASE:CUR]\n", .{});
     return 2;
 }
 
@@ -549,7 +664,96 @@ test "P5.2 perf-gate: committed policy parses and gates O2/O3" {
         try testing.expect(contains(p.runtime_levels, "o2") and contains(p.runtime_levels, "o3"));
         try testing.expect(p.geomean_drop > 0 and p.kernel_slowdown > 0 and p.compile_slowdown > 0 and p.heap_growth >= 0);
         try testing.expect(p.min_rounds >= 1);
+        try testing.expect(p.checkpoint_rounds >= 3);
+        try testing.expect(p.geomean_drop >= noise_floor and p.kernel_slowdown >= noise_floor and p.compile_slowdown >= noise_floor);
         n += 1;
     }
     try testing.expect(n >= 2);
+}
+
+fn withEnv(a: std.mem.Allocator, v: Json, cpu_model: []const u8, pinning: []const u8) !Json {
+    var env: std.json.ObjectMap = .empty;
+    try env.put(a, "cpu_model", .{ .string = cpu_model });
+    try env.put(a, "os", .{ .string = "linux" });
+    try env.put(a, "pinning", .{ .string = pinning });
+    var out = v;
+    try out.object.put(a, "environment", .{ .object = env });
+    return out;
+}
+
+test "P6.0a perf-gate: reports from different hosts or pinning are refused" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const ks = [_]K{.{ .name = "k1", .ns = 100 }};
+    const b = try withEnv(a, try rtReport(a, 1.0, 1.0, &ks, &ks, "fast"), "cpu A", "cpus 2");
+    const same = try withEnv(a, try rtReport(a, 1.0, 1.0, &ks, &ks, "fast"), "cpu A", "cpus 2");
+    const other_cpu = try withEnv(a, try rtReport(a, 1.0, 1.0, &ks, &ks, "fast"), "cpu B", "cpus 2");
+    const other_pin = try withEnv(a, try rtReport(a, 1.0, 1.0, &ks, &ks, "fast"), "cpu A", "unpinned");
+    var res: Result = .{};
+    try evaluateRuntime(a, test_policy, &.{ .{ b, same }, .{ b, same } }, &res);
+    try testing.expect(!res.failed);
+    res = .{};
+    try testing.expectError(error.Refused, evaluateRuntime(a, test_policy, &.{ .{ b, other_cpu }, .{ b, other_cpu } }, &res));
+    res = .{};
+    try testing.expectError(error.Refused, evaluateRuntime(a, test_policy, &.{ .{ b, other_pin }, .{ b, other_pin } }, &res));
+}
+
+test "P6.0b perf-gate: dev and held-out reports are never compared" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    const ks = [_]K{.{ .name = "k1", .ns = 100 }};
+    const dev_implicit = try rtReport(a, 1.0, 1.0, &ks, &ks, "fast");
+    var dev_explicit = try rtReport(a, 1.0, 1.0, &ks, &ks, "fast");
+    try dev_explicit.object.put(a, "kernel_set", .{ .string = "dev" });
+    var held = try rtReport(a, 1.0, 1.0, &ks, &ks, "fast");
+    try held.object.put(a, "kernel_set", .{ .string = "heldout" });
+    var res: Result = .{};
+    try evaluateRuntime(a, test_policy, &.{ .{ dev_implicit, dev_explicit }, .{ dev_implicit, dev_explicit } }, &res);
+    try testing.expect(!res.failed);
+    res = .{};
+    try testing.expectError(error.Refused, evaluateRuntime(a, test_policy, &.{ .{ dev_explicit, held }, .{ dev_explicit, held } }, &res));
+    res = .{};
+    try evaluateRuntime(a, test_policy, &.{ .{ held, held }, .{ held, held } }, &res);
+    try testing.expect(!res.failed);
+}
+
+test "P6.0a perf-gate --calibrate: thresholds are max(3 %, 2 x self-vs-self noise), rounded up" {
+    var ar = std.heap.ArenaAllocator.init(testing.allocator);
+    defer ar.deinit();
+    const a = ar.allocator();
+    var base: [11]K = undefined;
+    var cur: [11]K = undefined;
+    const names = [_][]const u8{ "k0", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "noisy" };
+    for (names, 0..) |n, i| {
+        base[i] = .{ .name = n, .ns = 100 };
+        cur[i] = .{ .name = n, .ns = if (i == 10) 120 else 102 }; // 2 % everywhere, 20 % on "noisy"
+    }
+    const b = try rtReport(a, 1.0, 1.0, &base, &base, "fast");
+    const c = try rtReport(a, 1.02, 0.99, &cur, &cur, "fast");
+    // Below the floor: 1 % noise everywhere still gives 3 % thresholds.
+    var quiet: [11]K = undefined;
+    for (names, 0..) |n, i| quiet[i] = .{ .name = n, .ns = 101 };
+    const q = try rtReport(a, 1.01, 1.0, &quiet, &quiet, "fast");
+    var qw: std.Io.Writer.Allocating = .init(a);
+    try calibrate(a, &.{ .{ b, q }, .{ b, q }, .{ b, q } }, null, &qw.writer);
+    const qp = try std.json.parseFromSliceLeaky(Policy, a, qw.written(), .{ .ignore_unknown_fields = true });
+    try testing.expectEqual(@as(f64, 0.03), qp.geomean_drop);
+    try testing.expectEqual(@as(f64, 0.03), qp.kernel_slowdown);
+    try testing.expectEqual(@as(usize, 0), qp.kernel_overrides.len);
+
+    var aw: std.Io.Writer.Allocating = .init(a);
+    try testing.expectError(error.NeedThreeRounds, calibrate(a, &.{ .{ b, c }, .{ b, c } }, null, &aw.writer));
+    try calibrate(a, &.{ .{ b, c }, .{ b, b }, .{ c, c } }, null, &aw.writer);
+    const prof = try std.json.parseFromSliceLeaky(Policy, a, aw.written(), .{ .ignore_unknown_fields = true });
+    try testing.expectEqual(@as(f64, 0.04), prof.geomean_drop); // 2 x 2 %
+    try testing.expectEqual(@as(f64, 0.04), prof.kernel_slowdown); // 2 x the p90 kernel noise (2 %)
+    try testing.expectEqual(@as(usize, 2), prof.kernel_overrides.len); // "noisy" at o2 and o3
+    try testing.expectEqual(@as(f64, 0.40), prof.kernel_overrides[0].slowdown);
+    try testing.expectEqual(@as(u32, 3), prof.checkpoint_rounds);
+    // A calibrated profile passes its own self-vs-self data.
+    var res: Result = .{};
+    try evaluateRuntime(a, prof, &.{ .{ b, c }, .{ b, b }, .{ c, c } }, &res);
+    try testing.expect(!res.failed);
 }

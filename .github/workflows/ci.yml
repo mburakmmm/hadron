@@ -359,7 +359,8 @@ jobs:
             echo "base $base predates the M05P bench tools; gate skipped"
             exit 0
           fi
-          tools/perf_gate.sh -p ci -o perf-gate-out "$base"
+          # Shared runners: a looser idle limit; the ci profile's thresholds absorb the rest.
+          tools/perf_gate.sh -p ci -L 1.0 -o perf-gate-out "$base"
 
       - name: Upload perf-gate reports
         if: always()

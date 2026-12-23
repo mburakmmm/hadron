@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
-# M05P/P5.2 performance regression gate, end to end (development and CI tool).
+# M05P/P5.2 performance regression gate and P6.0a measurement protocol (development and CI tool).
 #
-#   tools/perf_gate.sh [-p PROFILE] [-l LEVELS] [-r ROUNDS] [-n RUNS] [-s SAMPLES] [-o OUTDIR] [-R] BASE_REF
+#   tools/perf_gate.sh [options] BASE_REF     gate the working tree against BASE_REF
+#   tools/perf_gate.sh [options] -S           self-vs-self calibration of this host (no base)
 #
-# Builds BASE_REF (normally the previous commit, `HEAD~1`, or a PR's merge base) in a temporary
-# detached git worktree and the current working tree, both ReleaseFast; runs `bench-runtime`
-# ROUNDS times per side, interleaved base/current (default 2 rounds, levels o2,o3, 5 runs), and
-# `bench-compile` once per side (7 samples); then `perf-gate` with benchmarks/perf_gate_policy.json
-# and PROFILE (default `apple-m4`; CI uses `ci`; profiles are per host class). -R reports without failing. Exit: 0 pass, 1 regression,
-# 2 setup error. Reports stay in OUTDIR (default: a fresh temporary directory, printed). Runtime
-# benchmarking needs a macOS or Linux host; BASE_REF must already contain the bench tools (M05P).
-# The worktree is created and removed by this script only; the working tree is never modified.
+# Options: -p PROFILE (policy profile, default apple-m4; CI uses `ci`), -l LEVELS (default o2,o3),
+# -r ROUNDS (default 2; -S and -K need >= 3), -n RUNS per runtime sample (default 5), -s SAMPLES per
+# compile sample (default 7), -c CPU (pin every benchmark process to logical CPU N: `taskset -c N`
+# on Linux, HADRON_BENCH_AFFINITY=1<<N on Windows; macOS cannot pin and records `unpinned`),
+# -o OUTDIR (reports; default a fresh temporary directory), -R (report only, never fail),
+# -K (checkpoint: requires the profile's checkpoint_rounds, 3), -L MAX (idle-check limit, default
+# 0.25; 0 disables).
+#
+# Idle check (P6.0a): measurements taken while other software loads the machine (a video stream, a
+# build, an indexer) are not comparable. Before building, the script samples the load: Linux and
+# macOS 1-minute load average divided by the logical CPU count, Windows `Win32_Processor`
+# LoadPercentage / 100; above MAX (default 0.25) it stops with exit 2. Every report also records
+# the load in its `environment` block.
+#
+# Both sides are built ReleaseFast (`zig build bench-install --prefix`, outside zig-out/), the base
+# in a temporary detached git worktree; `bench-runtime` runs ROUNDS times per side, interleaved
+# base/current, then `bench-compile` once per side; `perf-gate` judges with
+# benchmarks/perf_gate_policy.json. With -S both sides are the current build and the result is a
+# host profile from `perf-gate --calibrate` (store it in the policy file under the host's name).
+# Exit: 0 pass, 1 regression, 2 setup error. The working tree is never modified.
 set -uo pipefail
 
 profile=apple-m4
@@ -18,58 +31,132 @@ levels=o2,o3
 rounds=2
 runs=5
 samples=7
+cpu=""
 out=""
 report_only=""
-while getopts "p:l:r:n:s:o:R" opt; do
+self=""
+checkpoint=""
+max_load=0.25
+usage() { echo "usage: $0 [-p PROFILE] [-l LEVELS] [-r ROUNDS] [-n RUNS] [-s SAMPLES] [-c CPU] [-o OUTDIR] [-L MAXLOAD] [-R] [-K] (BASE_REF | -S)" >&2; exit 2; }
+while getopts "p:l:r:n:s:c:o:L:RSK" opt; do
     case "$opt" in
         p) profile=$OPTARG ;;
         l) levels=$OPTARG ;;
         r) rounds=$OPTARG ;;
         n) runs=$OPTARG ;;
         s) samples=$OPTARG ;;
+        c) cpu=$OPTARG ;;
         o) out=$OPTARG ;;
+        L) max_load=$OPTARG ;;
         R) report_only=--report-only ;;
-        *) echo "usage: $0 [-p PROFILE] [-l LEVELS] [-r ROUNDS] [-n RUNS] [-s SAMPLES] [-o OUTDIR] [-R] BASE_REF" >&2; exit 2 ;;
+        S) self=1 ;;
+        K) checkpoint=--checkpoint ;;
+        *) usage ;;
     esac
 done
 shift $((OPTIND - 1))
-[ $# -eq 1 ] || { echo "usage: $0 [options] BASE_REF" >&2; exit 2; }
-for v in "$rounds" "$runs" "$samples"; do
-    case "$v" in '' | *[!0-9]* | 0) echo "rounds/runs/samples must be positive integers" >&2; exit 2 ;; esac
+if [ -n "$self" ]; then [ $# -eq 0 ] || usage; else [ $# -eq 1 ] || usage; fi
+for v in "$rounds" "$runs" "$samples" ${cpu:+"$cpu"}; do
+    case "$v" in '' | *[!0-9]*) echo "rounds/runs/samples/cpu must be non-negative integers" >&2; exit 2 ;; esac
 done
+[ "$rounds" -ge 1 ] && [ "$runs" -ge 1 ] && [ "$samples" -ge 1 ] || { echo "rounds/runs/samples must be positive" >&2; exit 2; }
+{ [ -z "$self" ] && [ -z "$checkpoint" ]; } || [ "$rounds" -ge 3 ] || { echo "-S and -K need -r 3 or more" >&2; exit 2; }
+case "$max_load" in '' | *[!0-9.]*) echo "-L must be a non-negative number" >&2; exit 2 ;; esac
+
+os=$(uname -s)
+# Windows load as a fraction of capacity: the smallest of three LoadPercentage samples (each is
+# inflated by the WMI query itself; a persistent workload shows in all of them).
+win_load_ps='$m = 100; foreach ($i in 1..3) { $l = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; if ($l -lt $m) { $m = $l }; Start-Sleep -Milliseconds 500 }; $m / 100'
+# Host load as a fraction of its capacity (see the idle check above); "" when it cannot be read.
+host_load() {
+    case "$os" in
+        Linux)
+            local vm host
+            vm=$(awk -v n="$(getconf _NPROCESSORS_ONLN)" '{ printf "%.2f", $1 / n }' /proc/loadavg)
+            # WSL2 cannot see the Windows host's load; ask the host through interop.
+            if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && command -v powershell.exe >/dev/null; then
+                host=$(powershell.exe -NoProfile -Command "$win_load_ps" 2>/dev/null | tr -d '\r')
+                awk -v a="$vm" -v b="${host:-0}" 'BEGIN { printf "%.2f", (b > a ? b : a) }'
+            else
+                echo "$vm"
+            fi ;;
+        Darwin) sysctl -n vm.loadavg | awk -v n="$(sysctl -n hw.logicalcpu)" '{ printf "%.2f", $2 / n }' ;;
+        MINGW* | MSYS* | CYGWIN*) powershell -NoProfile -Command "$win_load_ps" 2>/dev/null | tr -d '\r' ;;
+    esac
+}
+if [ "$max_load" != 0 ]; then
+    load=$(host_load)
+    if [ -n "$load" ] && awk -v l="$load" -v m="$max_load" 'BEGIN { exit !(l > m) }'; then
+        echo "perf-gate: host is busy (load $load of capacity > $max_load); close other workloads or pass -L" >&2
+        exit 2
+    fi
+    echo "perf-gate: host load ${load:-unknown} (limit $max_load)"
+fi
+
+# CPU pinning (P6.0a protocol).
+pin=()
+case "$os" in
+    Linux)
+        if [ -n "$cpu" ]; then
+            command -v taskset >/dev/null || { echo "-c needs taskset (util-linux)" >&2; exit 2; }
+            pin=(taskset -c "$cpu")
+        fi ;;
+    MINGW* | MSYS* | CYGWIN*)
+        if [ -n "$cpu" ]; then export HADRON_BENCH_AFFINITY; HADRON_BENCH_AFFINITY=$(printf '0x%x' $((1 << cpu))); fi ;;
+    *) [ -n "$cpu" ] && echo "perf-gate: $os cannot pin; -c ignored, reports record unpinned" >&2 ;;
+esac
 
 repo=$(git rev-parse --show-toplevel) || exit 2
-base_sha=$(git -C "$repo" rev-parse --verify --quiet "$1^{commit}") || { echo "unknown BASE_REF: $1" >&2; exit 2; }
 [ -n "$out" ] || out=$(mktemp -d "${TMPDIR:-/tmp}/perf-gate.XXXXXX")
 mkdir -p "$out" || exit 2
 out=$(cd "$out" && pwd)
-wt=$(mktemp -d "${TMPDIR:-/tmp}/perf-gate-base.XXXXXX")
-rmdir "$wt"
-cleanup() {
-    git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1
-    git -C "$repo" worktree prune >/dev/null 2>&1
-}
-trap cleanup EXIT
-git -C "$repo" worktree add --detach --quiet "$wt" "$base_sha" || { echo "cannot create base worktree" >&2; exit 2; }
-echo "perf-gate: base $base_sha, current $(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet HEAD -- && echo '' || echo ' + working-tree changes'); reports in $out"
 
-bench() { # SIDE DIR STEP ARGS...
-    local side=$1 dir=$2 step=$3
+if [ -n "$self" ]; then
+    wt=$repo
+    echo "perf-gate: self-vs-self calibration of $(git -C "$repo" rev-parse --short HEAD), $rounds rounds; reports in $out"
+else
+    base_sha=$(git -C "$repo" rev-parse --verify --quiet "$1^{commit}") || { echo "unknown BASE_REF: $1" >&2; exit 2; }
+    wt=$(mktemp -d "${TMPDIR:-/tmp}/perf-gate-base.XXXXXX")
+    rmdir "$wt"
+    cleanup() {
+        git -C "$repo" worktree remove --force "$wt" >/dev/null 2>&1
+        git -C "$repo" worktree prune >/dev/null 2>&1
+    }
+    trap cleanup EXIT
+    git -C "$repo" worktree add --detach --quiet "$wt" "$base_sha" || { echo "cannot create base worktree" >&2; exit 2; }
+    echo "perf-gate: base $base_sha, current $(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet HEAD -- && echo '' || echo ' + working-tree changes'); reports in $out"
+fi
+
+install_side() { # SIDE DIR
+    (cd "$2" && zig build bench-install -Doptimize=ReleaseFast --prefix "$out/$1") >"$out/$1.install.log" 2>&1 ||
+        { echo "perf-gate: build failed for $1 (log: $out/$1.install.log)" >&2; tail -n 20 "$out/$1.install.log" >&2; exit 2; }
+}
+install_side base "$wt"
+if [ -n "$self" ]; then cp -R "$out/base" "$out/cur"; else install_side cur "$repo"; fi
+exe() { if [ -e "$out/$1/bin/$2.exe" ]; then echo "$out/$1/bin/$2.exe"; else echo "$out/$1/bin/$2"; fi; }
+
+bench() { # SIDE DIR TOOL ARGS... (run in DIR: the tools read fixtures and write .zig-cache there)
+    local side=$1 dir=$2 tool=$3 bin
     shift 3
-    (cd "$dir" && zig build "$step" -Doptimize=ReleaseFast -- "$@") >"$out/$side.$step.log" 2>&1 ||
-        { echo "perf-gate: $step failed for $side (log: $out/$side.$step.log)" >&2; tail -n 20 "$out/$side.$step.log" >&2; exit 2; }
+    bin=$(exe "$side" "$tool")
+    (cd "$dir" && ${pin[@]+"${pin[@]}"} "$bin" "$@") >>"$out/$side.$tool.log" 2>&1 ||
+        { echo "perf-gate: $tool failed for $side (log: $out/$side.$tool.log)" >&2; tail -n 20 "$out/$side.$tool.log" >&2; exit 2; }
 }
 
 gate_args=()
 for r in $(seq 1 "$rounds"); do
-    bench base "$wt" bench-runtime --runs "$runs" --levels "$levels" --out "$out/rt_base_$r.json"
-    bench cur "$repo" bench-runtime --runs "$runs" --levels "$levels" --out "$out/rt_cur_$r.json"
+    bench base "$wt" runtime-bench --runs "$runs" --levels "$levels" --out "$out/rt_base_$r.json"
+    bench cur "$repo" runtime-bench --runs "$runs" --levels "$levels" --out "$out/rt_cur_$r.json"
     gate_args+=(--runtime "$out/rt_base_$r.json:$out/rt_cur_$r.json")
 done
-bench base "$wt" bench-compile --samples "$samples" --out "$out/ct_base.json"
-bench cur "$repo" bench-compile --samples "$samples" --out "$out/ct_cur.json"
+bench base "$wt" compile-bench --samples "$samples" --out "$out/ct_base.json"
+bench cur "$repo" compile-bench --samples "$samples" --out "$out/ct_cur.json"
 gate_args+=(--compile "$out/ct_base.json:$out/ct_cur.json")
 
-# `zig run` keeps perf-gate's own exit status (0/1/2); a `zig build` step would map both 1 and 2 to 1.
-(cd "$repo" && zig run benchmarks/perf_gate.zig -- --policy "$repo/benchmarks/perf_gate_policy.json" --profile "$profile" "${gate_args[@]}" $report_only) 2>&1 | tee "$out/verdict.txt"
+gate=$(exe cur perf-gate)
+if [ -n "$self" ]; then
+    "$gate" --calibrate "${gate_args[@]}" | tee "$out/profile.json"
+    exit "${PIPESTATUS[0]}"
+fi
+"$gate" --policy "$repo/benchmarks/perf_gate_policy.json" --profile "$profile" "${gate_args[@]}" $report_only $checkpoint 2>&1 | tee "$out/verdict.txt"
 exit "${PIPESTATUS[0]}"

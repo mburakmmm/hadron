@@ -98,6 +98,7 @@ fn intBits(c: *const Ctx, ty: ids.TypeId) ?u32 {
         .i16 => 16,
         .i32 => 32,
         .i64 => 64,
+        .i128 => 128,
         .isize => c.tgt.pointer_bits,
         else => null,
     };
@@ -178,6 +179,8 @@ fn operandTy(func: *const Function, ops: []const Operand, i: usize, fallback: id
 fn typeOk(c: *const Ctx, ty: ids.TypeId) bool {
     return switch (c.td(ty)) {
         .void, .bool, .i8, .i16, .i32, .i64, .isize, .f32, .f64, .ptr, .fnptr => true,
+        // LLVM and Cranelift have a native i128; QBE does not (the kernel is omitted there).
+        .i128 => c.be != .qbe,
         .vec => |v| switch (c.be) {
             .qbe => false,
             .llvm => typeOk(c, v.elem) and c.td(v.elem) != .bool,
@@ -231,6 +234,19 @@ fn checkInst(c: *const Ctx, func: *const Function, bid: ids.BlockId, entry: ids.
     switch (op) {
         .const_op, .add, .sub, .mul, .bit_and, .bit_or, .bit_xor, .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge, .select, .fadd, .fsub, .fmul, .fdiv, .fneg, .zext, .trunc, .bitcast, .sitofp, .uitofp, .ptrindex, .fieldaddr, .addr, .call, .call_indirect, .jump, .branch, .switch_term, .ret => {},
         .sext => if (c.td(operandTy(func, ops, 0, inst.ty)) == .bool) return "sext from bool",
+        // M05P/P6.0b (held-out set): plain scalar forms LLVM IR and CLIF express directly.
+        .neg, .bit_not, .booltoint, .ptradd, .ptrcmp_eq, .ptrcmp_ne => {
+            if (isVec(c, res_ty(func, res, inst.ty))) return "vector form";
+            if (c.be == .qbe) return @tagName(op);
+            if (op == .booltoint and ops[0] == .literal) return "conversion of literal";
+        },
+        .add_saturating_s, .add_saturating_u, .sub_saturating_s, .sub_saturating_u => {
+            const t = res_ty(func, res, inst.ty);
+            if (isVec(c, t)) return "vector saturating arithmetic";
+            if (c.be == .qbe) return @tagName(op);
+            const signed = op == .add_saturating_s or op == .sub_saturating_s;
+            if (c.be == .clif and signed and intBits(c, t).? > 32) return "64-bit signed saturating arithmetic on CLIF";
+        },
         .rotl, .rotr, .sdiv, .udiv, .srem, .urem, .shl, .lshr, .ashr => {
             if (isVec(c, res_ty(func, res, inst.ty))) return "vector integer division/shift";
             if ((op == .shl or op == .lshr or op == .ashr) and ops[1] == .literal) {
@@ -435,6 +451,7 @@ fn llvmTy(c: *const Ctx, ty: ids.TypeId) Error![]const u8 {
         .i16 => "i16",
         .i32 => "i32",
         .i64, .isize => "i64",
+        .i128 => "i128",
         .f32 => "float",
         .f64 => "double",
         .ptr, .fnptr => "ptr",
@@ -454,6 +471,7 @@ fn llvmLit(c: *const Ctx, ty: ids.TypeId, l: Literal) Error![]const u8 {
             break :blk try std.fmt.allocPrint(c.a, "0x{X:0>16}", .{@as(u64, @bitCast(d))});
         },
         .ptr, .fnptr => if ((litInt(l) orelse return error.Unsupported) == 0) "null" else error.Unsupported,
+        .i128 => try std.fmt.allocPrint(c.a, "{d}", .{litInt(l) orelse return error.Unsupported}),
         else => try std.fmt.allocPrint(c.a, "{d}", .{signedRepr(litInt(l) orelse return error.Unsupported, intBits(c, ty) orelse 64)}),
     };
 }
@@ -729,6 +747,25 @@ fn llvmInst(s: *LFn, w: *std.Io.Writer, iid: ids.InstId, cur: *[]const u8) Error
             try w.print("  {s} = call {s} @llvm.{s}.{s}({s} {s}, i1 false)\n", .{ r, t, name, t, t, try s.opnd(ops[0], rty) });
         },
         .fneg => try w.print("  {s} = fneg {s} {s}\n", .{ r, try llvmTy(c, rty), try s.opnd(ops[0], rty) }),
+        .neg => try w.print("  {s} = sub {s} 0, {s}\n", .{ r, try llvmTy(c, rty), try s.opnd(ops[0], rty) }),
+        .bit_not => try w.print("  {s} = xor {s} {s}, {s}\n", .{ r, try llvmTy(c, rty), try s.opnd(ops[0], rty), if (c.td(rty) == .bool) "true" else "-1" }),
+        .booltoint => try w.print("  {s} = zext i1 {s} to {s}\n", .{ r, s.vtext[ops[0].value.toIndex().?], try llvmTy(c, rty) }),
+        .ptradd => try w.print("  {s} = getelementptr i8, ptr {s}, i64 {s}\n", .{ r, try s.opnd(ops[0], rty), try s.opnd(ops[1], types.TypePool.isize_id) }),
+        .ptrcmp_eq, .ptrcmp_ne => {
+            const oty = operandTy(func, ops, 0, rty);
+            try w.print("  {s} = icmp {s} ptr {s}, {s}\n", .{ r, if (op == .ptrcmp_eq) "eq" else "ne", try s.opnd(ops[0], oty), try s.opnd(ops[1], oty) });
+        },
+        .add_saturating_s, .add_saturating_u, .sub_saturating_s, .sub_saturating_u => {
+            const t = try llvmTy(c, rty);
+            const name = switch (op) {
+                .add_saturating_s => "sadd.sat",
+                .add_saturating_u => "uadd.sat",
+                .sub_saturating_s => "ssub.sat",
+                else => "usub.sat",
+            };
+            try s.intrinsic(try std.fmt.allocPrint(c.a, "declare {s} @llvm.{s}.{s}({s}, {s})", .{ t, name, t, t, t }));
+            try w.print("  {s} = call {s} @llvm.{s}.{s}({s} {s}, {s} {s})\n", .{ r, t, name, t, t, try s.opnd(ops[0], rty), t, try s.opnd(ops[1], rty) });
+        },
         .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => {
             const oty = operandTy(func, ops, 0, rty);
             try w.print("  {s} = icmp {s} {s} {s}, {s}\n", .{ r, @tagName(op)[5..], try llvmTy(c, oty), try s.opnd(ops[0], oty), try s.opnd(ops[1], oty) });
@@ -843,6 +880,7 @@ fn clifTy(c: *const Ctx, ty: ids.TypeId) Error![]const u8 {
         .i16 => "i16",
         .i32 => "i32",
         .i64, .isize, .ptr, .fnptr => "i64",
+        .i128 => "i128",
         .f32 => "f32",
         .f64 => "f64",
         .vec => |v| try std.fmt.allocPrint(c.a, "{s}x{d}", .{ try clifTy(c, v.elem), v.lanes }),
@@ -912,11 +950,21 @@ const CFn = struct {
             .f32 => try w.print("    {s} = f32const {s}\n", .{ v, try hexFloat(c.a, try floatBits(c, ty, l), true) }),
             .f64 => try w.print("    {s} = f64const {s}\n", .{ v, try hexFloat(c.a, try floatBits(c, ty, l), false) }),
             .vec => return error.Unsupported,
+            .i128 => return s.iconst128Into(w, v, litInt(l) orelse return error.Unsupported),
             else => try w.print("    {s} = iconst.{s} 0x{x}\n", .{ v, try clifTy(c, ty), wrapInt(litInt(l) orelse return error.Unsupported, intBits(c, ty) orelse 64) }),
         }
         return v;
     }
+    /// Cranelift's `iconst` stops at i64: an i128 constant is `iconcat` of its two halves.
+    fn iconst128Into(s: *CFn, w: *std.Io.Writer, r: []const u8, v: i128) ![]const u8 {
+        const u: u128 = @bitCast(v);
+        const lo = try s.val();
+        const hi = try s.val();
+        try w.print("    {s} = iconst.i64 0x{x}\n    {s} = iconst.i64 0x{x}\n    {s} = iconcat {s}, {s}\n", .{ lo, @as(u64, @truncate(u)), hi, @as(u64, @truncate(u >> 64)), r, lo, hi });
+        return r;
+    }
     fn iconst(s: *CFn, w: *std.Io.Writer, ty: []const u8, v: i128, bits: u32) ![]const u8 {
+        if (std.mem.eql(u8, ty, "i128")) return s.iconst128Into(w, try s.val(), v);
         const r = try s.val();
         try w.print("    {s} = iconst.{s} 0x{x}\n", .{ r, ty, wrapInt(v, bits) });
         return r;
@@ -1148,6 +1196,66 @@ fn clifInst(s: *CFn, w: *std.Io.Writer, iid: ids.InstId) Error!void {
             try w.print("    {s} = {s}.{s} {s}\n", .{ r, name, t, src });
         },
         .bitcast => try w.print("    {s} = bitcast.{s} {s}\n", .{ r, try clifTy(c, rty), s.vtext[ops[0].value.toIndex().?] }),
+        .neg => try w.print("    {s} = ineg {s}\n", .{ r, try s.opnd(w, ops[0], rty) }),
+        .bit_not => {
+            const x = try s.opnd(w, ops[0], rty);
+            if (c.td(rty) == .bool) {
+                const one = try s.iconst(w, "i8", 1, 8);
+                try w.print("    {s} = bxor {s}, {s}\n", .{ r, x, one });
+            } else try w.print("    {s} = bnot {s}\n", .{ r, x });
+        },
+        .booltoint => {
+            const x = s.vtext[ops[0].value.toIndex().?];
+            const t = try clifTy(c, rty);
+            if (std.mem.eql(u8, t, "i8")) try w.print("    {s} = bor {s}, {s}\n", .{ r, x, x }) else try w.print("    {s} = uextend.{s} {s}\n", .{ r, t, x });
+        },
+        .ptradd => {
+            const p = try s.opnd(w, ops[0], rty);
+            const o = try s.opnd(w, ops[1], types.TypePool.isize_id);
+            try w.print("    {s} = iadd {s}, {s}\n", .{ r, p, o });
+        },
+        .ptrcmp_eq, .ptrcmp_ne => {
+            const oty = operandTy(func, ops, 0, rty);
+            const a = try s.opnd(w, ops[0], oty);
+            const b = try s.opnd(w, ops[1], oty);
+            try w.print("    {s} = icmp {s} {s}, {s}\n", .{ r, if (op == .ptrcmp_eq) "eq" else "ne", a, b });
+        },
+        .add_saturating_u, .sub_saturating_u => {
+            // Scalar CLIF has no saturating instructions: wrap, detect the carry/borrow, select.
+            const t = try clifTy(c, rty);
+            const bits = intBits(c, rty).?;
+            const a = try s.opnd(w, ops[0], rty);
+            const b = try s.opnd(w, ops[1], rty);
+            const v = try s.val();
+            const ov = try s.val();
+            if (op == .add_saturating_u) {
+                try w.print("    {s} = iadd {s}, {s}\n    {s} = icmp ult {s}, {s}\n", .{ v, a, b, ov, v, a });
+                const m = try s.iconst(w, t, -1, bits);
+                try w.print("    {s} = select {s}, {s}, {s}\n", .{ r, ov, m, v });
+            } else {
+                try w.print("    {s} = isub {s}, {s}\n    {s} = icmp ult {s}, {s}\n", .{ v, a, b, ov, a, b });
+                const z = try s.iconst(w, t, 0, bits);
+                try w.print("    {s} = select {s}, {s}, {s}\n", .{ r, ov, z, v });
+            }
+        },
+        .add_saturating_s, .sub_saturating_s => {
+            // Widths <= 32 (checked): exact in i64, clamp, narrow.
+            const t = try clifTy(c, rty);
+            const bits = intBits(c, rty).?;
+            const a = try s.opnd(w, ops[0], rty);
+            const b = try s.opnd(w, ops[1], rty);
+            const wa = try s.val();
+            const wb = try s.val();
+            const ws = try s.val();
+            try w.print("    {s} = sextend.i64 {s}\n    {s} = sextend.i64 {s}\n    {s} = {s} {s}, {s}\n", .{ wa, a, wb, b, ws, if (op == .add_saturating_s) "iadd" else "isub", wa, wb });
+            const shift: u6 = @intCast(bits - 1);
+            const lo = try s.iconst(w, "i64", -(@as(i128, 1) << shift), 64);
+            const hi = try s.iconst(w, "i64", (@as(i128, 1) << shift) - 1, 64);
+            const c1 = try s.val();
+            const c2 = try s.val();
+            try w.print("    {s} = smax {s}, {s}\n    {s} = smin {s}, {s}\n", .{ c1, ws, lo, c2, c1, hi });
+            if (bits == 64) try w.print("    {s} = bor {s}, {s}\n", .{ r, c2, c2 }) else try w.print("    {s} = ireduce.{s} {s}\n", .{ r, t, c2 });
+        },
         .sitofp, .uitofp => try w.print("    {s} = {s}.{s} {s}\n", .{ r, if (op == .sitofp) "fcvt_from_sint" else "fcvt_from_uint", try clifTy(c, rty), s.vtext[ops[0].value.toIndex().?] }),
         .ptrindex => {
             const st = try c.stride(inst.ty);
@@ -1738,6 +1846,126 @@ test "P1.4 exporter: whole runtime suite, per-backend omissions with reasons" {
         try std.testing.expectEqual(@as(usize, 50), std.mem.count(u8, cl.manifest, "func ") - std.mem.count(u8, cl.manifest, " func "));
         try std.testing.expectEqual(@as(usize, 4), std.mem.count(u8, cl.manifest, "reloc 0 "));
         // Determinism: identical input, identical output.
+        const ll2 = try exportModule(arena.allocator(), &tm.mod, t, .llvm);
+        try std.testing.expectEqualStrings(ll.text, ll2.text);
+    }
+}
+
+test "P6.0b exporter: scalar neg/not/booltoint/ptradd/ptrcmp/saturating forms; CLIF omits 64-bit signed saturation" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var tm: TestModule = undefined;
+    try tm.init(
+        \\hir 0.1
+        \\module @p60b_forms
+        \\func @s64(%a: i64, %b: i64) -> i64 [export] {
+        \\entry:
+        \\    %r = add.saturating.s %a, %b
+        \\    ret %r
+        \\}
+        \\func @s32(%a: i32, %b: i32) -> i32 [export] {
+        \\entry:
+        \\    %r = sub.saturating.s %a, %b
+        \\    %n = neg %r
+        \\    %m = not %n
+        \\    ret %m
+        \\}
+        \\func @u16(%a: i16, %b: i16) -> i16 [export] {
+        \\entry:
+        \\    %r = sub.saturating.u %a, %b
+        \\    ret %r
+        \\}
+        \\func @pa(%p: ptr, %o: isize, %q: ptr) -> i32 [export] {
+        \\entry:
+        \\    %x = ptradd %p, %o
+        \\    %e = ptrcmp.eq %x, %q
+        \\    %r = booltoint.i32 %e
+        \\    ret %r
+        \\}
+    );
+    defer tm.deinit();
+    const cl = try exportModule(arena.allocator(), &tm.mod, .x86_64_linux, .clif);
+    try std.testing.expectEqual(@as(usize, 1), cl.omitted.len);
+    try expectOmitted(cl, "s64", "64-bit signed saturating");
+    for ([_][]const u8{ "smax", "smin", "ineg", "bnot", "uextend.i32", "icmp eq", "icmp ult" }) |needle| {
+        if (std.mem.indexOf(u8, cl.text, needle) == null) {
+            std.debug.print("CLIF lacks {s}\n{s}\n", .{ needle, cl.text });
+            return error.TestUnexpectedResult;
+        }
+    }
+    const ll = try exportModule(arena.allocator(), &tm.mod, .x86_64_linux, .llvm);
+    try std.testing.expectEqual(@as(usize, 0), ll.omitted.len);
+    for ([_][]const u8{ "@llvm.sadd.sat.i64", "@llvm.ssub.sat.i32", "@llvm.usub.sat.i16", "sub i32 0,", "xor i32 ", "zext i1 ", "icmp eq ptr", "getelementptr i8, ptr" }) |needle| {
+        if (std.mem.indexOf(u8, ll.text, needle) == null) {
+            std.debug.print("LLVM IR lacks {s}\n{s}\n", .{ needle, ll.text });
+            return error.TestUnexpectedResult;
+        }
+    }
+    const qb = try exportModule(arena.allocator(), &tm.mod, .x86_64_linux, .qbe);
+    try std.testing.expectEqual(@as(usize, 4), qb.omitted.len);
+}
+
+/// P6.0b: `error.HeldoutSealBroken` unless every file's SHA-256 equals its manifest entry.
+fn checkSeal(contents: []const []const u8, manifest: []const []const u8, names: []const []const u8) !void {
+    if (contents.len != manifest.len or contents.len != names.len) return error.HeldoutSealBroken;
+    for (contents, manifest, names) |data, want, name| {
+        var d: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(data, &d, .{});
+        const got = std.fmt.bytesToHex(d, .lower);
+        if (!std.mem.eql(u8, &got, want)) {
+            std.debug.print("held-out file {s} changed: sha256 {s}, manifest {s} (bump the held-out version deliberately)\n", .{ name, &got, want });
+            return error.HeldoutSealBroken;
+        }
+    }
+}
+
+test "P6.0b held-out seal: files match the frozen SHA-256 manifest; a changed file breaks it" {
+    const suites = @import("suites.zig");
+    const contents = [_][]const u8{ @embedFile("heldout/suite.hir"), @embedFile("heldout/ref.c"), @embedFile("heldout/cases.h") };
+    try checkSeal(&contents, &suites.heldout_sha256, &suites.heldout_files);
+    var edited = contents;
+    edited[1] = "/* edited */";
+    try std.testing.expectError(error.HeldoutSealBroken, checkSeal(&edited, &suites.heldout_sha256, &suites.heldout_files));
+    try std.testing.expectError(error.HeldoutSealBroken, checkSeal(contents[0..2], &suites.heldout_sha256, &suites.heldout_files));
+}
+
+test "P6.0b exporter: held-out set exports whole to LLVM IR and CLIF; QBE omissions with reasons" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    var tm: TestModule = undefined;
+    try tm.init(@embedFile("heldout/suite.hir"));
+    defer tm.deinit();
+    for ([_]Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux }) |t| {
+        const ll = try exportModule(arena.allocator(), &tm.mod, t, .llvm);
+        const cl = try exportModule(arena.allocator(), &tm.mod, t, .clif);
+        const qb = try exportModule(arena.allocator(), &tm.mod, t, .qbe);
+        try std.testing.expectEqual(@as(usize, 0), ll.omitted.len);
+        try std.testing.expectEqual(@as(usize, 0), cl.omitted.len);
+        // QBE (optional third reference): no saturating/neg/not/booltoint/ptradd/ptrcmp forms, no
+        // sqrt, no bit counts, no sub-word parameters, no i128; callers of omitted functions go
+        // with them.
+        try std.testing.expectEqual(@as(usize, 21), qb.omitted.len);
+        try expectOmitted(qb, "h_mul128", "value type");
+        try expectOmitted(qb, "h_bigmul", "value type");
+        try expectOmitted(qb, "h_satblend", "add_saturating_u");
+        try expectOmitted(qb, "h_dot16", "add_saturating_s");
+        try expectOmitted(qb, "h_crc32", "neg");
+        try expectOmitted(qb, "h_sha256", "bit_not");
+        try expectOmitted(qb, "h_ufind", "booltoint");
+        try expectOmitted(qb, "h_spmv", "ptradd");
+        try expectOmitted(qb, "h_msort", "ptrcmp_eq");
+        try expectOmitted(qb, "h_nbody", "sqrt");
+        try expectOmitted(qb, "h_nfa", "bit-count");
+        try expectOmitted(qb, "nw_a", "sub-word");
+        try expectOmitted(qb, "h_narrowabi", "references omitted");
+        try expectOmitted(qb, "h_smallcalls", "references omitted");
+        // Saturating forms: LLVM intrinsics; CLIF expansions (no scalar saturating instructions).
+        try std.testing.expect(std.mem.indexOf(u8, ll.text, "@llvm.uadd.sat.i8") != null);
+        try std.testing.expect(std.mem.indexOf(u8, ll.text, "@llvm.sadd.sat.i16") != null);
+        try std.testing.expect(std.mem.indexOf(u8, cl.text, "smax") != null);
+        // Native i128 (h_mul128 / h_bigmul): LLVM i128, CLIF i128 with iconcat constants.
+        try std.testing.expect(std.mem.indexOf(u8, ll.text, "mul i128") != null);
+        try std.testing.expect(std.mem.indexOf(u8, cl.text, "imul ") != null and std.mem.indexOf(u8, cl.text, "uextend.i128") != null);
         const ll2 = try exportModule(arena.allocator(), &tm.mod, t, .llvm);
         try std.testing.expectEqualStrings(ll.text, ll2.text);
     }

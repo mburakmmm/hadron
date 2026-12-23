@@ -12,6 +12,7 @@
 //! earlier result (previous commit) and changes beyond the measured noise are reported on stderr.
 
 const std = @import("std");
+const bench_env = @import("bench_env");
 const builtin = @import("builtin");
 const hadron = @import("hadron");
 
@@ -116,6 +117,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    _ = try bench_env.applyWindowsAffinity(arena, init.environ_map);
 
     var samples: usize = 10;
     var fixtures_dir: []const u8 = "tests/fixtures";
@@ -228,8 +230,10 @@ pub fn main(init: std.process.Init) !void {
     // JSON report.
     var json: std.Io.Writer.Allocating = .init(arena);
     const w = &json.writer;
+    try w.writeAll("{\n");
+    try bench_env.writeJson(w, bench_env.collect(arena, io, init.environ_map, &.{}), "  ");
     try w.print(
-        \\{{
+        \\,
         \\  "suite": "bench-compile",
         \\  "corpus_version": {d},
         \\  "zig_version": "{s}",

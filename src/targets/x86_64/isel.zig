@@ -60,6 +60,9 @@ pub const X86Op = enum(u16) {
     /// [early_clobber_def dst, early_clobber_def flag, use a, use b, early_clobber_def t, imm OvfKind, imm bits,
     ///  imm signed, imm trap]; clobbers rax, rdx for unsigned 64-bit mul.
     ovf,
+    /// [early_clobber_def lo, early_clobber_def hi, use a, use b]: unsigned 64x64 -> 128 multiply
+    /// (`mul` into rdx:rax); clobbers rax, rdx.
+    mul_wide,
     /// [def dst, use ptr, imm MemSize]
     load,
     /// [use ptr, use value, imm MemSize]
@@ -242,7 +245,17 @@ pub fn memSizeForBits(bits: u8) u64 {
 }
 
 pub const AluKind = enum(u8) { add, sub, mul, @"and", @"or", xor };
-pub const ShiftKind = enum(u8) { shl, lshr, ashr, rotl, rotr };
+pub const ShiftKind = enum(u8) {
+    shl,
+    lshr,
+    ashr,
+    rotl,
+    rotr,
+    /// Count proven < width by the selector (i128 expansion): no trap check, hardware masking.
+    shl_inrange,
+    lshr_inrange,
+    ashr_inrange,
+};
 pub const ExtKind = enum(u8) {
     /// movzx r32, r8 / r16
     zx8,
@@ -2650,9 +2663,136 @@ fn selectInt128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const 
                 _ = try mf.appendInst(blk, mi, &.{ ecDef(dst_hi, .gpr64), use(dst_lo, .gpr64), use(c63, .gpr64), imm(@backingInt(ShiftKind.ashr)), imm(64) });
             }
         },
+        .mul => {
+            // (a_hi:a_lo) * (b_hi:b_lo) mod 2^128 = wide(a_lo * b_lo) + ((a_lo * b_hi + a_hi * b_lo) << 64)
+            const a = try ctx.wideOperand(blk, ops[0]);
+            const b = try ctx.wideOperand(blk, ops[1]);
+            const p_lo = try mf.newVReg(.gpr64);
+            const p_hi = try mf.newVReg(.gpr64);
+            var mi = targetInst(.mul_wide);
+            mi.clobber_gpr_mask = rax_rdx_mask;
+            mi.clobbers_flags = true;
+            _ = try mf.appendInst(blk, mi, &.{ ecDef(p_lo, .gpr64), ecDef(p_hi, .gpr64), use(a[0], .gpr64), use(b[0], .gpr64) });
+            const c1 = try mf.newVReg(.gpr64);
+            const c2 = try mf.newVReg(.gpr64);
+            const t = try mf.newVReg(.gpr64);
+            try alu(mf, blk, .mul, c1, a[0], b[1]);
+            try alu(mf, blk, .mul, c2, a[1], b[0]);
+            try alu(mf, blk, .add, t, p_hi, c1);
+            try alu(mf, blk, .add, dst_hi, t, c2);
+            _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst_lo, .gpr64), use(p_lo, .gpr64) });
+        },
+        .shl, .lshr, .ashr => try selectShift128(ctx, blk, hop, ops, dst_lo, dst_hi),
         else => return error.MirUnsupported,
     }
     return true;
+}
+
+/// i128 `shl` / `lshr` / `ashr` from 64-bit halves. HIR: the amount is an unsigned i128 and an
+/// amount >= 128 traps (`invalid_shift`). A literal amount below 128 expands statically; otherwise
+/// one guard checks the range and the result is selected branch-free from in-range 64-bit shifts.
+fn selectShift128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const module_mod.Operand, dst_lo: mir.VReg, dst_hi: mir.VReg) SelectError!void {
+    const mf = ctx.mf;
+    const H = struct {
+        fn sh(c: *Ctx, b: mir.MBlockId, k: ShiftKind, d: mir.VReg, x: mir.VReg, cnt: mir.VReg) SelectError!void {
+            var mi = targetInst(.shift);
+            mi.clobber_gpr_mask = @as(u32, 1) << @backingInt(abi.Gpr.rcx);
+            mi.clobbers_flags = true;
+            _ = try c.mf.appendInst(b, mi, &.{ ecDef(d, .gpr64), use(x, .gpr64), use(cnt, .gpr64), imm(@backingInt(k)), imm(64) });
+        }
+        fn shc(c: *Ctx, b: mir.MBlockId, k: ShiftKind, x: mir.VReg, amount: u64) SelectError!mir.VReg {
+            const d = try c.mf.newVReg(.gpr64);
+            try sh(c, b, k, d, x, try c.constInt(b, .gpr64, @intCast(amount)));
+            return d;
+        }
+        fn alu(c: *Ctx, b: mir.MBlockId, k: AluKind, x: mir.VReg, y: mir.VReg) SelectError!mir.VReg {
+            const d = try c.mf.newVReg(.gpr64);
+            _ = try c.mf.appendInst(b, targetInst(.alu), &.{ def(d, .gpr64), use(x, .gpr64), use(y, .gpr64), imm(@backingInt(k)), imm(64) });
+            return d;
+        }
+        fn copy(c: *Ctx, b: mir.MBlockId, d: mir.VReg, x: mir.VReg) SelectError!void {
+            _ = try c.mf.appendInst(b, .{ .op = .copy }, &.{ def(d, .gpr64), use(x, .gpr64) });
+        }
+        fn cmp(c: *Ctx, b: mir.MBlockId, cond: Cond, x: mir.VReg, y: mir.VReg) SelectError!mir.VReg {
+            const d = try c.mf.newVReg(.gpr32);
+            _ = try c.mf.appendInst(b, targetInst(.cmp_set), &.{ def(d, .gpr32), use(x, .gpr64), use(y, .gpr64), imm(@backingInt(cond)), imm(64), imm(0) });
+            return d;
+        }
+        fn sel(c: *Ctx, b: mir.MBlockId, d: mir.VReg, cond: mir.VReg, t: mir.VReg, f: mir.VReg) SelectError!void {
+            _ = try c.mf.appendInst(b, targetInst(.select), &.{ def(d, .gpr64), use(cond, .gpr32), use(t, .gpr64), use(f, .gpr64), imm(64) });
+        }
+    };
+    const a = try ctx.wideOperand(blk, ops[0]);
+    const right: ShiftKind = if (hop == .ashr) .ashr_inrange else .lshr_inrange;
+    if (ops[1] == .literal) {
+        const k: u128 = @bitCast(ops[1].literal.int);
+        if (k < 128) {
+            const kk: u64 = @intCast(k);
+            if (kk == 0) {
+                try H.copy(ctx, blk, dst_lo, a[0]);
+                try H.copy(ctx, blk, dst_hi, a[1]);
+            } else if (hop == .shl) {
+                if (kk < 64) {
+                    try H.copy(ctx, blk, dst_lo, try H.shc(ctx, blk, .shl_inrange, a[0], kk));
+                    try H.copy(ctx, blk, dst_hi, try H.alu(ctx, blk, .@"or", try H.shc(ctx, blk, .shl_inrange, a[1], kk), try H.shc(ctx, blk, .lshr_inrange, a[0], 64 - kk)));
+                } else {
+                    try H.copy(ctx, blk, dst_hi, if (kk == 64) a[0] else try H.shc(ctx, blk, .shl_inrange, a[0], kk - 64));
+                    try H.copy(ctx, blk, dst_lo, try ctx.constInt(blk, .gpr64, 0));
+                }
+            } else {
+                if (kk < 64) {
+                    try H.copy(ctx, blk, dst_lo, try H.alu(ctx, blk, .@"or", try H.shc(ctx, blk, .lshr_inrange, a[0], kk), try H.shc(ctx, blk, .shl_inrange, a[1], 64 - kk)));
+                    try H.copy(ctx, blk, dst_hi, try H.shc(ctx, blk, right, a[1], kk));
+                } else {
+                    try H.copy(ctx, blk, dst_lo, if (kk == 64) a[1] else try H.shc(ctx, blk, right, a[1], kk - 64));
+                    try H.copy(ctx, blk, dst_hi, if (hop == .ashr) try H.shc(ctx, blk, .ashr_inrange, a[1], 63) else try ctx.constInt(blk, .gpr64, 0));
+                }
+            }
+            return;
+        }
+    }
+    const n = try ctx.wideOperand(blk, ops[1]);
+    const zero = try ctx.constInt(blk, .gpr64, 0);
+    // Trap unless n_hi == 0 and n_lo <u 128.
+    const hi_ok = try H.cmp(ctx, blk, .e, n[1], zero);
+    const lo_ok = try H.cmp(ctx, blk, .b, n[0], try ctx.constInt(blk, .gpr64, 128));
+    const ok = try mf.newVReg(.gpr32);
+    _ = try mf.appendInst(blk, targetInst(.alu), &.{ def(ok, .gpr32), use(hi_ok, .gpr32), use(lo_ok, .gpr32), imm(@backingInt(AluKind.@"and")), imm(32) });
+    var g = targetInst(.guard);
+    g.has_side_effects = true;
+    g.clobbers_flags = true;
+    _ = try mf.appendInst(blk, g, &.{use(ok, .gpr32)});
+    const c63 = try ctx.constInt(blk, .gpr64, 63);
+    const one = try ctx.constInt(blk, .gpr64, 1);
+    const s = try H.alu(ctx, blk, .@"and", n[0], c63);
+    const inv = try H.alu(ctx, blk, .sub, c63, s); // 63 - s: (x >> 1) >> (63 - s) == x >> (64 - s), 0 for s == 0
+    const big = try H.cmp(ctx, blk, .ae, n[0], try ctx.constInt(blk, .gpr64, 64));
+    if (hop == .shl) {
+        const t_lo = try mf.newVReg(.gpr64);
+        try H.sh(ctx, blk, .shl_inrange, t_lo, a[0], s);
+        const x1 = try mf.newVReg(.gpr64);
+        try H.sh(ctx, blk, .shl_inrange, x1, a[1], s);
+        const y1 = try mf.newVReg(.gpr64);
+        try H.sh(ctx, blk, .lshr_inrange, y1, a[0], one);
+        const y2 = try mf.newVReg(.gpr64);
+        try H.sh(ctx, blk, .lshr_inrange, y2, y1, inv);
+        const t_hi = try H.alu(ctx, blk, .@"or", x1, y2);
+        try H.sel(ctx, blk, dst_lo, big, zero, t_lo);
+        try H.sel(ctx, blk, dst_hi, big, t_lo, t_hi);
+    } else {
+        const t_hi = try mf.newVReg(.gpr64);
+        try H.sh(ctx, blk, right, t_hi, a[1], s);
+        const x1 = try mf.newVReg(.gpr64);
+        try H.sh(ctx, blk, .lshr_inrange, x1, a[0], s);
+        const y1 = try mf.newVReg(.gpr64);
+        try H.sh(ctx, blk, .shl_inrange, y1, a[1], one);
+        const y2 = try mf.newVReg(.gpr64);
+        try H.sh(ctx, blk, .shl_inrange, y2, y1, inv);
+        const t_lo = try H.alu(ctx, blk, .@"or", x1, y2);
+        const fill = if (hop == .ashr) try H.shc(ctx, blk, .ashr_inrange, a[1], 63) else zero;
+        try H.sel(ctx, blk, dst_lo, big, t_hi, t_lo);
+        try H.sel(ctx, blk, dst_hi, big, fill, t_hi);
+    }
 }
 
 fn isYmmValue(ctx: *const Ctx, v: ids.ValueId) bool {

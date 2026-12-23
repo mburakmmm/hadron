@@ -279,24 +279,24 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const w = width(bits);
             if (dst == .rcx or dst == a or dst == cnt) return error.UnsupportedInstruction;
             if (kind == .shl or kind == .lshr or kind == .ashr) {
-                // HIR: shift amounts >= bit width trap.
+                // HIR: shift amounts >= bit width trap (`*_inrange`: the selector proved count < width).
                 try xb.cmpImm32(w, cnt, @intCast(bits));
                 const ok = try xb.jccRel32LocalPlaceholder(.b);
                 try xb.ud2();
                 xb.patchRel32At(ok, xb.currentOffset());
             }
-            if (kind == .ashr and bits == 8) {
+            if ((kind == .ashr or kind == .ashr_inrange) and bits == 8) {
                 try xb.movsx8(.w32, dst, a);
-            } else if (kind == .ashr and bits == 16) {
+            } else if ((kind == .ashr or kind == .ashr_inrange) and bits == 16) {
                 try xb.movsx16(.w32, dst, a);
             } else {
                 try xb.movGpr(.w64, dst, a);
             }
             if (cnt != .rcx) try xb.movGpr(.w64, .rcx, cnt);
             switch (kind) {
-                .shl => try xb.shlCl(w, dst),
-                .lshr => try xb.shrCl(w, dst),
-                .ashr => try xb.sarCl(w, dst),
+                .shl, .shl_inrange => try xb.shlCl(w, dst),
+                .lshr, .lshr_inrange => try xb.shrCl(w, dst),
+                .ashr, .ashr_inrange => try xb.sarCl(w, dst),
                 .rotl => if (bits < 32) try xb.rotNarrowCl(if (bits == 8) .b8 else .b16, false, dst) else try xb.rolCl(w, dst),
                 .rotr => if (bits < 32) try xb.rotNarrowCl(if (bits == 8) .b8 else .b16, true, dst) else try xb.rorCl(w, dst),
             }
@@ -379,6 +379,25 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                     try xb.movzx8(dst, dst);
                 },
             }
+        },
+        .mul_wide => {
+            // lo/hi are early-clobber defs and rax/rdx are clobbered: neither is a, b, rax or rdx.
+            const lo = try gpr(ops[0]);
+            const hi = try gpr(ops[1]);
+            const a = try gpr(ops[2]);
+            const b = try gpr(ops[3]);
+            if (lo == hi or lo == .rax or lo == .rdx or hi == .rax or hi == .rdx) return error.UnsupportedInstruction;
+            if (a == .rax) {
+                try xb.mulGpr(.w64, b);
+            } else if (b == .rax) {
+                try xb.mulGpr(.w64, a);
+            } else {
+                // b may sit in rdx: `mul` reads it before writing rdx.
+                try xb.movGpr(.w64, .rax, a);
+                try xb.mulGpr(.w64, b);
+            }
+            try xb.movGpr(.w64, lo, .rax);
+            try xb.movGpr(.w64, hi, .rdx);
         },
         .divrem => {
             // dst is early-clobber and rax/rdx are clobbered: dst is none of a, b, rax, rdx.

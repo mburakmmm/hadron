@@ -305,6 +305,11 @@ pub const AArch64Op = enum(u16) {
     /// `[def, use rn, use rm, imm AluShiftOp, imm AluShiftKind, imm amount]`.
     alu_shift32,
     alu_shift64,
+    /// `[def, use n, use m]`: `umulh xd, xn, xm` (high 64 bits of the unsigned 128-bit product).
+    umulh64,
+    /// `[def, use n, use count, imm ShiftImmKind]`: `lslv/lsrv/asrv xd, xn, xm` without the HIR
+    /// range trap; the hardware uses count mod 64 (i128 expansion, range checked once).
+    shiftv64,
 };
 
 /// Kind operand of `AArch64Op.shift_imm`.
@@ -462,6 +467,133 @@ fn emitAdd128Expanded(mfunc: *mir.MFunction, blk_id: mir.MBlockId, dst: I128Pair
         .{ .kind = .{ .reg = .{ .vreg = tmp_hi } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
         .{ .kind = .{ .reg = .{ .vreg = carry64 } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
     });
+}
+
+fn vregDef64(v: mir.VReg) mir.MOperand {
+    return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } };
+}
+fn vregUse64(v: mir.VReg) mir.MOperand {
+    return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+}
+fn immU(v: u64) mir.MOperand {
+    return .{ .kind = .{ .imm_u64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+}
+fn const64(mfunc: *mir.MFunction, blk_id: mir.MBlockId, v: u64) !mir.VReg {
+    const r = try mfunc.newVReg(.gpr64);
+    _ = try mfunc.appendInst(blk_id, .{ .op = .const_int }, &.{ vregDef64(r), .{ .kind = .{ .imm_i64 = @bitCast(v) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
+    return r;
+}
+fn op3_64(mfunc: *mir.MFunction, blk_id: mir.MBlockId, aop: AArch64Op, d: mir.VReg, x: mir.VReg, y: mir.VReg) !void {
+    _ = try mfunc.appendInst(blk_id, targetInst(aop, false), &.{ vregDef64(d), vregUse64(x), vregUse64(y) });
+}
+fn copy64(mfunc: *mir.MFunction, blk_id: mir.MBlockId, d: mir.VReg, x: mir.VReg) !void {
+    _ = try mfunc.appendInst(blk_id, .{ .op = .copy }, &.{ vregDef64(d), vregUse64(x) });
+}
+
+/// i128 `mul` (mod 2^128): lo = a_lo * b_lo; hi = umulh(a_lo, b_lo) + a_lo * b_hi + a_hi * b_lo.
+fn emitMul128(mfunc: *mir.MFunction, blk_id: mir.MBlockId, dst: I128Pair, a: I128Pair, b: I128Pair) !void {
+    const h = try mfunc.newVReg(.gpr64);
+    try op3_64(mfunc, blk_id, .umulh64, h, a.lo, b.lo);
+    const h1 = try mfunc.newVReg(.gpr64);
+    _ = try mfunc.appendInst(blk_id, targetInst(.madd64, false), &.{ vregDef64(h1), vregUse64(a.lo), vregUse64(b.hi), vregUse64(h) });
+    _ = try mfunc.appendInst(blk_id, targetInst(.madd64, false), &.{ vregDef64(dst.hi), vregUse64(a.hi), vregUse64(b.lo), vregUse64(h1) });
+    try op3_64(mfunc, blk_id, .mul64, dst.lo, a.lo, b.lo);
+}
+
+/// i128 `shl` / `lshr` / `ashr` from 64-bit halves. HIR: the amount is an unsigned i128 and an
+/// amount >= 128 traps (`invalid_shift`). A literal amount below 128 expands with immediate
+/// shifts; otherwise one guard checks the range and the result is selected branch-free from
+/// register shifts (which use the count mod 64).
+fn emitShift128(mfunc: *mir.MFunction, blk_id: mir.MBlockId, hop: opcodes.Opcode, dst: I128Pair, a: I128Pair, n: I128Pair, amount: module_mod.Operand) !void {
+    const H = struct {
+        fn imm(m: *mir.MFunction, b: mir.MBlockId, k: ShiftImmKind, x: mir.VReg, amt: u64) !mir.VReg {
+            const d = try m.newVReg(.gpr64);
+            _ = try m.appendInst(b, targetInst(.shift_imm, false), &.{ vregDef64(d), vregUse64(x), immU(@backingInt(k)), immU(amt), immU(1) });
+            return d;
+        }
+        fn reg(m: *mir.MFunction, b: mir.MBlockId, k: ShiftImmKind, x: mir.VReg, cnt: mir.VReg) !mir.VReg {
+            const d = try m.newVReg(.gpr64);
+            _ = try m.appendInst(b, targetInst(.shiftv64, false), &.{ vregDef64(d), vregUse64(x), vregUse64(cnt), immU(@backingInt(k)) });
+            return d;
+        }
+        fn orr(m: *mir.MFunction, b: mir.MBlockId, x: mir.VReg, y: mir.VReg) !mir.VReg {
+            const d = try m.newVReg(.gpr64);
+            try op3_64(m, b, .orr64, d, x, y);
+            return d;
+        }
+        fn cmp(m: *mir.MFunction, b: mir.MBlockId, x: mir.VReg, y: mir.VReg, cond: encoder.Cond) !mir.VReg {
+            const d = try m.newVReg(.gpr32);
+            var mi = targetInst(.cmp_set64, false);
+            mi.clobbers_flags = true;
+            _ = try m.appendInst(b, mi, &.{ .{ .kind = .{ .reg = .{ .vreg = d } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } }, vregUse64(x), vregUse64(y), immU(@backingInt(cond)) });
+            return d;
+        }
+        fn sel(m: *mir.MFunction, b: mir.MBlockId, d: mir.VReg, cond: mir.VReg, t: mir.VReg, f: mir.VReg) !void {
+            var mi = targetInst(.csel64, false);
+            mi.clobbers_flags = true;
+            _ = try m.appendInst(b, mi, &.{ vregDef64(d), .{ .kind = .{ .reg = .{ .vreg = cond } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } }, vregUse64(t), vregUse64(f) });
+        }
+    };
+    const right: ShiftImmKind = if (hop == .ashr) .asr else .lsr;
+    if (amount == .literal) {
+        const k: u128 = @bitCast(amount.literal.int);
+        if (k < 128) {
+            const kk: u64 = @intCast(k);
+            if (kk == 0) {
+                try copy64(mfunc, blk_id, dst.lo, a.lo);
+                try copy64(mfunc, blk_id, dst.hi, a.hi);
+            } else if (hop == .shl) {
+                if (kk < 64) {
+                    try copy64(mfunc, blk_id, dst.lo, try H.imm(mfunc, blk_id, .lsl, a.lo, kk));
+                    try copy64(mfunc, blk_id, dst.hi, try H.orr(mfunc, blk_id, try H.imm(mfunc, blk_id, .lsl, a.hi, kk), try H.imm(mfunc, blk_id, .lsr, a.lo, 64 - kk)));
+                } else {
+                    try copy64(mfunc, blk_id, dst.hi, if (kk == 64) a.lo else try H.imm(mfunc, blk_id, .lsl, a.lo, kk - 64));
+                    try copy64(mfunc, blk_id, dst.lo, try const64(mfunc, blk_id, 0));
+                }
+            } else {
+                if (kk < 64) {
+                    try copy64(mfunc, blk_id, dst.lo, try H.orr(mfunc, blk_id, try H.imm(mfunc, blk_id, .lsr, a.lo, kk), try H.imm(mfunc, blk_id, .lsl, a.hi, 64 - kk)));
+                    try copy64(mfunc, blk_id, dst.hi, try H.imm(mfunc, blk_id, right, a.hi, kk));
+                } else {
+                    try copy64(mfunc, blk_id, dst.lo, if (kk == 64) a.hi else try H.imm(mfunc, blk_id, right, a.hi, kk - 64));
+                    try copy64(mfunc, blk_id, dst.hi, if (hop == .ashr) try H.imm(mfunc, blk_id, .asr, a.hi, 63) else try const64(mfunc, blk_id, 0));
+                }
+            }
+            return;
+        }
+    }
+    const zero = try const64(mfunc, blk_id, 0);
+    // Trap unless n_hi == 0 and n_lo <u 128.
+    const hi_ok = try H.cmp(mfunc, blk_id, n.hi, zero, .eq);
+    const lo_ok = try H.cmp(mfunc, blk_id, n.lo, try const64(mfunc, blk_id, 128), .cc);
+    const ok = try mfunc.newVReg(.gpr32);
+    _ = try mfunc.appendInst(blk_id, targetInst(.and32, false), &.{
+        .{ .kind = .{ .reg = .{ .vreg = ok } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+        .{ .kind = .{ .reg = .{ .vreg = hi_ok } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+        .{ .kind = .{ .reg = .{ .vreg = lo_ok } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+    });
+    _ = try mfunc.appendInst(blk_id, targetInst(.guard_trap, true), &.{.{ .kind = .{ .reg = .{ .vreg = ok } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } }});
+    const big = try H.cmp(mfunc, blk_id, n.lo, try const64(mfunc, blk_id, 64), .cs);
+    // Register shifts use the count mod 64: s = n_lo, and ~n_lo mod 64 == 63 - s, so
+    // (x >> 1) >> ~n_lo == x >> (64 - s) for s != 0 and 0 for s == 0.
+    const inv = try mfunc.newVReg(.gpr64);
+    _ = try mfunc.appendInst(blk_id, targetInst(.mvn64, false), &.{ vregDef64(inv), vregUse64(n.lo) });
+    if (hop == .shl) {
+        const t_lo = try H.reg(mfunc, blk_id, .lsl, a.lo, n.lo);
+        const x1 = try H.reg(mfunc, blk_id, .lsl, a.hi, n.lo);
+        const y2 = try H.reg(mfunc, blk_id, .lsr, try H.imm(mfunc, blk_id, .lsr, a.lo, 1), inv);
+        const t_hi = try H.orr(mfunc, blk_id, x1, y2);
+        try H.sel(mfunc, blk_id, dst.lo, big, zero, t_lo);
+        try H.sel(mfunc, blk_id, dst.hi, big, t_lo, t_hi);
+    } else {
+        const t_hi = try H.reg(mfunc, blk_id, right, a.hi, n.lo);
+        const x1 = try H.reg(mfunc, blk_id, .lsr, a.lo, n.lo);
+        const y2 = try H.reg(mfunc, blk_id, .lsl, try H.imm(mfunc, blk_id, .lsl, a.hi, 1), inv);
+        const t_lo = try H.orr(mfunc, blk_id, x1, y2);
+        const fill = if (hop == .ashr) try H.imm(mfunc, blk_id, .asr, a.hi, 63) else zero;
+        try H.sel(mfunc, blk_id, dst.lo, big, t_hi, t_lo);
+        try H.sel(mfunc, blk_id, dst.hi, big, fill, t_hi);
+    }
 }
 
 fn emitSub128Expanded(mfunc: *mir.MFunction, blk_id: mir.MBlockId, dst: I128Pair, a: I128Pair, b: I128Pair) !void {
@@ -1295,6 +1427,8 @@ pub fn selectFunction(
                         switch (hir_op) {
                             .add => try emitAdd128Expanded(&mfunc, cur_mblk, dst_p, a_p, b_p),
                             .sub => try emitSub128Expanded(&mfunc, cur_mblk, dst_p, a_p, b_p),
+                            .mul => try emitMul128(&mfunc, cur_mblk, dst_p, a_p, b_p),
+                            .shl, .lshr, .ashr => try emitShift128(&mfunc, cur_mblk, hir_op, dst_p, a_p, b_p, ops[1]),
                             .bit_and, .bit_or, .bit_xor => {
                                 const aop: AArch64Op = switch (hir_op) {
                                     .bit_and => .and64,

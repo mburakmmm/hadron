@@ -51,7 +51,7 @@ const A64SchedPolicy = struct {
         return switch (a) {
             .ldr8, .ldr16, .ldr32, .ldr64, .ldrf32, .ldrf64, .ldr128 => .{ .latency = cpu.load_lat, .mem = .load },
             .str8, .str16, .str32, .str64, .strf32, .strf64, .str128 => .{ .latency = cpu.store_lat, .mem = .store },
-            .mul32, .mul64, .msub32, .msub64, .madd32, .madd64 => .{ .latency = cpu.int_mul_lat },
+            .mul32, .mul64, .msub32, .msub64, .madd32, .madd64, .umulh64 => .{ .latency = cpu.int_mul_lat },
             .sdiv32, .sdiv64, .udiv32, .udiv64 => .{ .latency = cpu.int_div_lat },
             .fadd32, .fadd64, .fsub32, .fsub64, .fmin32, .fmin64, .fmax32, .fmax64, .fminnm32, .fminnm64, .fmaxnm32, .fmaxnm64, .frintm32, .frintm64, .frintp32, .frintp64, .frintz32, .frintz64, .frintn32, .frintn64, .fcvt_s2d, .fcvt_d2s, .scvtf32, .scvtf64, .ucvtf32, .ucvtf64, .scvtf32_x, .ucvtf32_x, .scvtf64_w, .ucvtf64_w, .fcvtzs32, .fcvtzs64, .fcvtzu32, .fcvtzu64, .fcvtzs_sat32, .fcvtzs_sat64, .fcvtzu_sat32, .fcvtzu_sat64 => .{ .latency = cpu.fp_alu_lat },
             .fmul32, .fmul64 => .{ .latency = cpu.fp_mul_lat },
@@ -98,6 +98,7 @@ const X64SchedPolicy = struct {
                 else => .{ .latency = cpu.vec_alu_lat },
             } else .{ .latency = cpu.vec_alu_lat },
             .vbin, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsplat, .vextract, .vinsert, .ysplit, .yjoin, .vlanecopy, .vcanon_const => .{ .latency = cpu.vec_alu_lat },
+            .mul_wide => .{ .latency = cpu.int_mul_lat },
             .load_in_stack, .store_out_stack, .guard, .divrem, .ovf, .sat, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
             else => .{ .latency = cpu.int_alu_lat },
         };
@@ -3596,5 +3597,145 @@ test "P1.3 regression: readonly globals holding symbol addresses are emitted out
         try std.testing.expectEqual(@as(u32, 2), seen);
         // The table's relocations must not target a read-only section.
         for (img.fixups.items) |fx| try std.testing.expect(img.sections.items[fx.section_index].kind != .rodata);
+    }
+}
+
+test "P6.0b native i128 mul/shl/lshr/ashr: AArch64 execution against clang __int128 (values and >= 128 traps); all P0 targets select at O0-Oz" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @i128t
+        \\func @m(%pa: ptr, %pb: ptr, %po: ptr) -> void [cc(c), export] {
+        \\entry:
+        \\    %a = load.i128 %pa [align(16)]
+        \\    %b = load.i128 %pb [align(16)]
+        \\    %r = mul %a, %b
+        \\    store %po, %r [align(16)]
+        \\    ret
+        \\}
+        \\func @sl(%pa: ptr, %pb: ptr, %po: ptr) -> void [cc(c), export] {
+        \\entry:
+        \\    %a = load.i128 %pa [align(16)]
+        \\    %b = load.i128 %pb [align(16)]
+        \\    %r = shl %a, %b
+        \\    store %po, %r [align(16)]
+        \\    ret
+        \\}
+        \\func @sr(%pa: ptr, %pb: ptr, %po: ptr) -> void [cc(c), export] {
+        \\entry:
+        \\    %a = load.i128 %pa [align(16)]
+        \\    %b = load.i128 %pb [align(16)]
+        \\    %r = lshr %a, %b
+        \\    store %po, %r [align(16)]
+        \\    ret
+        \\}
+        \\func @sa(%pa: ptr, %pb: ptr, %po: ptr) -> void [cc(c), export] {
+        \\entry:
+        \\    %a = load.i128 %pa [align(16)]
+        \\    %b = load.i128 %pb [align(16)]
+        \\    %r = ashr %a, %b
+        \\    store %po, %r [align(16)]
+        \\    ret
+        \\}
+        \\func @k(%pa: ptr, %po: ptr) -> void [cc(c), export] {
+        \\entry:
+        \\    %a = load.i128 %pa [align(16)]
+        \\    %r0 = shl %a, 3
+        \\    %q0 = ptrindex.i128 %po, 0
+        \\    store %q0, %r0 [align(16)]
+        \\    %r1 = shl %a, 64
+        \\    %q1 = ptrindex.i128 %po, 1
+        \\    store %q1, %r1 [align(16)]
+        \\    %r2 = shl %a, 100
+        \\    %q2 = ptrindex.i128 %po, 2
+        \\    store %q2, %r2 [align(16)]
+        \\    %r3 = lshr %a, 1
+        \\    %q3 = ptrindex.i128 %po, 3
+        \\    store %q3, %r3 [align(16)]
+        \\    %r4 = lshr %a, 64
+        \\    %q4 = ptrindex.i128 %po, 4
+        \\    store %q4, %r4 [align(16)]
+        \\    %r5 = lshr %a, 127
+        \\    %q5 = ptrindex.i128 %po, 5
+        \\    store %q5, %r5 [align(16)]
+        \\    %r6 = ashr %a, 5
+        \\    %q6 = ptrindex.i128 %po, 6
+        \\    store %q6, %r6 [align(16)]
+        \\    %r7 = ashr %a, 64
+        \\    %q7 = ptrindex.i128 %po, 7
+        \\    store %q7, %r7 [align(16)]
+        \\    %r8 = ashr %a, 100
+        \\    %q8 = ptrindex.i128 %po, 8
+        \\    store %q8, %r8 [align(16)]
+        \\    %r9 = ashr %a, 0
+        \\    %q9 = ptrindex.i128 %po, 9
+        \\    store %q9, %r9 [align(16)]
+        \\    ret
+        \\}
+    ;
+    const driver =
+        \\#include <stdio.h>
+        \\#include <stdint.h>
+        \\#include <string.h>
+        \\typedef unsigned __int128 u128; typedef __int128 s128;
+        \\void m(const u128*,const u128*,u128*); void sl(const u128*,const u128*,u128*); void sr(const u128*,const u128*,u128*); void sa(const u128*,const u128*,u128*); void k(const u128*,u128*);
+        \\static uint64_t st=0x9E3779B97F4A7C15ull; static uint64_t rnd(void){st^=st<<13;st^=st>>7;st^=st<<17;return st;}
+        \\
+        \\#include <signal.h>
+        \\#include <unistd.h>
+        \\#include <sys/wait.h>
+        \\static int trap_checks(void){ int bad=0; u128 cs[4]={128,129,(u128)1<<64,~(u128)0};
+        \\ for(int f=0;f<3;f++) for(int i=0;i<4;i++){ pid_t p=fork(); if(p==0){ _Alignas(16) u128 a=5,o; u128 s=cs[i]; if(f==0)sl(&a,&s,&o); else if(f==1)sr(&a,&s,&o); else sa(&a,&s,&o); _exit(0);} int st; waitpid(p,&st,0); if(!WIFSIGNALED(st)||WTERMSIG(st)!=SIGTRAP){bad++; printf("no trap f=%d i=%d\n",f,i);} }
+        \\ return bad; }
+        \\int main(void){ int bad=trap_checks(); long n=12;
+        \\ _Alignas(16) u128 a,b,o; _Alignas(16) u128 ko[10];
+        \\ for(int it=0;it<200000;it++){
+        \\  a=((u128)rnd()<<64)|rnd(); if(it%7==0) a=(u128)(s128)(int64_t)rnd(); if(it%11==0) a=~(u128)0>>(rnd()%128);
+        \\  b=((u128)rnd()<<64)|rnd(); if(it%3==0) b=rnd(); if(it%5==0) b=(u128)(int64_t)rnd();
+        \\  m(&a,&b,&o); if(o!=a*b){bad++;} n++;
+        \\  u128 s=rnd()%128; sl(&a,&s,&o); if(o!=(a<<s))bad++; sr(&a,&s,&o); if(o!=(a>>s))bad++; sa(&a,&s,&o); if(o!=(u128)((s128)a>>s))bad++; n+=3;
+        \\  k(&a,ko); int ks[10]={3,64,100,1,64,127,5,64,100,0}; for(int i=0;i<10;i++){u128 e= i<3? a<<ks[i] : i<6? a>>ks[i] : (u128)((s128)a>>ks[i]); if(ko[i]!=e)bad++; n++;}
+        \\ }
+        \\ for(int s=0;s<128;s++){ a=((u128)0x8123456789abcdefull<<64)|0xfedcba9876543210ull; u128 ss=s; sl(&a,&ss,&o); if(o!=(a<<s))bad++; sr(&a,&ss,&o); if(o!=(a>>s))bad++; sa(&a,&ss,&o); if(o!=(u128)((s128)a>>s))bad++; n+=3;}
+        \\ printf("checks=%ld bad=%d\n",n,bad); return bad!=0;}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| {
+        for (0..6) |lvl| {
+            const obj = try compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &mod, .{ .opt_level = @intCast(lvl) });
+            alloc.free(obj);
+        }
+    }
+    if (builtin.os.tag != .macos or builtin.cpu.arch != .aarch64) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "driver.c", .data = driver });
+    const t = target_mod.Target.aarch64_macos;
+    for ([_]u8{ 0, 2, 3 }) |lvl| {
+        const obj = try compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &mod, .{ .opt_level = lvl });
+        defer alloc.free(obj);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "i128.o", .data = obj });
+        const cc_res = try std.process.run(alloc, std.testing.io, .{ .argv = &.{ "/usr/bin/cc", "-O1", "driver.c", "i128.o", "-o", "i128" }, .cwd = .{ .dir = tmp.dir } });
+        defer alloc.free(cc_res.stdout);
+        defer alloc.free(cc_res.stderr);
+        try std.testing.expect(cc_res.term == .exited and cc_res.term.exited == 0);
+        const run_res = try std.process.run(alloc, std.testing.io, .{ .argv = &.{"./i128"}, .cwd = .{ .dir = tmp.dir } });
+        defer alloc.free(run_res.stdout);
+        defer alloc.free(run_res.stderr);
+        if (!(run_res.term == .exited and run_res.term.exited == 0)) {
+            std.debug.print("i128 O{d}: {s}\n", .{ lvl, run_res.stdout });
+            return error.TestUnexpectedResult;
+        }
+        try std.testing.expect(std.mem.indexOf(u8, run_res.stdout, "bad=0") != null);
     }
 }

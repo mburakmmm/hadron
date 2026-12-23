@@ -1,0 +1,299 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "https://hadron.dev/schemas/bench_report.json",
+ "title": "Hadron benchmark report (M05P/P6.0a measurement contract)",
+ "description": "Reports of `zig build bench-runtime` and `zig build bench-compile`. Protocol (ROADMAP P6.0a): ReleaseFast builds; >= 5 runs per sample, medians; comparisons use >= 2 interleaved base/current rounds and count a difference only when every round agrees beyond max(3 %, 2 x the host's stored self-vs-self noise) (benchmarks/perf_gate_policy.json); a target is declared met only after 3 rounds on a checkpoint; Linux runs pinned with taskset, macOS and Windows recorded as unpinned.",
+ "oneOf": [
+  {
+   "$ref": "#/$defs/runtime_report"
+  },
+  {
+   "$ref": "#/$defs/compile_report"
+  }
+ ],
+ "$defs": {
+  "environment": {
+   "type": "object",
+   "required": [
+    "host",
+    "os",
+    "os_version",
+    "cpu_model",
+    "logical_cpus",
+    "power",
+    "governor",
+    "pinning",
+    "load",
+    "hadron_commit",
+    "hadron_dirty",
+    "tools"
+   ],
+   "properties": {
+    "host": {
+     "type": "string"
+    },
+    "os": {
+     "type": "string",
+     "description": "Zig OS tag; `linux-wsl2` for WSL2 kernels"
+    },
+    "os_version": {
+     "type": "string"
+    },
+    "cpu_model": {
+     "type": "string"
+    },
+    "logical_cpus": {
+     "type": "integer",
+     "minimum": 0
+    },
+    "power": {
+     "type": "string",
+     "description": "macOS: power source and lowpowermode; Windows: active power scheme; `unavailable` when it cannot be read"
+    },
+    "governor": {
+     "type": "string",
+     "description": "Linux cpufreq scaling governor of cpu0, `unavailable` where not exposed (e.g. WSL2)"
+    },
+    "pinning": {
+     "type": "string",
+     "description": "`cpus <list>` when the process affinity is narrower than all CPUs, otherwise `unpinned ...`"
+    },
+    "hadron_commit": {
+     "type": "string"
+    },
+    "hadron_dirty": {
+     "type": "boolean"
+    },
+    "tools": {
+     "$ref": "#/$defs/tools"
+    },
+    "load": {
+     "type": "string",
+     "description": "host load when the report started, fraction of capacity: Linux/macOS 1-minute load average / logical CPUs, Windows LoadPercentage / 100; tools/perf_gate.sh refuses to start above its -L limit (default 0.25)"
+    }
+   }
+  },
+  "tools": {
+   "type": "object",
+   "required": [
+    "cc",
+    "llc",
+    "cranelift_ref",
+    "qbe"
+   ],
+   "properties": {
+    "cc": {
+     "type": "string"
+    },
+    "llc": {
+     "type": "string"
+    },
+    "cranelift_ref": {
+     "type": "string"
+    },
+    "qbe": {
+     "type": "string"
+    }
+   }
+  },
+  "runtime_report": {
+   "type": "object",
+   "required": [
+    "report_schema",
+    "environment",
+    "suite",
+    "suite_version",
+    "zig_version",
+    "hadron_build_mode",
+    "target",
+    "cpu",
+    "reference_compiler",
+    "reference_flags",
+    "runs",
+    "levels"
+   ],
+   "properties": {
+    "report_schema": {
+     "const": "hadron-bench-report/1"
+    },
+    "environment": {
+     "$ref": "#/$defs/environment"
+    },
+    "suite": {
+     "const": "bench-runtime"
+    },
+    "kernel_set": {
+     "enum": [
+      "dev",
+      "heldout"
+     ],
+     "description": "P6.0b: dev = tuned runtime suite; heldout = sealed set, measured only at checkpoints. Absent in reports before P6.0b (= dev). Reports of different sets are never compared."
+    },
+    "suite_version": {
+     "type": "integer"
+    },
+    "zig_version": {
+     "type": "string"
+    },
+    "hadron_build_mode": {
+     "type": "string"
+    },
+    "target": {
+     "type": "string"
+    },
+    "cpu": {
+     "type": "string"
+    },
+    "reference_compiler": {
+     "type": "string"
+    },
+    "reference_flags": {
+     "type": "string"
+    },
+    "runs": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "levels": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/runtime_level"
+     }
+    }
+   }
+  },
+  "runtime_level": {
+   "type": "object",
+   "required": [
+    "opt_level",
+    "obj_bytes",
+    "cases",
+    "group_geomean",
+    "overall_geomean"
+   ],
+   "properties": {
+    "opt_level": {
+     "enum": [
+      "o0",
+      "o1",
+      "o2",
+      "o3",
+      "os",
+      "oz"
+     ]
+    },
+    "cases": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/runtime_case"
+     }
+    },
+    "overall_geomean": {
+     "type": "number",
+     "exclusiveMinimum": 0
+    }
+   }
+  },
+  "runtime_case": {
+   "type": "object",
+   "required": [
+    "name",
+    "group",
+    "hadron_ns",
+    "reference_ns",
+    "ratio",
+    "hadron_spread",
+    "code_hash"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "hadron_ns": {
+     "type": "number",
+     "exclusiveMinimum": 0
+    },
+    "reference_ns": {
+     "type": "number",
+     "exclusiveMinimum": 0
+    },
+    "ratio": {
+     "type": "number"
+    },
+    "hadron_spread": {
+     "type": "number",
+     "minimum": 0
+    },
+    "code_hash": {
+     "type": "string",
+     "pattern": "^([0-9a-f]{16})?$"
+    }
+   }
+  },
+  "compile_report": {
+   "type": "object",
+   "required": [
+    "report_schema",
+    "environment",
+    "suite",
+    "corpus_version",
+    "zig_version",
+    "hadron_build_mode",
+    "host_arch",
+    "host_os",
+    "samples",
+    "results"
+   ],
+   "properties": {
+    "report_schema": {
+     "const": "hadron-bench-report/1"
+    },
+    "environment": {
+     "$ref": "#/$defs/environment"
+    },
+    "suite": {
+     "const": "bench-compile"
+    },
+    "samples": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "results": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/compile_result"
+     }
+    }
+   }
+  },
+  "compile_result": {
+   "type": "object",
+   "required": [
+    "target",
+    "opt_level",
+    "e2e_median_ns",
+    "e2e_min_ns",
+    "e2e_max_ns",
+    "phases_median_ns",
+    "peak_heap_bytes",
+    "code_bytes",
+    "functions"
+   ],
+   "properties": {
+    "target": {
+     "type": "string"
+    },
+    "opt_level": {
+     "enum": [
+      "o0",
+      "o1",
+      "o2",
+      "o3",
+      "os",
+      "oz"
+     ]
+    }
+   }
+  }
+ }
+}

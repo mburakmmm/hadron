@@ -55,9 +55,11 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "iv_data")) return "iv_data_driver.c";
     if (std.mem.eql(u8, fixture, "narrow_abi")) return "narrow_abi_driver.c";
     if (std.mem.eql(u8, fixture, "wide_ops")) return "wide_ops_driver.c";
+    if (std.mem.eql(u8, fixture, "int128_mulshift")) return "int128_mulshift_driver.c";
     if (std.mem.eql(u8, fixture, "fuzz")) return "fuzz_driver.c";
     if (std.mem.eql(u8, fixture, "fuzz_x86")) return "fuzz_x86_driver.c";
     if (std.mem.eql(u8, fixture, "fuzz_x86_sse2")) return "fuzz_x86_sse2_driver.c";
+    if (std.mem.eql(u8, fixture, "heldout")) return "heldout_driver.c";
     unreachable;
 }
 
@@ -105,6 +107,11 @@ pub fn main(init: std.process.Init) !void {
     const wide_driver = try cwd.readFileAlloc(io, "tests/fixtures/wide_ops_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(wide_driver);
     try out.writeFile(io, .{ .sub_path = "wide_ops_driver.c", .data = wide_driver });
+    const i128_src = try cwd.readFileAlloc(io, "tests/fixtures/int128_mulshift.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(i128_src);
+    const i128_driver = try cwd.readFileAlloc(io, "tests/fixtures/int128_mulshift_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(i128_driver);
+    try out.writeFile(io, .{ .sub_path = "int128_mulshift_driver.c", .data = i128_driver });
     const addr_src = try cwd.readFileAlloc(io, "tests/fixtures/addr_imm.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(addr_src);
     const addr_driver = try cwd.readFileAlloc(io, "tests/fixtures/addr_imm_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -145,6 +152,24 @@ pub fn main(init: std.process.Init) !void {
     const nabi_driver = try cwd.readFileAlloc(io, "tests/fixtures/narrow_abi_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(nabi_driver);
     try out.writeFile(io, .{ .sub_path = "narrow_abi_driver.c", .data = nabi_driver });
+    // P6.0b sealed held-out set: one self-contained check-only driver = the runtime-suite harness
+    // with the held-out cases file inlined, then the C references.
+    const ho_src = try cwd.readFileAlloc(io, "benchmarks/heldout/suite.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(ho_src);
+    {
+        const harness = try cwd.readFileAlloc(io, "benchmarks/runtime_suite_driver.c", allocator, .limited(limits.max_input_bytes));
+        defer allocator.free(harness);
+        const cases = try cwd.readFileAlloc(io, "benchmarks/heldout/cases.h", allocator, .limited(limits.max_input_bytes));
+        defer allocator.free(cases);
+        const ref = try cwd.readFileAlloc(io, "benchmarks/heldout/ref.c", allocator, .limited(limits.max_input_bytes));
+        defer allocator.free(ref);
+        const inlined = try std.mem.replaceOwned(u8, allocator, harness, "#include \"cases.h\"", cases);
+        defer allocator.free(inlined);
+        if (inlined.len == harness.len) return error.HeldoutDriverIncludeMissing;
+        const drv = try std.mem.concat(allocator, u8, &.{ "#define HB_CHECK_ONLY 1\n", inlined, "\n#undef C\n#undef DECL\n", ref });
+        defer allocator.free(drv);
+        try out.writeFile(io, .{ .sub_path = "heldout_driver.c", .data = drv });
+    }
 
     const Target = hadron.target.descriptor.Target;
     const targets = [_]Target{ Target.x86_64_linux, Target.x86_64_windows, Target.aarch64_linux, Target.aarch64_macos };
@@ -207,11 +232,13 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "if_conv", .src = ic_src },
                     .{ .name = "iv_data", .src = ivd_src },
                     .{ .name = "narrow_abi", .src = nabi_src },
+                    .{ .name = "int128_mulshift", .src = i128_src },
                     .{ .name = "fuzz", .src = fuzz_srcs[0], .arch = .aarch64 },
                     .{ .name = "fuzz_x86", .src = fuzz_srcs[1], .arch = .x86_64 },
                     .{ .name = "fuzz_x86_sse2", .src = fuzz_srcs[2], .arch = .x86_64 },
                     // i128 pairs, f16/bf16 patterns and 256-bit vectors (SSE2 halves / AVX2 ymm).
                     .{ .name = "wide_ops", .src = wide_src, .arch = .x86_64 },
+                    .{ .name = "heldout", .src = ho_src },
                     .{ .name = "avx2_vec", .src = avx2_src },
                 };
                 // 256-bit HIR vectors are emitted only where the CPU profile enables AVX2.

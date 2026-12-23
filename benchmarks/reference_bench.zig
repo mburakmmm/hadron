@@ -10,7 +10,7 @@
 //! backend cannot express are listed with the reason and skipped for that backend only.
 //!
 //! Usage: `zig build bench-reference -Doptimize=ReleaseFast -- [--runs N] [--compile-runs N]
-//! [--out FILE] [--keep DIR]`. Environment: `HADRON_BENCH_CC` (default /usr/bin/cc),
+//! [--suite dev|heldout] [--out FILE] [--keep DIR]`. Environment: `HADRON_BENCH_CC` (default /usr/bin/cc),
 //! `HADRON_BENCH_LLVM_CLANG`, `HADRON_BENCH_CRANELIFT`, `HADRON_BENCH_QBE`, `HADRON_BENCH_HADRON`
 //! (CLI path, default zig-out/bin/hadron). Executes on macOS and Linux hosts.
 
@@ -21,10 +21,8 @@ const rexport = @import("reference_export.zig");
 
 const OptLevel = hadron.opt.pipeline.OptLevel;
 
-const suite_hir = @embedFile("runtime_suite.hir");
-const suite_ref_c = @embedFile("runtime_suite_ref.c");
+const suites_mod = @import("suites.zig");
 const suite_driver_c = @embedFile("runtime_suite_driver.c");
-const suite_version = 1;
 
 const Timed = struct { out: []u8, ns: u64 };
 
@@ -81,6 +79,7 @@ pub fn main(init: std.process.Init) !void {
     var compile_runs: usize = 5;
     var out_path: ?[]const u8 = null;
     var keep_dir: ?[]const u8 = null;
+    var suite: *const suites_mod.Suite = &suites_mod.suites[0];
     var ai: usize = 1;
     while (ai < args.len) : (ai += 2) {
         if (ai + 1 >= args.len) return error.InvalidArgument;
@@ -92,6 +91,11 @@ pub fn main(init: std.process.Init) !void {
             compile_runs = try std.fmt.parseInt(usize, v, 10);
         } else if (std.mem.eql(u8, a, "--out")) {
             out_path = v;
+        } else if (std.mem.eql(u8, a, "--suite")) {
+            suite = suites_mod.find(v) orelse {
+                std.debug.print("bench-reference: unknown suite {s} (dev, heldout)\n", .{v});
+                return error.InvalidArgument;
+            };
         } else if (std.mem.eql(u8, a, "--keep")) {
             keep_dir = v;
         } else {
@@ -114,9 +118,10 @@ pub fn main(init: std.process.Init) !void {
         d.close(io);
         if (keep_dir == null) cwd.deleteTree(io, tmp_rel) catch {};
     }
-    try d.writeFile(io, .{ .sub_path = "ref.c", .data = suite_ref_c });
+    try d.writeFile(io, .{ .sub_path = "ref.c", .data = suite.ref_c });
     try d.writeFile(io, .{ .sub_path = "driver.c", .data = suite_driver_c });
-    try d.writeFile(io, .{ .sub_path = "suite.hir", .data = suite_hir });
+    try d.writeFile(io, .{ .sub_path = "cases.h", .data = suite.cases_h });
+    try d.writeFile(io, .{ .sub_path = "suite.hir", .data = suite.hir });
     gpa.free((try runTimed(gpa, io, d, &.{ cc, "-O2", "-ffp-contract=off", "-c", "ref.c", "-o", "ref.o" })).out);
     gpa.free((try runTimed(gpa, io, d, &.{ cc, "-O2", "-c", "driver.c", "-o", "driver.o" })).out);
 
@@ -125,7 +130,7 @@ pub fn main(init: std.process.Init) !void {
     defer ctx.deinit() catch {};
     var diags = hadron.diag.DiagnosticBag.init(gpa, 64);
     defer diags.deinit();
-    var mod = try hadron.hir.parser.parse(&ctx, suite_hir, &diags);
+    var mod = try hadron.hir.parser.parse(&ctx, suite.hir, &diags);
     defer mod.deinit();
     try hadron.hir.verifier.verify(&mod, &diags, .{});
 
@@ -141,7 +146,7 @@ pub fn main(init: std.process.Init) !void {
             defer c2.deinit() catch {};
             var d2 = hadron.diag.DiagnosticBag.init(gpa, 64);
             defer d2.deinit();
-            var m2 = try hadron.hir.parser.parse(&c2, suite_hir, &d2);
+            var m2 = try hadron.hir.parser.parse(&c2, suite.hir, &d2);
             defer m2.deinit();
             try hadron.hir.verifier.verify(&m2, &d2, .{});
             _ = try hadron.opt.pipeline.runWithFeatures(gpa, &m2, tgt, tf, lvl, null);
@@ -280,7 +285,7 @@ pub fn main(init: std.process.Init) !void {
         try d.writeFile(io, .{ .sub_path = "omit.c", .data = omit_c.written() });
         const obj_name = try std.fmt.allocPrint(arena, "{s}.o", .{cfg.label});
         const bin = try std.fmt.allocPrint(arena, "./bin_{s}", .{cfg.label});
-        gpa.free((try runTimed(gpa, io, d, &.{ cc, "-O2", "driver.o", obj_name, "ref.o", "omit.c", "-o", bin[2..] })).out);
+        gpa.free((try runTimed(gpa, io, d, &.{ cc, "-O2", "ref.o", obj_name, "omit.c", "driver.o", "-o", bin[2..] })).out);
         var run_argv: std.ArrayList([]const u8) = .empty;
         try run_argv.append(arena, bin);
         try run_argv.appendSlice(arena, skip.items);
@@ -320,7 +325,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("bench-reference: {s}: {d} cases checked and timed, {d} skipped\n", .{ cfg.label, cfg.cases.len, skip.items.len });
     }
 
-    try report(arena, io, configs.items, tgt, cc, cli_ns, out_path);
+    try report(arena, io, suite, configs.items, tgt, cc, cli_ns, out_path);
 }
 
 fn findCase(cfg: *const Config, name: []const u8) ?CaseResult {
@@ -328,13 +333,14 @@ fn findCase(cfg: *const Config, name: []const u8) ?CaseResult {
     return null;
 }
 
-fn report(arena: std.mem.Allocator, io: std.Io, configs: []const Config, tgt: hadron.target.descriptor.Target, cc: []const u8, cli_ns: ?u64, out_path: ?[]const u8) !void {
+fn report(arena: std.mem.Allocator, io: std.Io, suite: *const suites_mod.Suite, configs: []const Config, tgt: hadron.target.descriptor.Target, cc: []const u8, cli_ns: ?u64, out_path: ?[]const u8) !void {
     const h2 = &configs[0]; // hadron_o2
     var json: std.Io.Writer.Allocating = .init(arena);
     const w = &json.writer;
     try w.print(
         \\{{
         \\  "suite": "bench-reference",
+        \\  "kernel_set": "{s}",
         \\  "suite_version": {d},
         \\  "zig_version": "{s}",
         \\  "hadron_build_mode": "{s}",
@@ -345,7 +351,7 @@ fn report(arena: std.mem.Allocator, io: std.Io, configs: []const Config, tgt: ha
         \\  "hadron_cli_o2_compile_ms": {d:.3},
         \\  "configs": [
         \\
-    , .{ suite_version, builtin.zig_version_string, @tagName(builtin.mode), tgt.canonical_triple, cc, if (cli_ns) |n| @as(f64, @floatFromInt(n)) / 1e6 else -1 });
+    , .{ suite.name, suite.version, builtin.zig_version_string, @tagName(builtin.mode), tgt.canonical_triple, cc, if (cli_ns) |n| @as(f64, @floatFromInt(n)) / 1e6 else -1 });
     std.debug.print("\n{s:<16} {s:>11} {s:>9} {s:>7} {s:>9} {s:>12}\n", .{ "config", "compile_ms", "obj_B", "cases", "geo_ratio", "vs_hadronO2" });
     for (configs, 0..) |*cfg, ci| {
         const comma = if (ci + 1 < configs.len) "," else "";

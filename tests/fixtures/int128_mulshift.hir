@@ -1,0 +1,110 @@
+hir 0.1
+module @int128_mulshift
+
+; M05P/P6.0b: native i128 mul and shl/lshr/ashr (AArch64 umulh/madd + register shifts, x86-64
+; mul rdx:rax + in-range shifts). Values are little-endian u64 word pairs; the oracle in
+; int128_mulshift_driver.c computes them with portable 64-bit arithmetic.
+
+func @m128(%pa: ptr<host>, %pb: ptr<host>, %po: ptr<host>) -> void [cc(c), export] {
+entry:
+    %a = load.i128 %pa [align(8)]
+    %b = load.i128 %pb [align(8)]
+    %r = mul %a, %b
+    store %po, %r [align(8)]
+    ret
+}
+
+func @shl128(%pa: ptr<host>, %pb: ptr<host>, %po: ptr<host>) -> void [cc(c), export] {
+entry:
+    %a = load.i128 %pa [align(8)]
+    %b = load.i128 %pb [align(8)]
+    %r = shl %a, %b
+    store %po, %r [align(8)]
+    ret
+}
+
+func @lshr128(%pa: ptr<host>, %pb: ptr<host>, %po: ptr<host>) -> void [cc(c), export] {
+entry:
+    %a = load.i128 %pa [align(8)]
+    %b = load.i128 %pb [align(8)]
+    %r = lshr %a, %b
+    store %po, %r [align(8)]
+    ret
+}
+
+func @ashr128(%pa: ptr<host>, %pb: ptr<host>, %po: ptr<host>) -> void [cc(c), export] {
+entry:
+    %a = load.i128 %pa [align(8)]
+    %b = load.i128 %pb [align(8)]
+    %r = ashr %a, %b
+    store %po, %r [align(8)]
+    ret
+}
+
+; Literal amounts (static expansion): out[i] for the amounts listed in the driver.
+func @kshift128(%pa: ptr<host>, %po: ptr<host>) -> void [cc(c), export] {
+entry:
+    %a = load.i128 %pa [align(8)]
+    %r0 = shl %a, 1
+    %q0 = ptrindex.i128 %po, 0
+    store %q0, %r0 [align(8)]
+    %r1 = shl %a, 63
+    %q1 = ptrindex.i128 %po, 1
+    store %q1, %r1 [align(8)]
+    %r2 = shl %a, 64
+    %q2 = ptrindex.i128 %po, 2
+    store %q2, %r2 [align(8)]
+    %r3 = shl %a, 65
+    %q3 = ptrindex.i128 %po, 3
+    store %q3, %r3 [align(8)]
+    %r4 = shl %a, 127
+    %q4 = ptrindex.i128 %po, 4
+    store %q4, %r4 [align(8)]
+    %r5 = lshr %a, 1
+    %q5 = ptrindex.i128 %po, 5
+    store %q5, %r5 [align(8)]
+    %r6 = lshr %a, 63
+    %q6 = ptrindex.i128 %po, 6
+    store %q6, %r6 [align(8)]
+    %r7 = lshr %a, 64
+    %q7 = ptrindex.i128 %po, 7
+    store %q7, %r7 [align(8)]
+    %r8 = lshr %a, 100
+    %q8 = ptrindex.i128 %po, 8
+    store %q8, %r8 [align(8)]
+    %r9 = ashr %a, 1
+    %q9 = ptrindex.i128 %po, 9
+    store %q9, %r9 [align(8)]
+    %r10 = ashr %a, 64
+    %q10 = ptrindex.i128 %po, 10
+    store %q10, %r10 [align(8)]
+    %r11 = ashr %a, 127
+    %q11 = ptrindex.i128 %po, 11
+    store %q11, %r11 [align(8)]
+    %r12 = ashr %a, 0
+    %q12 = ptrindex.i128 %po, 12
+    store %q12, %r12 [align(8)]
+    ret
+}
+
+; Multiply-accumulate loop: acc = acc * a[i] + (a[i] >> s), exercising pairs across a loop.
+func @macc128(%pa: ptr<host>, %n: i32, %s: i32, %po: ptr<host>) -> void [cc(c), export] {
+entry:
+    %s128 = zext.i128 %s
+    jump lp(0, 1)
+lp(%i: i32, %acc: i128):
+    %more = icmp.slt %i, %n
+    branch %more, body, done
+body:
+    %ix = sext.isize %i
+    %q = ptrindex.i128 %pa, %ix
+    %v = load.i128 %q [align(8)]
+    %m = mul %acc, %v
+    %h = ashr %v, %s128
+    %acc2 = add %m, %h
+    %i1 = add %i, 1
+    jump lp(%i1, %acc2)
+done:
+    store %po, %acc [align(8)]
+    ret
+}

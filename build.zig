@@ -255,6 +255,14 @@ pub fn build(b: *std.Build) void {
     const bench_vec_step = b.step("bench-vec", "Run M05 SIMD kernel suite: Hadron O0..Oz vs host LLVM-based cc -O2 (optional reference)");
     bench_vec_step.dependOn(&b.addRunArtifact(bench_vec_exe).step);
 
+    // M05P/P6.0a: the `environment` block of every benchmark report (schemas/bench_report.json).
+    const bench_env_mod = b.createModule(.{
+        .root_source_file = b.path("benchmarks/bench_env.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = bench_env_mod })).step);
+
     // M05P/P1.2: cold compile-time / per-phase / peak-heap / size benchmark over a frozen corpus.
     const bench_compile_exe = b.addExecutable(.{
         .name = "compile-bench",
@@ -262,7 +270,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("benchmarks/compile_bench.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
+            .imports = &.{ .{ .name = "hadron", .module = hadron_mod }, .{ .name = "bench_env", .module = bench_env_mod } },
         }),
     });
     const bench_compile_run = b.addRunArtifact(bench_compile_exe);
@@ -270,11 +278,31 @@ pub fn build(b: *std.Build) void {
     const bench_compile_step = b.step("bench-compile", "Run the M05P compile-time benchmark: per-phase time, peak heap and size for all P0 targets and O0..Oz (args: [--samples N] [--fixtures DIR] [--out FILE] [--baseline FILE])");
     bench_compile_step.dependOn(&bench_compile_run.step);
 
+    // M05P/P6.0b second tier + P5.4: large-module scaling (100 / 1 k / 10 k functions), determinism
+    // and cross-level differential execution of generated modules.
+    const scale_mod = b.createModule(.{
+        .root_source_file = b.path("benchmarks/scale_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{ .{ .name = "hadron", .module = hadron_mod }, .{ .name = "bench_env", .module = bench_env_mod } },
+    });
+    const bench_scale_run = b.addRunArtifact(b.addExecutable(.{ .name = "scale-bench", .root_module = scale_mod }));
+    bench_scale_run.addPassthruArgs();
+    const bench_scale_step = b.step("bench-scale", "Run the P6.0b/P5.4 large-module benchmark: compile time, peak heap, determinism and cross-level differential execution at 100/1k/10k generated functions (args: [--sizes LIST] [--levels LIST] [--samples N] [--seed S] [--out FILE] [--no-run])");
+    bench_scale_step.dependOn(&bench_scale_run.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/module_gen.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
+    }) })).step);
+
     // M05P/P5.2: performance regression gate over bench-runtime / bench-compile reports.
     const perf_gate_mod = b.createModule(.{
         .root_source_file = b.path("benchmarks/perf_gate.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "bench_env", .module = bench_env_mod }},
     });
     const perf_gate_exe = b.addExecutable(.{ .name = "perf-gate", .root_module = perf_gate_mod });
     const perf_gate_run = b.addRunArtifact(perf_gate_exe);
@@ -290,12 +318,12 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("benchmarks/runtime_bench.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
+            .imports = &.{ .{ .name = "hadron", .module = hadron_mod }, .{ .name = "bench_env", .module = bench_env_mod } },
         }),
     });
     const bench_runtime_run = b.addRunArtifact(bench_runtime_exe);
     bench_runtime_run.addPassthruArgs();
-    const bench_runtime_step = b.step("bench-runtime", "Run the M05P runtime suite: Hadron per level vs host C reference, results checked (args: [--runs N] [--levels o1,o2] [--out FILE] [--baseline FILE])");
+    const bench_runtime_step = b.step("bench-runtime", "Run the M05P runtime suite: Hadron per level vs host C reference, results checked (args: [--runs N] [--levels o1,o2] [--suite dev|heldout] [--out FILE] [--baseline FILE])");
     bench_runtime_step.dependOn(&bench_runtime_run.step);
 
     // M05P/P1.4: the runtime suite through optional external references (LLVM/Cranelift/QBE).
@@ -310,7 +338,7 @@ pub fn build(b: *std.Build) void {
     });
     const bench_reference_run = b.addRunArtifact(bench_reference_exe);
     bench_reference_run.addPassthruArgs();
-    const bench_reference_step = b.step("bench-reference", "Run the M05P runtime suite through Hadron and optional external references (env: HADRON_BENCH_LLVM_CLANG, HADRON_BENCH_CRANELIFT, HADRON_BENCH_QBE; args: [--runs N] [--compile-runs N] [--out FILE] [--keep DIR])");
+    const bench_reference_step = b.step("bench-reference", "Run the M05P runtime suite through Hadron and optional external references (env: HADRON_BENCH_LLVM_CLANG, HADRON_BENCH_CRANELIFT, HADRON_BENCH_QBE; args: [--runs N] [--compile-runs N] [--suite dev|heldout] [--out FILE] [--keep DIR])");
     bench_reference_step.dependOn(&bench_reference_run.step);
 
     // H08: install the timed benchmarks without running them, so they can be cross-compiled

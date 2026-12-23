@@ -392,6 +392,15 @@ pub fn run(
 
                     try inlineCallSite(allocator, mod, caller_idx, bid, pi, iid, callee_idx);
                     caller_growth += callee_sum.inst_count;
+                    // P6.0b (bench-scale): keep the caller's instruction count live. Callers are
+                    // visited bottom-up, so a later caller of this function must see its size after
+                    // this inline, not the size computed before the pass; with the stale count a
+                    // call chain f_k -> f_{k-1} -> ... passed every size check and grew
+                    // exponentially. Upper bound: the cloned body (the call itself is gone). With
+                    // live counts `max_caller_growth_insts` bounds every function's growth, so the
+                    // module grows at most linearly. `block_count` (the `max_callee_blocks` shape
+                    // limit) deliberately stays the callee's own pre-pass CFG size.
+                    cg.summaries[caller_idx].inst_count += callee_sum.inst_count;
                     total_inlines += 1;
                     any_changed = true;
                     _ = mod.bumpRevision();
@@ -562,4 +571,102 @@ test "H07 size mode inlines only callees no larger than their call sequence; def
             try std.testing.expectEqual(rb.status.returned[0].i64_val, ro.status.returned[0].i64_val);
         }
     }
+}
+
+test "P6.0b inliner: a call chain sees callee sizes after earlier inlines (no exponential growth)" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const target_mod = @import("../target/target.zig");
+    const interp = @import("../interp/interp.zig");
+
+    // @c0..@c11: single-block functions, each calls its predecessor twice; 6 own instructions.
+    // With a stale count every callee looks 6 instructions large, every site is inlined and @c11
+    // grows to ~2^11 bodies.
+    var buf: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer buf.deinit();
+    const w = &buf.writer;
+    try w.writeAll("hir 0.1\nmodule @chain\nfunc @c0(%x: i64) -> i64 {\nentry:\n    %a = mul %x, 3\n    %b = add %a, 1\n    ret %b\n}\n");
+    for (1..12) |k| try w.print("func @c{d}(%x: i64) -> i64 {{\nentry:\n    %p = call @c{d}(%x)\n    %q = xor %x, {d}\n    %r = call @c{d}(%q)\n    %s = add %p, %r\n    %t = mul %s, 5\n    ret %t\n}}\n", .{ k, k - 1, k, k - 1 });
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var mod_base = try parser.parse(&ctx, buf.written(), &diags);
+    defer mod_base.deinit();
+    try verifier.verify(&mod_base, &diags, .{});
+    var mod_opt = try parser.parse(&ctx, buf.written(), &diags);
+    defer mod_opt.deinit();
+    try verifier.verify(&mod_opt, &diags, .{});
+
+    // O3 configuration and budget.
+    const cfg: InlineConfig = .{ .max_callee_insts = 64, .max_callee_blocks = 16, .single_site_bonus_insts = 32, .max_caller_growth_insts = 512, .max_inlines_per_module = 128 };
+    var budget = budget_mod.WorkBudget.forOptLevel(3);
+    _ = try run(std.testing.allocator, &mod_opt, cfg, &budget, null);
+    try verifier.verify(&mod_opt, &diags, .{});
+
+    // Every function stays within its own size + the caller growth limit (+ continuation jumps).
+    for (mod_opt.functions.items) |f| {
+        var n: usize = 0;
+        for (f.blocks.items) |blk| {
+            if (!blk.alive) continue;
+            for (blk.insts.items) |iid| {
+                if (f.insts.items[iid.toIndex().?].alive) n += 1;
+            }
+        }
+        try std.testing.expect(n <= 6 + cfg.max_caller_growth_insts + 64);
+    }
+    const tgt = target_mod.Target.aarch64_macos;
+    for ([_]i64{ 0, 7, -3 }) |xv| {
+        var r_b = try interp.runFunction(std.testing.allocator, &mod_base, "c11", &.{.{ .i64_val = @bitCast(xv) }}, .{ .target = tgt });
+        defer r_b.deinit();
+        var r_o = try interp.runFunction(std.testing.allocator, &mod_opt, "c11", &.{.{ .i64_val = @bitCast(xv) }}, .{ .target = tgt });
+        defer r_o.deinit();
+        try std.testing.expectEqual(r_b.status.returned[0].i64_val, r_o.status.returned[0].i64_val);
+    }
+}
+
+test "P6.0b inliner: per-caller growth stays within max_caller_growth_insts" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+
+    // @top calls a 20-instruction helper 40 times (800 instructions if all were inlined).
+    var buf: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer buf.deinit();
+    const w = &buf.writer;
+    try w.writeAll("hir 0.1\nmodule @growth\nfunc @h(%x: i64) -> i64 {\nentry:\n    %v0 = add %x, 1\n");
+    for (1..19) |i| try w.print("    %v{d} = mul %v{d}, {d}\n", .{ i, i - 1, i + 2 });
+    try w.writeAll("    ret %v18\n}\nfunc @top(%x: i64) -> i64 [export] {\nentry:\n    %a0 = call @h(%x)\n");
+    for (1..40) |i| try w.print("    %a{d} = call @h(%a{d})\n", .{ i, i - 1 });
+    try w.writeAll("    ret %a39\n}\n");
+
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, buf.written(), &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const cfg: InlineConfig = .{ .max_callee_insts = 64, .max_callee_blocks = 16, .single_site_bonus_insts = 32, .max_caller_growth_insts = 512, .max_inlines_per_module = 128 };
+    var budget = budget_mod.WorkBudget.forOptLevel(3);
+    try std.testing.expect(try run(std.testing.allocator, &mod, cfg, &budget, null));
+    try verifier.verify(&mod, &diags, .{});
+    const top = &mod.functions.items[1];
+    var n: usize = 0;
+    var calls: usize = 0;
+    for (top.blocks.items) |blk| {
+        if (!blk.alive) continue;
+        for (blk.insts.items) |iid| {
+            const inst = top.insts.items[iid.toIndex().?];
+            if (!inst.alive) continue;
+            n += 1;
+            if (opcodes.fromId(inst.opcode) == .call) calls += 1;
+        }
+    }
+    try std.testing.expect(n <= 41 + cfg.max_caller_growth_insts);
+    try std.testing.expect(calls > 0 and calls < 40);
 }

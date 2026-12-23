@@ -7,23 +7,24 @@
 //! means.
 //!
 //! Usage: `zig build bench-runtime -Doptimize=ReleaseFast -- [--runs N] [--levels o1,o2,...]
-//! [--out FILE] [--baseline FILE]`. Environment (development-only): `HADRON_BENCH_CC` (default
+//! [--suite dev|heldout] [--out FILE] [--baseline FILE]`. `--suite heldout` measures the sealed
+//! P6.0b set (checkpoints only; never tune against it). Environment (development-only): `HADRON_BENCH_CC` (default
 //! `/usr/bin/cc`) and `HADRON_BENCH_CPU` (Hadron CPU profile and the reference's `-march=`).
 //! Executes on macOS and Linux hosts.
 
 const std = @import("std");
+const bench_env = @import("bench_env");
 const builtin = @import("builtin");
 const hadron = @import("hadron");
+const suites_mod = @import("suites.zig");
 
 const OptLevel = hadron.opt.pipeline.OptLevel;
 
-const suite_hir = @embedFile("runtime_suite.hir");
-const suite_ref_c = @embedFile("runtime_suite_ref.c");
 const suite_driver_c = @embedFile("runtime_suite_driver.c");
 
-/// Suite membership version: bump when cases change (baselines are refused across versions).
-const suite_version = 1;
-const groups = [_][]const u8{ "scalar", "branch", "call", "memory", "loop", "fp_simd", "app" };
+const Suite = suites_mod.Suite;
+const suites = suites_mod.suites;
+const max_groups = suites_mod.max_groups;
 
 const CaseRun = struct {
     name: []const u8,
@@ -72,12 +73,13 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
 
-    if (!(builtin.os.tag == .macos or builtin.os.tag == .linux)) {
-        std.debug.print("bench-runtime: native execution is implemented for macOS and Linux hosts only\n", .{});
+    if (!(builtin.os.tag == .macos or builtin.os.tag == .linux or builtin.os.tag == .windows)) {
+        std.debug.print("bench-runtime: native execution is implemented for macOS, Linux and Windows hosts only\n", .{});
         return error.UnsupportedHost;
     }
 
     var runs: usize = 5;
+    var suite: *const Suite = &suites[0];
     var out_path: ?[]const u8 = null;
     var baseline_path: ?[]const u8 = null;
     var levels: std.ArrayList(OptLevel) = .empty;
@@ -94,6 +96,11 @@ pub fn main(init: std.process.Init) !void {
             while (it.next()) |name| try levels.append(arena, parseLevel(name) orelse return error.InvalidArgument);
         } else if (std.mem.eql(u8, a, "--out")) {
             out_path = v;
+        } else if (std.mem.eql(u8, a, "--suite")) {
+            suite = suites_mod.find(v) orelse {
+                std.debug.print("bench-runtime: unknown suite {s} (dev, heldout)\n", .{v});
+                return error.InvalidArgument;
+            };
         } else if (std.mem.eql(u8, a, "--baseline")) {
             baseline_path = v;
         } else {
@@ -109,7 +116,25 @@ pub fn main(init: std.process.Init) !void {
         try hadron.target.features.parseCpuAndFeatures(tgt, cpu, null)
     else
         hadron.target.features.TargetFeatures.baselineFor(tgt);
-    const cc = init.environ_map.get("HADRON_BENCH_CC") orelse "/usr/bin/cc";
+    // Reference/link C compiler: a command prefix (`HADRON_BENCH_CC`, split on spaces). Windows has
+    // no system `cc`; `zig cc` (clang, MinGW-w64 runtime) links Hadron's COFF object natively.
+    // Reference A of the P6 contract is clang: macOS `/usr/bin/cc` is Apple clang; on Linux `cc` is
+    // usually GCC (on the i5 it measured 26 % slower than clang 21 on this suite, inflating every
+    // ratio), so Linux defaults to `clang` and fails clearly when it is missing.
+    const cc_cmd = init.environ_map.get("HADRON_BENCH_CC") orelse switch (builtin.os.tag) {
+        .windows => "zig cc",
+        .linux => "clang",
+        else => "/usr/bin/cc",
+    };
+    var cc_argv: std.ArrayList([]const u8) = .empty;
+    var cc_it = std.mem.tokenizeScalar(u8, cc_cmd, ' ');
+    while (cc_it.next()) |t| try cc_argv.append(arena, t);
+    if (cc_argv.items.len == 0) return error.InvalidArgument;
+    // `zig cc` without `-target` compiles for the host's native CPU; pin it to the baseline of the
+    // object Hadron emits so the reference is not given extra ISA (HADRON_BENCH_CPU adds -march).
+    if (std.mem.endsWith(u8, std.fs.path.stem(cc_argv.items[0]), "zig") and builtin.os.tag == .windows)
+        try cc_argv.appendSlice(arena, &.{ "-target", "x86_64-windows-gnu" });
+    const bin_name = if (builtin.os.tag == .windows) "suite_bin.exe" else "suite_bin";
     const march: ?[]const u8 = if (cpu_env) |cpu| try std.fmt.allocPrint(arena, "-march={s}", .{cpu}) else null;
 
     const tmp_rel = ".zig-cache/bench_runtime_tmp";
@@ -120,23 +145,41 @@ pub fn main(init: std.process.Init) !void {
         d.close(io);
         cwd.deleteTree(io, tmp_rel) catch {};
     }
-    try d.writeFile(io, .{ .sub_path = "ref.c", .data = suite_ref_c });
+    try d.writeFile(io, .{ .sub_path = "ref.c", .data = suite.ref_c });
+    try d.writeFile(io, .{ .sub_path = "cases.h", .data = suite.cases_h });
     try d.writeFile(io, .{ .sub_path = "driver.c", .data = suite_driver_c });
 
     var ref_argv: std.ArrayList([]const u8) = .empty;
-    try ref_argv.appendSlice(arena, &.{ cc, "-O2", "-ffp-contract=off" });
+    try ref_argv.appendSlice(arena, cc_argv.items);
+    try ref_argv.appendSlice(arena, &.{ "-O2", "-ffp-contract=off" });
     if (march) |m| try ref_argv.append(arena, m);
     try ref_argv.appendSlice(arena, &.{ "-c", "ref.c", "-o", "ref.o" });
     gpa.free(try run(gpa, io, d, ref_argv.items));
-    const ver_out = try run(gpa, io, d, &.{ cc, "--version" });
-    defer gpa.free(ver_out);
-    const cc_version = std.mem.trim(u8, ver_out[0 .. std.mem.indexOfScalar(u8, ver_out, '\n') orelse ver_out.len], " \t\r");
+    _ = try bench_env.applyWindowsAffinity(arena, init.environ_map);
+    const env = bench_env.collect(arena, io, init.environ_map, cc_argv.items);
+    const cc_version = env.tool_cc;
+    // Absolute path of the driver binary: Windows resolves a relative argv[0] against the parent's
+    // directory, not the child's cwd.
+    const bin_path = try std.fs.path.join(arena, &.{ try d.realPathFileAlloc(io, ".", arena), bin_name });
+    var link_argv: std.ArrayList([]const u8) = .empty;
+    try link_argv.appendSlice(arena, cc_argv.items);
+    // P6.0b: kernel objects first (reference, then Hadron), driver last, so a change to the driver
+    // never moves kernel code; the reference object is identical across levels and builds.
+    try link_argv.appendSlice(arena, &.{ "-O2", "ref.o", "suite.o", "driver.c", "-o", bin_name });
+    // The held-out references use libm (sqrt; cos/sin for the FFT twiddle table).
+    if (builtin.os.tag == .linux) try link_argv.append(arena, "-lm");
 
     var json: std.Io.Writer.Allocating = .init(arena);
     const w = &json.writer;
     try w.print(
         \\{{
+        \\
+    , .{});
+    try bench_env.writeJson(w, env, "  ");
+    try w.print(
+        \\,
         \\  "suite": "bench-runtime",
+        \\  "kernel_set": "{s}",
         \\  "suite_version": {d},
         \\  "zig_version": "{s}",
         \\  "hadron_build_mode": "{s}",
@@ -149,7 +192,7 @@ pub fn main(init: std.process.Init) !void {
         \\  "scope": "per case: results and output bytes checked vs reference, then each side timed separately for ~20 ms (calibrated repetitions); ns per repetition, median over process runs; ratio = reference / hadron",
         \\  "levels": [
         \\
-    , .{ suite_version, builtin.zig_version_string, @tagName(builtin.mode), tgt.canonical_triple, cpu_env orelse "baseline", cc_version, cc, if (march != null) " " else "", march orelse "", runs });
+    , .{ suite.name, suite.version, builtin.zig_version_string, @tagName(builtin.mode), tgt.canonical_triple, cpu_env orelse "baseline", cc_version, cc_cmd, if (march != null) " " else "", march orelse "", runs });
 
     for (levels.items, 0..) |lvl, li| {
         // Compile the suite at this level.
@@ -157,7 +200,7 @@ pub fn main(init: std.process.Init) !void {
         defer ctx.deinit() catch {};
         var diags = hadron.diag.DiagnosticBag.init(gpa, 64);
         defer diags.deinit();
-        var mod = try hadron.hir.parser.parse(&ctx, suite_hir, &diags);
+        var mod = try hadron.hir.parser.parse(&ctx, suite.hir, &diags);
         defer mod.deinit();
         try hadron.hir.verifier.verify(&mod, &diags, .{});
         _ = try hadron.opt.pipeline.runWithFeatures(gpa, &mod, tgt, tf, lvl, null);
@@ -166,15 +209,16 @@ pub fn main(init: std.process.Init) !void {
         const obj = try hadron.codegen.aot.writeObjectFromImage(gpa, &img);
         defer gpa.free(obj);
         try d.writeFile(io, .{ .sub_path = "suite.o", .data = obj });
-        gpa.free(try run(gpa, io, d, &.{ cc, "-O2", "driver.c", "suite.o", "ref.o", "-o", "suite_bin" }));
+        gpa.free(try run(gpa, io, d, link_argv.items));
 
         var cases: std.ArrayList(CaseRun) = .empty;
         for (0..runs) |_| {
-            const out = try run(gpa, io, d, &.{"./suite_bin"});
+            const out = try run(gpa, io, d, &.{bin_path});
             defer gpa.free(out);
             var lines = std.mem.splitScalar(u8, out, '\n');
             var ci: usize = 0;
-            while (lines.next()) |line| {
+            while (lines.next()) |raw| {
+                const line = std.mem.trimEnd(u8, raw, "\r"); // Windows text-mode stdout: CRLF
                 if (!std.mem.startsWith(u8, line, "case ")) continue;
                 var f = std.mem.tokenizeScalar(u8, line, ' ');
                 _ = f.next();
@@ -194,8 +238,10 @@ pub fn main(init: std.process.Init) !void {
         }
 
         // Per-case medians, group and overall geometric means of the throughput ratio.
-        var group_log: [groups.len]f64 = @splat(0);
-        var group_n: [groups.len]u32 = @splat(0);
+        const groups = suite.groups;
+        if (groups.len > max_groups) return error.TooManyGroups;
+        var group_log: [max_groups]f64 = @splat(0);
+        var group_n: [max_groups]u32 = @splat(0);
         var all_log: f64 = 0;
         try w.print("    {{ \"opt_level\": \"{s}\", \"obj_bytes\": {d}, \"cases\": [\n", .{ lvl.label(), obj.len });
         for (cases.items, 0..) |*c, ci| {
@@ -308,8 +354,10 @@ fn compareBaseline(arena: std.mem.Allocator, io: std.Io, baseline_path: []const 
     const base_src = try std.Io.Dir.cwd().readFileAlloc(io, baseline_path, arena, .limited(64 << 20));
     const base = try std.json.parseFromSliceLeaky(std.json.Value, arena, base_src, .{});
     const cur = try std.json.parseFromSliceLeaky(std.json.Value, arena, current, .{});
-    if (num(base, "suite_version") != num(cur, "suite_version")) {
-        std.debug.print("bench-runtime: baseline suite_version differs; comparison refused\n", .{});
+    const ks_b = if (base.object.get("kernel_set")) |v| v.string else "dev";
+    const ks_c = if (cur.object.get("kernel_set")) |v| v.string else "dev";
+    if (!std.mem.eql(u8, ks_b, ks_c) or num(base, "suite_version") != num(cur, "suite_version")) {
+        std.debug.print("bench-runtime: baseline kernel set or suite_version differs; comparison refused\n", .{});
         return error.BaselineMismatch;
     }
     std.debug.print("\nbench-runtime vs baseline {s} (Hadron ns per repetition; significant beyond max(5%, spread))\n", .{baseline_path});
