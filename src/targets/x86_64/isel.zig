@@ -200,6 +200,9 @@ pub const X86Op = enum(u16) {
     // `imm disp, use index, imm scale_log2` after their MemSize operand.
     /// [def dst, use a, imm AluKind (add/sub/and/or/xor), imm bits, imm i32 value]
     alu_imm,
+    /// [def dst, use a, imm ShiftKind (shl/lshr/ashr/rotl/rotr), imm bits, imm amount]; the selector
+    /// guarantees 0 < amount < bits, rotates only at 32/64 bits. No trap check, rcx is untouched.
+    shift_imm,
     /// [def dst(gpr32), use a, imm Cond, imm bits (32/64), imm i32 value]
     cmp_set_imm,
     /// [def dst, use base, use index, imm scale_log2, imm i32 disp]: `lea dst, [base + index*s + disp]`.
@@ -460,6 +463,11 @@ fn def(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
 
 fn use(v: mir.VReg, rc: mir.RegClass) mir.MOperand {
     return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .use, .constraint = .{ .any_in_class = rc } };
+}
+
+/// The low `bits` (<= 64) of an integer constant, as HIR reads an unsigned operand.
+fn maskedConst(c: i128, bits: u32) u64 {
+    return @intCast(@as(u128, @bitCast(c)) & ((@as(u128, 1) << @intCast(bits)) - 1));
 }
 
 fn targetInst(op: X86Op) mir.MInst {
@@ -1160,12 +1168,30 @@ pub fn selectFunction(
                         else => unreachable,
                     };
                     const rc = classForBits(bits);
+                    const rot = kind == .rotl or kind == .rotr;
+                    // M05P/P6.R1: a constant amount below the width cannot trap (HIR: amounts are
+                    // unsigned, `shl`/`lshr`/`ashr` by >= width trap, rotates take the amount modulo
+                    // the width). Out-of-range constants keep the checked register form, which traps;
+                    // 8/16-bit rotates keep the `cl` form.
+                    if (!rot or bits >= 32) imm_blk: {
+                        var amt = maskedConst(addr_fold.intConstOf(func, ops[1]) orelse break :imm_blk, bits);
+                        if (rot) amt %= bits;
+                        if (amt >= bits) break :imm_blk;
+                        const dst = val_to_vreg[results[0].toIndex().?];
+                        const x = try ctx.operand(blk, ops[0], bits);
+                        if (amt == 0) {
+                            _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst, rc), use(x, rc) });
+                        } else {
+                            _ = try mf.appendInst(blk, targetInst(.shift_imm), &.{ def(dst, rc), use(x, rc), imm(@backingInt(kind)), imm(bits), imm(amt) });
+                        }
+                        continue;
+                    }
                     const a = try ctx.operand(blk, ops[0], bits);
                     const c = try ctx.operand(blk, ops[1], bits);
                     var mi = targetInst(.shift);
                     mi.clobber_gpr_mask = @as(u32, 1) << @backingInt(abi.Gpr.rcx);
                     mi.clobbers_flags = true;
-                    mi.has_side_effects = kind != .rotl and kind != .rotr; // out-of-range shift traps
+                    mi.has_side_effects = !rot; // out-of-range shift traps
                     _ = try mf.appendInst(blk, mi, &.{
                         .{ .kind = .{ .reg = .{ .vreg = val_to_vreg[results[0].toIndex().?] } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = rc } },
                         use(a, rc),
@@ -1811,7 +1837,7 @@ pub fn annotateTwoAddress(mf: *mir.MFunction) void {
         const xop: X86Op = @fromBackingInt(@intCast(inst.target_opcode));
         const tie: struct { u8, bool } = switch (xop) {
             .alu => .{ 1, ops.len > 3 and ops[3].kind == .imm_u64 and ops[3].kind.imm_u64 != @backingInt(AluKind.sub) },
-            .alu_imm, .unary => .{ 1, false },
+            .alu_imm, .shift_imm, .unary => .{ 1, false },
             .ext => .{ 1, false },
             .fbin => .{ 1, ops.len > 3 and ops[3].kind == .imm_u64 and (ops[3].kind.imm_u64 == @backingInt(FBinKind.add) or ops[3].kind.imm_u64 == @backingInt(FBinKind.mul)) },
             .vbin => .{ 1, ops.len > 6 and ops[6].kind == .imm_u64 and ops[6].kind.imm_u64 != 0 },
@@ -2655,12 +2681,7 @@ fn selectInt128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const 
             if (hop == .zext) {
                 _ = try mf.appendInst(blk, .{ .op = .const_int }, &.{ def(dst_hi, .gpr64), .{ .kind = .{ .imm_i64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
             } else {
-                const c63 = try ctx.constInt(blk, .gpr64, 63);
-                var mi = targetInst(.shift);
-                mi.clobber_gpr_mask = @as(u32, 1) << @backingInt(abi.Gpr.rcx);
-                mi.clobbers_flags = true;
-                mi.has_side_effects = true;
-                _ = try mf.appendInst(blk, mi, &.{ ecDef(dst_hi, .gpr64), use(dst_lo, .gpr64), use(c63, .gpr64), imm(@backingInt(ShiftKind.ashr)), imm(64) });
+                _ = try mf.appendInst(blk, targetInst(.shift_imm), &.{ def(dst_hi, .gpr64), use(dst_lo, .gpr64), imm(@backingInt(ShiftKind.ashr)), imm(64), imm(63) });
             }
         },
         .mul => {
@@ -2700,9 +2721,10 @@ fn selectShift128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []cons
             mi.clobbers_flags = true;
             _ = try c.mf.appendInst(b, mi, &.{ ecDef(d, .gpr64), use(x, .gpr64), use(cnt, .gpr64), imm(@backingInt(k)), imm(64) });
         }
+        /// Shift by a constant in 1...63.
         fn shc(c: *Ctx, b: mir.MBlockId, k: ShiftKind, x: mir.VReg, amount: u64) SelectError!mir.VReg {
             const d = try c.mf.newVReg(.gpr64);
-            try sh(c, b, k, d, x, try c.constInt(b, .gpr64, @intCast(amount)));
+            _ = try c.mf.appendInst(b, targetInst(.shift_imm), &.{ def(d, .gpr64), use(x, .gpr64), imm(@backingInt(k)), imm(64), imm(amount) });
             return d;
         }
         fn alu(c: *Ctx, b: mir.MBlockId, k: AluKind, x: mir.VReg, y: mir.VReg) SelectError!mir.VReg {
@@ -2724,6 +2746,7 @@ fn selectShift128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []cons
     };
     const a = try ctx.wideOperand(blk, ops[0]);
     const right: ShiftKind = if (hop == .ashr) .ashr_inrange else .lshr_inrange;
+    const right_imm: ShiftKind = if (hop == .ashr) .ashr else .lshr;
     if (ops[1] == .literal) {
         const k: u128 = @bitCast(ops[1].literal.int);
         if (k < 128) {
@@ -2733,19 +2756,19 @@ fn selectShift128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []cons
                 try H.copy(ctx, blk, dst_hi, a[1]);
             } else if (hop == .shl) {
                 if (kk < 64) {
-                    try H.copy(ctx, blk, dst_lo, try H.shc(ctx, blk, .shl_inrange, a[0], kk));
-                    try H.copy(ctx, blk, dst_hi, try H.alu(ctx, blk, .@"or", try H.shc(ctx, blk, .shl_inrange, a[1], kk), try H.shc(ctx, blk, .lshr_inrange, a[0], 64 - kk)));
+                    try H.copy(ctx, blk, dst_lo, try H.shc(ctx, blk, .shl, a[0], kk));
+                    try H.copy(ctx, blk, dst_hi, try H.alu(ctx, blk, .@"or", try H.shc(ctx, blk, .shl, a[1], kk), try H.shc(ctx, blk, .lshr, a[0], 64 - kk)));
                 } else {
-                    try H.copy(ctx, blk, dst_hi, if (kk == 64) a[0] else try H.shc(ctx, blk, .shl_inrange, a[0], kk - 64));
+                    try H.copy(ctx, blk, dst_hi, if (kk == 64) a[0] else try H.shc(ctx, blk, .shl, a[0], kk - 64));
                     try H.copy(ctx, blk, dst_lo, try ctx.constInt(blk, .gpr64, 0));
                 }
             } else {
                 if (kk < 64) {
-                    try H.copy(ctx, blk, dst_lo, try H.alu(ctx, blk, .@"or", try H.shc(ctx, blk, .lshr_inrange, a[0], kk), try H.shc(ctx, blk, .shl_inrange, a[1], 64 - kk)));
-                    try H.copy(ctx, blk, dst_hi, try H.shc(ctx, blk, right, a[1], kk));
+                    try H.copy(ctx, blk, dst_lo, try H.alu(ctx, blk, .@"or", try H.shc(ctx, blk, .lshr, a[0], kk), try H.shc(ctx, blk, .shl, a[1], 64 - kk)));
+                    try H.copy(ctx, blk, dst_hi, try H.shc(ctx, blk, right_imm, a[1], kk));
                 } else {
-                    try H.copy(ctx, blk, dst_lo, if (kk == 64) a[1] else try H.shc(ctx, blk, right, a[1], kk - 64));
-                    try H.copy(ctx, blk, dst_hi, if (hop == .ashr) try H.shc(ctx, blk, .ashr_inrange, a[1], 63) else try ctx.constInt(blk, .gpr64, 0));
+                    try H.copy(ctx, blk, dst_lo, if (kk == 64) a[1] else try H.shc(ctx, blk, right_imm, a[1], kk - 64));
+                    try H.copy(ctx, blk, dst_hi, if (hop == .ashr) try H.shc(ctx, blk, .ashr, a[1], 63) else try ctx.constInt(blk, .gpr64, 0));
                 }
             }
             return;
@@ -2763,7 +2786,6 @@ fn selectShift128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []cons
     g.clobbers_flags = true;
     _ = try mf.appendInst(blk, g, &.{use(ok, .gpr32)});
     const c63 = try ctx.constInt(blk, .gpr64, 63);
-    const one = try ctx.constInt(blk, .gpr64, 1);
     const s = try H.alu(ctx, blk, .@"and", n[0], c63);
     const inv = try H.alu(ctx, blk, .sub, c63, s); // 63 - s: (x >> 1) >> (63 - s) == x >> (64 - s), 0 for s == 0
     const big = try H.cmp(ctx, blk, .ae, n[0], try ctx.constInt(blk, .gpr64, 64));
@@ -2772,8 +2794,7 @@ fn selectShift128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []cons
         try H.sh(ctx, blk, .shl_inrange, t_lo, a[0], s);
         const x1 = try mf.newVReg(.gpr64);
         try H.sh(ctx, blk, .shl_inrange, x1, a[1], s);
-        const y1 = try mf.newVReg(.gpr64);
-        try H.sh(ctx, blk, .lshr_inrange, y1, a[0], one);
+        const y1 = try H.shc(ctx, blk, .lshr, a[0], 1);
         const y2 = try mf.newVReg(.gpr64);
         try H.sh(ctx, blk, .lshr_inrange, y2, y1, inv);
         const t_hi = try H.alu(ctx, blk, .@"or", x1, y2);
@@ -2784,12 +2805,11 @@ fn selectShift128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []cons
         try H.sh(ctx, blk, right, t_hi, a[1], s);
         const x1 = try mf.newVReg(.gpr64);
         try H.sh(ctx, blk, .lshr_inrange, x1, a[0], s);
-        const y1 = try mf.newVReg(.gpr64);
-        try H.sh(ctx, blk, .shl_inrange, y1, a[1], one);
+        const y1 = try H.shc(ctx, blk, .shl, a[1], 1);
         const y2 = try mf.newVReg(.gpr64);
         try H.sh(ctx, blk, .shl_inrange, y2, y1, inv);
         const t_lo = try H.alu(ctx, blk, .@"or", x1, y2);
-        const fill = if (hop == .ashr) try H.shc(ctx, blk, .ashr_inrange, a[1], 63) else zero;
+        const fill = if (hop == .ashr) try H.shc(ctx, blk, .ashr, a[1], 63) else zero;
         try H.sel(ctx, blk, dst_lo, big, t_hi, t_lo);
         try H.sel(ctx, blk, dst_hi, big, fill, t_hi);
     }

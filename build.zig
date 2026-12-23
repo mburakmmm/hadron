@@ -25,6 +25,25 @@ fn createCApiModule(
     });
 }
 
+/// Unit-test binaries: `zig build test` runs them; `test-build` only installs them (`tests/<name>`)
+/// for a runner that spreads the same tests over several processes.
+const UnitTests = struct {
+    b: *std.Build,
+    test_step: *std.Build.Step,
+    build_step: *std.Build.Step,
+    filters: []const []const u8,
+    runner: ?std.Build.Step.Compile.TestRunner,
+
+    fn add(t: UnitTests, name: []const u8, module: *std.Build.Module) void {
+        const bin = t.b.addTest(.{ .filters = t.filters, .root_module = module, .test_runner = t.runner });
+        t.test_step.dependOn(&t.b.addRunArtifact(bin).step);
+        t.build_step.dependOn(&t.b.addInstallArtifact(bin, .{
+            .dest_dir = .{ .override = .{ .custom = "tests" } },
+            .dest_sub_path = name,
+        }).step);
+    }
+};
+
 fn createCSmokeTest(
     b: *std.Build,
     name: []const u8,
@@ -146,30 +165,28 @@ pub fn build(b: *std.Build) void {
     // Development aid (e.g. mutation runs): only run tests whose name contains one of these
     // strings. Unset, every test runs, as the gates require.
     const test_filters = b.option([]const []const u8, "test-filter", "Run only tests whose name contains this string (repeatable; development use)") orelse &.{};
-
-    const mod_tests = b.addTest(.{
+    const test_runner = b.option([]const u8, "test-runner", "Test runner source to use instead of the toolchain's (server protocol; development use)");
+    const unit_tests: UnitTests = .{
+        .b = b,
+        .test_step = test_step,
+        .build_step = b.step("test-build", "Install the unit-test binaries under tests/ without running them"),
         .filters = test_filters,
-        .root_module = hadron_mod,
-    });
-    test_step.dependOn(&b.addRunArtifact(mod_tests).step);
+        .runner = if (test_runner) |path| .{ .path = .{ .cwd_relative = path }, .mode = .server } else null,
+    };
+    const c_smoke_step = b.step("test-c-abi", "Run only the C ABI smoke tests");
+    test_step.dependOn(c_smoke_step);
 
-    const c_api_tests = b.addTest(.{
-        .filters = test_filters,
-        .root_module = createCApiModule(b, target, optimize, hadron_mod),
-    });
-    test_step.dependOn(&b.addRunArtifact(c_api_tests).step);
+    unit_tests.add("hadron", hadron_mod);
 
-    const exe_tests = b.addTest(.{
-        .filters = test_filters,
-        .root_module = exe.root_module,
-    });
-    test_step.dependOn(&b.addRunArtifact(exe_tests).step);
+    unit_tests.add("c_api", createCApiModule(b, target, optimize, hadron_mod));
+
+    unit_tests.add("cli", exe.root_module);
 
     const c_smoke_static = createCSmokeTest(b, "c-abi-smoke-static", target, optimize, lib_static);
-    test_step.dependOn(&b.addRunArtifact(c_smoke_static).step);
+    c_smoke_step.dependOn(&b.addRunArtifact(c_smoke_static).step);
 
     const c_smoke_shared = createCSmokeTest(b, "c-abi-smoke-shared", target, optimize, lib_shared);
-    test_step.dependOn(&b.addRunArtifact(c_smoke_shared).step);
+    c_smoke_step.dependOn(&b.addRunArtifact(c_smoke_shared).step);
 
     const fuzz_mod = b.createModule(.{
         .root_source_file = b.path("fuzz/hir_fuzz.zig"),
@@ -179,23 +196,15 @@ pub fn build(b: *std.Build) void {
             .{ .name = "hadron", .module = hadron_mod },
         },
     });
-    const fuzz_tests = b.addTest(.{
-        .filters = test_filters,
-        .root_module = fuzz_mod,
-    });
-    test_step.dependOn(&b.addRunArtifact(fuzz_tests).step);
+    unit_tests.add("hir_fuzz", fuzz_mod);
 
     // M05P/P1.4: the reference exporter (LLVM IR / CLIF / QBE) used by bench-reference.
-    const ref_export_tests = b.addTest(.{
-        .filters = test_filters,
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("benchmarks/reference_export.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
-        }),
-    });
-    test_step.dependOn(&b.addRunArtifact(ref_export_tests).step);
+    unit_tests.add("reference_export", b.createModule(.{
+        .root_source_file = b.path("benchmarks/reference_export.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
+    }));
 
     const bench_exe = b.addExecutable(.{
         .name = "m01-bench",
@@ -261,7 +270,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = bench_env_mod })).step);
+    unit_tests.add("bench_env", bench_env_mod);
 
     // M05P/P1.2: cold compile-time / per-phase / peak-heap / size benchmark over a frozen corpus.
     const bench_compile_exe = b.addExecutable(.{
@@ -291,12 +300,12 @@ pub fn build(b: *std.Build) void {
     bench_scale_run.addPassthruArgs();
     const bench_scale_step = b.step("bench-scale", "Run the P6.0b/P5.4 large-module benchmark: compile time, peak heap, determinism and cross-level differential execution at 100/1k/10k generated functions (args: [--sizes LIST] [--levels LIST] [--samples N] [--seed S] [--out FILE] [--no-run])");
     bench_scale_step.dependOn(&bench_scale_run.step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = b.createModule(.{
+    unit_tests.add("module_gen", b.createModule(.{
         .root_source_file = b.path("benchmarks/module_gen.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
-    }) })).step);
+    }));
 
     // M05P/P5.2: performance regression gate over bench-runtime / bench-compile reports.
     const perf_gate_mod = b.createModule(.{
@@ -310,7 +319,7 @@ pub fn build(b: *std.Build) void {
     perf_gate_run.addPassthruArgs();
     const perf_gate_step = b.step("perf-gate", "Compare bench-runtime/bench-compile reports with a base build and fail on regressions beyond benchmarks/perf_gate_policy.json (args: --policy FILE --profile NAME --runtime BASE:CUR ... [--compile BASE:CUR] [--report-only])");
     perf_gate_step.dependOn(&perf_gate_run.step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = perf_gate_mod })).step);
+    unit_tests.add("perf_gate", perf_gate_mod);
 
     // M05P/P1.3: native runtime suite vs the host C reference (37 checked cases, 7 groups).
     const bench_runtime_exe = b.addExecutable(.{
@@ -337,7 +346,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{ .{ .name = "hadron", .module = hadron_mod }, .{ .name = "bench_env", .module = bench_env_mod } },
         }),
     });
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = bench_reference_exe.root_module })).step);
+    unit_tests.add("reference_bench", bench_reference_exe.root_module);
     const bench_reference_run = b.addRunArtifact(bench_reference_exe);
     bench_reference_run.addPassthruArgs();
     const bench_reference_step = b.step("bench-reference", "Run the M05P runtime suite through Hadron and optional external references (env: HADRON_BENCH_LLVM_CLANG, HADRON_BENCH_CRANELIFT, HADRON_BENCH_QBE; args: [--runs N] [--compile-runs N] [--suite dev|heldout | --module FILE] [--out FILE] [--keep DIR])");

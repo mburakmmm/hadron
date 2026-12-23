@@ -353,11 +353,12 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     cursor = try checkedAlignUpU64(cursor, 8);
     const e_shoff = cursor;
     const e_shnum = std.math.cast(u16, sections.items.len) orelse return error.OffsetOverflow;
-    _ = try checkedAddU64(e_shoff, @as(u64, e_shnum) * 64);
+    const total_size = try checkedAddU64(e_shoff, @as(u64, e_shnum) * 64);
 
     // Write complete ELF64 object using explicit little-endian ByteWriter.
     var bw = image.ByteWriter.init(allocator, .little);
     defer bw.deinit();
+    try bw.bytes.ensureTotalCapacityPrecise(allocator, std.math.cast(usize, total_size) orelse return error.OffsetOverflow);
 
     // Elf64_Ehdr (64 bytes)
     try bw.writeBytes(&.{ 0x7f, 'E', 'L', 'F', ELFCLASS64, ELFDATA2LSB, EV_CURRENT, 0 });

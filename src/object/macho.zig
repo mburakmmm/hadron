@@ -274,25 +274,13 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     // Pad string table to 4-byte boundary.
     while (strtab.items.len % 4 != 0) try strtab.append(allocator, 0);
 
-    // 5. Build per-section relocation lists and prepare section payloads (patching abs64 addends in-place).
-    const sec_payloads = try allocator.alloc([]u8, nsects);
-    defer {
-        for (sec_payloads) |p| allocator.free(p);
-        allocator.free(sec_payloads);
-    }
+    // 5. Build per-section relocation lists (abs64 addends are patched into the written payloads).
     const sec_relocs = try allocator.alloc(std.ArrayList(RelocEntry), nsects);
     defer {
         for (sec_relocs) |*r| r.deinit(allocator);
         allocator.free(sec_relocs);
     }
-    for (0..nsects) |mi| {
-        const orig_sec = &img.sections.items[sec_infos[mi].orig_index];
-        sec_payloads[mi] = if (orig_sec.kind == .bss)
-            try allocator.alloc(u8, 0)
-        else
-            try allocator.dupe(u8, orig_sec.bytes.items);
-        sec_relocs[mi] = .empty;
-    }
+    for (sec_relocs) |*r| r.* = .empty;
 
     const sorted_fixups = try allocator.dupe(image.Fixup, img.fixups.items);
     defer allocator.free(sorted_fixups);
@@ -312,10 +300,6 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
 
         switch (fix.kind) {
             .abs64 => {
-                const payload = sec_payloads[ms];
-                const off_usize: usize = @intCast(fix.offset);
-                const add_u64: u64 = @bitCast(fix.addend);
-                std.mem.writeInt(u64, payload[off_usize..][0..8], add_u64, .little);
                 try sec_relocs[ms].append(allocator, .{
                     .addr = fix_addr,
                     .symbolnum = symnum24,
@@ -391,11 +375,12 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     const stroff_u64 = try checkedAddU64(symoff_u64, @as(u64, nsyms) * 16);
     const stroff = std.math.cast(u32, stroff_u64) orelse return error.OffsetOverflow;
     const strsize = std.math.cast(u32, strtab.items.len) orelse return error.OffsetOverflow;
-    _ = try checkedAddU64(stroff_u64, strsize);
+    const total_size = try checkedAddU64(stroff_u64, strsize);
 
     // 7. Write complete Mach-O object file using explicit little-endian ByteWriter.
     var bw = image.ByteWriter.init(allocator, .little);
     defer bw.deinit();
+    try bw.bytes.ensureTotalCapacityPrecise(allocator, std.math.cast(usize, total_size) orelse return error.OffsetOverflow);
 
     // mach_header_64 (32 bytes)
     try bw.writeU32(MH_MAGIC_64);
@@ -472,7 +457,12 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
         if (si.file_off > cur) {
             try bw.writeZeros(si.file_off - cur);
         }
-        try bw.writeBytes(sec_payloads[mi]);
+        try bw.writeBytes(orig_sec.bytes.items);
+    }
+    for (sorted_fixups) |fix| {
+        if (fix.kind != .abs64) continue;
+        const payload = bw.bytes.items[sec_infos[orig_to_macho_sec[fix.section_index]].file_off..][0..img.sections.items[fix.section_index].bytes.items.len];
+        std.mem.writeInt(u64, payload[@intCast(fix.offset)..][0..8], @bitCast(fix.addend), .little);
     }
     const target_end_of_data = base_data_off + seg_filesize;
     if (bw.bytes.items.len < target_end_of_data) {
@@ -549,6 +539,10 @@ test "Mach-O writer layout, S_ZEROFILL offset==0, relocations, and negative chec
         // __text has 2 relocations (ADDEND + BRANCH26).
         const text_nreloc = std.mem.readInt(u32, obj[104 + 60 ..][0..4], .little);
         try std.testing.expectEqual(@as(u32, 2), text_nreloc);
+        // The abs64 addend lands in the __data payload, not in the image's own bytes.
+        const data_off = std.mem.readInt(u32, obj[104 + 80 + 48 ..][0..4], .little);
+        try std.testing.expectEqual(@as(u64, 8), std.mem.readInt(u64, obj[data_off..][0..8], .little));
+        try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, img.sections.items[s_data].bytes.items[0..8], .little));
     }
 
     // 2. Negative checks: UnsupportedTarget, AddendOutOfRange, FixupOutOfBounds.

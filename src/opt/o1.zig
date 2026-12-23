@@ -76,6 +76,11 @@ pub fn runO1(
             if (try gvn_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
             if (try dce_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
             if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
+
+            // Analyses are keyed by the module revision, so they rarely outlive a visit to another
+            // function: dropping them keeps the peak at one function instead of the whole module.
+            am.invalidateFunc(fid, .{});
+            try func.trimSlack(mod.ctx.allocator);
         }
 
         if (round_changed) stats.any_changed = true;

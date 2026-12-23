@@ -428,9 +428,16 @@ pub const X64Buffer = struct {
     fn emitShiftImm(self: *X64Buffer, w: Width, subop: u4, dst: abi.Gpr, amount: u6) !void {
         const d = @backingInt(dst);
         try self.emitRex(w == .w64, 0, 0, d, false);
-        try self.emitByte(0xc1);
+        // `D1 /n` is the one-byte-shorter shift by one.
+        try self.emitByte(if (amount == 1) 0xd1 else 0xc1);
         try self.emitModRmReg(subop, d);
-        try self.emitByte(amount);
+        if (amount != 1) try self.emitByte(amount);
+    }
+    pub fn rolImm(self: *X64Buffer, w: Width, dst: abi.Gpr, amount: u6) !void {
+        try self.emitShiftImm(w, 0, dst, amount);
+    }
+    pub fn rorImm(self: *X64Buffer, w: Width, dst: abi.Gpr, amount: u6) !void {
+        try self.emitShiftImm(w, 1, dst, amount);
     }
     pub fn shlImm(self: *X64Buffer, w: Width, dst: abi.Gpr, amount: u6) !void {
         try self.emitShiftImm(w, 4, dst, amount);
@@ -1695,10 +1702,15 @@ test "x86-64 immediate ALU, immediate shift and unsigned mul goldens verified ag
     try xb.mulGpr(.w64, .rcx); // mulq %rcx: 48 f7 e1
     try xb.mulGpr(.w64, .r12); // mulq %r12: 49 f7 e4
     try xb.adcGpr(.w64, .rax, .rax); // adcq %rax, %rax: 48 11 c0
+    try xb.rolImm(.w64, .r13, 13); // rolq $13, %r13: 49 c1 c5 0d
+    try xb.rorImm(.w32, .r9, 7); // rorl $7, %r9d: 41 c1 c9 07
+    try xb.shlImm(.w32, .rsi, 1); // shll %esi: d1 e6
+    try xb.sarImm(.w64, .r12, 1); // sarq %r12: 49 d1 fc
     try std.testing.expectEqualSlices(u8, &.{
         0x83, 0xe0, 0x01, 0x49, 0x81, 0xe1, 0xff, 0xff, 0xff, 0x7f, 0x41, 0x81, 0xca, 0x00, 0x01, 0x00, 0x00,
         0x83, 0xf6, 0x01, 0x49, 0xc1, 0xeb, 0x20, 0x48, 0xc1, 0xe7, 0x03, 0xc1, 0xf9, 0x10, 0x41, 0xc1, 0xe8,
-        0x10, 0x48, 0xf7, 0xe1, 0x49, 0xf7, 0xe4, 0x48, 0x11, 0xc0,
+        0x10, 0x48, 0xf7, 0xe1, 0x49, 0xf7, 0xe4, 0x48, 0x11, 0xc0, 0x49, 0xc1, 0xc5, 0x0d, 0x41, 0xc1, 0xc9,
+        0x07, 0xd1, 0xe6, 0x49, 0xd1, 0xfc,
     }, xb.bytes.items);
 }
 

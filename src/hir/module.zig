@@ -31,7 +31,8 @@ pub const Value = struct {
 };
 
 pub const Literal = union(enum) {
-    int: i128,
+    /// 8-byte alignment keeps `Operand`, the largest pool of a module, at 32 instead of 48 bytes.
+    int: i128 align(8),
     boolean: bool,
     float_f64: f64,
     float_bits: struct {
@@ -211,10 +212,14 @@ pub const Function = struct {
         };
         errdefer func.deinit(allocator);
 
-        try func.result_types.appendSlice(allocator, result_types);
-        try func.result_exts.appendNTimes(allocator, .none, result_types.len);
-        try func.param_exts.appendNTimes(allocator, .none, param_types.len);
-        try func.params.ensureUnusedCapacity(allocator, param_types.len);
+        // Signature lists never grow: exact capacity.
+        try func.result_types.ensureTotalCapacityPrecise(allocator, result_types.len);
+        func.result_types.appendSliceAssumeCapacity(result_types);
+        try func.result_exts.ensureTotalCapacityPrecise(allocator, result_types.len);
+        func.result_exts.appendNTimesAssumeCapacity(.none, result_types.len);
+        try func.param_exts.ensureTotalCapacityPrecise(allocator, param_types.len);
+        func.param_exts.appendNTimesAssumeCapacity(.none, param_types.len);
+        try func.params.ensureTotalCapacityPrecise(allocator, param_types.len);
         try func.values.ensureUnusedCapacity(allocator, param_types.len);
         try func.value_names.ensureUnusedCapacity(allocator, param_types.len);
 
@@ -253,6 +258,26 @@ pub const Function = struct {
         self.edge_arg_pool.deinit(allocator);
         self.switch_cases.deinit(allocator);
         self.shuffle_indices.deinit(allocator);
+    }
+
+    /// Returns the growth slack of the instruction-level pools once a pass is done with the function.
+    pub fn trimSlack(self: *Function, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        inline for (comptime std.meta.fieldNames(FunctionBuffers.Lists)) |name| try trimList(&@field(self, name), allocator);
+        for (self.blocks.items) |*blk| {
+            try trimList(&blk.params, allocator);
+            try trimList(&blk.insts, allocator);
+        }
+    }
+
+    /// Whether any list `trimSlack` covers holds unused capacity.
+    pub fn hasSlack(self: *const Function) bool {
+        inline for (comptime std.meta.fieldNames(FunctionBuffers.Lists)) |name| {
+            if (@field(self, name).capacity != @field(self, name).items.len) return true;
+        }
+        for (self.blocks.items) |*blk| {
+            if (blk.params.capacity != blk.params.items.len or blk.insts.capacity != blk.insts.items.len) return true;
+        }
+        return false;
     }
 
     pub fn paramExt(self: *const Function, idx: usize) types.AbiExt {
@@ -558,6 +583,87 @@ pub const Function = struct {
         return self.insts.items[idx].results.slice(ids.ValueId, self.result_pool.items);
     }
 };
+
+/// List buffers a front end reuses while it builds one function after another. A finished function
+/// keeps exact-size copies, so a module carries no growth slack.
+pub const FunctionBuffers = struct {
+    lists: Lists = .{},
+    block_insts: std.ArrayList(ids.InstId) = .empty,
+
+    const Lists = struct {
+        blocks: std.ArrayList(Block) = .empty,
+        block_order: std.ArrayList(ids.BlockId) = .empty,
+        block_names: std.ArrayList(ids.SymbolId) = .empty,
+        insts: std.ArrayList(Inst) = .empty,
+        inst_spans: std.ArrayList(diag.SourceSpan) = .empty,
+        inst_extras: std.ArrayList(InstExtra) = .empty,
+        values: std.ArrayList(Value) = .empty,
+        value_names: std.ArrayList(ids.SymbolId) = .empty,
+        operand_pool: std.ArrayList(ids.ValueId) = .empty,
+        rich_operand_pool: std.ArrayList(Operand) = .empty,
+        result_pool: std.ArrayList(ids.ValueId) = .empty,
+        edge_arg_pool: std.ArrayList(Operand) = .empty,
+        switch_cases: std.ArrayList(SwitchCase) = .empty,
+        shuffle_indices: std.ArrayList(u32) = .empty,
+    };
+
+    pub fn deinit(self: *FunctionBuffers, allocator: std.mem.Allocator) void {
+        inline for (comptime std.meta.fieldNames(Lists)) |name| @field(self.lists, name).deinit(allocator);
+        self.block_insts.deinit(allocator);
+    }
+
+    /// Moves the lists of `func` (normally only its parameter values) into the reusable buffers.
+    pub fn lend(self: *FunctionBuffers, func: *Function, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        inline for (comptime std.meta.fieldNames(Lists)) |name| try lendList(&@field(self.lists, name), &@field(func, name), allocator);
+    }
+
+    /// Takes the buffers back and leaves exact-size copies in `func`. On failure `func` stays valid
+    /// and owns every list it still refers to.
+    pub fn reclaim(self: *FunctionBuffers, func: *Function, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        inline for (comptime std.meta.fieldNames(Lists)) |name| try reclaimList(&@field(self.lists, name), &@field(func, name), allocator);
+    }
+
+    pub fn lendBlock(self: *FunctionBuffers, block: *Block, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        try lendList(&self.block_insts, &block.insts, allocator);
+    }
+
+    pub fn reclaimBlock(self: *FunctionBuffers, block: *Block, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        try reclaimList(&self.block_insts, &block.insts, allocator);
+        try trimList(&block.params, allocator);
+    }
+
+    fn lendList(buffer: anytype, list: @TypeOf(buffer), allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        std.debug.assert(buffer.items.len == 0);
+        try buffer.appendSlice(allocator, list.items);
+        list.deinit(allocator);
+        list.* = buffer.*;
+        buffer.* = .empty;
+    }
+
+    fn reclaimList(buffer: anytype, list: @TypeOf(buffer), allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        std.debug.assert(buffer.capacity == 0);
+        var exact: @TypeOf(list.*) = .empty;
+        if (list.items.len != 0) {
+            exact = try .initCapacity(allocator, list.items.len);
+            exact.appendSliceAssumeCapacity(list.items);
+        }
+        buffer.* = list.*;
+        buffer.clearRetainingCapacity();
+        list.* = exact;
+    }
+};
+
+/// Shrinks a finished list to its exact size.
+pub fn trimList(list: anytype, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+    if (list.capacity == list.items.len) return;
+    if (list.items.len == 0) return list.clearAndFree(allocator);
+    list.items = if (allocator.remap(list.allocatedSlice(), list.items.len)) |m| m else copy: {
+        const exact = try allocator.dupe(std.meta.Child(@TypeOf(list.items)), list.items);
+        allocator.free(list.allocatedSlice());
+        break :copy exact;
+    };
+    list.capacity = list.items.len;
+}
 
 /// Top-level HIR module owning immutable symbol/type storage, functions, and revisions.
 pub const Module = struct {

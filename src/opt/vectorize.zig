@@ -51,6 +51,7 @@ pub fn run(
         const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
         if (opts.enable_loop) stats.loops_vectorized += try loop_vec.run(allocator, mod, fid, target, cm, opts.loop, budget, remarks);
         if (opts.enable_slp) stats.slp_groups += try slp_vec.run(allocator, mod, fid, target, cm, opts.slp, budget, remarks);
+        try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
     }
     stats.budget_exhausted = budget.exhausted;
     if (stats.loops_vectorized + stats.slp_groups > 0) {

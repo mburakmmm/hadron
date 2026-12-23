@@ -261,6 +261,7 @@ pub fn runProfiled(
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
             if (try egraph_mod.run(allocator, mod, fid, target, policy.egraph_limits, &eg_budget, remarks)) {
                 eg_changed = true;
+                try func.trimSlack(mod.ctx.allocator);
                 metrics.egraph_applied += 1;
             }
         }
@@ -319,7 +320,10 @@ pub fn runProfiled(
             var db = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
             for (mod.functions.items, 0..) |*func, f_idx| {
                 if (func.is_declaration) continue;
-                _ = try dce_mod.run(allocator, &am, mod, @fromBackingInt(@intCast(f_idx)), &db, remarks);
+                const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
+                _ = try dce_mod.run(allocator, &am, mod, fid, &db, remarks);
+                am.invalidateFunc(fid, .{});
+                try func.trimSlack(mod.ctx.allocator);
             }
         }
     }
@@ -330,7 +334,9 @@ pub fn runProfiled(
         var ub = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
         for (mod.functions.items, 0..) |func, f_idx| {
             if (func.is_declaration or ub.exhausted) continue;
-            metrics.loops_unrolled += try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = cpu.unroll_max_insts }, &vec_headers, &ub, remarks);
+            const unrolled = try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = cpu.unroll_max_insts }, &vec_headers, &ub, remarks);
+            metrics.loops_unrolled += unrolled;
+            if (unrolled > 0) try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
         }
         metrics.total_rewrites += ub.rewrites;
         if (ub.exhausted) metrics.budget_exhausted = true;
@@ -356,7 +362,9 @@ pub fn runProfiled(
                 metrics.loops_strength_reduced += 1;
                 // The replaced index arithmetic is dead now.
                 _ = try dce_mod.run(allocator, &am, mod, fid, &lb, remarks);
+                try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
             }
+            am.invalidateFunc(fid, .{});
         }
         metrics.total_rewrites += lb.rewrites;
         if (lb.exhausted) metrics.budget_exhausted = true;
@@ -484,6 +492,8 @@ test "V06 O1/O2/O3/Os/Oz pipelines: interpreter differential, determinism and si
             defer rl.deinit();
             const pm = try runWithFeatures(testing.allocator, &m, tgt, features_mod.TargetFeatures.baselineFor(tgt), lvl, &rl);
             try testing.expect(m.isVerified());
+            // Finished functions keep no growth slack (P6.S1: peak heap).
+            for (m.functions.items) |*f| try testing.expect(!f.hasSlack());
             const pol = LevelPolicy.forLevel(lvl);
             if (!pol.loop_vectorize) try testing.expectEqual(@as(u32, 0), pm.loops_vectorized);
             if (pol.loop_vectorize) try testing.expect(pm.loops_vectorized >= 5);
@@ -541,5 +551,56 @@ test "V06 O1/O2/O3/Os/Oz pipelines: interpreter differential, determinism and si
                 try testing.expectEqual(wb.status.returned[0].i32_val, wo.status.returned[0].i32_val);
             }
         }
+    }
+}
+
+test "P6.S1 a loop that is if-converted but not vectorized keeps no growth slack at any level" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const src =
+        \\hir 0.1
+        \\module @slack
+        \\func @f(%p: ptr, %n: isize, %x: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    jump lp(0, %x)
+        \\lp(%i: isize, %acc: i64):
+        \\    %more = icmp.slt %i, %n
+        \\    branch %more, body, done
+        \\body:
+        \\    %m = and %i, 63
+        \\    %q = ptrindex.i64 %p, %m
+        \\    %v = load.i64 %q [align(8)]
+        \\    %t = and %acc, %v
+        \\    %cnd = icmp.ult %t, 3877643077
+        \\    branch %cnd, th, el
+        \\th:
+        \\    %a1 = or %t, %v
+        \\    %a2 = lshr %a1, 1
+        \\    %a3 = xor %a1, %a2
+        \\    jump mg(%a3)
+        \\el:
+        \\    %b1 = mul %t, 221465553
+        \\    jump mg(%b1)
+        \\mg(%r: i64):
+        \\    store %q, %r [align(8)]
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %r)
+        \\done:
+        \\    ret %acc
+        \\}
+        \\
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag_mod.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    for ([_]OptLevel{ .o1, .o2, .o3, .os, .oz }) |lvl| {
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier_mod.verify(&m, &diags, .{});
+        const tgt = target_mod.Target.aarch64_macos;
+        const pm = try runWithFeatures(std.testing.allocator, &m, tgt, features_mod.TargetFeatures.baselineFor(tgt), lvl, null);
+        try std.testing.expectEqual(@as(u32, 0), pm.loops_vectorized);
+        for (m.functions.items) |*f| try std.testing.expect(!f.hasSlack());
     }
 }

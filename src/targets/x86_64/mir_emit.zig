@@ -693,6 +693,34 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             }
             try canon(xb, bits, dst);
         },
+        .shift_imm => {
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const kind: isel.ShiftKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[2])))));
+            const bits = immOf(ops[3]);
+            const amount = immOf(ops[4]);
+            if (amount == 0 or amount >= bits) return error.UnsupportedInstruction;
+            const amt: u6 = @intCast(amount);
+            const w = width(bits);
+            if (kind == .ashr and bits == 8) {
+                try xb.movsx8(.w32, dst, a);
+            } else if (kind == .ashr and bits == 16) {
+                try xb.movsx16(.w32, dst, a);
+            } else if (dst != a) {
+                try xb.movGpr(.w64, dst, a);
+            }
+            switch (kind) {
+                .shl => try xb.shlImm(w, dst, amt),
+                .lshr => try xb.shrImm(w, dst, amt),
+                .ashr => try xb.sarImm(w, dst, amt),
+                .rotl, .rotr => {
+                    if (bits < 32) return error.UnsupportedInstruction;
+                    if (kind == .rotl) try xb.rolImm(w, dst, amt) else try xb.rorImm(w, dst, amt);
+                },
+                .shl_inrange, .lshr_inrange, .ashr_inrange => return error.UnsupportedInstruction,
+            }
+            try canon(xb, bits, dst);
+        },
         .cmp_set_imm => {
             const dst = try gpr(ops[0]);
             const a = try gpr(ops[1]);

@@ -2517,6 +2517,91 @@ test "M05P AArch64 constant shifts: immediate LSL/LSR/ASR without a range check 
     }
 }
 
+test "M05P/P6.R1 x86-64 constant shifts: immediate forms without a range check or rcx at O0-Oz; out-of-range constants still trap" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    // Arena: 24 pipeline runs over 165 functions; leaks are covered by the other pipeline tests.
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const io = std.testing.io;
+    // Shifts (with the 12 out-of-range functions), then rotates; products by 2^k stay `imul`
+    // (as `shl` they measured no faster: ROADMAP P6.R1).
+    const Fx = struct { path: []const u8, checked: usize, immediate: usize, at_least: usize };
+    const fixtures = [_]Fx{
+        .{ .path = "tests/fixtures/shift_imm.hir", .checked = 12, .immediate = 57, .at_least = 40 },
+        .{ .path = "tests/fixtures/rot_mul_imm.hir", .checked = 0, .immediate = 20, .at_least = 20 },
+    };
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    // Selected MIR (no byte scan: x86 immediates may contain any pattern). Behaviour is covered by
+    // the xcheck runs of the same fixture on Linux and Windows.
+    for (fixtures) |fx| for ([_]target_mod.Target{ .x86_64_linux, .x86_64_windows }) |t| {
+        const src = try std.Io.Dir.cwd().readFileAlloc(io, fx.path, alloc, .limited(1 << 20));
+        for ([_]pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os, .oz }) |lvl| {
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+            const feats = features_mod.TargetFeatures.baselineFor(t);
+            _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+            var checked: usize = 0;
+            var immediate: usize = 0;
+            for (m.functions.items) |*f| {
+                const name = m.symbols.resolve(f.name).?;
+                const oob = std.mem.startsWith(u8, name, "oob_");
+                const narrow_rot = std.mem.startsWith(u8, name, "rotl_i8") or std.mem.startsWith(u8, name, "rotr_i8") or
+                    std.mem.startsWith(u8, name, "rotl_i16") or std.mem.startsWith(u8, name, "rotr_i16");
+                var mf = try x64_isel.selectFunction(alloc, t, feats.x86_64, &m, f);
+                defer mf.deinit();
+                for (mf.insts.items) |inst| {
+                    if (inst.op != .target_op) continue;
+                    const ops = inst.operands.slice(@import("../mir/mir.zig").MOperand, mf.operand_pool.items);
+                    switch (@as(x64_isel.X86Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+                        .shift => {
+                            try std.testing.expect(oob or narrow_rot);
+                            if (oob) {
+                                try std.testing.expect(inst.has_side_effects);
+                                checked += 1;
+                            }
+                        },
+                        .shift_imm => {
+                            try std.testing.expect(!oob);
+                            try std.testing.expectEqual(@as(u32, 0), inst.clobber_gpr_mask);
+                            try std.testing.expectEqual(@as(?u8, 1), inst.tie_src); // `shl r, n` works in place
+                            const amount = ops[4].kind.imm_u64;
+                            try std.testing.expect(amount > 0 and amount < ops[3].kind.imm_u64);
+                            immediate += 1;
+                            // `<op>_i<width>_<k>`: the k-th amount of the fixture, as a literal.
+                            var it = std.mem.splitScalar(u8, name, '_');
+                            const op = it.next().?;
+                            const w = std.fmt.parseInt(u64, (it.next() orelse continue)[1..], 10) catch continue;
+                            const kind: x64_isel.ShiftKind = @fromBackingInt(@intCast(@as(u8, @intCast(ops[2].kind.imm_u64))));
+                            const k = std.fmt.parseInt(usize, it.next() orelse continue, 10) catch continue;
+                            if (std.mem.eql(u8, op, "rotl") or std.mem.eql(u8, op, "rotr")) {
+                                const want = [_]u64{ 0, 1, w / 2 - 3, w - 1, 0, 5, w - 1 };
+                                try std.testing.expectEqual(if (op[3] == 'l') x64_isel.ShiftKind.rotl else .rotr, kind);
+                                try std.testing.expectEqual(want[k], amount);
+                            } else {
+                                // The amount is spelled in the name: 0, 1, 3, width - 1.
+                                try std.testing.expectEqual(@as(u64, k), amount);
+                            }
+                        },
+                        else => {},
+                    }
+                }
+            }
+            try std.testing.expectEqual(fx.checked, checked);
+            // In range and nonzero: 48 shifts + 9 in the combined functions; 20 rotates.
+            if (lvl == .o0) try std.testing.expectEqual(fx.immediate, immediate);
+            try std.testing.expect(immediate >= fx.at_least);
+        }
+    };
+}
+
 test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O2/O3 only; native results match the C oracle at O0-Oz; out-of-range loops still trap" {
     const context = @import("../core/context.zig");
     const diag = @import("../core/diag.zig");

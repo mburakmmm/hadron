@@ -410,6 +410,7 @@ pub fn run(
                 }
             }
         }
+        if (caller_growth > 0) try mod.functions.items[caller_idx].trimSlack(mod.ctx.allocator);
     }
 
     return any_changed;

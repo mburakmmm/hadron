@@ -790,6 +790,11 @@ fn parserOomScenario(allocator: std.mem.Allocator) !void {
         \\exit(%r: i32):
         \\    ret %r
         \\}
+        \\func @h(%a: i64, %b: i64) -> i64 {
+        \\entry:
+        \\    %c = mul %a, %b
+        \\    ret %c
+        \\}
     ;
     var ctx = context.Context.init(allocator, .{});
     defer ctx.deinit() catch unreachable;
@@ -798,6 +803,12 @@ fn parserOomScenario(allocator: std.mem.Allocator) !void {
 
     var mod = try parser.parse(&ctx, src, &diags);
     defer mod.deinit();
+    for (mod.functions.items) |*func| {
+        try func.rich_operand_pool.ensureUnusedCapacity(allocator, 64);
+        try func.blocks.items[0].insts.ensureUnusedCapacity(allocator, 64);
+        try func.trimSlack(allocator);
+        try std.testing.expect(!func.hasSlack());
+    }
 
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();

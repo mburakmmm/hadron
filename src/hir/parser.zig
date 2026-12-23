@@ -29,32 +29,95 @@ const PendingValueRef = struct {
     span: diag.SourceSpan,
 };
 
+/// Source position of a block label (`name:` or `name(params):`) in the current function body.
+const BlockHeader = struct {
+    name: []const u8,
+    span: diag.SourceSpan,
+    /// False while a `name(` candidate waits for its `)`; candidates that turn out not to be
+    /// labels are removed before the list is used.
+    confirmed: bool,
+};
+
 const Parser = struct {
     ctx: *context.Context,
     mod: *module_mod.Module,
     diags: *diag.DiagnosticBag,
-    tokens: []const lexer_mod.Token,
-    pos: usize = 0,
+    /// Tokens are produced on demand; `cur` and `ahead` are the only ones kept.
+    lex: lexer_mod.Lexer,
+    cur: lexer_mod.Token,
+    ahead: lexer_mod.Token,
+    /// First malformed token met so far. It outranks every other error (see `lexicalError`).
+    first_invalid: ?lexer_mod.Token = null,
+    /// Block labels of the function body being parsed, in source order; `next_header` is the first
+    /// one not behind `cur`.
+    headers: std.ArrayList(BlockHeader) = .empty,
+    next_header: usize = 0,
+    open_parens: std.ArrayList(?u32) = .empty,
+    /// List buffers reused from function to function; finished functions get exact-size copies.
+    scratch: module_mod.FunctionBuffers = .{},
     depth: u32 = 0,
     cur_func_name: ?[]const u8 = null,
     cur_block_name: ?[]const u8 = null,
 
-    fn peek(self: *const Parser) lexer_mod.Token {
-        return self.tokens[self.pos];
+    fn init(ctx: *context.Context, mod: *module_mod.Module, diags: *diag.DiagnosticBag, source: []const u8) Parser {
+        var self: Parser = .{
+            .ctx = ctx,
+            .mod = mod,
+            .diags = diags,
+            .lex = lexer_mod.Lexer.init(source),
+            .cur = undefined,
+            .ahead = undefined,
+        };
+        self.cur = self.lexNext();
+        self.ahead = if (self.cur.kind == .eof) self.cur else self.lexNext();
+        return self;
     }
 
-    fn peekAt(self: *const Parser, offset: usize) lexer_mod.Token {
-        const idx = @min(self.pos + offset, self.tokens.len - 1);
-        return self.tokens[idx];
+    fn deinit(self: *Parser) void {
+        self.headers.deinit(self.ctx.allocator);
+        self.open_parens.deinit(self.ctx.allocator);
+        self.scratch.deinit(self.ctx.allocator);
     }
 
-    fn advance(self: *Parser) lexer_mod.Token {
-        const tok = self.tokens[self.pos];
-        if (self.pos + 1 < self.tokens.len) self.pos += 1;
+    fn lexNext(self: *Parser) lexer_mod.Token {
+        const tok = self.lex.next();
+        if (tok.kind == .invalid and self.first_invalid == null) self.first_invalid = tok;
         return tok;
     }
 
+    fn peek(self: *const Parser) lexer_mod.Token {
+        return self.cur;
+    }
+
+    /// The token after `peek()` (`eof` repeats).
+    fn peekNext(self: *const Parser) lexer_mod.Token {
+        return self.ahead;
+    }
+
+    fn advance(self: *Parser) lexer_mod.Token {
+        const tok = self.cur;
+        self.cur = self.ahead;
+        if (self.ahead.kind != .eof) self.ahead = self.lexNext();
+        return tok;
+    }
+
+    /// A malformed token anywhere in the source is reported instead of any other error, however
+    /// early that error is. Scans the rest of the source, so it runs only once parsing has failed.
+    fn lexicalError(self: *Parser) ?lexer_mod.Token {
+        while (self.first_invalid == null) {
+            if (self.lexNext().kind == .eof) return null;
+        }
+        return self.first_invalid;
+    }
+
+    fn reportInvalid(self: *Parser, tok: lexer_mod.Token) ParseError {
+        self.diags.addError("HIR-E005", tok.span, "invalid token '{s}'", .{tok.lexeme}) catch return error.OutOfMemory;
+        return error.SyntaxError;
+    }
+
     fn fail(self: *Parser, code: []const u8, err: ParseError, span: ?diag.SourceSpan, comptime fmt: []const u8, args: anytype) ParseError {
+        // Reported by `parse`, once, whatever `err` is.
+        if (self.lexicalError() != null) return err;
         self.diags.add(code, .@"error", span, self.cur_func_name, self.cur_block_name, fmt, args) catch return error.OutOfMemory;
         return err;
     }
@@ -345,7 +408,7 @@ const Parser = struct {
 
     fn parseOptionalAbiExt(self: *Parser) ParseError!types.AbiExt {
         if (self.peek().kind != .l_bracket) return .none;
-        const next_tok = self.peekAt(1);
+        const next_tok = self.peekNext();
         if (next_tok.kind != .ident) return .none;
         const ext: types.AbiExt = if (std.mem.eql(u8, next_tok.lexeme, "signext"))
             .signext
@@ -822,22 +885,67 @@ const Parser = struct {
 
         if (is_extern) return;
 
+        // An error leaves the buffers in `func`, which the module frees.
+        try self.scratch.lend(func, self.ctx.allocator);
         try self.parseFuncBody(func, param_names.items);
+        try self.scratch.reclaim(func, self.ctx.allocator);
     }
 
-    fn isBlockHeaderStart(self: *const Parser, idx: usize) bool {
-        if (idx >= self.tokens.len or self.tokens[idx].kind != .ident) return false;
-        if (idx + 1 >= self.tokens.len) return false;
-        const next_kind = self.tokens[idx + 1].kind;
-        if (next_kind == .colon) return true;
-        if (next_kind != .l_paren) return false;
-        // Scan matching ')' to check whether ':' immediately follows (distinguishes block(params): from call/ident).
-        var scan = idx + 2;
-        var paren_depth: u32 = 1;
-        while (scan < self.tokens.len and paren_depth > 0) : (scan += 1) {
-            if (self.tokens[scan].kind == .l_paren) paren_depth += 1 else if (self.tokens[scan].kind == .r_paren) paren_depth -= 1;
+    /// Whether the current token starts a block label. Valid at instruction boundaries of a
+    /// function body, whose labels `scanBlockHeaders` has collected.
+    fn atBlockHeader(self: *Parser) bool {
+        const hs = self.headers.items;
+        while (self.next_header < hs.len and hs[self.next_header].span.start < self.cur.span.start) self.next_header += 1;
+        return self.next_header < hs.len and hs[self.next_header].span.start == self.cur.span.start;
+    }
+
+    /// Collects the block labels of the function body that starts at `cur` (just after its `{`):
+    /// identifiers at brace depth 1 followed by `:`, or by a balanced `(...)` and `:`, which
+    /// distinguishes `block(params):` from an edge or a call.
+    fn scanBlockHeaders(self: *Parser) ParseError!void {
+        self.headers.clearRetainingCapacity();
+        self.open_parens.clearRetainingCapacity();
+        self.next_header = 0;
+        var lex: lexer_mod.Lexer = .{
+            .source = self.lex.source,
+            .pos = self.cur.span.start,
+            .line = self.cur.span.line,
+            .col = self.cur.span.col,
+        };
+        var brace_depth: u32 = 1;
+        var waiting: usize = 0; // candidates whose `)` has not been seen
+        var tok = lex.next();
+        // Past the closing brace only an unbalanced `name(` keeps the scan going.
+        while (tok.kind != .eof and (brace_depth > 0 or waiting > 0)) {
+            const next = lex.next();
+            switch (tok.kind) {
+                .l_brace => brace_depth += @intFromBool(brace_depth > 0),
+                .r_brace => brace_depth -= @intFromBool(brace_depth > 0),
+                .ident => if (brace_depth == 1 and (next.kind == .colon or next.kind == .l_paren)) {
+                    try self.headers.append(self.ctx.allocator, .{ .name = tok.lexeme, .span = tok.span, .confirmed = next.kind == .colon });
+                    if (next.kind == .l_paren) {
+                        try self.open_parens.append(self.ctx.allocator, @intCast(self.headers.items.len - 1));
+                        waiting += 1;
+                        tok = lex.next(); // the `(` belongs to the candidate just pushed
+                        continue;
+                    }
+                },
+                .l_paren => if (waiting > 0) try self.open_parens.append(self.ctx.allocator, null),
+                .r_paren => if (self.open_parens.pop()) |owner| if (owner) |h| {
+                    self.headers.items[h].confirmed = next.kind == .colon;
+                    waiting -= 1;
+                },
+                else => {},
+            }
+            tok = next;
         }
-        return scan < self.tokens.len and self.tokens[scan].kind == .colon;
+        var kept: usize = 0;
+        for (self.headers.items) |h| {
+            if (!h.confirmed) continue;
+            self.headers.items[kept] = h;
+            kept += 1;
+        }
+        self.headers.shrinkRetainingCapacity(kept);
     }
 
     fn parseFuncBody(self: *Parser, func: *module_mod.Function, param_names: []const []const u8) ParseError!void {
@@ -856,24 +964,14 @@ const Parser = struct {
         }
 
         // Pre-register all block labels at brace depth 1 so forward jump/branch targets resolve directly.
-        {
-            var scan = self.pos;
-            var brace_depth: u32 = 1;
-            while (scan < self.tokens.len and brace_depth > 0) : (scan += 1) {
-                const tok = self.tokens[scan];
-                if (tok.kind == .l_brace) {
-                    brace_depth += 1;
-                } else if (tok.kind == .r_brace) {
-                    brace_depth -= 1;
-                } else if (brace_depth == 1 and self.isBlockHeaderStart(scan)) {
-                    if (block_map.contains(tok.lexeme)) {
-                        return self.fail("HIR-E007", error.DuplicateSymbol, tok.span, "duplicate block label '{s}'", .{tok.lexeme});
-                    }
-                    const blk_sym = try self.mod.internSymbol(tok.lexeme);
-                    const blk_id = try func.createNamedBlock(self.ctx.allocator, blk_sym, self.ctx.limits);
-                    try block_map.put(self.ctx.allocator, tok.lexeme, blk_id);
-                }
+        try self.scanBlockHeaders();
+        for (self.headers.items) |h| {
+            if (block_map.contains(h.name)) {
+                return self.fail("HIR-E007", error.DuplicateSymbol, h.span, "duplicate block label '{s}'", .{h.name});
             }
+            const blk_sym = try self.mod.internSymbol(h.name);
+            const blk_id = try func.createNamedBlock(self.ctx.allocator, blk_sym, self.ctx.limits);
+            try block_map.put(self.ctx.allocator, h.name, blk_id);
         }
 
         if (func.blocks.items.len == 0) {
@@ -887,7 +985,7 @@ const Parser = struct {
             if (self.peek().kind == .eof) {
                 return self.fail("HIR-E005", error.SyntaxError, self.peek().span, "unexpected EOF inside function body", .{});
             }
-            if (!self.isBlockHeaderStart(self.pos)) {
+            if (!self.atBlockHeader()) {
                 return self.fail("HIR-E005", error.SyntaxError, self.peek().span, "expected block label, found '{s}'", .{self.peek().lexeme});
             }
 
@@ -925,8 +1023,10 @@ const Parser = struct {
             }
             _ = try self.expect(.colon, "':'");
 
+            // Label scanning created the block, so its instruction list is still empty.
+            try self.scratch.lendBlock(&func.blocks.items[blk_id.toIndex().?], self.ctx.allocator);
             var saw_terminator = false;
-            while (self.peek().kind != .r_brace and !self.isBlockHeaderStart(self.pos)) {
+            while (self.peek().kind != .r_brace and !self.atBlockHeader()) {
                 if (saw_terminator) {
                     return self.fail("HIR-E005", error.SyntaxError, self.peek().span, "unexpected instruction after block terminator", .{});
                 }
@@ -935,6 +1035,7 @@ const Parser = struct {
             if (!saw_terminator) {
                 return self.fail("HIR-E005", error.SyntaxError, self.peek().span, "block '{s}' missing terminator", .{blk_tok.lexeme});
             }
+            try self.scratch.reclaimBlock(&func.blocks.items[blk_id.toIndex().?], self.ctx.allocator);
         }
         _ = try self.expect(.r_brace, "'}'");
 
@@ -1051,7 +1152,7 @@ const Parser = struct {
         // Handle `const.@Alias` where `.` stopped before `@`.
         var split_op: opcodes.SplitMnemonic = undefined;
         var explicit_ty: ids.TypeId = types.TypePool.void_id;
-        if (self.peek().kind == .dot and self.peekAt(1).kind == .global_id) {
+        if (self.peek().kind == .dot and self.peekNext().kind == .global_id) {
             const base_op = opcodes.lookup(op_tok.lexeme) orelse {
                 return self.fail("HIR-E006", error.UnknownOpcode, op_tok.span, "unknown opcode '{s}'", .{op_tok.lexeme});
             };
@@ -1283,7 +1384,7 @@ const Parser = struct {
                 extra = .{ .switch_data = .{ .default_edge = default_edge, .cases = cases_span } };
             },
             .ret => {
-                if (self.peek().kind != .r_brace and !self.isBlockHeaderStart(self.pos) and self.peek().kind != .eof) {
+                if (self.peek().kind != .r_brace and !self.atBlockHeader() and self.peek().kind != .eof) {
                     // Parse return operands if on an operand start (ident/local_id/literal).
                     while (true) {
                         const rv = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, operands.items.len);
@@ -1375,6 +1476,14 @@ const Parser = struct {
 
         return meta.is_terminator;
     }
+
+    fn parseModule(self: *Parser) ParseError!void {
+        try self.parseHeader();
+        while (self.peek().kind != .eof) {
+            try self.parseDecl();
+        }
+        try module_mod.trimList(&self.mod.functions, self.ctx.allocator);
+    }
 };
 
 /// Parses textual HIR into a new `Module` owned by `ctx`, recording diagnostics on `diags`.
@@ -1389,34 +1498,160 @@ pub fn parse(ctx: *context.Context, source: []const u8, diags: *diag.DiagnosticB
         return error.ResourceLimitExceeded;
     }
 
-    var tokens: std.ArrayList(lexer_mod.Token) = .empty;
-    defer tokens.deinit(ctx.allocator);
-
-    var lex = lexer_mod.Lexer.init(source);
-    while (true) {
-        const tok = lex.next();
-        if (tok.kind == .invalid) {
-            diags.addError("HIR-E005", tok.span, "invalid token '{s}'", .{tok.lexeme}) catch return error.OutOfMemory;
-            return error.SyntaxError;
-        }
-        try tokens.append(ctx.allocator, tok);
-        if (tok.kind == .eof) break;
-    }
-
     var mod = try module_mod.Module.init(ctx);
     errdefer mod.deinit();
 
-    var parser: Parser = .{
-        .ctx = ctx,
-        .mod = &mod,
-        .diags = diags,
-        .tokens = tokens.items,
-    };
+    var parser = Parser.init(ctx, &mod, diags, source);
+    defer parser.deinit();
 
-    try parser.parseHeader();
-    while (parser.peek().kind != .eof) {
-        try parser.parseDecl();
-    }
+    parser.parseModule() catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return if (parser.lexicalError()) |tok| parser.reportInvalid(tok) else err;
+    };
+    if (parser.first_invalid) |tok| return parser.reportInvalid(tok);
 
     return mod;
+}
+
+fn expectParseError(source: []const u8, err: ParseError, code: []const u8, message: []const u8, line: u32, col: u32) !void {
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    try std.testing.expectError(err, parse(&ctx, source, &diags));
+    try std.testing.expectEqual(@as(usize, 1), diags.count());
+    const d = diags.items.items[0];
+    try std.testing.expectEqualStrings(code, d.code);
+    try std.testing.expectEqualStrings(message, d.message);
+    try std.testing.expectEqual(line, d.span.?.line);
+    try std.testing.expectEqual(col, d.span.?.col);
+}
+
+test "streaming parser: an invalid token anywhere is the only diagnostic, whatever fails first" {
+    const head = "hir 0.1\nmodule @m\n";
+    // Before, inside and long after an unrelated error; and in otherwise valid source.
+    try expectParseError(head ++ "?\n", error.SyntaxError, "HIR-E005", "invalid token '?'", 3, 1);
+    try expectParseError(head ++ "func @f() -> i32 {\na:\n    %x = nosuch 1\n    ret 0\n}\nfunc @g() -> void {\nb:\n    ret\n}\n  ?\n", error.SyntaxError, "HIR-E005", "invalid token '?'", 12, 3);
+    try expectParseError(head ++ "func @f() -> void {\na:\n    ret\na:\n    ret\n}\n?", error.SyntaxError, "HIR-E005", "invalid token '?'", 9, 1);
+    try expectParseError(head ++ "func @f() -> void {\na:\n    ret\n}\n? ?", error.SyntaxError, "HIR-E005", "invalid token '?'", 7, 1);
+    // Without one the first parse error is reported as is.
+    try expectParseError(head ++ "func @f() -> void {\na:\n    ret\na:\n    ret\n}\n", error.DuplicateSymbol, "HIR-E007", "duplicate block label 'a'", 6, 1);
+    try expectParseError(head ++ "func @f() -> void {\na:\n    ret\n", error.SyntaxError, "HIR-E005", "unexpected instruction after block terminator", 6, 1);
+    // A label needs brace depth 1, and its own closing parenthesis before the colon.
+    try expectParseError(head ++ "func @f() -> void {\na:\n    ret\n{ a: }\n}\n", error.SyntaxError, "HIR-E005", "expected literal, found '{'", 6, 1);
+    try expectParseError(head ++ "func @f() -> void {\na:\n    ret\na((1) 2):\n    ret\n}\n", error.DuplicateSymbol, "HIR-E007", "duplicate block label 'a'", 6, 1);
+}
+
+test "streaming parser: labels are told apart from edges, calls and switch cases" {
+    const src =
+        \\hir 0.1
+        \\module @labels
+        \\func @f(%x: i32, %c: bool) -> i32 {
+        \\entry:
+        \\    switch %x, other(%x), [1: one, 2: two(%x, 7)]
+        \\one:
+        \\    jump two(%x, 1)
+        \\two(%a: i32, %b: i32):
+        \\    %s = add %a, %b
+        \\    branch %c, other(%s), one
+        \\other(%r: i32):
+        \\    ret %r
+        \\}
+        \\func @g() -> void {
+        \\one:
+        \\    ret
+        \\}
+        \\
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var mod = try parse(&ctx, src, &diags);
+    defer mod.deinit();
+    const names = [_][]const []const u8{ &.{ "entry", "one", "two", "other" }, &.{"one"} };
+    for (mod.functions.items, names) |*func, want| {
+        try std.testing.expectEqual(want.len, func.block_names.items.len);
+        for (func.block_names.items, want) |sym, name| try std.testing.expectEqualStrings(name, mod.symbols.resolve(sym).?);
+    }
+    try std.testing.expectEqual(@as(usize, 2), mod.functions.items[0].blocks.items[2].params.items.len);
+}
+
+/// Live and peak heap bytes requested through it (test support).
+const PeakAllocator = struct {
+    child: std.mem.Allocator,
+    live: usize = 0,
+    peak: usize = 0,
+
+    fn allocator(self: *PeakAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn account(self: *PeakAllocator, old: usize, new: usize) void {
+        self.live = self.live - old + new;
+        self.peak = @max(self.peak, self.live);
+    }
+    fn alloc(p: *anyopaque, len: usize, al: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *PeakAllocator = @ptrCast(@alignCast(p));
+        const r = self.child.rawAlloc(len, al, ra) orelse return null;
+        self.account(0, len);
+        return r;
+    }
+    fn resize(p: *anyopaque, m: []u8, al: std.mem.Alignment, len: usize, ra: usize) bool {
+        const self: *PeakAllocator = @ptrCast(@alignCast(p));
+        if (!self.child.rawResize(m, al, len, ra)) return false;
+        self.account(m.len, len);
+        return true;
+    }
+    fn remap(p: *anyopaque, m: []u8, al: std.mem.Alignment, len: usize, ra: usize) ?[*]u8 {
+        const self: *PeakAllocator = @ptrCast(@alignCast(p));
+        const r = self.child.rawRemap(m, al, len, ra) orelse return null;
+        self.account(m.len, len);
+        return r;
+    }
+    fn free(p: *anyopaque, m: []u8, al: std.mem.Alignment, ra: usize) void {
+        const self: *PeakAllocator = @ptrCast(@alignCast(p));
+        self.child.rawFree(m, al, ra);
+        self.account(m.len, 0);
+    }
+};
+
+test "streaming parser: peak heap is a small multiple of the source and the module holds no slack" {
+    const gpa = std.testing.allocator;
+    var src: std.Io.Writer.Allocating = .init(gpa);
+    defer src.deinit();
+    try src.writer.writeAll("hir 0.1\nmodule @scale\n");
+    for (0..200) |i| try src.writer.print(
+        \\func @f{d}(%n: i64, %p: ptr<host>) -> i64 {{
+        \\entry:
+        \\    jump head(0, 0)
+        \\head(%i: i64, %acc: i64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %addr = ptrindex.i64 %p, %i
+        \\    %v = load.i64 %addr [align(8)]
+        \\    %t = mul %v, {d}
+        \\    %acc2 = add %acc, %t
+        \\    %i2 = add %i, 1
+        \\    jump head(%i2, %acc2)
+        \\done:
+        \\    ret %acc
+        \\}}
+        \\
+    , .{ i, i + 3 });
+
+    var counting: PeakAllocator = .{ .child = gpa };
+    var ctx = context.Context.init(counting.allocator(), .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(gpa, 16);
+    defer diags.deinit();
+    var mod = try parse(&ctx, src.written(), &diags);
+    defer mod.deinit();
+    try std.testing.expectEqual(@as(usize, 32), @sizeOf(module_mod.Operand));
+    // 8.3x here: this input is denser (fewer bytes per instruction) than the `bench-scale` modules,
+    // whose limit is 8x. Keeping every token and the growth slack cost 27x.
+    try std.testing.expect(counting.peak <= 9 * src.written().len);
+    // Memory needed only while parsing (mostly the growing function list) is a small part of it.
+    try std.testing.expect(counting.peak - counting.live <= counting.live / 10);
+    for (mod.functions.items) |*func| try std.testing.expect(!func.hasSlack());
 }
