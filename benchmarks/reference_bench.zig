@@ -1,7 +1,9 @@
 //! M05P/P1.4 `bench-reference`: runs the P1.3 runtime suite through optional external reference
 //! compilers next to Hadron, on the same host, inputs, driver and C reference:
-//!   - Hadron O2 and O3 (in-process compile, plus the `hadron build` CLI as a process),
-//!   - LLVM: exported LLVM IR compiled by `clang -O2 -c` (full O2 middle end + codegen),
+//!   - Hadron O0-Oz (in-process compile, plus the `hadron build -O2` CLI as a process),
+//!   - the C reference at `clang -O2/-Os/-Oz` (compile time and object size only),
+//!   - LLVM: exported LLVM IR compiled by `clang -O2 -c` (full O2 middle end + codegen) and by
+//!     `llc -O2` (backend only; Reference B of the P6 contract),
 //!   - Cranelift: exported CLIF compiled by `benchmarks/cranelift_ref` (opt_level=speed),
 //!   - QBE: exported QBE IL compiled by `qbe`, assembled by the host C compiler.
 //! External tools are development-only references found through environment variables; an
@@ -9,15 +11,25 @@
 //! checked against the C reference before timing (the driver fails on any mismatch); kernels a
 //! backend cannot express are listed with the reason and skipped for that backend only.
 //!
+//! External compile times are process times. `startup_ms_median` is the same command on an empty
+//! input; subtract it before comparing with Hadron's in-process time, or process start-up would
+//! count against the external tool.
+//!
+//! `--module FILE` compiles that HIR module instead of a suite and links/runs nothing (compile
+//! ratios on the corpus and on generated large modules; compare only modules without omissions).
+//!
 //! Usage: `zig build bench-reference -Doptimize=ReleaseFast -- [--runs N] [--compile-runs N]
-//! [--suite dev|heldout] [--out FILE] [--keep DIR]`. Environment: `HADRON_BENCH_CC` (default /usr/bin/cc),
-//! `HADRON_BENCH_LLVM_CLANG`, `HADRON_BENCH_CRANELIFT`, `HADRON_BENCH_QBE`, `HADRON_BENCH_HADRON`
-//! (CLI path, default zig-out/bin/hadron). Executes on macOS and Linux hosts.
+//! [--suite dev|heldout | --module FILE] [--out FILE] [--keep DIR]`. Environment: `HADRON_BENCH_CC`
+//! (default clang on Linux, /usr/bin/cc elsewhere), `HADRON_BENCH_CPU` (Hadron CPU profile and the
+//! same CPU for clang and llc; Cranelift and QBE stay at their baseline), `HADRON_BENCH_LLVM_CLANG`,
+//! `HADRON_BENCH_LLVM_LLC`, `HADRON_BENCH_CRANELIFT`, `HADRON_BENCH_QBE`, `HADRON_BENCH_HADRON` (CLI
+//! path, default zig-out/bin/hadron). Executes on macOS and Linux hosts.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const hadron = @import("hadron");
 const rexport = @import("reference_export.zig");
+const bench_env = @import("bench_env");
 
 const OptLevel = hadron.opt.pipeline.OptLevel;
 
@@ -59,12 +71,45 @@ const Config = struct {
     tool: []const u8 = "",
     compile_scope: []const u8 = "",
     compile_ns: u64 = 0, // median wall time
+    startup_ns: u64 = 0, // median wall time of the same command on an empty input (processes only)
     obj_bytes: usize = 0,
+    runnable: bool = true, // false: compile time and size only
     available: bool = true,
     unavailable_reason: []const u8 = "",
     omitted: []const rexport.Omitted = &.{},
     cases: []CaseResult = &.{},
 };
+
+/// Median wall time of `n` runs of `argv` after one untimed warm-up.
+fn medianRun(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, dir: std.Io.Dir, argv: []const []const u8, n: usize) !u64 {
+    gpa.free((try runTimed(gpa, io, dir, argv)).out);
+    const times = try arena.alloc(u64, n);
+    for (times) |*t| {
+        const r = try runTimed(gpa, io, dir, argv);
+        gpa.free(r.out);
+        t.* = r.ns;
+    }
+    return medianU(times);
+}
+
+/// `argv` with every element equal to `from` replaced by `to`.
+fn withArg(arena: std.mem.Allocator, argv: []const []const u8, from: []const u8, to: []const u8) ![]const []const u8 {
+    const out = try arena.dupe([]const u8, argv);
+    for (out) |*a| if (std.mem.eql(u8, a.*, from)) {
+        a.* = to;
+    };
+    return out;
+}
+
+test "P6.0c bench-reference: the start-up command replaces exactly the named arguments" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const base = [_][]const u8{ "llc", "-O2", "in.ll", "-o", "out.o" };
+    const got = try withArg(arena_state.allocator(), &base, "in.ll", "empty.ll");
+    try std.testing.expectEqualStrings("empty.ll", got[2]);
+    try std.testing.expectEqualStrings("out.o", got[4]);
+    try std.testing.expectEqualStrings("in.ll", base[2]);
+}
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
@@ -80,6 +125,7 @@ pub fn main(init: std.process.Init) !void {
     var out_path: ?[]const u8 = null;
     var keep_dir: ?[]const u8 = null;
     var suite: *const suites_mod.Suite = &suites_mod.suites[0];
+    var module_path: ?[]const u8 = null;
     var ai: usize = 1;
     while (ai < args.len) : (ai += 2) {
         if (ai + 1 >= args.len) return error.InvalidArgument;
@@ -96,6 +142,8 @@ pub fn main(init: std.process.Init) !void {
                 std.debug.print("bench-reference: unknown suite {s} (dev, heldout)\n", .{v});
                 return error.InvalidArgument;
             };
+        } else if (std.mem.eql(u8, a, "--module")) {
+            module_path = v;
         } else if (std.mem.eql(u8, a, "--keep")) {
             keep_dir = v;
         } else {
@@ -106,11 +154,19 @@ pub fn main(init: std.process.Init) !void {
     if (runs == 0 or runs > 100 or compile_runs == 0 or compile_runs > 100) return error.InvalidArgument;
 
     const env = init.environ_map;
-    const cc = env.get("HADRON_BENCH_CC") orelse "/usr/bin/cc";
+    const cc = env.get("HADRON_BENCH_CC") orelse if (builtin.os.tag == .linux) "clang" else "/usr/bin/cc";
+    const cpu_env = env.get("HADRON_BENCH_CPU");
     const tgt = try hadron.target.descriptor.Target.native();
-    const tf = hadron.target.features.TargetFeatures.baselineFor(tgt);
+    const tf = if (cpu_env) |cpu|
+        try hadron.target.features.parseCpuAndFeatures(tgt, cpu, null)
+    else
+        hadron.target.features.TargetFeatures.baselineFor(tgt);
+    const march: []const []const u8 = if (cpu_env) |cpu| try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "-march={s}", .{cpu})}) else &.{};
+    // clang targets apple-m1 on arm64 macOS by default; llc would fall back to `generic`.
+    const llc_cpu: ?[]const u8 = cpu_env orelse if (tgt.os == .macos and tgt.arch == .aarch64) "apple-m1" else null;
 
     const cwd = std.Io.Dir.cwd();
+    const src: []const u8 = if (module_path) |mp| try cwd.readFileAlloc(io, mp, arena, .limited(1 << 30)) else suite.hir;
     const tmp_rel = keep_dir orelse ".zig-cache/bench_reference_tmp";
     cwd.deleteTree(io, tmp_rel) catch {};
     var d = try cwd.createDirPathOpen(io, tmp_rel, .{});
@@ -121,8 +177,10 @@ pub fn main(init: std.process.Init) !void {
     try d.writeFile(io, .{ .sub_path = "ref.c", .data = suite.ref_c });
     try d.writeFile(io, .{ .sub_path = "driver.c", .data = suite_driver_c });
     try d.writeFile(io, .{ .sub_path = "cases.h", .data = suite.cases_h });
-    try d.writeFile(io, .{ .sub_path = "suite.hir", .data = suite.hir });
-    gpa.free((try runTimed(gpa, io, d, &.{ cc, "-O2", "-ffp-contract=off", "-c", "ref.c", "-o", "ref.o" })).out);
+    try d.writeFile(io, .{ .sub_path = "suite.hir", .data = src });
+    for ([_][]const u8{ "empty.ll", "empty.clif", "empty.ssa", "empty.manifest", "empty.c" }) |e| try d.writeFile(io, .{ .sub_path = e, .data = "" });
+    const c_ref_argv = try std.mem.concat(arena, []const u8, &.{ &.{ cc, "-O2", "-ffp-contract=off" }, march, &.{ "-c", "ref.c", "-o", "ref.o" } });
+    gpa.free((try runTimed(gpa, io, d, c_ref_argv)).out);
     gpa.free((try runTimed(gpa, io, d, &.{ cc, "-O2", "-c", "driver.c", "-o", "driver.o" })).out);
 
     // Verified, unoptimized HIR for the exporters (external compilers run their own optimizers).
@@ -130,14 +188,13 @@ pub fn main(init: std.process.Init) !void {
     defer ctx.deinit() catch {};
     var diags = hadron.diag.DiagnosticBag.init(gpa, 64);
     defer diags.deinit();
-    var mod = try hadron.hir.parser.parse(&ctx, suite.hir, &diags);
+    var mod = try hadron.hir.parser.parse(&ctx, src, &diags);
     defer mod.deinit();
     try hadron.hir.verifier.verify(&mod, &diags, .{});
 
     var configs: std.ArrayList(Config) = .empty;
 
-    // Hadron at O2 and O3.
-    for ([_]OptLevel{ .o2, .o3 }) |lvl| {
+    for ([_]OptLevel{ .o0, .o1, .o2, .o3, .os, .oz }) |lvl| {
         var times = try arena.alloc(u64, compile_runs);
         var obj: []u8 = &.{};
         for (0..compile_runs) |k| {
@@ -146,7 +203,7 @@ pub fn main(init: std.process.Init) !void {
             defer c2.deinit() catch {};
             var d2 = hadron.diag.DiagnosticBag.init(gpa, 64);
             defer d2.deinit();
-            var m2 = try hadron.hir.parser.parse(&c2, suite.hir, &d2);
+            var m2 = try hadron.hir.parser.parse(&c2, src, &d2);
             defer m2.deinit();
             try hadron.hir.verifier.verify(&m2, &d2, .{});
             _ = try hadron.opt.pipeline.runWithFeatures(gpa, &m2, tgt, tf, lvl, null);
@@ -182,6 +239,27 @@ pub fn main(init: std.process.Init) !void {
         cli_ns = medianU(times);
     }
 
+    // The C reference itself: compile time and object size.
+    if (module_path == null) for ([_]struct { label: []const u8, o: []const u8 }{
+        .{ .label = "c_clang_O2", .o = "-O2" },
+        .{ .label = "c_clang_Os", .o = "-Os" },
+        .{ .label = "c_clang_Oz", .o = "-Oz" },
+    }) |cr| {
+        const obj_name = try std.fmt.allocPrint(arena, "{s}.o", .{cr.label});
+        const argv = try std.mem.concat(arena, []const u8, &.{ &.{ cc, cr.o, "-ffp-contract=off" }, march, &.{ "-c", "ref.c", "-o", obj_name } });
+        const empty = try withArg(arena, try withArg(arena, argv, "ref.c", "empty.c"), obj_name, "empty.o");
+        const ns = try medianRun(gpa, arena, io, d, argv, compile_runs);
+        try configs.append(arena, .{
+            .label = cr.label,
+            .tool = cc,
+            .compile_scope = "C source to object (process)",
+            .compile_ns = ns,
+            .startup_ns = try medianRun(gpa, arena, io, d, empty, compile_runs),
+            .obj_bytes = (try d.readFileAlloc(io, obj_name, arena, .limited(64 << 20))).len,
+            .runnable = false,
+        });
+    };
+
     // External references.
     const Mode = enum { clang_o2, clang_o0, llc_o2, clif, qbe };
     const Ext = struct { label: []const u8, be: rexport.Backend, env: []const u8, mode: Mode };
@@ -216,7 +294,9 @@ pub fn main(init: std.process.Init) !void {
             .clang_o2, .clang_o0, .llc_o2 => {
                 switch (ext.mode) {
                     .clang_o2 => {
-                        try argv.appendSlice(arena, &.{ tool, "-O2", "-c", src_name, "-o", obj_name });
+                        try argv.appendSlice(arena, &.{ tool, "-O2" });
+                        try argv.appendSlice(arena, march);
+                        try argv.appendSlice(arena, &.{ "-c", src_name, "-o", obj_name });
                         scope = "clang -O2 -c on exported LLVM IR: middle end + codegen (process)";
                     },
                     .clang_o0 => {
@@ -224,7 +304,9 @@ pub fn main(init: std.process.Init) !void {
                         scope = "clang -O0 -c on exported LLVM IR (process)";
                     },
                     else => {
-                        try argv.appendSlice(arena, &.{ tool, "-O2", "-relocation-model=pic", "-filetype=obj", src_name, "-o", obj_name });
+                        try argv.appendSlice(arena, &.{ tool, "-O2" });
+                        if (llc_cpu) |c| try argv.append(arena, try std.fmt.allocPrint(arena, "-mcpu={s}", .{c}));
+                        try argv.appendSlice(arena, &.{ "-relocation-model=pic", "-filetype=obj", src_name, "-o", obj_name });
                         scope = "llc -O2 -relocation-model=pic on exported, unoptimized LLVM IR: backend only, no middle end (process)";
                     },
                 }
@@ -252,20 +334,21 @@ pub fn main(init: std.process.Init) !void {
                 version = "qbe";
             },
         }
-        var times = try arena.alloc(u64, compile_runs);
-        gpa.free((try runTimed(gpa, io, d, argv.items)).out); // untimed warm-up
-        for (0..compile_runs) |k| {
-            const t = try runTimed(gpa, io, d, argv.items);
-            gpa.free(t.out);
-            times[k] = t.ns;
-        }
+        const compile_ns = try medianRun(gpa, arena, io, d, argv.items, compile_runs);
+        const empty_src = try std.fmt.allocPrint(arena, "empty.{s}", .{src_name[std.mem.lastIndexOfScalar(u8, src_name, '.').? + 1 ..]});
+        var empty_argv = try withArg(arena, argv.items, src_name, empty_src);
+        empty_argv = try withArg(arena, empty_argv, "cranelift.manifest", "empty.manifest");
+        empty_argv = try withArg(arena, empty_argv, obj_name, "empty.o");
+        empty_argv = try withArg(arena, empty_argv, "qbe.s", "empty.s");
+        const startup_ns = try medianRun(gpa, arena, io, d, empty_argv, compile_runs);
         if (ext.be == .qbe) gpa.free((try runTimed(gpa, io, d, &.{ cc, "-c", "qbe.s", "-o", obj_name })).out);
         const obj = try d.readFileAlloc(io, obj_name, arena, .limited(64 << 20));
         try configs.append(arena, .{
             .label = ext.label,
             .tool = version,
             .compile_scope = scope,
-            .compile_ns = medianU(times),
+            .compile_ns = compile_ns,
+            .startup_ns = startup_ns,
             .obj_bytes = obj.len,
             .omitted = ex.omitted,
         });
@@ -273,7 +356,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Link and run every available configuration.
     for (configs.items) |*cfg| {
-        if (!cfg.available) continue;
+        if (!cfg.available or !cfg.runnable or module_path != null) continue;
         var skip: std.ArrayList([]const u8) = .empty;
         var omit_c: std.Io.Writer.Allocating = .init(arena);
         try omit_c.writer.writeAll("#include <stdint.h>\n#include <stdlib.h>\n/* Placeholders for kernels this backend cannot express: the driver skips them. */\n");
@@ -285,7 +368,8 @@ pub fn main(init: std.process.Init) !void {
         try d.writeFile(io, .{ .sub_path = "omit.c", .data = omit_c.written() });
         const obj_name = try std.fmt.allocPrint(arena, "{s}.o", .{cfg.label});
         const bin = try std.fmt.allocPrint(arena, "./bin_{s}", .{cfg.label});
-        gpa.free((try runTimed(gpa, io, d, &.{ cc, "-O2", "ref.o", obj_name, "omit.c", "driver.o", "-o", bin[2..] })).out);
+        const libm: []const []const u8 = if (builtin.os.tag == .linux) &.{"-lm"} else &.{};
+        gpa.free((try runTimed(gpa, io, d, try std.mem.concat(arena, []const u8, &.{ &.{ cc, "-O2", "ref.o", obj_name, "omit.c", "driver.o", "-o", bin[2..] }, libm }))).out);
         var run_argv: std.ArrayList([]const u8) = .empty;
         try run_argv.append(arena, bin);
         try run_argv.appendSlice(arena, skip.items);
@@ -325,7 +409,8 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("bench-reference: {s}: {d} cases checked and timed, {d} skipped\n", .{ cfg.label, cfg.cases.len, skip.items.len });
     }
 
-    try report(arena, io, suite, configs.items, tgt, cc, cli_ns, out_path);
+    const run_env = bench_env.collect(arena, io, env, &.{cc});
+    try report(arena, io, suite, module_path, src.len, run_env, cpu_env orelse "baseline", configs.items, tgt, cc, cli_ns, out_path);
 }
 
 fn findCase(cfg: *const Config, name: []const u8) ?CaseResult {
@@ -333,25 +418,28 @@ fn findCase(cfg: *const Config, name: []const u8) ?CaseResult {
     return null;
 }
 
-fn report(arena: std.mem.Allocator, io: std.Io, suite: *const suites_mod.Suite, configs: []const Config, tgt: hadron.target.descriptor.Target, cc: []const u8, cli_ns: ?u64, out_path: ?[]const u8) !void {
-    const h2 = &configs[0]; // hadron_o2
+fn report(arena: std.mem.Allocator, io: std.Io, suite: *const suites_mod.Suite, module_path: ?[]const u8, src_bytes: usize, run_env: bench_env.Env, cpu: []const u8, configs: []const Config, tgt: hadron.target.descriptor.Target, cc: []const u8, cli_ns: ?u64, out_path: ?[]const u8) !void {
+    const h2 = for (configs) |*c| {
+        if (std.mem.eql(u8, c.label, "hadron_o2")) break c;
+    } else unreachable;
     var json: std.Io.Writer.Allocating = .init(arena);
     const w = &json.writer;
     try w.print(
         \\{{
         \\  "suite": "bench-reference",
         \\  "kernel_set": "{s}",
+        \\  "source_bytes": {d},
         \\  "suite_version": {d},
         \\  "zig_version": "{s}",
         \\  "hadron_build_mode": "{s}",
         \\  "target": "{s}",
-        \\  "cpu": "baseline",
+        \\  "cpu": "{s}",
         \\  "c_reference": "{s} -O2 -ffp-contract=off",
         \\  "scope": "ratio = C reference ns / config ns per case (higher is better); vs_hadron_o2 = config ns / hadron_o2 ns over the cases both ran (above 1: Hadron O2 faster); every timed case was checked against the C reference first",
         \\  "hadron_cli_o2_compile_ms": {d:.3},
         \\  "configs": [
         \\
-    , .{ suite.name, suite.version, builtin.zig_version_string, @tagName(builtin.mode), tgt.canonical_triple, cc, if (cli_ns) |n| @as(f64, @floatFromInt(n)) / 1e6 else -1 });
+    , .{ if (module_path) |mp| std.fs.path.stem(mp) else suite.name, src_bytes, suite.version, builtin.zig_version_string, @tagName(builtin.mode), tgt.canonical_triple, cpu, cc, if (cli_ns) |n| @as(f64, @floatFromInt(n)) / 1e6 else -1 });
     std.debug.print("\n{s:<16} {s:>11} {s:>9} {s:>7} {s:>9} {s:>12}\n", .{ "config", "compile_ms", "obj_B", "cases", "geo_ratio", "vs_hadronO2" });
     for (configs, 0..) |*cfg, ci| {
         const comma = if (ci + 1 < configs.len) "," else "";
@@ -363,7 +451,7 @@ fn report(arena: std.mem.Allocator, io: std.Io, suite: *const suites_mod.Suite, 
         var lr: f64 = 0;
         var lh: f64 = 0;
         var nh: u32 = 0;
-        try w.print("    {{ \"label\": \"{s}\", \"available\": true, \"tool\": \"{s}\", \"compile_scope\": \"{s}\", \"compile_ms_median\": {d:.3}, \"object_bytes\": {d},\n      \"omitted\": [", .{ cfg.label, cfg.tool, cfg.compile_scope, @as(f64, @floatFromInt(cfg.compile_ns)) / 1e6, cfg.obj_bytes });
+        try w.print("    {{ \"label\": \"{s}\", \"available\": true, \"tool\": \"{s}\", \"compile_scope\": \"{s}\", \"compile_ms_median\": {d:.3}, \"startup_ms_median\": {d:.3}, \"object_bytes\": {d},\n      \"omitted\": [", .{ cfg.label, cfg.tool, cfg.compile_scope, @as(f64, @floatFromInt(cfg.compile_ns)) / 1e6, @as(f64, @floatFromInt(cfg.startup_ns)) / 1e6, cfg.obj_bytes });
         var first = true;
         for (cfg.omitted) |o| {
             try w.print("{s}{{ \"function\": \"{s}\", \"reason\": \"{s}\" }}", .{ if (first) "" else ", ", o.name, o.reason });
@@ -381,12 +469,14 @@ fn report(arena: std.mem.Allocator, io: std.Io, suite: *const suites_mod.Suite, 
             }
             try w.print("        {{ \"name\": \"{s}\", \"group\": \"{s}\", \"ns\": {d:.1}, \"reference_ns\": {d:.1}, \"ratio\": {d:.4}, \"vs_hadron_o2\": {d:.4} }}{s}\n", .{ c.name, c.group, c.ns, c.ref_ns, ratio, vs, if (i + 1 < cfg.cases.len) "," else "" });
         }
-        const geo = @exp(lr / @as(f64, @floatFromInt(cfg.cases.len)));
+        const geo = if (cfg.cases.len > 0) @exp(lr / @as(f64, @floatFromInt(cfg.cases.len))) else 0;
         const geo_h = if (nh > 0) @exp(lh / @as(f64, @floatFromInt(nh))) else 0;
         try w.print("      ], \"geomean_ratio\": {d:.4}, \"geomean_vs_hadron_o2\": {d:.4}, \"cases_compared_with_hadron_o2\": {d} }}{s}\n", .{ geo, geo_h, nh, comma });
         std.debug.print("{s:<16} {d:>11.2} {d:>9} {d:>7} {d:>9.3} {d:>12.3}\n", .{ cfg.label, @as(f64, @floatFromInt(cfg.compile_ns)) / 1e6, cfg.obj_bytes, cfg.cases.len, geo, geo_h });
     }
-    try w.writeAll("  ]\n}\n");
+    try w.writeAll("  ],\n");
+    try bench_env.writeJson(w, run_env, "  ");
+    try w.writeAll("\n}\n");
     if (cli_ns) |n| std.debug.print("hadron CLI build -O2 (process): {d:.2} ms\n", .{@as(f64, @floatFromInt(n)) / 1e6});
     const out = json.written();
     if (out_path) |p| {

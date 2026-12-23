@@ -10,7 +10,8 @@
 # on Linux, HADRON_BENCH_AFFINITY=1<<N on Windows; macOS cannot pin and records `unpinned`),
 # -o OUTDIR (reports; default a fresh temporary directory), -R (report only, never fail),
 # -K (checkpoint: requires the profile's checkpoint_rounds, 3), -L MAX (idle-check limit, default
-# 0.25; 0 disables).
+# 0.25; 0 disables), -W SECONDS (wait up to this long for the load to fall below the limit; default
+# 0. A CI runner that has just booted reports a high load average for a few minutes).
 #
 # Idle check (P6.0a): measurements taken while other software loads the machine (a video stream, a
 # build, an indexer) are not comparable. Before building, the script samples the load: Linux and
@@ -37,8 +38,9 @@ report_only=""
 self=""
 checkpoint=""
 max_load=0.25
+max_wait=0
 usage() { echo "usage: $0 [-p PROFILE] [-l LEVELS] [-r ROUNDS] [-n RUNS] [-s SAMPLES] [-c CPU] [-o OUTDIR] [-L MAXLOAD] [-R] [-K] (BASE_REF | -S)" >&2; exit 2; }
-while getopts "p:l:r:n:s:c:o:L:RSK" opt; do
+while getopts "p:l:r:n:s:c:o:L:W:RSK" opt; do
     case "$opt" in
         p) profile=$OPTARG ;;
         l) levels=$OPTARG ;;
@@ -48,6 +50,7 @@ while getopts "p:l:r:n:s:c:o:L:RSK" opt; do
         c) cpu=$OPTARG ;;
         o) out=$OPTARG ;;
         L) max_load=$OPTARG ;;
+        W) max_wait=$OPTARG ;;
         R) report_only=--report-only ;;
         S) self=1 ;;
         K) checkpoint=--checkpoint ;;
@@ -62,6 +65,7 @@ done
 [ "$rounds" -ge 1 ] && [ "$runs" -ge 1 ] && [ "$samples" -ge 1 ] || { echo "rounds/runs/samples must be positive" >&2; exit 2; }
 { [ -z "$self" ] && [ -z "$checkpoint" ]; } || [ "$rounds" -ge 3 ] || { echo "-S and -K need -r 3 or more" >&2; exit 2; }
 case "$max_load" in '' | *[!0-9.]*) echo "-L must be a non-negative number" >&2; exit 2 ;; esac
+case "$max_wait" in '' | *[!0-9]*) echo "-W must be a non-negative number of seconds" >&2; exit 2 ;; esac
 
 os=$(uname -s)
 # Windows load as a fraction of capacity: the smallest of three LoadPercentage samples (each is
@@ -85,8 +89,14 @@ host_load() {
     esac
 }
 if [ "$max_load" != 0 ]; then
-    load=$(host_load)
-    if [ -n "$load" ] && awk -v l="$load" -v m="$max_load" 'BEGIN { exit !(l > m) }'; then
+    busy() { load=$(host_load); [ -n "$load" ] && awk -v l="$load" -v m="$max_load" 'BEGIN { exit !(l > m) }'; }
+    waited=0
+    while busy && [ "$waited" -lt "$max_wait" ]; do
+        [ "$waited" = 0 ] && echo "perf-gate: host load $load above $max_load; waiting up to ${max_wait}s"
+        sleep 15
+        waited=$((waited + 15))
+    done
+    if busy; then
         echo "perf-gate: host is busy (load $load of capacity > $max_load); close other workloads or pass -L" >&2
         exit 2
     fi

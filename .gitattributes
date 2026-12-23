@@ -1,1 +1,3 @@
 graphify-out/graph.json merge=graphify
+# Sealed by SHA-256 (benchmarks/suites.zig): the bytes must be the same on every host.
+benchmarks/heldout/* text eol=lf

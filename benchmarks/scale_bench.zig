@@ -10,7 +10,8 @@
 //! byte-identical objects. Exit status 1 on nondeterminism or an output mismatch.
 //!
 //! Usage: `zig build bench-scale -Doptimize=ReleaseFast -- [--sizes 100,1000,10000]
-//! [--levels o0,o1,...] [--samples N] [--seed S] [--out FILE] [--no-run]`. Environment
+//! [--levels o0,o1,...] [--samples N] [--seed S] [--out FILE] [--no-run] [--dump DIR]`
+//! (`--dump` writes the generated modules as `scale_<N>.hir` for `bench-reference --module` and exits). Environment
 //! (development-only): `HADRON_BENCH_CC` (linker for the differential run; default `cc`).
 //! Execution runs on macOS and Linux hosts; elsewhere it is reported as skipped.
 
@@ -63,6 +64,7 @@ pub fn main(init: std.process.Init) !void {
     var samples: usize = 3;
     var seed: u64 = 1;
     var out_path: ?[]const u8 = null;
+    var dump_dir: ?[]const u8 = null;
     var run = builtin.os.tag == .macos or builtin.os.tag == .linux;
     var ai: usize = 1;
     while (ai < args.len) : (ai += 1) {
@@ -84,6 +86,8 @@ pub fn main(init: std.process.Init) !void {
             samples = try std.fmt.parseInt(usize, v, 10);
         } else if (std.mem.eql(u8, a, "--seed")) {
             seed = try std.fmt.parseInt(u64, v, 0);
+        } else if (std.mem.eql(u8, a, "--dump")) {
+            dump_dir = v;
         } else if (std.mem.eql(u8, a, "--out")) {
             out_path = v;
         } else {
@@ -99,6 +103,12 @@ pub fn main(init: std.process.Init) !void {
     const tgt = try hadron.target.descriptor.Target.native();
     const cc = init.environ_map.get("HADRON_BENCH_CC") orelse "cc";
     const cwd = std.Io.Dir.cwd();
+    if (dump_dir) |dd| {
+        var out = try cwd.createDirPathOpen(io, dd, .{});
+        defer out.close(io);
+        for (sizes.items) |n| try out.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "scale_{d}.hir", .{n}), .data = try module_gen.generate(arena, .{ .seed = seed, .funcs = n }) });
+        return;
+    }
     const tmp_rel = ".zig-cache/bench_scale_tmp";
     cwd.deleteTree(io, tmp_rel) catch {};
     var d = try cwd.createDirPathOpen(io, tmp_rel, .{});
@@ -168,9 +178,9 @@ pub fn main(init: std.process.Init) !void {
     const hi = std.mem.max(u32, sizes.items);
     var json: std.Io.Writer.Allocating = .init(arena);
     const w = &json.writer;
-    try w.writeAll("{\n  \"report_schema\": \"" ++ bench_env.report_schema ++ "\",\n");
+    try w.writeAll("{\n");
     try bench_env.writeJson(w, bench_env.collect(arena, io, init.environ_map, &.{cc}), "  ");
-    try w.print("  \"suite\": \"bench-scale\",\n  \"generator\": \"module_gen\",\n  \"seed\": {d},\n  \"target\": \"{s}\",\n  \"samples\": {d},\n  \"executed\": {},\n  \"results\": [\n", .{ seed, tgt.canonical_triple, samples, run });
+    try w.print(",\n  \"suite\": \"bench-scale\",\n  \"generator\": \"module_gen\",\n  \"seed\": {d},\n  \"target\": \"{s}\",\n  \"samples\": {d},\n  \"executed\": {},\n  \"results\": [\n", .{ seed, tgt.canonical_triple, samples, run });
     for (rows.items, 0..) |r, i| {
         try w.print("    {{ \"functions\": {d}, \"opt_level\": \"{s}\", \"compile_ns\": {d}, \"ns_per_function\": {d:.1}, \"peak_heap\": {d}, \"object_bytes\": {d}, \"deterministic\": {}, \"run_output\": \"{s}\" }}{s}\n", .{ r.funcs, r.level.label(), r.ns, @as(f64, @floatFromInt(r.ns)) / @as(f64, @floatFromInt(r.funcs)), r.peak_heap, r.obj_bytes, r.deterministic, r.output, if (i + 1 < rows.items.len) "," else "" });
     }

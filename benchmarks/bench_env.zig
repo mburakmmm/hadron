@@ -217,7 +217,7 @@ pub fn collect(arena: std.mem.Allocator, io: std.Io, env: *const std.process.Env
         argv.append(arena, "--version") catch {};
         if (probe(arena, io, argv.items, false)) |v| e.tool_cc = v;
     }
-    const llc = env.get("HADRON_BENCH_LLC") orelse "llc";
+    const llc = env.get("HADRON_BENCH_LLVM_LLC") orelse env.get("HADRON_BENCH_LLC") orelse "llc";
     if (probe(arena, io, &.{ llc, "--version" }, false)) |_| {
         const r = std.process.run(arena, io, .{ .argv = &.{ llc, "--version" } }) catch null;
         if (r) |rr| e.tool_llc = lineContaining(rr.stdout, "LLVM version") orelse unavailable;

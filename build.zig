@@ -286,7 +286,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{ .{ .name = "hadron", .module = hadron_mod }, .{ .name = "bench_env", .module = bench_env_mod } },
     });
-    const bench_scale_run = b.addRunArtifact(b.addExecutable(.{ .name = "scale-bench", .root_module = scale_mod }));
+    const bench_scale_exe = b.addExecutable(.{ .name = "scale-bench", .root_module = scale_mod });
+    const bench_scale_run = b.addRunArtifact(bench_scale_exe);
     bench_scale_run.addPassthruArgs();
     const bench_scale_step = b.step("bench-scale", "Run the P6.0b/P5.4 large-module benchmark: compile time, peak heap, determinism and cross-level differential execution at 100/1k/10k generated functions (args: [--sizes LIST] [--levels LIST] [--samples N] [--seed S] [--out FILE] [--no-run])");
     bench_scale_step.dependOn(&bench_scale_run.step);
@@ -333,12 +334,13 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("benchmarks/reference_bench.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "hadron", .module = hadron_mod }},
+            .imports = &.{ .{ .name = "hadron", .module = hadron_mod }, .{ .name = "bench_env", .module = bench_env_mod } },
         }),
     });
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .filters = test_filters, .root_module = bench_reference_exe.root_module })).step);
     const bench_reference_run = b.addRunArtifact(bench_reference_exe);
     bench_reference_run.addPassthruArgs();
-    const bench_reference_step = b.step("bench-reference", "Run the M05P runtime suite through Hadron and optional external references (env: HADRON_BENCH_LLVM_CLANG, HADRON_BENCH_CRANELIFT, HADRON_BENCH_QBE; args: [--runs N] [--compile-runs N] [--suite dev|heldout] [--out FILE] [--keep DIR])");
+    const bench_reference_step = b.step("bench-reference", "Run the M05P runtime suite through Hadron and optional external references (env: HADRON_BENCH_LLVM_CLANG, HADRON_BENCH_CRANELIFT, HADRON_BENCH_QBE; args: [--runs N] [--compile-runs N] [--suite dev|heldout | --module FILE] [--out FILE] [--keep DIR])");
     bench_reference_step.dependOn(&bench_reference_run.step);
 
     // H08: install the timed benchmarks without running them, so they can be cross-compiled
@@ -350,4 +352,5 @@ pub fn build(b: *std.Build) void {
     bench_install_step.dependOn(&b.addInstallArtifact(bench_runtime_exe, .{}).step);
     bench_install_step.dependOn(&b.addInstallArtifact(bench_reference_exe, .{}).step);
     bench_install_step.dependOn(&b.addInstallArtifact(perf_gate_exe, .{}).step);
+    bench_install_step.dependOn(&b.addInstallArtifact(bench_scale_exe, .{}).step);
 }
