@@ -27,13 +27,9 @@ const ExpectedUnsupported = struct {
     reason: []const u8,
 };
 
-/// Combinations rejected by design (at every optimization level). Keep this list exact: an entry
+/// Combinations rejected by design (at every optimization level); none since P6.T2. Keep this list exact: an entry
 /// that starts compiling fails the run just like an unexpected rejection does.
-const expected_unsupported = [_]ExpectedUnsupported{
-    .{ .fixture = "nan_canon", .arch = .x86_64, .cpu = "baseline", .err = error.UnsupportedInstruction, .reason = "ffloor/fceil/ftrunc/froundeven need SSE4.1 roundss/roundsd" },
-    .{ .fixture = "op_round", .arch = .x86_64, .cpu = "baseline", .err = error.UnsupportedInstruction, .reason = "ffloor/fceil/ftrunc/froundeven need SSE4.1 roundss/roundsd" },
-    .{ .fixture = "fuzz_x86", .arch = .x86_64, .cpu = "baseline", .err = error.UnsupportedInstruction, .reason = "ffloor/fceil/ftrunc/froundeven need SSE4.1 roundss/roundsd" },
-};
+const expected_unsupported = [_]ExpectedUnsupported{};
 
 fn expectedFor(fixture: []const u8, arch: hadron.target.descriptor.Arch, cpu: []const u8) ?ExpectedUnsupported {
     for (expected_unsupported) |e| {

@@ -1450,6 +1450,15 @@ pub fn selectFunction(
             } else {
                 const decision = features_mod.legalizeScalarOp(target, features, hir_op, primary_ty_data);
                 if (decision.action == .unsupported) return error.UnsupportedInstruction;
+                switch (hir_op) {
+                    // No 128-bit form: `expand` rewrites these before selection.
+                    .rotl, .rotr, .sdiv, .udiv, .srem, .urem, .popcnt, .clz, .ctz, .bswap, .bitrev, .sitofp, .uitofp, .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating, .add_saturating_s, .add_saturating_u, .sub_saturating_s, .sub_saturating_u, .mul_saturating_s, .mul_saturating_u, .add_trap_s, .add_trap_u, .sub_trap_s, .sub_trap_u, .mul_trap_s, .mul_trap_u, .add_checked_s, .add_checked_u, .sub_checked_s, .sub_checked_u, .mul_checked_s, .mul_checked_u => {
+                        if (primary_ty_data == .i128) return error.UnsupportedInstruction;
+                        for (results) |res| if (mod.types.get(func.values.items[res.toIndex().?].ty).? == .i128) return error.UnsupportedInstruction;
+                        for (ops) |o| if (o == .value and mod.types.get(func.values.items[o.value.toIndex().?].ty).? == .i128) return error.UnsupportedInstruction;
+                    },
+                    else => {},
+                }
             }
 
             // Lane masks have no memory/ABI representation here (HIR bool-vector storage is not the
@@ -1463,8 +1472,8 @@ pub fn selectFunction(
                     .fcmp_oeq, .fcmp_one, .fcmp_olt, .fcmp_ole, .fcmp_ogt, .fcmp_oge, .fcmp_ord, .fcmp_ueq, .fcmp_une, .fcmp_ult, .fcmp_ule, .fcmp_ugt, .fcmp_uge, .fcmp_uno => true,
                     else => false,
                 };
-                if (mask_result and !is_cmp) return error.UnsupportedInstruction;
-                if (mask_operand and !(hir_op == .vselect or hir_op == .reduce_any or hir_op == .reduce_all)) return error.UnsupportedInstruction;
+                if (mask_result and !is_cmp and hir_op != .select) return error.UnsupportedInstruction;
+                if (mask_operand and !(hir_op == .select or hir_op == .vselect or hir_op == .reduce_any or hir_op == .reduce_all)) return error.UnsupportedInstruction;
             }
 
             switch (hir_op) {
@@ -2382,6 +2391,21 @@ pub fn selectFunction(
                     const rc = mfunc.vregs.items[dst.toIndex().?];
                     const t_v = try materializeOperand(&mfunc, cur_mblk, ops[1], res_ty, val_to_vreg, &mod.types);
                     const f_v = try materializeOperand(&mfunc, cur_mblk, ops[2], res_ty, val_to_vreg, &mod.types);
+                    if (rc == .vec128) {
+                        // No vector select on a flag: spread the condition over a mask, then `bsl`.
+                        const ones = try mfunc.newVReg(.gpr32);
+                        const zero = try mfunc.newVReg(.gpr32);
+                        const w = try mfunc.newVReg(.gpr32);
+                        const m = try mfunc.newVReg(.vec128);
+                        _ = try mfunc.appendInst(cur_mblk, .{ .op = .const_int }, &.{ vregDef(ones, .gpr32), .{ .kind = .{ .imm_i64 = 0xffff_ffff }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } } });
+                        _ = try mfunc.appendInst(cur_mblk, .{ .op = .const_int }, &.{ vregDef(zero, .gpr32), .{ .kind = .{ .imm_i64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } } });
+                        var sel = targetInst(.csel32, false);
+                        sel.clobbers_flags = true;
+                        _ = try mfunc.appendInst(cur_mblk, sel, &.{ vregDef(w, .gpr32), vregUse(cond_v, .gpr32), vregUse(ones, .gpr32), vregUse(zero, .gpr32) });
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.vdup_gpr, false), &.{ vregDef(m, .vec128), vregUse(w, .gpr32), immU(@backingInt(encoder.VecSize.s4)) });
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.vbsl, false), &.{ vregDef(dst, .vec128), vregUse(m, .vec128), vregUse(t_v, .vec128), vregUse(f_v, .vec128) });
+                        continue;
+                    }
                     const aop: AArch64Op = switch (rc) {
                         .gpr32 => .csel32,
                         .gpr64 => .csel64,

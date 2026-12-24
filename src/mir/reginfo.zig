@@ -21,7 +21,7 @@ pub const RegInfo = struct {
     caller_saved_fp: u32,
     /// Reserved, never allocated: spill reloads/defs use them in order; index 0 also breaks
     /// parallel-copy cycles.
-    gpr_scratch: [3]PReg,
+    gpr_scratch: [5]PReg,
     /// How many of `gpr_scratch` are reserved; the rest may be allocated.
     n_gpr_scratch: u8 = 3,
     fp_scratch: [3]PReg,
@@ -44,6 +44,15 @@ pub const RegInfo = struct {
             ri.n_gpr_scratch = 2;
             ri.alloc_gpr |= @as(u32, 1) << @intCast(ri.gpr_scratch[2].index);
         }
+        return ri;
+    }
+
+    /// Reserves two more registers, for instructions with up to five spilled general-purpose
+    /// operands (checked arithmetic and lane moves under high pressure).
+    pub fn forTargetManyScratch(target: target_mod.Target) RegInfo {
+        var ri = forTarget(target);
+        ri.n_gpr_scratch = 5;
+        for (ri.gpr_scratch[3..]) |r| ri.alloc_gpr &= ~(@as(u32, 1) << @intCast(r.index));
         return ri;
     }
 
@@ -92,7 +101,7 @@ fn aarch64(abi_tag: target_mod.Abi) RegInfo {
         .callee_fp = callee_fp,
         .caller_saved_gpr = a64.caller_saved_gpr_mask,
         .caller_saved_fp = a64.caller_saved_fp_mask,
-        .gpr_scratch = a64.gpr_scratch_regs,
+        .gpr_scratch = a64.gpr_scratch_regs ++ [_]PReg{ PReg.gpr(14), PReg.gpr(13) },
         .fp_scratch = a64.fp_scratch_regs,
     };
 }
@@ -123,7 +132,7 @@ fn x86_64(target: target_mod.Target) RegInfo {
         .callee_fp = callee_fp,
         .caller_saved_gpr = caller_gpr,
         .caller_saved_fp = all_fp & ~callee_fp,
-        .gpr_scratch = .{ .{ .bank = .gpr, .index = 11 }, .{ .bank = .gpr, .index = 10 }, .{ .bank = .gpr, .index = 3 } },
+        .gpr_scratch = .{ .{ .bank = .gpr, .index = 11 }, .{ .bank = .gpr, .index = 10 }, .{ .bank = .gpr, .index = 3 }, .{ .bank = .gpr, .index = 12 }, .{ .bank = .gpr, .index = 13 } },
         .fp_scratch = .{ .{ .bank = .fp, .index = 15 }, .{ .bank = .fp, .index = 14 }, .{ .bank = .fp, .index = 13 } },
     };
 }
@@ -141,6 +150,9 @@ test "register info keeps AArch64 sets and describes SysV/Win64 x86-64" {
     const two = RegInfo.forTargetTwoScratch(target_mod.Target.x86_64_linux);
     try std.testing.expect(two.isAllocatable(.gpr, 3) and two.isCalleeSaved(.gpr, 3) and two.gprScratch().len == 2);
     for ([_]u8{ 4, 5, 10, 11 }) |r| try std.testing.expect(!two.isAllocatable(.gpr, r));
+    const many = RegInfo.forTargetManyScratch(target_mod.Target.x86_64_linux);
+    for (many.gprScratch()) |r| try std.testing.expect(!many.isAllocatable(.gpr, r.index));
+    try std.testing.expectEqual(5, many.gprScratch().len);
     try std.testing.expectEqual(mac, RegInfo.forTargetTwoScratch(target_mod.Target.aarch64_macos));
     try std.testing.expect(sysv.isAllocatable(.gpr, 0) and sysv.isAllocatable(.gpr, 15));
     try std.testing.expect(!sysv.isCalleeSaved(.gpr, 6) and win.isCalleeSaved(.gpr, 6)); // rsi

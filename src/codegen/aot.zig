@@ -6,6 +6,8 @@ const module_mod = @import("../hir/module.zig");
 const target_mod = @import("../target/target.zig");
 const layout_mod = @import("../target/layout.zig");
 const features_mod = @import("../target/features.zig");
+const mir = @import("../mir/mir.zig");
+const expand = @import("../opt/expand.zig");
 const regalloc = @import("../mir/regalloc.zig");
 const selector = @import("../targets/aarch64/selector.zig");
 const aarch64_combines = @import("../targets/aarch64/combines.zig");
@@ -475,27 +477,17 @@ pub fn compileModuleToImageWithOptions(
         const text_align: u32 = calign.function_align;
         const sec_idx = try ensureSection(&img, &text_sec, .text, "__text", text_align);
         if (target.arch == .aarch64) {
-            const m_isel = profile_mod.begin(opts.profile);
-            var mf = try selector.selectFunction(allocator, target, features.aarch64, mod, func);
+            // Two more spill scratches only for a function that runs out of three.
+            var regs = RegInfo.forTarget(target);
+            const mf_, const alloc_res = while (true) {
+                break selectA64(allocator, target, features, mod, func, opts, regs) catch |err| {
+                    if (err != error.ScratchExhausted or regs.n_gpr_scratch == 5) return err;
+                    regs = RegInfo.forTargetManyScratch(target);
+                    continue;
+                };
+            };
+            var mf = mf_;
             defer mf.deinit();
-            m_isel.end(.isel);
-            if (opts.profile) |p| p.mir_insts += mf.insts.items.len;
-
-            if (opts.opt_level >= 1) {
-                const m_comb = profile_mod.begin(opts.profile);
-                _ = try aarch64_combines.run(allocator, &mf);
-                m_comb.end(.mir_combine);
-            }
-            {
-                // P3.1: one linear scan, cheap enough for O0 as well.
-                const m_fuse = profile_mod.begin(opts.profile);
-                _ = try branch_fuse.run(allocator, &mf, A64FusePolicy{});
-                m_fuse.end(.mir_combine);
-            }
-            const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
-            const m_ra = profile_mod.begin(opts.profile);
-            const alloc_res = try regalloc.allocateWithStrategy(allocator, target, &mf, strategy);
-            m_ra.end(.regalloc);
             if (opts.opt_level >= 1) {
                 const m_pp = profile_mod.begin(opts.profile);
                 _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
@@ -504,9 +496,8 @@ pub fn compileModuleToImageWithOptions(
             }
             if (opts.opt_level == 2 or opts.opt_level == 3) {
                 const m_sched = profile_mod.begin(opts.profile);
-                const ri = RegInfo.forTarget(target);
                 const cpu = cost_mod.CpuModel.forTune(target.arch, features.aarch64.tune);
-                _ = mir_sched.run(&mf, &ri, cpu, A64SchedPolicy{});
+                _ = mir_sched.run(&mf, &regs, cpu, A64SchedPolicy{});
                 m_sched.end(.mir_combine);
             }
             const m_emit = profile_mod.begin(opts.profile);
@@ -602,15 +593,53 @@ pub fn compileX86Function(
     stats: ?*X86MirStats,
 ) AotError!x64_codegen.EmittedX64Function {
     if (!opts.x86_stack_backend) {
-        return compileX86Mir(allocator, target, features, mod, func, opts, stats, RegInfo.forTargetTwoScratch(target)) catch |err| {
-            if (err != error.ScratchExhausted) return err;
-            // Some instruction needs the third spill scratch: reserve `rbx` for this function.
-            if (stats) |st| st.scratch_retries += 1;
-            return compileX86Mir(allocator, target, features, mod, func, opts, stats, RegInfo.forTarget(target));
-        };
+        // Some instruction may need a third spill scratch (`rbx`), rarely five: reserve them for that
+        // function only.
+        for ([_]RegInfo{ RegInfo.forTargetTwoScratch(target), RegInfo.forTarget(target) }) |ri| {
+            return compileX86Mir(allocator, target, features, mod, func, opts, stats, ri) catch |err| {
+                if (err != error.ScratchExhausted) return err;
+                if (stats) |st| st.scratch_retries += 1;
+                continue;
+            };
+        }
+        return compileX86Mir(allocator, target, features, mod, func, opts, stats, RegInfo.forTargetManyScratch(target));
     }
     if (stats) |st| st.stack_functions += 1;
     return x64_codegen.compileFunction(allocator, target, features, mod, func);
+}
+
+/// AArch64 selection, MIR combines and register allocation of one function over `regs`.
+fn selectA64(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    features: features_mod.TargetFeatures,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    opts: AotOptions,
+    regs: RegInfo,
+) !struct { mir.MFunction, regalloc.RegAllocResult } {
+    const m_isel = profile_mod.begin(opts.profile);
+    var mf = try selector.selectFunction(allocator, target, features.aarch64, mod, func);
+    errdefer mf.deinit();
+    m_isel.end(.isel);
+    if (opts.profile) |p| p.mir_insts += mf.insts.items.len;
+
+    if (opts.opt_level >= 1) {
+        const m_comb = profile_mod.begin(opts.profile);
+        _ = try aarch64_combines.run(allocator, &mf);
+        m_comb.end(.mir_combine);
+    }
+    {
+        // P3.1: one linear scan, cheap enough for O0 as well.
+        const m_fuse = profile_mod.begin(opts.profile);
+        _ = try branch_fuse.run(allocator, &mf, A64FusePolicy{});
+        m_fuse.end(.mir_combine);
+    }
+    const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
+    const m_ra = profile_mod.begin(opts.profile);
+    const alloc_res = try regalloc.allocateWithRegs(allocator, target, regs, &mf, strategy);
+    m_ra.end(.regalloc);
+    return .{ mf, alloc_res };
 }
 
 fn compileX86Mir(
@@ -2629,7 +2658,7 @@ test "M05P/P6.R1 x86-64 constant shifts: immediate forms without a range check o
     };
 }
 
-test "P6.R9 vector integer operations without a lowering are rejected cleanly" {
+test "P6.R9/P6.T2 vector integer operations without a lowering are rejected by selection and compile once expanded" {
     const context = @import("../core/context.zig");
     const diag = @import("../core/diag.zig");
     const parser = @import("../hir/parser.zig");
@@ -2649,12 +2678,16 @@ test "P6.R9 vector integer operations without a lowering are rejected cleanly" {
             var m = try parser.parse(&ctx, src, &diags);
             defer m.deinit();
             try verifier.verify(&m, &diags, .{});
-            try std.testing.expectError(error.UnsupportedInstruction, compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &m, .{}));
+            const feats = features_mod.TargetFeatures.baselineFor(t);
+            try std.testing.expectError(error.UnsupportedInstruction, compileModuleToObjectWithOptions(alloc, t, feats, &m, .{}));
+            try std.testing.expect(try expand.run(alloc, &m, t, feats));
+            try verifier.verify(&m, &diags, .{});
+            alloc.free(try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{}));
         };
     }
 }
 
-test "P6.T1 every opcode is executed by a native fixture or rejected cleanly, on each architecture" {
+test "P6.T1 every opcode is executed by a native fixture or only through its expansion, on each architecture" {
     const context = @import("../core/context.zig");
     const diag = @import("../core/diag.zig");
     const opcodes = @import("../hir/opcodes.zig");
@@ -2697,7 +2730,8 @@ test "P6.T1 every opcode is executed by a native fixture or rejected cleanly, on
         };
     }
 
-    // No lowering on the listed architectures: compiling must fail with a structured error.
+    // Not selected on the listed architectures: `opt.expand` rewrites them (executed by
+    // `zig build xcheck-matrix`); without it selection must fail with a structured error.
     const Rejected = struct { op: Op, body: []const u8, a64: bool };
     const masked = "    %x = load.vec<4, i32> %a\n    %y = load.vec<4, i32> %b\n    %i = load.vec<4, isize> %b\n    %m = icmp.slt %x, %y\n";
     const rejected = [_]Rejected{
@@ -2726,7 +2760,11 @@ test "P6.T1 every opcode is executed by a native fixture or rejected cleanly, on
         var m = try parser.parse(&ctx, src, &diags);
         defer m.deinit();
         try verifier.verify(&m, &diags, .{});
-        try std.testing.expectError(error.UnsupportedInstruction, compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &m, .{}));
+        const feats = features_mod.TargetFeatures.baselineFor(t);
+        try std.testing.expectError(error.UnsupportedInstruction, compileModuleToObjectWithOptions(alloc, t, feats, &m, .{}));
+        try std.testing.expect(try expand.run(alloc, &m, t, feats));
+        try verifier.verify(&m, &diags, .{});
+        alloc.free(try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{}));
     };
 }
 

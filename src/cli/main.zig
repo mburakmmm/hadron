@@ -816,7 +816,7 @@ fn handleBuild(
         return EXIT_INVALID_IR;
     };
 
-    if (level != .o0) {
+    {
         _ = hadron.opt.pipeline.runWithFeatures(allocator, &mod, tgt, tgt_feats, level, null) catch {
             if (parsed.json) {
                 try stdout.writeAll("{\"ok\":false,\"stage\":\"optimize\",\"error\":\"OptFailed\"}\n");

@@ -280,17 +280,34 @@ int main(void) {
         CHECK(hc_target_get_capabilities(x64, &caps) == HC_STATUS_OK);
         CHECK((caps & HC_CAP_SIMD128) != 0u && (caps & HC_CAP_SIMD256) == 0u);
 
-        /* ffloor needs SSE4.1 roundsd: rejected at baseline, emitted for x86-64-v2. */
+        /* No calling convention passes a 512-bit vector: rejected with a diagnostic. */
+        const char *wide_hir =
+            "hir 0.1\nmodule @w\nrequires [simd]\n"
+            "func @w(%x: vec<8, f64>) -> f64 {\nentry:\n    %r = extractlane %x, 0\n    ret %r\n}\n";
+        hc_module_t *wmod = NULL;
+        CHECK(hc_module_parse(ctx, (const uint8_t *)wide_hir, strlen(wide_hir), &wmod, &diag) == HC_STATUS_OK);
+        CHECK(hc_module_verify(wmod, &diag) == HC_STATUS_OK);
+        CHECK(hc_emit_object(wmod, x64, HC_OPT_O0, &obj_buf, &diag) == HC_STATUS_UNSUPPORTED);
+        CHECK(obj_buf == NULL && diag != NULL);
+        hc_diagnostics_destroy(diag);
+        diag = NULL;
+        CHECK(hc_module_destroy(wmod) == HC_STATUS_OK);
+
+        /* ffloor is one roundsd with SSE4.1 (x86-64-v2) and a longer sequence at baseline. */
         const char *floor_hir =
             "hir 0.1\nmodule @fl\n"
             "func @fl(%x: f64) -> f64 [cc(c), export] {\nentry:\n    %r = ffloor %x\n    ret %r\n}\n";
         hc_module_t *fmod = NULL;
         CHECK(hc_module_parse(ctx, (const uint8_t *)floor_hir, strlen(floor_hir), &fmod, &diag) == HC_STATUS_OK);
         CHECK(hc_module_verify(fmod, &diag) == HC_STATUS_OK);
-        CHECK(hc_emit_object(fmod, x64, HC_OPT_O0, &obj_buf, &diag) == HC_STATUS_UNSUPPORTED);
-        CHECK(obj_buf == NULL && diag != NULL);
-        hc_diagnostics_destroy(diag);
-        diag = NULL;
+        const uint8_t *fl_ptr = NULL;
+        uint64_t base_len = 0;
+        uint64_t v2_len = 0;
+        CHECK(hc_emit_object(fmod, x64, HC_OPT_O0, &obj_buf, &diag) == HC_STATUS_OK);
+        CHECK(diag == NULL && obj_buf != NULL);
+        CHECK(hc_buffer_view(obj_buf, &fl_ptr, &base_len) == HC_STATUS_OK);
+        hc_buffer_destroy(obj_buf);
+        obj_buf = NULL;
 
         /* Invalid names keep the previous selection. */
         CHECK(hc_target_set_cpu(x64, (const uint8_t *)"pentium", 7u, NULL, 0u) == HC_STATUS_INVALID_ARGUMENT);
@@ -304,6 +321,8 @@ int main(void) {
         CHECK(feat_len == strlen("+sse2,+sse4.1,+popcnt") && memcmp(feat, "+sse2,+sse4.1,+popcnt", (size_t)feat_len) == 0);
         CHECK(hc_emit_object(fmod, x64, HC_OPT_O0, &obj_buf, &diag) == HC_STATUS_OK);
         CHECK(diag == NULL && obj_buf != NULL);
+        CHECK(hc_buffer_view(obj_buf, &fl_ptr, &v2_len) == HC_STATUS_OK);
+        CHECK(v2_len < base_len);
         hc_buffer_destroy(obj_buf);
         obj_buf = NULL;
 

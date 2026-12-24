@@ -728,6 +728,22 @@ fn fpToIntDispatch(
     };
 }
 
+/// `x` in f64 rounded to odd, so that rounding once more to a narrow format is exact (HIR §5.3:
+/// conversions round once).
+fn oddF64(x: u128) f64 {
+    const bits: u8 = 128 - @clz(x);
+    if (bits <= 53) return @floatFromInt(x);
+    const shift: u7 = @intCast(bits - 53);
+    const lost = x & ((@as(u128, 1) << shift) - 1);
+    return @floatFromInt(((x >> shift) | @intFromBool(lost != 0)) << shift);
+}
+
+test "half floats from wide integers round once" {
+    // 2^62 + 2^54 + 1 is just above the middle of two bf16 values; f64 drops the 1.
+    const r = execScalarCast(.uitofp, .{ .i64_val = (1 << 62) + (1 << 54) + 1 }, .bf16, 64);
+    try std.testing.expectEqual(math_helpers.f64BitsToBf16(@bitCast(@as(f64, 0x1p62))) + 1, r.ok.bf16_bits);
+}
+
 fn execScalarCast(
     op: opcodes.Opcode,
     src: RuntimeValue,
@@ -768,9 +784,11 @@ fn execScalarCast(
                 @floatFromInt(signExtendToI128(src, pointer_bits))
             else
                 @floatFromInt(zeroExtendToU128(src));
+            const s128 = signExtendToI128(src, pointer_bits);
+            const odd: f64 = if (op == .sitofp) std.math.copysign(oddF64(@abs(s128)), if (s128 < 0) @as(f64, -1) else 1) else oddF64(zeroExtendToU128(src));
             return switch (dst_data) {
-                .f16 => .{ .ok = .{ .f16_bits = math_helpers.f64BitsToF16(@bitCast(as_f64)) } },
-                .bf16 => .{ .ok = .{ .bf16_bits = math_helpers.f64BitsToBf16(@bitCast(as_f64)) } },
+                .f16 => .{ .ok = .{ .f16_bits = math_helpers.f64BitsToF16(@bitCast(odd)) } },
+                .bf16 => .{ .ok = .{ .bf16_bits = math_helpers.f64BitsToBf16(@bitCast(odd)) } },
                 .f32 => .{ .ok = .{ .f32_bits = if (op == .sitofp) @bitCast(@as(f32, @floatFromInt(signExtendToI128(src, pointer_bits)))) else @bitCast(@as(f32, @floatFromInt(zeroExtendToU128(src)))) } },
                 .f64 => .{ .ok = .{ .f64_bits = @bitCast(as_f64) } },
                 else => .{ .unsupported = "FP destination width unsupported in interpreter (f128 is reserved)" },
@@ -863,10 +881,10 @@ fn decodeAnyFromBytes(
     };
 }
 
-fn execIntReduce(comptime U: type, comptime S: type, op: opcodes.Opcode, lanes: []const RuntimeValue) u64 {
-    var acc: U = @truncate(zeroExtendToU64(lanes[0]));
+fn execIntReduce(comptime U: type, comptime S: type, op: opcodes.Opcode, lanes: []const RuntimeValue) U {
+    var acc: U = @truncate(zeroExtendToU128(lanes[0]));
     for (lanes[1..]) |lane| {
-        const cur: U = @truncate(zeroExtendToU64(lane));
+        const cur: U = @truncate(zeroExtendToU128(lane));
         acc = switch (op) {
             .reduce_add => acc +% cur,
             .reduce_mul => acc *% cur,
@@ -1796,6 +1814,10 @@ fn executeInst(
                     };
                 }
                 slots[results[0].toIndex().?] = .{ .bool_val = acc };
+                return .next;
+            }
+            if (v.lanes[0] == .i128_val) {
+                slots[results[0].toIndex().?] = .{ .i128_val = execIntReduce(u128, i128, op, v.lanes) };
                 return .next;
             }
             const info0 = unpackIntBits(v.lanes[0], ec.target.pointer_bits) orelse {

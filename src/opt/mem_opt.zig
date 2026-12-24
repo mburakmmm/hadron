@@ -526,3 +526,58 @@ test "mem_opt forwards stores, eliminates redundant loads and dead stores, and p
 
     try verifier.verify(&mod, &diags, .{});
 }
+
+test "stores through a selected or merged stack address reach the loads of the slot" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+    const pipeline = @import("pipeline.zig");
+    const gpa = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @m
+        \\func @pick(%c: bool, %x: i64) -> i64 {
+        \\entry:
+        \\    %a = stackalloc.i64 1
+        \\    %b = stackalloc.i64 1
+        \\    store %a, %x
+        \\    store %b, %x
+        \\    %p = select %c, %a, %b
+        \\    %y = add %x, 1
+        \\    store %p, %y
+        \\    %r = load.i64 %a
+        \\    ret %r
+        \\}
+        \\func @merge(%c: bool, %x: i64) -> i64 {
+        \\entry:
+        \\    %a = stackalloc.i64 1
+        \\    %b = stackalloc.i64 1
+        \\    store %a, %x
+        \\    store %b, %x
+        \\    branch %c, join(%a), join(%b)
+        \\join(%p: ptr):
+        \\    %y = add %x, 1
+        \\    store %p, %y
+        \\    %r = load.i64 %a
+        \\    ret %r
+        \\}
+    ;
+    var ctx = context.Context.init(gpa, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(gpa, 8);
+    defer diags.deinit();
+    for ([_]pipeline.OptLevel{ .o1, .o2, .o3, .os }) |level| {
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        const target = target_mod.Target.aarch64_macos;
+        _ = try pipeline.runWithFeatures(gpa, &mod, target, @import("../target/features.zig").TargetFeatures.baselineFor(target), level, null);
+        for ([_][]const u8{ "pick", "merge" }) |name| for ([_]bool{ true, false }) |c| {
+            var r = try interp.runFunction(gpa, &mod, name, &.{ .{ .bool_val = c }, .{ .i64_val = 7 } }, .{ .target = target });
+            defer r.deinit();
+            try std.testing.expectEqual(@as(u64, if (c) 8 else 7), r.status.returned[0].i64_val);
+        };
+    }
+}

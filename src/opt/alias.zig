@@ -71,6 +71,8 @@ pub const StackAllocInfo = struct {
     align_bytes: u32,
     escaped: bool = false,
     has_reader: bool = false,
+    /// A `select` or block parameter may yield the address; accesses through it have an unknown base.
+    merged: bool = false,
 };
 
 fn resolveStaticIntOperand(
@@ -144,6 +146,13 @@ pub const AliasAnalysis = struct {
         if (idx >= self.inst_to_alloc.len) return null;
         const ai = self.inst_to_alloc[idx] orelse return null;
         return self.stackallocs[ai];
+    }
+
+    /// Whether a pointer with base `other` may point into the stack slot: any pointer when its address
+    /// escaped, an `unknown` one also when a `select` or a block parameter can yield the address.
+    fn reachedBy(self: *const AliasAnalysis, inst_id: ids.InstId, other: BaseObject) bool {
+        const info = self.getStackAllocInfo(inst_id) orelse return true;
+        return info.escaped or (info.merged and other == .unknown);
     }
 
     pub fn isEscaped(self: *const AliasAnalysis, inst_id: ids.InstId) bool {
@@ -245,6 +254,7 @@ pub const AliasAnalysis = struct {
                                 visited_vals[bp_vi] = stamp;
                                 try queue.append(allocator, bp);
                             }
+                            info.merged = true;
                             // Pointer passed across block boundary cannot be statically resolved locally; be safe on unread tracking.
                             info.has_reader = true;
                         } else {
@@ -296,6 +306,7 @@ pub const AliasAnalysis = struct {
                                     }
                                 }
                                 info.has_reader = true;
+                                info.merged = true;
                             } else {
                                 info.escaped = true;
                                 info.has_reader = true;
@@ -528,12 +539,10 @@ pub const AliasAnalysis = struct {
         }
         // Non-escaping stackalloc cannot alias a func_param or unknown pointer.
         if (a.base == .stackalloc and (b.base == .func_param or b.base == .unknown)) {
-            if (!self.isEscaped(a.base.stackalloc)) return .no_alias;
-            return .may_alias;
+            return if (self.reachedBy(a.base.stackalloc, b.base)) .may_alias else .no_alias;
         }
         if (b.base == .stackalloc and (a.base == .func_param or a.base == .unknown)) {
-            if (!self.isEscaped(b.base.stackalloc)) return .no_alias;
-            return .may_alias;
+            return if (self.reachedBy(b.base.stackalloc, a.base)) .may_alias else .no_alias;
         }
 
         // Same known base object -> inspect byte ranges.

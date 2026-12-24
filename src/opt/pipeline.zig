@@ -9,6 +9,7 @@ const cost_mod = @import("../target/cost.zig");
 const budget_mod = @import("budget.zig");
 const o1_mod = @import("o1.zig");
 const egraph_mod = @import("egraph.zig");
+const expand_mod = @import("expand.zig");
 const inliner_mod = @import("inliner.zig");
 const analysis_mod = @import("analysis_manager.zig");
 const dce_mod = @import("dce.zig");
@@ -244,6 +245,11 @@ pub fn runProfiled(
     if (!mod.isVerified()) return error.ModuleNotVerified;
 
     var metrics: PassMetrics = .{ .opt_level = level };
+    // Correctness, not optimization: runs at every level (ARCHITECTURE §6).
+    if (try expand_mod.run(allocator, mod, target, features)) {
+        metrics.any_changed = true;
+        try verifyTimed(allocator, mod, profile);
+    }
     if (level == .o0) return metrics;
     const policy = LevelPolicy.forLevel(level);
     const cpu = cost_mod.CpuModel.forFeatures(features);

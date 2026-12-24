@@ -250,6 +250,22 @@ pub fn build(b: *std.Build) void {
     const xcheck_step = b.step("xcheck", "Write M05 fixture objects for all P0 targets/levels + C drivers for cross-host execution (args: [out-dir])");
     xcheck_step.dependOn(&xcheck_run.step);
 
+    const matrix_exe = b.addExecutable(.{
+        .name = "xcheck-matrix",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/xcheck_matrix.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "hadron", .module = hadron_mod },
+            },
+        }),
+    });
+    const matrix_run = b.addRunArtifact(matrix_exe);
+    matrix_run.addPassthruArgs();
+    const matrix_step = b.step("xcheck-matrix", "Write objects of every opcode with every operand type for all P0 targets + C drivers (args: [out-dir] [filter])");
+    matrix_step.dependOn(&matrix_run.step);
+
     const bench_vec_exe = b.addExecutable(.{
         .name = "vec-bench",
         .root_module = b.createModule(.{

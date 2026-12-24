@@ -996,7 +996,7 @@ export fn hc_emit_object(
     const tf = th.features;
 
     const obj_bytes: []u8 = blk_emit: {
-        if (level != .o0) {
+        if (level != .o0 or hadron.opt.expand.isNeeded(&mh.mod, th.target, tf)) {
             // Optimize on a private module copy so caller's `const hc_module_t *` remains immutable.
             var printed: std.Io.Writer.Allocating = .init(c_alloc);
             defer printed.deinit();

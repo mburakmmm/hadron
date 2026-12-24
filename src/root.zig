@@ -65,6 +65,7 @@ pub const codegen = struct {
     pub const aot = @import("codegen/aot.zig");
     pub const xcheck = @import("codegen/xcheck.zig");
     pub const fuzz_gen = @import("codegen/fuzz_gen.zig");
+    pub const type_matrix = @import("codegen/type_matrix.zig");
 };
 
 /// Machine IR representation and lowering helpers.
@@ -105,6 +106,7 @@ pub const opt = struct {
     pub const call_sink = @import("opt/call_sink.zig");
     pub const loops = @import("opt/loops.zig");
     pub const egraph = @import("opt/egraph.zig");
+    pub const expand = @import("opt/expand.zig");
     pub const rewrite_validator = @import("opt/rewrite_validator.zig");
     pub const pipeline = @import("opt/pipeline.zig");
     pub const o1 = @import("opt/o1.zig");
