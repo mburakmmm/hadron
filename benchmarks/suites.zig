@@ -1,5 +1,5 @@
 //! M05P/P6.0b kernel sets shared by `bench-runtime` and `bench-reference`: the tuned `dev` runtime
-//! suite and the sealed `heldout` set. Each set is a HIR module, its C reference and the driver's
+//! suite, the sealed `heldout` set and the `coverage` set (P6.0d). Each set is a HIR module, its C reference and the driver's
 //! cases file (declarations, deterministic inputs, case table) that `runtime_suite_driver.c`
 //! includes as `cases.h`.
 
@@ -7,7 +7,9 @@ const std = @import("std");
 
 /// A kernel set: HIR module, C reference, and the driver's cases file (declarations, inputs, case
 /// table). `dev` is tuned against; `heldout` (P6.0b) is sealed: measured only at checkpoints, its
-/// files pinned by `heldout/manifest.json` (see the seal test below).
+/// files pinned by `heldout_sha256` (see the seal test below). `coverage` times operations and small
+/// applications the other two lack; it is reported separately, so adding kernels to it never moves
+/// the dev geomean, and it is open for tuning.
 pub const Suite = struct {
     name: []const u8,
     hir: []const u8,
@@ -15,14 +17,17 @@ pub const Suite = struct {
     cases_h: []const u8,
     /// Version: bump when cases or the measurement harness change (comparisons are refused across
     /// versions). dev 2 (P6.0b): data layout pinned in one object, kernel objects linked first.
-    /// heldout 2: + `mul128`, `bigmul` (native i128 mul/shifts).
+    /// heldout 2: + `mul128`, `bigmul` (native i128 mul/shifts). heldout 3 (P6.0d): the driver gives
+    /// the 14 kernels that change their own input a fresh one before every timed call; the files are
+    /// unchanged. No dev kernel does that, so dev stays at 2.
     version: u32,
     groups: []const []const u8,
 };
 
 pub const suites = [_]Suite{
     .{ .name = "dev", .hir = @embedFile("runtime_suite.hir"), .ref_c = @embedFile("runtime_suite_ref.c"), .cases_h = @embedFile("runtime_suite_cases.h"), .version = 2, .groups = &.{ "scalar", "branch", "call", "memory", "loop", "fp_simd", "app" } },
-    .{ .name = "heldout", .hir = @embedFile("heldout/suite.hir"), .ref_c = @embedFile("heldout/ref.c"), .cases_h = @embedFile("heldout/cases.h"), .version = 2, .groups = &.{ "hash", "parse", "dispatch", "sort", "struct", "fp", "simd_int", "multiword", "sparse", "call", "narrow" } },
+    .{ .name = "heldout", .hir = @embedFile("heldout/suite.hir"), .ref_c = @embedFile("heldout/ref.c"), .cases_h = @embedFile("heldout/cases.h"), .version = 3, .groups = &.{ "hash", "parse", "dispatch", "sort", "struct", "fp", "simd_int", "multiword", "sparse", "call", "narrow" } },
+    .{ .name = "coverage", .hir = @embedFile("coverage/suite.hir"), .ref_c = @embedFile("coverage/ref.c"), .cases_h = @embedFile("coverage/cases.h"), .version = 1, .groups = &.{ "checked", "convert", "simd", "atomic", "memop", "pressure", "app" } },
 };
 pub const max_groups = 16;
 

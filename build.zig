@@ -333,7 +333,7 @@ pub fn build(b: *std.Build) void {
     });
     const bench_runtime_run = b.addRunArtifact(bench_runtime_exe);
     bench_runtime_run.addPassthruArgs();
-    const bench_runtime_step = b.step("bench-runtime", "Run the M05P runtime suite: Hadron per level vs host C reference, results checked (args: [--runs N] [--levels o1,o2] [--suite dev|heldout] [--out FILE] [--baseline FILE])");
+    const bench_runtime_step = b.step("bench-runtime", "Run the M05P runtime suite: Hadron per level vs host C reference, results checked (args: [--runs N] [--levels o1,o2] [--suite dev|coverage|heldout] [--out FILE] [--baseline FILE])");
     bench_runtime_step.dependOn(&bench_runtime_run.step);
 
     // M05P/P1.4: the runtime suite through optional external references (LLVM/Cranelift/QBE).
@@ -349,7 +349,7 @@ pub fn build(b: *std.Build) void {
     unit_tests.add("reference_bench", bench_reference_exe.root_module);
     const bench_reference_run = b.addRunArtifact(bench_reference_exe);
     bench_reference_run.addPassthruArgs();
-    const bench_reference_step = b.step("bench-reference", "Run the M05P runtime suite through Hadron and optional external references (env: HADRON_BENCH_LLVM_CLANG, HADRON_BENCH_CRANELIFT, HADRON_BENCH_QBE; args: [--runs N] [--compile-runs N] [--suite dev|heldout | --module FILE] [--out FILE] [--keep DIR])");
+    const bench_reference_step = b.step("bench-reference", "Run the M05P runtime suite through Hadron and optional external references (env: HADRON_BENCH_LLVM_CLANG, HADRON_BENCH_CRANELIFT, HADRON_BENCH_QBE; args: [--runs N] [--compile-runs N] [--suite dev|coverage|heldout | --module FILE] [--out FILE] [--keep DIR])");
     bench_reference_step.dependOn(&bench_reference_run.step);
 
     // H08: install the timed benchmarks without running them, so they can be cross-compiled

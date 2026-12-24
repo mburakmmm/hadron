@@ -29,6 +29,8 @@ const max_groups = suites_mod.max_groups;
 const CaseRun = struct {
     name: []const u8,
     group: []const u8,
+    /// The kernel changes its own input; the driver restored it before every timed call.
+    refreshed: bool,
     h_ns: std.ArrayList(f64) = .empty, // ns per repetition, one entry per process run
     r_ns: std.ArrayList(f64) = .empty,
 };
@@ -98,7 +100,7 @@ pub fn main(init: std.process.Init) !void {
             out_path = v;
         } else if (std.mem.eql(u8, a, "--suite")) {
             suite = suites_mod.find(v) orelse {
-                std.debug.print("bench-runtime: unknown suite {s} (dev, heldout)\n", .{v});
+                std.debug.print("bench-runtime: unknown suite {s} (dev, heldout, coverage)\n", .{v});
                 return error.InvalidArgument;
             };
         } else if (std.mem.eql(u8, a, "--baseline")) {
@@ -189,7 +191,7 @@ pub fn main(init: std.process.Init) !void {
         \\  "reference_path": "{s}",
         \\  "reference_flags": "-O2 -ffp-contract=off{s}{s}",
         \\  "runs": {d},
-        \\  "scope": "per case: results and output bytes checked vs reference, then each side timed separately for ~20 ms (calibrated repetitions); ns per repetition, median over process runs; ratio = reference / hadron",
+        \\  "scope": "per case: results and output bytes checked vs reference, then each side timed separately for ~20 ms (calibrated repetitions; a kernel that changes its own input gets a fresh one before every call, untimed: input = refreshed); ns per repetition, median over process runs; ratio = reference / hadron",
         \\  "levels": [
         \\
     , .{ suite.name, suite.version, builtin.zig_version_string, @tagName(builtin.mode), tgt.canonical_triple, cpu_env orelse "baseline", cc_version, cc_cmd, if (march != null) " " else "", march orelse "", runs });
@@ -228,7 +230,8 @@ pub fn main(init: std.process.Init) !void {
                 const ht = try std.fmt.parseFloat(f64, f.next() orelse return error.BadDriverOutput);
                 const rr = try std.fmt.parseFloat(f64, f.next() orelse return error.BadDriverOutput);
                 const rt = try std.fmt.parseFloat(f64, f.next() orelse return error.BadDriverOutput);
-                if (ci == cases.items.len) try cases.append(arena, .{ .name = try arena.dupe(u8, name), .group = try arena.dupe(u8, group) });
+                const refreshed = std.mem.eql(u8, f.next() orelse return error.BadDriverOutput, "refreshed");
+                if (ci == cases.items.len) try cases.append(arena, .{ .name = try arena.dupe(u8, name), .group = try arena.dupe(u8, group), .refreshed = refreshed });
                 if (!std.mem.eql(u8, cases.items[ci].name, name)) return error.BadDriverOutput;
                 try cases.items[ci].h_ns.append(arena, ht / hr);
                 try cases.items[ci].r_ns.append(arena, rt / rr);
@@ -260,7 +263,7 @@ pub fn main(init: std.process.Init) !void {
             // a layout-only timing change from a code change); "" when the symbol is not found.
             var hbuf: [16]u8 = undefined;
             const hash_txt: []const u8 = if (try kernelCodeHash(arena, &img, c.name)) |h| try std.fmt.bufPrint(&hbuf, "{x:0>16}", .{h}) else "";
-            try w.print("      {{ \"name\": \"{s}\", \"group\": \"{s}\", \"hadron_ns\": {d:.1}, \"reference_ns\": {d:.1}, \"ratio\": {d:.4}, \"hadron_spread\": {d:.4}, \"code_hash\": \"{s}\" }}{s}\n", .{ c.name, c.group, hm, rm, ratio, sh, hash_txt, if (ci + 1 < cases.items.len) "," else "" });
+            try w.print("      {{ \"name\": \"{s}\", \"group\": \"{s}\", \"hadron_ns\": {d:.1}, \"reference_ns\": {d:.1}, \"ratio\": {d:.4}, \"hadron_spread\": {d:.4}, \"input\": \"{s}\", \"code_hash\": \"{s}\" }}{s}\n", .{ c.name, c.group, hm, rm, ratio, sh, if (c.refreshed) "refreshed" else "reused", hash_txt, if (ci + 1 < cases.items.len) "," else "" });
         }
         try w.writeAll("    ], \"group_geomean\": {");
         for (groups, 0..) |g, gi| {
@@ -269,7 +272,12 @@ pub fn main(init: std.process.Init) !void {
         }
         const overall = @exp(all_log / @as(f64, @floatFromInt(cases.items.len)));
         try w.print(" }}, \"overall_geomean\": {d:.4} }}{s}\n", .{ overall, if (li + 1 < levels.items.len) "," else "" });
-        std.debug.print("bench-runtime: {s}: {d} cases checked, overall geomean ratio {d:.3}\n", .{ lvl.label(), cases.items.len, overall });
+        std.debug.print("bench-runtime: {s}: {d} cases checked, overall geomean ratio {d:.3} (", .{ lvl.label(), cases.items.len, overall });
+        for (groups, 0..) |g, gi| {
+            const gm = if (group_n[gi] > 0) @exp(group_log[gi] / @as(f64, @floatFromInt(group_n[gi]))) else 0;
+            std.debug.print("{s}{s} {d:.2}", .{ if (gi == 0) "" else ", ", g, gm });
+        }
+        std.debug.print(")\n", .{});
     }
     try w.writeAll("  ]\n}\n");
     const report = json.written();

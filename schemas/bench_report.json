@@ -125,9 +125,10 @@
     "kernel_set": {
      "enum": [
       "dev",
-      "heldout"
+      "heldout",
+      "coverage"
      ],
-     "description": "P6.0b: dev = tuned runtime suite; heldout = sealed set, measured only at checkpoints. Absent in reports before P6.0b (= dev). Reports of different sets are never compared."
+     "description": "P6.0b: dev = tuned runtime suite; heldout = sealed set, measured only at checkpoints. P6.0d: coverage = operations and applications the other two lack. Absent in reports before P6.0b (= dev). Reports of different sets are never compared."
     },
     "suite_version": {
      "type": "integer"
@@ -223,6 +224,10 @@
     "hadron_spread": {
      "type": "number",
      "minimum": 0
+    },
+    "input": {
+     "enum": ["reused", "refreshed"],
+     "description": "P6.0d: refreshed = the kernel changes its own input, so every timed call got it restored (untimed). Absent in reports from before"
     },
     "code_hash": {
      "type": "string",

@@ -1,0 +1,776 @@
+hir 0.1
+module @coverage_suite requires [simd, atomics]
+
+; M05P/P6.0d coverage suite: operations that neither the dev nor the held-out suite times. Every
+; exported kernel has the C signature
+;   uint64_t h_<case>(const void *a, void *b, intptr_t n)
+; and a semantically identical C reference `r_<case>` in ref.c, like runtime_suite.hir.
+
+; ---------------------------------------------------------------- checked arithmetic
+
+; Sum with an overflow test per element; an overflow halves the wrapped sum and is counted.
+func @h_ovfsum(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0, 0)
+lp(%i: isize, %acc: i64, %cnt: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x0 = load.i64 %p [align(8)]
+    %x = ashr %x0, 4
+    %i1 = add %i, 1
+    %s, %o = add.checked.s %acc, %x
+    branch %o, over, lp(%i1, %s, %cnt)
+over:
+    %h = ashr %s, 1
+    %c1 = add %cnt, 1
+    jump lp(%i1, %h, %c1)
+done:
+    %cs = shl %cnt, 48
+    %r = xor %acc, %cs
+    ret %r
+}
+
+; Trapping arithmetic that never traps.
+func @h_trapmath(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x0 = load.i64 %p [align(8)]
+    %x1 = trunc.i32 %x0
+    %x = and %x1, 1023
+    %k = trunc.i32 %i
+    %t = mul.trap.s %x, 1000
+    %u = sub.trap.s %t, %k
+    %w = sext.i64 %u
+    %acc1 = add.trap.s %acc, %w
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+; Saturating mix of two i32 streams.
+func @h_satmix(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %a2 = ptrindex.i32 %a, %n
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %q = ptrindex.i32 %a2, %i
+    %x = load.i32 %p [align(4)]
+    %y = load.i32 %q [align(4)]
+    %s = add.saturating.s %x, %y
+    %t = sub.saturating.s %s, 100000
+    %o = ptrindex.i32 %b, %i
+    store %o, %t [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+; ---------------------------------------------------------------- conversions
+
+; f64 -> i32 (saturating) -> f64, the quantization error summed.
+func @h_quant(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %zf = const.f64 0.0
+    %k = const.f64 1000.0
+    jump lp(0, %zf)
+lp(%i: isize, %acc: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %y = fmul %x, %k
+    %q = fptosi.saturating.i32 %y
+    %o = ptrindex.i32 %b, %i
+    store %o, %q [align(4)]
+    %z = sitofp.f64 %q
+    %e = fsub %y, %z
+    %e2 = fmul %e, %e
+    %acc1 = fadd %acc, %e2
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    %r = bitcast.i64 %acc
+    ret %r
+}
+
+; f32 values computed on in f64.
+func @h_mixedfp(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %d = fpext.f64 %x
+    %d2 = fmul %d, %d
+    %d3 = fadd %d2, %half
+    %s = fsqrt %d3
+    %r = fptrunc.f32 %s
+    %c = fcopysign %r, %x
+    %o = ptrindex.f32 %b, %i
+    store %o, %c [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+; ---------------------------------------------------------------- explicit SIMD
+
+; Lane-wise min/max, interleaving shuffles and a horizontal sum.
+func @h_vmix(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %a2 = ptrindex.i32 %a, %n
+    %z = splat.vec<4, i32> 0
+    jump lp(0, %z)
+lp(%i: isize, %acc: vec<4, i32>):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %q = ptrindex.i32 %a2, %i
+    %x = load.vec<4, i32> %p [align(4)]
+    %y = load.vec<4, i32> %q [align(4)]
+    %m = icmp.slt %x, %y
+    %hi = vselect %m, %y, %x
+    %lo = vselect %m, %x, %y
+    %s = shuffle %hi, %lo, [0, 5, 2, 7]
+    %t = shuffle %s, %s, [3, 2, 1, 0]
+    %d = sub %hi, %lo
+    %r = xor %t, %d
+    %o = ptrindex.i32 %b, %i
+    store %o, %r [align(4)]
+    %acc1 = add %acc, %r
+    %i1 = add %i, 4
+    jump lp(%i1, %acc1)
+done:
+    %h = reduce.add %acc
+    %r64 = zext.i64 %h
+    ret %r64
+}
+
+; Four products per step, folded in lane order.
+func @h_vdot(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %a2 = ptrindex.f32 %a, %n
+    %zf = const.f32 0.0
+    jump lp(0, %zf)
+lp(%i: isize, %acc: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %q = ptrindex.f32 %a2, %i
+    %x = load.vec<4, f32> %p [align(4)]
+    %y = load.vec<4, f32> %q [align(4)]
+    %m = fmul %x, %y
+    %s = reduce.fadd %m
+    %acc1 = fadd %acc, %s
+    %i1 = add %i, 4
+    jump lp(%i1, %acc1)
+done:
+    %r = bitcast.i32 %acc
+    %r64 = zext.i64 %r
+    ret %r64
+}
+
+; Four murmur-style hash lanes.
+func @h_vhash(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %c1 = splat.vec<4, i32> 0xcc9e2d51
+    %c2 = splat.vec<4, i32> 0x1b873593
+    %l15 = splat.vec<4, i32> 15
+    %r17 = splat.vec<4, i32> 17
+    %five = splat.vec<4, i32> 5
+    %z = splat.vec<4, i32> 0
+    %len = mul %n, 2
+    jump lp(0, %z)
+lp(%i: isize, %h: vec<4, i32>):
+    %go = icmp.slt %i, %len
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.vec<4, i32> %p [align(4)]
+    %k1 = mul %x, %c1
+    %kl = shl %k1, %l15
+    %kr = lshr %k1, %r17
+    %k2 = or %kl, %kr
+    %k3 = mul %k2, %c2
+    %h1 = xor %h, %k3
+    %h2 = mul %h1, %five
+    %i1 = add %i, 4
+    jump lp(%i1, %h2)
+done:
+    %e0 = extractlane %h, 0
+    %e1 = extractlane %h, 1
+    %e2 = extractlane %h, 2
+    %e3 = extractlane %h, 3
+    %w0 = zext.i64 %e0
+    %w1 = zext.i64 %e1
+    %w2 = zext.i64 %e2
+    %w3 = zext.i64 %e3
+    %s1 = shl %w1, 32
+    %s3 = shl %w3, 32
+    %u = or %w0, %s1
+    %v = or %w2, %s3
+    %r = add %u, %v
+    ret %r
+}
+
+; ---------------------------------------------------------------- atomics (uncontended)
+
+func @h_acount(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %one = const.i64 1
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %k64 = and %x, 255
+    %k = trunc.isize %k64
+    %q = ptrindex.i64 %b, %k
+    %old = atomic.rmw.add %q, %one [order(relaxed), align(8)]
+    %acc1 = add %acc, %old
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+; Compare-and-swap update b[k] = b[k] * 5 + x, then a release store and an acquire load.
+func @h_casupd(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %flag = ptrindex.i64 %b, 64
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %k64 = and %x, 7
+    %k = trunc.isize %k64
+    %q = ptrindex.i64 %b, %k
+    %first = atomic.load.i64 %q [order(relaxed), align(8)]
+    jump try(%first)
+try(%cur: i64):
+    %m = mul %cur, 5
+    %next = add %m, %x
+    %obs, %ok = atomic.cmpxchg %q, %cur, %next [success(acq_rel), failure(acquire), align(8)]
+    branch %ok, won, try(%obs)
+won:
+    atomic.store %flag, %next [order(release), align(8)]
+    %f = atomic.load.i64 %flag [order(acquire), align(8)]
+    %acc1 = xor %acc, %f
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+; ---------------------------------------------------------------- memcpy, memmove, memset
+
+; Variable-length records of 1 to 64 bytes appended to one buffer.
+func @h_copyrec(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %off: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %l0 = and %x, 63
+    %l1 = trunc.isize %l0
+    %len = add %l1, 1
+    %s0 = lshr %x, 8
+    %s2 = and %s0, 16383
+    %s1 = trunc.isize %s2
+    %src = ptradd %a, %s1
+    %dst = ptradd %b, %off
+    memcpy %dst, %src, %len
+    %off1 = add %off, %len
+    %i1 = add %i, 1
+    jump lp(%i1, %off1)
+done:
+    %r = zext.i64 %off
+    ret %r
+}
+
+; A window filled, then shifted by overlapping moves, as a line editor does.
+func @h_slide(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    memset %b, 42, 2048
+    %b8 = ptradd %b, 8
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 512
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %l0 = and %x, 1023
+    %l1 = trunc.isize %l0
+    %len = add %l1, 1
+    memmove %b8, %b, %len
+    store %b, %x [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+; ---------------------------------------------------------------- register pressure, aliasing
+
+; 18 values live around the loop: more than either target has free registers.
+func @h_press(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
+lp(%i: isize, %s0: i64, %s1: i64, %s2: i64, %s3: i64, %s4: i64, %s5: i64, %s6: i64, %s7: i64, %s8: i64, %s9: i64, %s10: i64, %s11: i64, %s12: i64, %s13: i64, %s14: i64, %s15: i64, %s16: i64, %s17: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %t0 = add %s0, %s7
+    %u0 = xor %t0, %x
+    %v0 = rotl %u0, 1
+    %t1 = add %s1, %s8
+    %u1 = xor %t1, %x
+    %v1 = rotl %u1, 6
+    %t2 = add %s2, %s9
+    %u2 = xor %t2, %x
+    %v2 = rotl %u2, 11
+    %t3 = add %s3, %s10
+    %u3 = xor %t3, %x
+    %v3 = rotl %u3, 16
+    %t4 = add %s4, %s11
+    %u4 = xor %t4, %x
+    %v4 = rotl %u4, 21
+    %t5 = add %s5, %s12
+    %u5 = xor %t5, %x
+    %v5 = rotl %u5, 26
+    %t6 = add %s6, %s13
+    %u6 = xor %t6, %x
+    %v6 = rotl %u6, 31
+    %t7 = add %s7, %s14
+    %u7 = xor %t7, %x
+    %v7 = rotl %u7, 36
+    %t8 = add %s8, %s15
+    %u8 = xor %t8, %x
+    %v8 = rotl %u8, 41
+    %t9 = add %s9, %s16
+    %u9 = xor %t9, %x
+    %v9 = rotl %u9, 46
+    %t10 = add %s10, %s17
+    %u10 = xor %t10, %x
+    %v10 = rotl %u10, 51
+    %t11 = add %s11, %s0
+    %u11 = xor %t11, %x
+    %v11 = rotl %u11, 56
+    %t12 = add %s12, %s1
+    %u12 = xor %t12, %x
+    %v12 = rotl %u12, 61
+    %t13 = add %s13, %s2
+    %u13 = xor %t13, %x
+    %v13 = rotl %u13, 3
+    %t14 = add %s14, %s3
+    %u14 = xor %t14, %x
+    %v14 = rotl %u14, 8
+    %t15 = add %s15, %s4
+    %u15 = xor %t15, %x
+    %v15 = rotl %u15, 13
+    %t16 = add %s16, %s5
+    %u16 = xor %t16, %x
+    %v16 = rotl %u16, 18
+    %t17 = add %s17, %s6
+    %u17 = xor %t17, %x
+    %v17 = rotl %u17, 23
+    %i1 = add %i, 1
+    jump lp(%i1, %v0, %v1, %v2, %v3, %v4, %v5, %v6, %v7, %v8, %v9, %v10, %v11, %v12, %v13, %v14, %v15, %v16, %v17)
+done:
+    %r1 = add %s0, %s1
+    %r2 = add %r1, %s2
+    %r3 = add %r2, %s3
+    %r4 = add %r3, %s4
+    %r5 = add %r4, %s5
+    %r6 = add %r5, %s6
+    %r7 = add %r6, %s7
+    %r8 = add %r7, %s8
+    %r9 = add %r8, %s9
+    %r10 = add %r9, %s10
+    %r11 = add %r10, %s11
+    %r12 = add %r11, %s12
+    %r13 = add %r12, %s13
+    %r14 = add %r13, %s14
+    %r15 = add %r14, %s15
+    %r16 = add %r15, %s16
+    %r17 = add %r16, %s17
+    ret %r17
+}
+
+; The scale and offset live in memory that the stores could change, so they must be loaded again.
+func @h_aliasp(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %k64 = and %x0, 7
+    %k = trunc.isize %k64
+    %ps = ptrindex.i64 %b, %k
+    %po = ptrindex.i64 %ps, 1
+    %three = const.i64 3
+    %seven = const.i64 7
+    store %ps, %three [align(8)]
+    store %po, %seven [align(8)]
+    %out = ptrindex.i64 %b, 16
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %s = load.i64 %ps [align(8)]
+    %o = load.i64 %po [align(8)]
+    %m = mul %x, %s
+    %y = add %m, %o
+    %q = ptrindex.i64 %out, %i
+    store %q, %y [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+; ---------------------------------------------------------------- applications
+
+; Scans a JSON document of n bytes: nesting kept on a byte stack in b, integers summed, string
+; bytes hashed. Returns 0 on unbalanced nesting.
+func @h_json(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0, 0)
+lp(%i: isize, %sp: isize, %h: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptradd %a, %i
+    %c = load.i8 %p [align(1)]
+    %i1 = add %i, 1
+    %d0 = sub %c, 48
+    %isd = icmp.ult %d0, 10
+    branch %isd, num(%i, 0), sym
+sym:
+    switch %c, lp(%i1, %sp, %h), [34: str(%i1, %h), 123: open, 91: open, 125: close, 93: close, 116: skip3, 110: skip3, 102: skip4]
+open:
+    %q = ptradd %b, %sp
+    store %q, %c [align(1)]
+    %sp1 = add %sp, 1
+    jump lp(%i1, %sp1, %h)
+close:
+    %emp = icmp.eq %sp, 0
+    branch %emp, bad, pop
+pop:
+    %sp2 = sub %sp, 1
+    %q2 = ptradd %b, %sp2
+    %oc = load.i8 %q2 [align(1)]
+    %want = add %oc, 2
+    %same = icmp.eq %want, %c
+    branch %same, closed, bad
+closed:
+    %hc0 = zext.i64 %sp
+    %hc = add %h, %hc0
+    jump lp(%i1, %sp2, %hc)
+skip3:
+    %i4 = add %i, 4
+    jump lp(%i4, %sp, %h)
+skip4:
+    %i5 = add %i, 5
+    jump lp(%i5, %sp, %h)
+num(%j: isize, %v: i64):
+    %jgo = icmp.slt %j, %n
+    branch %jgo, digit, numend
+digit:
+    %pj = ptradd %a, %j
+    %cj = load.i8 %pj [align(1)]
+    %dj = sub %cj, 48
+    %isj = icmp.ult %dj, 10
+    branch %isj, more, numend
+more:
+    %v10 = mul %v, 10
+    %dz = zext.i64 %dj
+    %v1 = add %v10, %dz
+    %j1 = add %j, 1
+    jump num(%j1, %v1)
+numend:
+    %hn = add %h, %v
+    jump lp(%j, %sp, %hn)
+str(%s: isize, %hs: i64):
+    %sgo = icmp.slt %s, %n
+    branch %sgo, sbody, bad
+sbody:
+    %pc = ptradd %a, %s
+    %cs = load.i8 %pc [align(1)]
+    %s1 = add %s, 1
+    %endq = icmp.eq %cs, 34
+    branch %endq, lp(%s1, %sp, %hs), schar
+schar:
+    %esc = icmp.eq %cs, 92
+    %cz = zext.i64 %cs
+    %hx = xor %hs, %cz
+    %hm = mul %hx, 0x100000001b3
+    %s2 = add %s, 2
+    %sn = select %esc, %s2, %s1
+    jump str(%sn, %hm)
+done:
+    %bal = icmp.eq %sp, 0
+    %r = select %bal, %h, 0
+    ret %r
+bad:
+    ret 0
+}
+
+; Register bytecode interpreter: op, d, s, t in the low four bytes, a signed immediate in the high
+; half. Registers at b[0..16), memory from b[16]. The program is the case's input.
+func @h_vm(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %mem = ptrindex.i64 %b, 16
+    %bytes = mul %n, 8
+    %all = add %bytes, 128
+    memset %b, 0, %all
+    jump lp(0)
+lp(%pc: isize):
+    %pi = ptrindex.i64 %a, %pc
+    %w = load.i64 %pi [align(8)]
+    %op = and %w, 255
+    %d0 = lshr %w, 8
+    %d1 = and %d0, 15
+    %d = trunc.isize %d1
+    %s0 = lshr %w, 16
+    %s1 = and %s0, 15
+    %s = trunc.isize %s1
+    %t0 = lshr %w, 24
+    %t1 = and %t0, 15
+    %t = trunc.isize %t1
+    %imm = ashr %w, 32
+    %tgt = trunc.isize %imm
+    %rd = ptrindex.i64 %b, %d
+    %rs = ptrindex.i64 %b, %s
+    %rt = ptrindex.i64 %b, %t
+    %vs = load.i64 %rs [align(8)]
+    %vt = load.i64 %rt [align(8)]
+    %pc1 = add %pc, 1
+    switch %op, halt, [1: li, 2: opadd, 3: opsub, 4: opmul, 5: opxor, 6: ld, 7: st, 8: jne, 9: jlt, 10: lp(%tgt)]
+li:
+    store %rd, %imm [align(8)]
+    jump lp(%pc1)
+opadd:
+    %r2 = add %vs, %vt
+    store %rd, %r2 [align(8)]
+    jump lp(%pc1)
+opsub:
+    %r3 = sub %vs, %vt
+    store %rd, %r3 [align(8)]
+    jump lp(%pc1)
+opmul:
+    %r4 = mul %vs, %vt
+    store %rd, %r4 [align(8)]
+    jump lp(%pc1)
+opxor:
+    %r5 = xor %vs, %vt
+    store %rd, %r5 [align(8)]
+    jump lp(%pc1)
+ld:
+    %al = trunc.isize %vs
+    %pl = ptrindex.i64 %mem, %al
+    %r6 = load.i64 %pl [align(8)]
+    store %rd, %r6 [align(8)]
+    jump lp(%pc1)
+st:
+    %as = trunc.isize %vs
+    %pst = ptrindex.i64 %mem, %as
+    store %pst, %vt [align(8)]
+    jump lp(%pc1)
+jne:
+    %ne = icmp.ne %vs, %vt
+    %n1 = select %ne, %tgt, %pc1
+    jump lp(%n1)
+jlt:
+    %lt = icmp.slt %vs, %vt
+    %n2 = select %lt, %tgt, %pc1
+    jump lp(%n2)
+halt:
+    %r = load.i64 %rd [align(8)]
+    ret %r
+}
+
+; Greedy LZ77 with a hash table of last positions at b[0..16384); output from b + 16384: a literal
+; is its byte (below 128), a match is 128, length - 4, offset low and high byte.
+func @h_lz(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    memset %b, 0, 16384
+    %out = ptradd %b, 16384
+    %lim = sub %n, 4
+    %mark = const.i8 128
+    jump lp(0, 0)
+lp(%i: isize, %o: isize):
+    %go = icmp.sle %i, %lim
+    branch %go, body, tail(%i, %o)
+body:
+    %p = ptradd %a, %i
+    %w = load.i32 %p [align(1)]
+    %h0 = mul %w, 0x9e3779b1
+    %h1 = lshr %h0, 20
+    %h = zext.isize %h1
+    %pt = ptrindex.i32 %b, %h
+    %c32 = load.i32 %pt [align(4)]
+    %i1 = add %i, 1
+    %i32v = trunc.i32 %i1
+    store %pt, %i32v [align(4)]
+    %has = icmp.ne %c32, 0
+    branch %has, cand, lit
+cand:
+    %c1 = zext.isize %c32
+    %cp = sub %c1, 1
+    %pc = ptradd %a, %cp
+    %wc = load.i32 %pc [align(1)]
+    %eq = icmp.eq %wc, %w
+    branch %eq, ext(4), lit
+ext(%l: isize):
+    %e = add %i, %l
+    %in = icmp.slt %e, %n
+    %short = icmp.slt %l, 255
+    %ok = and %in, %short
+    branch %ok, cmp, emit
+cmp:
+    %pe = ptradd %a, %e
+    %ce = add %cp, %l
+    %pf = ptradd %a, %ce
+    %x = load.i8 %pe [align(1)]
+    %y = load.i8 %pf [align(1)]
+    %l1 = add %l, 1
+    %sm = icmp.eq %x, %y
+    branch %sm, ext(%l1), emit
+emit:
+    %dist = sub %i, %cp
+    %q0 = ptradd %out, %o
+    store %q0, %mark [align(1)]
+    %q1 = ptradd %q0, 1
+    %l4 = sub %l, 4
+    %lb = trunc.i8 %l4
+    store %q1, %lb [align(1)]
+    %q2 = ptradd %q0, 2
+    %db = trunc.i16 %dist
+    store %q2, %db [align(1)]
+    %o4 = add %o, 4
+    %in1 = add %i, %l
+    jump lp(%in1, %o4)
+lit:
+    %b0 = trunc.i8 %w
+    %ql = ptradd %out, %o
+    store %ql, %b0 [align(1)]
+    %o1 = add %o, 1
+    jump lp(%i1, %o1)
+tail(%ti: isize, %to: isize):
+    %tgo = icmp.slt %ti, %n
+    branch %tgo, tbody, done
+tbody:
+    %tp = ptradd %a, %ti
+    %tb = load.i8 %tp [align(1)]
+    %tq = ptradd %out, %to
+    store %tq, %tb [align(1)]
+    %ti1 = add %ti, 1
+    %to1 = add %to, 1
+    jump tail(%ti1, %to1)
+done:
+    %r = zext.i64 %to
+    ret %r
+}
+
+; Two dense int8 layers (256 -> 64 -> 10) with a rectifier, a shift and a clamp between them.
+; Input at a[0..256), weights from a + 256. Hidden values at b + 64, results (i32) at b.
+func @h_nn(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %w1 = ptradd %a, 256
+    %w2 = ptradd %a, 16640
+    %hid = ptradd %b, 64
+    jump li(0)
+li(%i: isize):
+    %igo = icmp.slt %i, 64
+    branch %igo, irow, l2(0)
+irow:
+    %ro = mul %i, 256
+    %row = ptradd %w1, %ro
+    jump lj(0, 0)
+lj(%j: isize, %acc: i32):
+    %jgo = icmp.slt %j, 256
+    branch %jgo, jb, jd
+jb:
+    %pw = ptradd %row, %j
+    %px = ptradd %a, %j
+    %w = load.i8 %pw [align(1)]
+    %x = load.i8 %px [align(1)]
+    %we = sext.i32 %w
+    %xe = sext.i32 %x
+    %m = mul %we, %xe
+    %acc1 = add %acc, %m
+    %j1 = add %j, 1
+    jump lj(%j1, %acc1)
+jd:
+    %sh = ashr %acc, 9
+    %neg = icmp.slt %sh, 0
+    %re = select %neg, 0, %sh
+    %big = icmp.sgt %re, 127
+    %cl = select %big, 127, %re
+    %o8 = trunc.i8 %cl
+    %po = ptradd %hid, %i
+    store %po, %o8 [align(1)]
+    %i1 = add %i, 1
+    jump li(%i1)
+l2(%k: isize):
+    %kgo = icmp.slt %k, 10
+    branch %kgo, krow, done
+krow:
+    %ko = mul %k, 64
+    %row2 = ptradd %w2, %ko
+    jump lm(0, 0)
+lm(%q: isize, %acc2: i32):
+    %qgo = icmp.slt %q, 64
+    branch %qgo, qb, qd
+qb:
+    %pw2 = ptradd %row2, %q
+    %ph = ptradd %hid, %q
+    %wv = load.i8 %pw2 [align(1)]
+    %hv = load.i8 %ph [align(1)]
+    %wve = sext.i32 %wv
+    %hve = sext.i32 %hv
+    %m2 = mul %wve, %hve
+    %acc3 = add %acc2, %m2
+    %q1 = add %q, 1
+    jump lm(%q1, %acc3)
+qd:
+    %pr = ptrindex.i32 %b, %k
+    store %pr, %acc2 [align(4)]
+    %k1 = add %k, 1
+    jump l2(%k1)
+done:
+    ret 0
+}

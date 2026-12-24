@@ -68,6 +68,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "fuzz_x86")) return "fuzz_x86_driver.c";
     if (std.mem.eql(u8, fixture, "fuzz_x86_sse2")) return "fuzz_x86_sse2_driver.c";
     if (std.mem.eql(u8, fixture, "heldout")) return "heldout_driver.c";
+    if (std.mem.eql(u8, fixture, "coverage")) return "coverage_driver.c";
     unreachable;
 }
 
@@ -190,24 +191,11 @@ pub fn main(init: std.process.Init) !void {
     const nabi_driver = try cwd.readFileAlloc(io, "tests/fixtures/narrow_abi_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(nabi_driver);
     try out.writeFile(io, .{ .sub_path = "narrow_abi_driver.c", .data = nabi_driver });
-    // P6.0b sealed held-out set: one self-contained check-only driver = the runtime-suite harness
-    // with the held-out cases file inlined, then the C references.
-    const ho_src = try cwd.readFileAlloc(io, "benchmarks/heldout/suite.hir", allocator, .limited(limits.max_input_bytes));
+    // P6.0b sealed held-out set and P6.0d coverage set, results and output bytes checked only.
+    const ho_src = try writeSuiteDriver(allocator, io, out, "heldout");
     defer allocator.free(ho_src);
-    {
-        const harness = try cwd.readFileAlloc(io, "benchmarks/runtime_suite_driver.c", allocator, .limited(limits.max_input_bytes));
-        defer allocator.free(harness);
-        const cases = try cwd.readFileAlloc(io, "benchmarks/heldout/cases.h", allocator, .limited(limits.max_input_bytes));
-        defer allocator.free(cases);
-        const ref = try cwd.readFileAlloc(io, "benchmarks/heldout/ref.c", allocator, .limited(limits.max_input_bytes));
-        defer allocator.free(ref);
-        const inlined = try std.mem.replaceOwned(u8, allocator, harness, "#include \"cases.h\"", cases);
-        defer allocator.free(inlined);
-        if (inlined.len == harness.len) return error.HeldoutDriverIncludeMissing;
-        const drv = try std.mem.concat(allocator, u8, &.{ "#define HB_CHECK_ONLY 1\n", inlined, "\n#undef C\n#undef DECL\n", ref });
-        defer allocator.free(drv);
-        try out.writeFile(io, .{ .sub_path = "heldout_driver.c", .data = drv });
-    }
+    const cov_src = try writeSuiteDriver(allocator, io, out, "coverage");
+    defer allocator.free(cov_src);
 
     const Target = hadron.target.descriptor.Target;
     const targets = [_]Target{ Target.x86_64_linux, Target.x86_64_windows, Target.aarch64_linux, Target.aarch64_macos };
@@ -289,6 +277,7 @@ pub fn main(init: std.process.Init) !void {
                     // i128 pairs, f16/bf16 patterns and 256-bit vectors (SSE2 halves / AVX2 ymm).
                     .{ .name = "wide_ops", .src = wide_src, .arch = .x86_64 },
                     .{ .name = "heldout", .src = ho_src },
+                    .{ .name = "coverage", .src = cov_src },
                     .{ .name = "avx2_vec", .src = avx2_src },
                 };
                 // 256-bit HIR vectors are emitted only where the CPU profile enables AVX2.
@@ -349,6 +338,26 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("xcheck: x86-64 functions via MIR regalloc={d} via stack-slot fallback={d}; spill stores={d} reloads={d}; compiled again with rbx reserved={d}\n", .{ x86_stats.mir_functions, x86_stats.stack_functions, x86_stats.spill_stores, x86_stats.spill_reloads, x86_stats.scratch_retries });
     std.debug.print("xcheck: wrote {d} objects + drivers to {s}; {d} expected rejections; {d} failures\n", .{ count, out_path, expected_rejections, failures });
     if (failures != 0) std.process.exit(1);
+}
+
+/// Writes `<suite>_driver.c`, one self-contained check-only driver: the runtime-suite harness with the
+/// cases file inlined, then the C references. Returns the suite's HIR source.
+fn writeSuiteDriver(allocator: std.mem.Allocator, io: std.Io, out: std.Io.Dir, comptime suite: []const u8) ![]u8 {
+    const cwd = std.Io.Dir.cwd();
+    const max: std.Io.Limit = .limited((hadron.limits.ResourceLimits{}).max_input_bytes);
+    const harness = try cwd.readFileAlloc(io, "benchmarks/runtime_suite_driver.c", allocator, max);
+    defer allocator.free(harness);
+    const cases = try cwd.readFileAlloc(io, "benchmarks/" ++ suite ++ "/cases.h", allocator, max);
+    defer allocator.free(cases);
+    const ref = try cwd.readFileAlloc(io, "benchmarks/" ++ suite ++ "/ref.c", allocator, max);
+    defer allocator.free(ref);
+    const inlined = try std.mem.replaceOwned(u8, allocator, harness, "#include \"cases.h\"", cases);
+    defer allocator.free(inlined);
+    if (inlined.len == harness.len) return error.SuiteDriverIncludeMissing;
+    const drv = try std.mem.concat(allocator, u8, &.{ "#define HB_CHECK_ONLY 1\n", inlined, "\n#undef C\n#undef DECL\n#undef N\n#undef OP\n", ref });
+    defer allocator.free(drv);
+    try out.writeFile(io, .{ .sub_path = suite ++ "_driver.c", .data = drv });
+    return cwd.readFileAlloc(io, "benchmarks/" ++ suite ++ "/suite.hir", allocator, max);
 }
 
 /// Puts the module's definitions into the first bundle that has none of their names; returns its index.

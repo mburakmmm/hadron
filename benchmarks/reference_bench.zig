@@ -19,7 +19,7 @@
 //! ratios on the corpus and on generated large modules; compare only modules without omissions).
 //!
 //! Usage: `zig build bench-reference -Doptimize=ReleaseFast -- [--runs N] [--compile-runs N]
-//! [--suite dev|heldout | --module FILE] [--out FILE] [--keep DIR]`. Environment: `HADRON_BENCH_CC`
+//! [--suite dev|heldout|coverage | --module FILE] [--out FILE] [--keep DIR]`. Environment: `HADRON_BENCH_CC`
 //! (default clang on Linux, /usr/bin/cc elsewhere), `HADRON_BENCH_CPU` (Hadron CPU profile and the
 //! same CPU for clang and llc; Cranelift and QBE stay at their baseline), `HADRON_BENCH_LLVM_CLANG`,
 //! `HADRON_BENCH_LLVM_LLC`, `HADRON_BENCH_CRANELIFT`, `HADRON_BENCH_QBE`, `HADRON_BENCH_HADRON` (CLI
@@ -139,7 +139,7 @@ pub fn main(init: std.process.Init) !void {
             out_path = v;
         } else if (std.mem.eql(u8, a, "--suite")) {
             suite = suites_mod.find(v) orelse {
-                std.debug.print("bench-reference: unknown suite {s} (dev, heldout)\n", .{v});
+                std.debug.print("bench-reference: unknown suite {s} (dev, heldout, coverage)\n", .{v});
                 return error.InvalidArgument;
             };
         } else if (std.mem.eql(u8, a, "--module")) {
