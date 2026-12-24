@@ -18,6 +18,7 @@ const layout_mod = @import("../../target/layout.zig");
 const fp_canon = @import("../../target/fp_canon.zig");
 const div_facts_mod = @import("../../opt/div_facts.zig");
 const addr_fold = @import("../../target/addr_fold.zig");
+const wide_int = @import("../../target/wide_int.zig");
 const pair_fold = @import("../../target/pair_fold.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const features_mod = @import("../../target/features.zig");
@@ -58,6 +59,12 @@ pub const X86Op = enum(u16) {
     divrem_both,
     /// [def dst, use a, imm UnaryKind, imm bits]
     unary,
+    /// P6.R11: high half of an i128 `add` (`sub`: early_clobber_def dst).
+    /// [def dst, use a, use b | imm 0, use x, use y, imm sub]: a + b + (x <u y), or a - b - (x <u y).
+    carry,
+    /// [def dst(gpr32), use a_lo, use a_hi, use b_lo, use b_hi, imm Cond (b|ae|l|ge), early_clobber_def t]:
+    /// i128 order compare.
+    cmp128,
     /// [early_clobber_def dst, use a, early_clobber_def t1, early_clobber_def t2, imm BitKind, imm bits, imm feature bits]
     bitcount,
     /// [use cond]: trap unless cond.
@@ -298,6 +305,8 @@ pub const ExtKind = enum(u8) {
     /// mov r32, r32 (zero-extends) / mov r64, r64
     mov32,
     mov64,
+    /// P6.R11: `mov32` of a register whose upper half is already zero: nothing in place.
+    clear32,
     /// movsx into 32 bits (then re-zero-extended to 16 bits for sx8_16)
     sx8_16,
     sx8_32,
@@ -702,15 +711,66 @@ fn x86AddrFor(target: target_mod.Target, mod: *const module_mod.Module, func: *c
     }
 }
 
+/// `idx + c` as the index of a memory operand: `idx` and `c`.
+fn offsetIndex(func: *const module_mod.Function, v: ids.ValueId) ?struct { idx: ids.ValueId, c: i64 } {
+    const d = func.values.items[v.toIndex().?].def;
+    if (d != .inst_result) return null;
+    const iid = d.inst_result.inst;
+    const inst = func.insts.items[iid.toIndex().?];
+    if (!inst.alive or opcodes.fromId(inst.opcode) != .add) return null;
+    var buf: [2]module_mod.Operand = undefined;
+    const ops = addr_fold.instOps(func, iid, &buf) orelse return null;
+    if (ops.len != 2 or ops[0] != .value) return null;
+    const c = std.math.cast(i32, addr_fold.intConstOf(func, ops[1]) orelse return null) orelse return null;
+    return .{ .idx = ops[0].value, .c = c };
+}
+
+/// P6.R11: index additions `i + c` whose every use is the index of an absorbed address. They become
+/// part of the displacement and are not selected. An addition with another use stays: `i` would
+/// have to live next to it.
+fn offsetFolds(allocator: std.mem.Allocator, target: target_mod.Target, mod: *const module_mod.Module, func: *const module_mod.Function, fold_addr: []const bool) ![]bool {
+    const out = try allocator.alloc(bool, fold_addr.len);
+    errdefer allocator.free(out);
+    @memset(out, false);
+    const total = try addr_fold.countUses(allocator, func);
+    defer allocator.free(total);
+    const seen = try allocator.alloc(u32, fold_addr.len);
+    defer allocator.free(seen);
+    @memset(seen, 0);
+    for (fold_addr, 0..) |f, vi| {
+        if (!f) continue;
+        const a = x86AddrFor(target, mod, func, @fromBackingInt(@intCast(vi))) orelse continue;
+        const idx = a.idx orelse continue;
+        const o = offsetIndex(func, idx) orelse continue;
+        if (std.math.cast(i32, @as(i64, a.disp) + (o.c << a.scale)) == null) continue;
+        seen[idx.toIndex().?] += 1;
+        out[idx.toIndex().?] = seen[idx.toIndex().?] == total[idx.toIndex().?];
+    }
+    return out;
+}
+
+/// The memory operand of an absorbed address.
+fn foldedAddr(target: target_mod.Target, mod: *const module_mod.Module, func: *const module_mod.Function, ptr: ids.ValueId, fold_idx: []const bool) X86Addr {
+    var a = x86AddrFor(target, mod, func, ptr).?;
+    if (a.idx) |i| if (fold_idx[i.toIndex().?]) {
+        const o = offsetIndex(func, i).?;
+        a.idx = o.idx;
+        a.disp += @intCast(o.c << a.scale);
+    };
+    return a;
+}
+
 /// `addr_fold.computeFolds` policy: accesses selected by the plain `load`/`store` lowering
-/// (scalars, f32/f64 and non-mask 128-bit vectors; wide values go through `selectWide`).
+/// (scalars, f32/f64 and non-mask 128-bit vectors) or held in one ymm register.
 const X86AddrFolder = struct {
     target: target_mod.Target,
     mod: *const module_mod.Module,
     func: *const module_mod.Function,
+    ymm: bool,
 
     pub fn foldable(self: X86AddrFolder, ptr: ids.ValueId, access_ty: ids.TypeId) bool {
         const pool = &self.mod.types;
+        if (self.ymm and wideKind(pool, access_ty) == .vec256) return x86AddrFor(self.target, self.mod, self.func, ptr) != null;
         if (wideKind(pool, access_ty) != .none or isHalf(pool, access_ty)) return false;
         const rc = classForType(pool, access_ty, self.target) orelse return false;
         if (rc == .vec128) {
@@ -745,6 +805,27 @@ const Ctx = struct {
     half_view: bool = false,
     /// AVX2 targets hold 256-bit vectors in one ymm (`vec256`) register instead of two xmm halves.
     ymm: bool = false,
+    /// Absorbed addresses (`addr_fold.computeFolds`) and index additions (`offsetFolds`).
+    fold_addr: []const bool = &.{},
+    fold_idx: []const bool = &.{},
+    /// P6.R11: frame slot of every `stackalloc` selected so far; accesses address it directly.
+    slots: std.AutoHashMapUnmanaged(ids.ValueId, u32) = .empty,
+    clear: addr_fold.ClearUpper = .{},
+
+    /// Base (a register or a frame slot) and trailing operands of a `load` or `store` through `o`.
+    fn memOperand(self: *Ctx, blk: mir.MBlockId, o: module_mod.Operand, buf: *[3]mir.MOperand) SelectError!struct { mir.MOperand, []const mir.MOperand } {
+        if (o == .value and self.fold_addr[o.value.toIndex().?]) {
+            const a = foldedAddr(self.target, self.mod, self.func, o.value, self.fold_idx);
+            return .{ self.base(a.base, a.disp), x86AddrOperands(a, self.val_to_vreg, buf) };
+        }
+        return .{ if (o == .value) self.base(o.value, 0) else use(try self.operand(blk, o, 64), .gpr64), buf[0..0] };
+    }
+
+    /// A slot lies below the frame pointer, so adding a displacement of zero or more cannot overflow.
+    fn base(self: *const Ctx, v: ids.ValueId, disp: i32) mir.MOperand {
+        if (disp >= 0) if (self.slots.get(v)) |s| return .{ .kind = .{ .frame_slot = s }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        return use(self.val_to_vreg[v.toIndex().?], .gpr64);
+    }
 
     /// Whether values of `ty` are held as two vregs (`val_hi` valid).
     fn isSplitTy(self: *const Ctx, ty: ids.TypeId) bool {
@@ -1094,6 +1175,8 @@ pub fn selectFunction(
         .val_hi = val_hi,
         .ymm = features.avx2,
     };
+    defer ctx.slots.deinit(allocator);
+    defer ctx.clear.deinit(allocator);
 
     // Entry: copy register parameters out of their ABI registers; narrow values are re-zero-extended
     // because callers only define the low 8/16 bits.
@@ -1171,8 +1254,12 @@ pub fn selectFunction(
         _ = try mf.appendInst(entry, targetInst(.vcanon_const), &.{ def(canon_consts.vf64, .vec128), ecDef(g, .gpr64), imm(1) });
     }
     // M05P/P3.2: address computations absorbed into every load/store using them.
-    const fold_addr = try addr_fold.computeFolds(allocator, func, X86AddrFolder{ .target = target, .mod = mod, .func = func });
+    const fold_addr = try addr_fold.computeFolds(allocator, func, X86AddrFolder{ .target = target, .mod = mod, .func = func, .ymm = features.avx2 });
     defer allocator.free(fold_addr);
+    const fold_idx = try offsetFolds(allocator, target, mod, func, fold_addr);
+    defer allocator.free(fold_idx);
+    ctx.fold_addr = fold_addr;
+    ctx.fold_idx = fold_idx;
     canon_queue.consts = canon_consts;
 
     var scratch_ops: std.ArrayList(module_mod.Operand) = .empty;
@@ -1220,6 +1307,7 @@ pub fn selectFunction(
             const results = func.instResults(iid) orelse &.{};
             const extra = func.instExtra(iid) orelse .none;
             if (pairs.skip.contains(@intCast(iid.toIndex().?))) continue;
+            if (hop == .add and fold_idx[results[0].toIndex().?]) continue;
             if (canon_queue.mustFlushBefore(func, iid, hop)) try canon_queue.flush(&mf, blk, val_to_vreg, val_hi);
             const fold = pairs.roots.get(@intCast(iid.toIndex().?));
             if (results.len == 1 and pairs.needsCanon(fold, nan_plan, results[0])) {
@@ -1623,8 +1711,9 @@ pub fn selectFunction(
                         else
                             .mov32,
                     };
+                    const k = if (kind == .mov32 and db == 64 and try ctx.clear.has(allocator, ctx.func, ops[0].value)) ExtKind.clear32 else kind;
                     _ = try mf.appendInst(blk, targetInst(.ext), &.{
-                        def(val_to_vreg[results[0].toIndex().?], classForBits(db)), use(val_to_vreg[ops[0].value.toIndex().?], classForBits(sb)), imm(@backingInt(kind)),
+                        def(val_to_vreg[results[0].toIndex().?], classForBits(db)), use(val_to_vreg[ops[0].value.toIndex().?], classForBits(sb)), imm(@backingInt(k)),
                     });
                 },
                 .sdiv, .udiv, .srem, .urem => {
@@ -1740,20 +1829,14 @@ pub fn selectFunction(
                 .load => {
                     const lrc = classForType(&mod.types, inst.ty, target) orelse return error.MirUnsupported;
                     var ab: [3]mir.MOperand = undefined;
-                    var p: mir.VReg = undefined;
-                    var aext: []const mir.MOperand = &.{};
-                    if (ops[0] == .value and fold_addr[ops[0].value.toIndex().?]) {
-                        const fa = x86AddrFor(target, mod, func, ops[0].value).?;
-                        p = val_to_vreg[fa.base.toIndex().?];
-                        aext = x86AddrOperands(fa, val_to_vreg, &ab);
-                    } else p = try ctx.operand(blk, ops[0], 64);
+                    const p, const aext = try ctx.memOperand(blk, ops[0], &ab);
                     var lo: [6]mir.MOperand = undefined;
                     if (isXmmClass(lrc)) {
                         if (lrc == .vec128 and vecInfo(&mod.types, inst.ty).?.mask) return error.MirUnsupported;
-                        lo[0..3].* = .{ def(val_to_vreg[results[0].toIndex().?], lrc), use(p, .gpr64), imm(xmmMemSize(lrc)) };
+                        lo[0..3].* = .{ def(val_to_vreg[results[0].toIndex().?], lrc), p, imm(xmmMemSize(lrc)) };
                     } else {
                         const bits = try ctx.tyBits(inst.ty);
-                        lo[0..3].* = .{ def(val_to_vreg[results[0].toIndex().?], classForBits(bits)), use(p, .gpr64), imm(memSizeForBits(bits)) };
+                        lo[0..3].* = .{ def(val_to_vreg[results[0].toIndex().?], classForBits(bits)), p, imm(memSizeForBits(bits)) };
                     }
                     @memcpy(lo[3 .. 3 + aext.len], aext);
                     _ = try mf.appendInst(blk, targetInst(.load), lo[0 .. 3 + aext.len]);
@@ -1762,22 +1845,16 @@ pub fn selectFunction(
                     const v_ty = if (ops[1] == .value) func.values.items[ops[1].value.toIndex().?].ty else inst.ty;
                     const src = classForType(&mod.types, v_ty, target) orelse return error.MirUnsupported;
                     var ab: [3]mir.MOperand = undefined;
-                    var p: mir.VReg = undefined;
-                    var aext: []const mir.MOperand = &.{};
-                    if (ops[0] == .value and fold_addr[ops[0].value.toIndex().?]) {
-                        const fa = x86AddrFor(target, mod, func, ops[0].value).?;
-                        p = val_to_vreg[fa.base.toIndex().?];
-                        aext = x86AddrOperands(fa, val_to_vreg, &ab);
-                    } else p = try ctx.operand(blk, ops[0], 64);
+                    const p, const aext = try ctx.memOperand(blk, ops[0], &ab);
                     var so: [6]mir.MOperand = undefined;
                     if (isXmmClass(src)) {
                         if (src == .vec128 and vecInfo(&mod.types, v_ty).?.mask) return error.MirUnsupported;
                         const v = if (src == .vec128) ctx.val_to_vreg[ops[1].value.toIndex().?] else try ctx.fpOperand(blk, ops[1], src == .fp64);
-                        so[0..3].* = .{ use(p, .gpr64), use(v, src), imm(xmmMemSize(src)) };
+                        so[0..3].* = .{ p, use(v, src), imm(xmmMemSize(src)) };
                     } else {
                         const bits = try ctx.tyBits(v_ty);
                         const v = try ctx.anyOperand(blk, ops[1], v_ty);
-                        so[0..3].* = .{ use(p, .gpr64), use(v, classForBits(bits)), imm(memSizeForBits(bits)) };
+                        so[0..3].* = .{ p, use(v, classForBits(bits)), imm(memSizeForBits(bits)) };
                     }
                     @memcpy(so[3 .. 3 + aext.len], aext);
                     var mi = targetInst(.store);
@@ -1793,6 +1870,7 @@ pub fn selectFunction(
                     const algn: u32 = if (extra == .mem_attrs and extra.mem_attrs.align_bytes != null) extra.mem_attrs.align_bytes.? else tl.@"align";
                     if (algn > 16) return error.MirUnsupported;
                     const slot = try mf.addFrameSlot(std.mem.alignForward(u32, sz, 8), @max(@as(u32, 8), algn));
+                    try ctx.slots.put(allocator, results[0], slot);
                     _ = try mf.appendInst(blk, targetInst(.lea_frame), &.{
                         def(val_to_vreg[results[0].toIndex().?], .gpr64),
                         .{ .kind = .{ .frame_slot = slot }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
@@ -2044,6 +2122,10 @@ pub fn selectFunction(
     return mf;
 }
 
+fn immOf0(o: mir.MOperand) bool {
+    return o.kind == .imm_u64 and o.kind.imm_u64 == 0;
+}
+
 /// M05P/P2.3: x86-64 ALU, SSE and cmov forms overwrite their first source; mark which use the
 /// result should share a register with so the emitter's `mov dst, a` disappears. Only partners the
 /// emitter accepts in place (see `mir_emit`) are marked commutative.
@@ -2055,6 +2137,7 @@ pub fn annotateTwoAddress(mf: *mir.MFunction) void {
         const tie: struct { u8, bool } = switch (xop) {
             .alu => .{ 1, ops.len > 3 and ops[3].kind == .imm_u64 and ops[3].kind.imm_u64 != @backingInt(AluKind.sub) },
             .alu_imm, .shift_imm, .unary => .{ 1, false },
+            .carry => .{ 1, ops.len > 5 and ops[2].kind == .reg and immOf0(ops[5]) },
             .ext => .{ 1, false },
             .fbin => .{ 1, ops.len > 3 and ops[3].kind == .imm_u64 and (ops[3].kind.imm_u64 == @backingInt(FBinKind.add) or ops[3].kind.imm_u64 == @backingInt(FBinKind.mul)) },
             .vbin => .{ 1, ops.len > 6 and ops[6].kind == .imm_u64 and ops[6].kind.imm_u64 != 0 },
@@ -2824,6 +2907,10 @@ fn selectWide(
     return true;
 }
 
+fn copy64(mf: *mir.MFunction, blk: mir.MBlockId, d: mir.VReg, s: mir.VReg) SelectError!void {
+    _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(d, .gpr64), use(s, .gpr64) });
+}
+
 fn selectInt128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const module_mod.Operand, results: []const ids.ValueId, dst_lo: mir.VReg, dst_hi: mir.VReg) SelectError!bool {
     const mf = ctx.mf;
     const pool = &ctx.mod.types;
@@ -2844,16 +2931,28 @@ fn selectInt128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const 
     }.f;
     switch (hop) {
         .add, .sub => {
-            const a = try ctx.wideOperand(blk, ops[0]);
-            const b = try ctx.wideOperand(blk, ops[1]);
-            // Carry / borrow out of the low half: (a_lo + b_lo) <u a_lo, or a_lo <u b_lo.
+            var o = [2]module_mod.Operand{ ops[0], ops[1] };
+            var z = [2]wide_int.Zero{ wide_int.zeroHalves(ctx.func, ops[0]), wide_int.zeroHalves(ctx.func, ops[1]) };
+            if (hop == .add and (z[0].lo or (z[0].hi and !z[1].lo and !z[1].hi))) {
+                std.mem.swap(module_mod.Operand, &o[0], &o[1]);
+                std.mem.swap(wide_int.Zero, &z[0], &z[1]);
+            }
+            const a = try ctx.wideOperand(blk, o[0]);
+            const b = try ctx.wideOperand(blk, o[1]);
+            const k: AluKind = if (hop == .add) .add else .sub;
+            if (z[1].lo) { // no carry
+                try copy64(mf, blk, dst_lo, a[0]);
+                if (z[1].hi) try copy64(mf, blk, dst_hi, a[1]) else if (hop == .add and z[0].hi) try copy64(mf, blk, dst_hi, b[1]) else try alu(mf, blk, k, dst_hi, a[1], b[1]);
+                return true;
+            }
+            // Carry / borrow out of the low half: (a_lo + b_lo) <u b_lo, or a_lo <u b_lo.
             const lo = try mf.newVReg(.gpr64);
-            try alu(mf, blk, if (hop == .add) .add else .sub, lo, a[0], b[0]);
-            const carry = if (hop == .add) try ultBit(ctx, blk, .b, lo, a[0]) else try ultBit(ctx, blk, .b, a[0], b[0]);
-            const hi1 = try mf.newVReg(.gpr64);
-            try alu(mf, blk, if (hop == .add) .add else .sub, hi1, a[1], b[1]);
-            try alu(mf, blk, if (hop == .add) .add else .sub, dst_hi, hi1, carry);
-            _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst_lo, .gpr64), use(lo, .gpr64) });
+            try alu(mf, blk, k, lo, a[0], b[0]);
+            var mi = targetInst(.carry);
+            mi.clobbers_flags = true;
+            const x = if (hop == .add) lo else a[0];
+            _ = try mf.appendInst(blk, mi, &.{ if (hop == .add) def(dst_hi, .gpr64) else ecDef(dst_hi, .gpr64), use(a[1], .gpr64), if (z[1].hi) imm(0) else use(b[1], .gpr64), use(x, .gpr64), use(b[0], .gpr64), imm(@intFromBool(hop == .sub)) });
+            try copy64(mf, blk, dst_lo, lo);
         },
         .bit_and, .bit_or, .bit_xor => {
             const a = try ctx.wideOperand(blk, ops[0]);
@@ -2863,8 +2962,11 @@ fn selectInt128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const 
                 .bit_or => .@"or",
                 else => .xor,
             };
-            try alu(mf, blk, k, dst_lo, a[0], b[0]);
-            try alu(mf, blk, k, dst_hi, a[1], b[1]);
+            const za = wide_int.zeroHalves(ctx.func, ops[0]);
+            const zb = wide_int.zeroHalves(ctx.func, ops[1]);
+            for ([_]mir.VReg{ dst_lo, dst_hi }, a, b, [_]bool{ za.lo, za.hi }, [_]bool{ zb.lo, zb.hi }) |d, x, y, zx, zy| {
+                if (!zx and !zy) try alu(mf, blk, k, d, x, y) else if (hop == .bit_and) try copy64(mf, blk, d, if (zx) x else y) else try copy64(mf, blk, d, if (zx) y else x);
+            }
         },
         .bit_not => {
             const a = try ctx.wideOperand(blk, ops[0]);
@@ -2895,27 +2997,29 @@ fn selectInt128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const 
             _ = try mf.appendInst(blk, targetInst(.cmp_set), &.{ def(ctx.val_to_vreg[results[0].toIndex().?], .gpr32), use(z, .gpr64), use(zero, .gpr64), imm(@backingInt(if (hop == .icmp_eq) Cond.e else Cond.ne)), imm(64), imm(0) });
         },
         .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => {
-            // (a_hi <strict> b_hi) | (a_hi == b_hi & a_lo <unsigned, same strictness> b_lo)
             const a = try ctx.wideOperand(blk, ops[0]);
             const b = try ctx.wideOperand(blk, ops[1]);
-            const hi_c: Cond, const lo_c: Cond = switch (hop) {
-                .icmp_slt => .{ .l, .b },
-                .icmp_sle => .{ .l, .be },
-                .icmp_sgt => .{ .g, .a },
-                .icmp_sge => .{ .g, .ae },
-                .icmp_ult => .{ .b, .b },
-                .icmp_ule => .{ .b, .be },
-                .icmp_ugt => .{ .a, .a },
-                else => .{ .a, .ae },
-            };
-            var bits: [3]mir.VReg = undefined;
-            for (&bits, [_]Cond{ hi_c, .e, lo_c }, [_]usize{ 1, 1, 0 }) |*bv, cc, half| {
-                bv.* = try mf.newVReg(.gpr32);
-                _ = try mf.appendInst(blk, targetInst(.cmp_set), &.{ def(bv.*, .gpr32), use(a[half], .gpr64), use(b[half], .gpr64), imm(@backingInt(cc)), imm(64), imm(0) });
+            const signed = hop == .icmp_slt or hop == .icmp_sle or hop == .icmp_sgt or hop == .icmp_sge;
+            const dst = def(ctx.val_to_vreg[results[0].toIndex().?], .gpr32);
+            if (!signed and wide_int.zeroHalves(ctx.func, ops[0]).hi and wide_int.zeroHalves(ctx.func, ops[1]).hi) {
+                const c: Cond = switch (hop) {
+                    .icmp_ult => .b,
+                    .icmp_ule => .be,
+                    .icmp_ugt => .a,
+                    else => .ae,
+                };
+                _ = try mf.appendInst(blk, targetInst(.cmp_set), &.{ dst, use(a[0], .gpr64), use(b[0], .gpr64), imm(@backingInt(c)), imm(64), imm(0) });
+                return true;
             }
-            const both = try mf.newVReg(.gpr32);
-            _ = try mf.appendInst(blk, targetInst(.alu), &.{ def(both, .gpr32), use(bits[1], .gpr32), use(bits[2], .gpr32), imm(@backingInt(AluKind.@"and")), imm(32) });
-            _ = try mf.appendInst(blk, targetInst(.alu), &.{ def(ctx.val_to_vreg[results[0].toIndex().?], .gpr32), use(bits[0], .gpr32), use(both, .gpr32), imm(@backingInt(AluKind.@"or")), imm(32) });
+            // a > b is b < a, and a <= b is not (b < a).
+            const swap = hop == .icmp_sgt or hop == .icmp_ugt or hop == .icmp_sle or hop == .icmp_ule;
+            const x = if (swap) b else a;
+            const y = if (swap) a else b;
+            const less = hop == .icmp_slt or hop == .icmp_ult or hop == .icmp_sgt or hop == .icmp_ugt;
+            const c: Cond = if (signed) (if (less) .l else .ge) else (if (less) .b else .ae);
+            var mi = targetInst(.cmp128);
+            mi.clobbers_flags = true;
+            _ = try mf.appendInst(blk, mi, &.{ dst, use(x[0], .gpr64), use(x[1], .gpr64), use(y[0], .gpr64), use(y[1], .gpr64), imm(@backingInt(c)), ecDef(try mf.newVReg(.gpr64), .gpr64) });
         },
         .trunc => {
             if (ops[0] != .value) return error.MirUnsupported;
@@ -2960,13 +3064,17 @@ fn selectInt128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const 
             mi.clobber_gpr_mask = rax_rdx_mask;
             mi.clobbers_flags = true;
             _ = try mf.appendInst(blk, mi, &.{ ecDef(p_lo, .gpr64), ecDef(p_hi, .gpr64), use(a[0], .gpr64), use(b[0], .gpr64) });
-            const c1 = try mf.newVReg(.gpr64);
-            const c2 = try mf.newVReg(.gpr64);
-            const t = try mf.newVReg(.gpr64);
-            try alu(mf, blk, .mul, c1, a[0], b[1]);
-            try alu(mf, blk, .mul, c2, a[1], b[0]);
-            try alu(mf, blk, .add, t, p_hi, c1);
-            try alu(mf, blk, .add, dst_hi, t, c2);
+            // The cross products with an empty high half are zero.
+            var high = p_hi;
+            for ([_]bool{ wide_int.zeroHalves(ctx.func, ops[1]).hi, wide_int.zeroHalves(ctx.func, ops[0]).hi }, [_][2]mir.VReg{ .{ a[0], b[1] }, .{ a[1], b[0] } }) |zero, f| {
+                if (zero) continue;
+                const c = try mf.newVReg(.gpr64);
+                const t = try mf.newVReg(.gpr64);
+                try alu(mf, blk, .mul, c, f[0], f[1]);
+                try alu(mf, blk, .add, t, high, c);
+                high = t;
+            }
+            try copy64(mf, blk, dst_hi, high);
             _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst_lo, .gpr64), use(p_lo, .gpr64) });
         },
         .shl, .lshr, .ashr => try selectShift128(ctx, blk, hop, ops, dst_lo, dst_hi),
@@ -3150,16 +3258,24 @@ fn selectYmm(
         switch (hop) {
             .load => {
                 if (!res_y) break :native;
-                const p = try ctx.operand(blk, ops[0], 64);
-                _ = try mf.appendInst(blk, targetInst(.load), &.{ def(dst, .vec256), use(p, .gpr64), imm(5) });
+                var ab: [3]mir.MOperand = undefined;
+                const p, const aext = try ctx.memOperand(blk, ops[0], &ab);
+                var lo: [6]mir.MOperand = undefined;
+                lo[0..3].* = .{ def(dst, .vec256), p, imm(5) };
+                @memcpy(lo[3 .. 3 + aext.len], aext);
+                _ = try mf.appendInst(blk, targetInst(.load), lo[0 .. 3 + aext.len]);
                 return true;
             },
             .store => {
                 if (ops[1] != .value) break :native;
-                const p = try ctx.operand(blk, ops[0], 64);
+                var ab: [3]mir.MOperand = undefined;
+                const p, const aext = try ctx.memOperand(blk, ops[0], &ab);
+                var so: [6]mir.MOperand = undefined;
+                so[0..3].* = .{ p, use(yv(ctx, ops[1]), .vec256), imm(5) };
+                @memcpy(so[3 .. 3 + aext.len], aext);
                 var mi = targetInst(.store);
                 mi.has_side_effects = true;
-                _ = try mf.appendInst(blk, mi, &.{ use(p, .gpr64), use(yv(ctx, ops[1]), .vec256), imm(5) });
+                _ = try mf.appendInst(blk, mi, so[0 .. 3 + aext.len]);
                 return true;
             },
             .bitcast => {
@@ -3438,4 +3554,72 @@ test "P6.R2 NaN tests: two values share one test, an odd one gets its own, Os/Oz
         // %x with %y, %z (used by nothing before) alone, %w alone.
         try std.testing.expectEqual(@as([3]u32, if (size) .{ 0, 0, 4 } else .{ 1, 2, 0 }), .{ shared, single, inline_form });
     }
+}
+
+test "P6.R11 selection: indexed frame slots, index offsets, needless extensions, empty halves of i128" {
+    const context = @import("../../core/context.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+    const diag = @import("../../core/diag.zig");
+    const alloc = std.testing.allocator;
+    // One i32 load from the slot at [slot + k*4 + 8], its extension, and (a:b) + (x*y) - x.
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: i64, %b: i64, %x: i64, %y: i64, %k: isize) -> i64 {
+        \\entry:
+        \\    %m = stackalloc.i32 8 [align(16)]
+        \\    %seven = const.i32 7
+        \\    store %m, %seven [align(4)]
+        \\    %k2 = add %k, 2
+        \\    %p = ptrindex.i32 %m, %k2
+        \\    %v = load.i32 %p [align(4)]
+        \\    %w = zext.i64 %v
+        \\    %za = zext.i128 %a
+        \\    %h = shl %za, 64
+        \\    %zb = zext.i128 %b
+        \\    %j = or %h, %zb
+        \\    %zx = zext.i128 %x
+        \\    %zy = zext.i128 %y
+        \\    %pr = mul %zx, %zy
+        \\    %s = add %j, %pr
+        \\    %d = sub %s, %zx
+        \\    %c = icmp.ult %d, %pr
+        \\    %e = select %c, %w, %x
+        \\    ret %e
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const feats = features_mod.TargetFeatures.baselineFor(target_mod.Target.x86_64_linux).x86_64;
+    var mf = try selectFunction(alloc, target_mod.Target.x86_64_linux, feats, &mod, &mod.functions.items[0], false);
+    defer mf.deinit();
+    var n: std.EnumArray(enum { load, clear, wide, carry, cmp128, alu }, u32) = .initFill(0);
+    for (mf.blocks.items) |blk| for (blk.insts.items) |iid| {
+        const inst = mf.insts.items[iid.toIndex().?];
+        if (inst.op != .target_op) continue;
+        const ops = mf.instOperands(iid);
+        switch (@as(X86Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+            .load => {
+                n.getPtr(.load).* += 1;
+                try std.testing.expect(ops[1].kind == .frame_slot);
+                try std.testing.expectEqual(@as(u64, 8), ops[3].kind.imm_u64);
+                try std.testing.expectEqual(@as(u64, 2), ops[5].kind.imm_u64);
+            },
+            .ext => if (ops[2].kind.imm_u64 == @backingInt(ExtKind.clear32)) {
+                n.getPtr(.clear).* += 1;
+            },
+            .mul_wide => n.getPtr(.wide).* += 1,
+            .carry => n.getPtr(.carry).* += 1,
+            .cmp128 => n.getPtr(.cmp128).* += 1,
+            .alu => n.getPtr(.alu).* += 1, // the two low halves
+            else => {},
+        }
+    };
+    try std.testing.expectEqual([6]u32{ 1, 1, 1, 2, 1, 2 }, n.values);
 }

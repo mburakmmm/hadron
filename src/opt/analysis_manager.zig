@@ -127,6 +127,18 @@ pub const AnalysisManager = struct {
         for (self.entries.items) |*slot| slot.deinit(self.allocator);
     }
 
+    /// Bumps the module revision for a change of `func_id` that leaves its blocks and edges as they
+    /// are: a CFG that was current stays current.
+    pub fn bumpKeepingCfg(self: *AnalysisManager, mod: *module_mod.Module, func_id: ids.FuncId) void {
+        const before = mod.revision;
+        const after = mod.bumpRevision();
+        const f_idx = func_id.toIndex() orelse return;
+        if (f_idx >= self.entries.items.len) return;
+        const slot = &self.entries.items[f_idx];
+        const rev = slot.cfg_rev orelse return;
+        if (rev.raw() == before.raw()) slot.cfg_rev = after;
+    }
+
     /// Re-stamps preserved analyses after a controlled revision bump so passes need not drop valid CFG/use-def data.
     pub fn carryOverRevision(self: *AnalysisManager, func_id: ids.FuncId, new_rev: ids.Revision, preserved: PreservedAnalyses) void {
         const f_idx = func_id.toIndex() orelse return;

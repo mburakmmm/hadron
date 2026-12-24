@@ -1,0 +1,322 @@
+hir 0.1
+module @rotate_const
+func @rotl8_0(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 0
+    ret %r
+}
+func @rotl8_1(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 1
+    ret %r
+}
+func @rotl8_3(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 3
+    ret %r
+}
+func @rotl8_4(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 4
+    ret %r
+}
+func @rotl8_7(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 7
+    ret %r
+}
+func @rotl8_8(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 8
+    ret %r
+}
+func @rotl8_11(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 11
+    ret %r
+}
+func @rotl8_m1(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, -1
+    ret %r
+}
+func @rotr8_0(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 0
+    ret %r
+}
+func @rotr8_1(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 1
+    ret %r
+}
+func @rotr8_3(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 3
+    ret %r
+}
+func @rotr8_4(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 4
+    ret %r
+}
+func @rotr8_7(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 7
+    ret %r
+}
+func @rotr8_8(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 8
+    ret %r
+}
+func @rotr8_11(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 11
+    ret %r
+}
+func @rotr8_m1(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, -1
+    ret %r
+}
+func @rotl16_0(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 0
+    ret %r
+}
+func @rotl16_1(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 1
+    ret %r
+}
+func @rotl16_3(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 3
+    ret %r
+}
+func @rotl16_8(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 8
+    ret %r
+}
+func @rotl16_15(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 15
+    ret %r
+}
+func @rotl16_16(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 16
+    ret %r
+}
+func @rotl16_19(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, 19
+    ret %r
+}
+func @rotl16_m1(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotl %x, -1
+    ret %r
+}
+func @rotr16_0(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 0
+    ret %r
+}
+func @rotr16_1(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 1
+    ret %r
+}
+func @rotr16_3(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 3
+    ret %r
+}
+func @rotr16_8(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 8
+    ret %r
+}
+func @rotr16_15(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 15
+    ret %r
+}
+func @rotr16_16(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 16
+    ret %r
+}
+func @rotr16_19(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, 19
+    ret %r
+}
+func @rotr16_m1(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %r = rotr %x, -1
+    ret %r
+}
+func @rotl32_0(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotl %x, 0
+    ret %r
+}
+func @rotl32_1(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotl %x, 1
+    ret %r
+}
+func @rotl32_3(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotl %x, 3
+    ret %r
+}
+func @rotl32_16(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotl %x, 16
+    ret %r
+}
+func @rotl32_31(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotl %x, 31
+    ret %r
+}
+func @rotl32_32(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotl %x, 32
+    ret %r
+}
+func @rotl32_35(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotl %x, 35
+    ret %r
+}
+func @rotl32_m1(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotl %x, -1
+    ret %r
+}
+func @rotr32_0(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotr %x, 0
+    ret %r
+}
+func @rotr32_1(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotr %x, 1
+    ret %r
+}
+func @rotr32_3(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotr %x, 3
+    ret %r
+}
+func @rotr32_16(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotr %x, 16
+    ret %r
+}
+func @rotr32_31(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotr %x, 31
+    ret %r
+}
+func @rotr32_32(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotr %x, 32
+    ret %r
+}
+func @rotr32_35(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotr %x, 35
+    ret %r
+}
+func @rotr32_m1(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %r = rotr %x, -1
+    ret %r
+}
+func @rotl64_0(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotl %x, 0
+    ret %r
+}
+func @rotl64_1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotl %x, 1
+    ret %r
+}
+func @rotl64_3(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotl %x, 3
+    ret %r
+}
+func @rotl64_32(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotl %x, 32
+    ret %r
+}
+func @rotl64_63(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotl %x, 63
+    ret %r
+}
+func @rotl64_64(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotl %x, 64
+    ret %r
+}
+func @rotl64_67(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotl %x, 67
+    ret %r
+}
+func @rotl64_m1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotl %x, -1
+    ret %r
+}
+func @rotr64_0(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotr %x, 0
+    ret %r
+}
+func @rotr64_1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotr %x, 1
+    ret %r
+}
+func @rotr64_3(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotr %x, 3
+    ret %r
+}
+func @rotr64_32(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotr %x, 32
+    ret %r
+}
+func @rotr64_63(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotr %x, 63
+    ret %r
+}
+func @rotr64_64(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotr %x, 64
+    ret %r
+}
+func @rotr64_67(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotr %x, 67
+    ret %r
+}
+func @rotr64_m1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %r = rotr %x, -1
+    ret %r
+}

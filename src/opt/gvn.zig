@@ -8,7 +8,7 @@ const budget_mod = @import("budget.zig");
 const effects_mod = @import("effects.zig");
 
 const OpKey = struct {
-    kind: u8, // 0=none, 1=value, 2=int_lit, 3=bool_lit, 4=f64_bits, 5=float_bits, 6=null_ptr
+    kind: u8, // 0=none, 1=value, 2=int_lit, 3=bool_lit, 4=f64_bits, 5=float_bits, 6=null_ptr, 7=constant of type b
     a: u64 = 0,
     b: u64 = 0,
 
@@ -22,6 +22,23 @@ const OpKey = struct {
                 .float_bits => |fb| .{ .kind = 5, .a = fb.bits, .b = fb.ty.raw() },
                 .null_ptr => .{ .kind = 6 },
             },
+        };
+    }
+
+    /// Like `fromOperand`; equal scalar constants have equal keys, whichever `const` defines them.
+    fn ofValue(func: *const module_mod.Function, v: ids.ValueId) OpKey {
+        const plain: OpKey = .{ .kind = 1, .a = v.raw() };
+        const vd = func.values.items[v.toIndex() orelse return plain];
+        if (vd.def != .inst_result) return plain;
+        const iid = vd.def.inst_result.inst;
+        if (opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) != .const_op) return plain;
+        const rich = func.instRichOperands(iid) orelse return plain;
+        if (rich.len != 1 or rich[0] != .literal) return plain;
+        return switch (rich[0].literal) {
+            .int => |x| .{ .kind = 7, .a = @bitCast(std.math.cast(i64, x) orelse return plain), .b = vd.ty.raw() },
+            .float_f64 => |x| .{ .kind = 7, .a = @bitCast(x), .b = vd.ty.raw() },
+            .float_bits => |x| .{ .kind = 7, .a = x.bits, .b = vd.ty.raw() },
+            else => plain,
         };
     }
 
@@ -121,7 +138,7 @@ pub fn run(
                     if (rich.len > 3) continue;
                     op_count = @intCast(rich.len);
                     for (rich, 0..) |op, k| {
-                        raw_ops[k] = OpKey.fromOperand(op) orelse {
+                        raw_ops[k] = (if (op == .value) OpKey.ofValue(func, op.value) else OpKey.fromOperand(op)) orelse {
                             encodable = false;
                             break;
                         };
@@ -130,7 +147,7 @@ pub fn run(
                     if (ops.len > 3) continue;
                     op_count = @intCast(ops.len);
                     for (ops, 0..) |v, k| {
-                        raw_ops[k] = .{ .kind = 1, .a = v.raw() };
+                        raw_ops[k] = OpKey.ofValue(func, v);
                     }
                 } else continue;
                 if (!encodable) continue;
@@ -196,7 +213,7 @@ pub fn run(
         }
     }
 
-    if (changed) _ = mod.bumpRevision();
+    if (changed) am.bumpKeepingCfg(mod, func_id);
     return changed;
 }
 
@@ -254,4 +271,45 @@ test "GVN eliminates dominated commutative CSE while isolating sibling branches 
     try std.testing.expect(f.insts.items[f.blocks.items[2].insts.items[0].toIndex().?].alive);
     // `%q2 = sdiv %a, %b` (may_trap) was NOT merged!
     try std.testing.expect(f.insts.items[f.blocks.items[2].insts.items[1].toIndex().?].alive);
+}
+
+test "P6.R11 GVN: equal constants are one value, so equal splats are too; other types and values are not" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const src =
+        \\hir 0.1
+        \\module @m
+        \\func @f(%p: ptr, %x: vec<4, i32>) -> void {
+        \\entry:
+        \\    %a = const.i32 7
+        \\    %b = const.i32 7
+        \\    %c = const.i32 8
+        \\    %va = splat.vec<4, i32> %a
+        \\    %vb = splat.vec<4, i32> %b
+        \\    %vc = splat.vec<4, i32> %c
+        \\    %s = mul %x, %va
+        \\    %t = add %s, %vb
+        \\    %u = xor %t, %vc
+        \\    store %p, %u [align(4)]
+        \\    ret
+        \\}
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    var am = analysis_mod.AnalysisManager.init(std.testing.allocator);
+    defer am.deinit();
+    var budget = budget_mod.WorkBudget.forOptLevel(2);
+    try std.testing.expect(try run(std.testing.allocator, &am, &mod, @fromBackingInt(0), &budget, null));
+    var splats: u32 = 0;
+    for (mod.functions.items[0].insts.items) |inst| {
+        if (inst.alive and opcodes.fromId(inst.opcode) == .splat) splats += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 2), splats);
 }

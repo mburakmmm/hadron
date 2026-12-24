@@ -680,7 +680,7 @@ fn compileX86Mir(
     if (opts.opt_level >= 1) {
         const m_comb = profile_mod.begin(opts.profile);
         _ = try x64_vec_combines.run(allocator, &mf, features);
-        _ = try mir_dce.removeDeadConstDefs(allocator, &mf);
+        _ = try mir_dce.removeDeadConstDefs(allocator, &mf, null);
         m_comb.end(.mir_combine);
     }
     {

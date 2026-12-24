@@ -61,6 +61,91 @@ pub fn intConstOf(func: *const module_mod.Function, op: module_mod.Operand) ?i12
     }
 }
 
+/// Whether the register of an integer of at most 32 bits has a zero upper half: its definition
+/// is one instruction that writes a 32-bit register. Constant operands that could reduce the
+/// operation to a plain copy do not count. Block parameters are the business of `ClearUpper`.
+fn definedClear(func: *const module_mod.Function, v: ids.ValueId) bool {
+    const d = func.values.items[v.toIndex().?].def;
+    if (d != .inst_result) return false;
+    const iid = d.inst_result.inst;
+    const op = opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) orelse return false;
+    switch (op) {
+        .load => return true,
+        .add, .sub, .bit_and, .bit_or, .bit_xor, .shl, .lshr => {},
+        else => return false,
+    }
+    var buf: [2]module_mod.Operand = undefined;
+    const ops = instOps(func, iid, &buf) orelse return false;
+    for (ops) |o| if (intConstOf(func, o)) |c| {
+        if (c == 0 or @as(u32, @truncate(@as(u128, @bitCast(c)))) == 0xffff_ffff) return false;
+    };
+    return true;
+}
+
+/// P6.R11: which 32-bit values already have a zero upper half in their register, so that extending
+/// them to 64 bits is a plain copy. A block parameter has one when every value passed to it has.
+pub const ClearUpper = struct {
+    /// By value id, meaningful for block parameters only; built by the first query about one.
+    params: []bool = &.{},
+
+    pub fn deinit(self: *ClearUpper, allocator: std.mem.Allocator) void {
+        allocator.free(self.params);
+    }
+
+    pub fn has(self: *ClearUpper, allocator: std.mem.Allocator, func: *const module_mod.Function, v: ids.ValueId) error{OutOfMemory}!bool {
+        if (func.values.items[v.toIndex().?].def != .block_param) return definedClear(func, v);
+        if (self.params.len == 0) try self.build(allocator, func);
+        return self.params[v.toIndex().?];
+    }
+
+    fn build(self: *ClearUpper, allocator: std.mem.Allocator, func: *const module_mod.Function) error{OutOfMemory}!void {
+        self.params = try allocator.alloc(bool, func.values.items.len);
+        @memset(self.params, true);
+        // Optimistic: only what an edge disproves becomes false. Long chains give up.
+        for (0..8) |_| {
+            var changed = false;
+            for (func.block_order.items) |bid| {
+                const blk = &func.blocks.items[bid.toIndex().?];
+                if (!blk.alive) continue;
+                var n = blk.insts.items.len;
+                while (n > 0 and !func.insts.items[blk.insts.items[n - 1].toIndex().?].alive) n -= 1;
+                if (n == 0) continue;
+                const extra = func.instExtra(blk.insts.items[n - 1]) orelse continue;
+                switch (extra) {
+                    .jump => |e| changed = self.edge(func, e) or changed,
+                    .branch => |br| {
+                        changed = self.edge(func, br.then_edge) or changed;
+                        changed = self.edge(func, br.else_edge) or changed;
+                    },
+                    .switch_data => |sw| {
+                        changed = self.edge(func, sw.default_edge) or changed;
+                        for (sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items)) |c| changed = self.edge(func, c.edge) or changed;
+                    },
+                    else => {},
+                }
+            }
+            if (!changed) return;
+        }
+        @memset(self.params, false);
+    }
+
+    fn edge(self: *ClearUpper, func: *const module_mod.Function, e: module_mod.Edge) bool {
+        var changed = false;
+        const params = func.blocks.items[e.target.toIndex().?].params.items;
+        for (params, e.args.slice(module_mod.Operand, func.edge_arg_pool.items)) |p, arg| {
+            const pi = p.toIndex().?;
+            if (!self.params[pi]) continue;
+            const clear = if (intConstOf(func, arg)) |c| c >= 0 and c <= std.math.maxInt(i32) else arg == .value and
+                (if (func.values.items[arg.value.toIndex().?].def == .block_param) self.params[arg.value.toIndex().?] else definedClear(func, arg.value));
+            if (!clear) {
+                self.params[pi] = false;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+};
+
 /// Integer constant broadcast by a live `splat` (vector shift amounts, M05P/P4.4).
 pub fn splatIntConstOf(func: *const module_mod.Function, op: module_mod.Operand) ?i128 {
     if (op != .value) return null;

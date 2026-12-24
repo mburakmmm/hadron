@@ -446,7 +446,7 @@ pub fn runLicm(
         }
     }
 
-    if (any_changed) _ = mod.bumpRevision();
+    if (any_changed) am.bumpKeepingCfg(mod, func_id);
     return any_changed;
 }
 
@@ -661,7 +661,7 @@ pub fn runIndVarSimplify(
         }
     }
 
-    if (any_changed) _ = mod.bumpRevision();
+    if (any_changed) am.bumpKeepingCfg(mod, func_id);
     return any_changed;
 }
 

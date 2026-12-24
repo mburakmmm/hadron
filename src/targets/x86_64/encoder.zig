@@ -409,6 +409,12 @@ pub const X64Buffer = struct {
     pub fn addImm32(self: *X64Buffer, w: Width, dst: abi.Gpr, imm: i32) !void {
         try self.emitAluImm32(w, 0, dst, imm);
     }
+    pub fn adcImm32(self: *X64Buffer, w: Width, dst: abi.Gpr, imm: i32) !void {
+        try self.emitAluImm32(w, 2, dst, imm);
+    }
+    pub fn sbbImm32(self: *X64Buffer, w: Width, dst: abi.Gpr, imm: i32) !void {
+        try self.emitAluImm32(w, 3, dst, imm);
+    }
     pub fn subImm32(self: *X64Buffer, w: Width, dst: abi.Gpr, imm: i32) !void {
         try self.emitAluImm32(w, 5, dst, imm);
     }
@@ -1247,17 +1253,25 @@ pub const X64Buffer = struct {
     }
 
     pub fn vmovdquLoad256(self: *X64Buffer, dst: abi.Xmm, base: abi.Gpr, disp: i32) !void {
+        return self.vmovdquLoad256Mem(dst, base, null, disp);
+    }
+
+    pub fn vmovdquLoad256Mem(self: *X64Buffer, dst: abi.Xmm, base: abi.Gpr, index: ?MemIndex, disp: i32) !void {
         const d = @backingInt(dst);
-        try self.emitVex(false, true, 2, 1, d, 0, @backingInt(base));
+        try self.emitVexX(false, true, 2, 1, d, idxRaw(index), 0, @backingInt(base));
         try self.emitByte(0x6f);
-        try self.emitModRmDisp(d, base, disp);
+        try self.emitModRmMem(d, base, index, disp);
     }
 
     pub fn vmovdquStore256(self: *X64Buffer, base: abi.Gpr, disp: i32, src: abi.Xmm) !void {
+        return self.vmovdquStore256Mem(base, null, disp, src);
+    }
+
+    pub fn vmovdquStore256Mem(self: *X64Buffer, base: abi.Gpr, index: ?MemIndex, disp: i32, src: abi.Xmm) !void {
         const s = @backingInt(src);
-        try self.emitVex(false, true, 2, 1, s, 0, @backingInt(base));
+        try self.emitVexX(false, true, 2, 1, s, idxRaw(index), 0, @backingInt(base));
         try self.emitByte(0x7f);
-        try self.emitModRmDisp(s, base, disp);
+        try self.emitModRmMem(s, base, index, disp);
     }
 
     pub fn vmovdqaReg256(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {
@@ -1560,6 +1574,8 @@ test "x86-64 SSE2, AVX, AVX2, and FMA instruction-byte goldens verified against 
     try xb.cvtdq2ps(.xmm0, .xmm1); // 0f 5b c1
     try xb.vmovdquLoad256(.xmm0, .rdi, 0); // c5 fe 6f 07
     try xb.vmovdquStore256(.rdi, 0, .xmm0); // c5 fe 7f 07
+    try xb.vmovdquLoad256Mem(.xmm9, .rdi, .{ .reg = .r10, .scale = 2 }, 32); // c4 21 7e 6f 4c 97 20
+    try xb.vmovdquStore256Mem(.r13, .{ .reg = .rax, .scale = 3 }, 0, .xmm1); // c4 c1 7e 7f 4c c5 00
     try xb.vaddps256(.xmm0, .xmm1, .xmm2); // c5 f4 58 c2
     try xb.vaddpd256(.xmm0, .xmm1, .xmm2); // c5 f5 58 c2
     try xb.vpaddd256(.xmm0, .xmm1, .xmm2); // c5 f5 fe c2
@@ -1597,22 +1613,26 @@ test "x86-64 SSE2, AVX, AVX2, and FMA instruction-byte goldens verified against 
         0xc1, 0xe4, 0x0f, 0x5b,
         0xc1, 0xc5, 0xfe, 0x6f,
         0x07, 0xc5, 0xfe, 0x7f,
-        0x07, 0xc5, 0xf4, 0x58,
-        0xc2, 0xc5, 0xf5, 0x58,
-        0xc2, 0xc5, 0xf5, 0xfe,
-        0xc2, 0xc4, 0xe2, 0x75,
-        0x40, 0xc2, 0xc4, 0xe2,
-        0x71, 0xa8, 0xc2, 0xc4,
-        0xe2, 0xf5, 0xa8, 0xc2,
-        0xc4, 0xe2, 0x7d, 0x18,
-        0xc1, 0xc4, 0xe2, 0x7d,
-        0x58, 0xc1, 0xc4, 0xe3,
-        0x7d, 0x19, 0xc8, 0x01,
-        0xc4, 0xe3, 0x75, 0x18,
-        0xc2, 0x01, 0xc5, 0xf8,
-        0x77, 0x48, 0x11, 0xc8,
-        0x11, 0xc8, 0x48, 0x19,
-        0xc8, 0x19, 0xc8,
+        0x07, 0xc4, 0x21, 0x7e,
+        0x6f, 0x4c, 0x97, 0x20,
+        0xc4, 0xc1, 0x7e, 0x7f,
+        0x4c, 0xc5, 0x00, 0xc5,
+        0xf4, 0x58, 0xc2, 0xc5,
+        0xf5, 0x58, 0xc2, 0xc5,
+        0xf5, 0xfe, 0xc2, 0xc4,
+        0xe2, 0x75, 0x40, 0xc2,
+        0xc4, 0xe2, 0x71, 0xa8,
+        0xc2, 0xc4, 0xe2, 0xf5,
+        0xa8, 0xc2, 0xc4, 0xe2,
+        0x7d, 0x18, 0xc1, 0xc4,
+        0xe2, 0x7d, 0x58, 0xc1,
+        0xc4, 0xe3, 0x7d, 0x19,
+        0xc8, 0x01, 0xc4, 0xe3,
+        0x75, 0x18, 0xc2, 0x01,
+        0xc5, 0xf8, 0x77, 0x48,
+        0x11, 0xc8, 0x11, 0xc8,
+        0x48, 0x19, 0xc8, 0x19,
+        0xc8,
     };
     try std.testing.expectEqualSlices(u8, &expected, xb.bytes.items);
 }
@@ -1803,11 +1823,13 @@ test "x86-64 immediate ALU, immediate shift and unsigned mul goldens verified ag
     try xb.rorImm(.w32, .r9, 7); // rorl $7, %r9d: 41 c1 c9 07
     try xb.shlImm(.w32, .rsi, 1); // shll %esi: d1 e6
     try xb.sarImm(.w64, .r12, 1); // sarq %r12: 49 d1 fc
+    try xb.adcImm32(.w64, .rcx, 0); // adcq $0, %rcx: 48 83 d1 00
+    try xb.sbbImm32(.w64, .r9, 0); // sbbq $0, %r9: 49 83 d9 00
     try std.testing.expectEqualSlices(u8, &.{
         0x83, 0xe0, 0x01, 0x49, 0x81, 0xe1, 0xff, 0xff, 0xff, 0x7f, 0x41, 0x81, 0xca, 0x00, 0x01, 0x00, 0x00,
         0x83, 0xf6, 0x01, 0x49, 0xc1, 0xeb, 0x20, 0x48, 0xc1, 0xe7, 0x03, 0xc1, 0xf9, 0x10, 0x41, 0xc1, 0xe8,
         0x10, 0x48, 0xf7, 0xe1, 0x49, 0xf7, 0xe4, 0x48, 0x11, 0xc0, 0x49, 0xc1, 0xc5, 0x0d, 0x41, 0xc1, 0xc9,
-        0x07, 0xd1, 0xe6, 0x49, 0xd1, 0xfc,
+        0x07, 0xd1, 0xe6, 0x49, 0xd1, 0xfc, 0x48, 0x83, 0xd1, 0x00, 0x49, 0x83, 0xd9, 0x00,
     }, xb.bytes.items);
 }
 

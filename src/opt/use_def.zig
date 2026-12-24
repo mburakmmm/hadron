@@ -218,77 +218,24 @@ pub const UseDefAnalysis = struct {
     }
 };
 
-/// Rewrites every occurrence of `old_val` to `new_val` across all alive instructions and terminator edges in `func`.
-/// Returns the number of updated operand/edge slots.
+/// Rewrites every occurrence of `old_val` to `new_val` in `func`: the operand and edge argument
+/// pools are swept from end to end, which is far cheaper than visiting the instructions. Operands of
+/// dead instructions change too; nothing reads them. Returns the number of updated slots.
 pub fn replaceAllUses(func: *module_mod.Function, old_val: ids.ValueId, new_val: ids.ValueId) u32 {
     if (ids.ValueId.eql(old_val, new_val)) return 0;
     var replaced: u32 = 0;
-
-    for (func.block_order.items) |bid| {
-        const blk = &func.blocks.items[bid.toIndex().?];
-        if (!blk.alive) continue;
-        for (blk.insts.items) |iid| {
-            const i_idx = iid.toIndex().?;
-            const inst = func.insts.items[i_idx];
-            if (!inst.alive) continue;
-
-            if (inst.uses_rich_operands) {
-                const start: usize = inst.operands.start;
-                const end = start + inst.operands.len;
-                for (func.rich_operand_pool.items[start..end]) |*op| {
-                    if (op.* == .value and ids.ValueId.eql(op.value, old_val)) {
-                        op.value = new_val;
-                        replaced += 1;
-                    }
-                }
-            } else {
-                const start: usize = inst.operands.start;
-                const end = start + inst.operands.len;
-                for (func.operand_pool.items[start..end]) |*v| {
-                    if (ids.ValueId.eql(v.*, old_val)) {
-                        v.* = new_val;
-                        replaced += 1;
-                    }
-                }
-            }
-
-            switch (func.inst_extras.items[i_idx]) {
-                .jump => |edge| replaced += replaceEdgeArgs(func, edge, old_val, new_val),
-                .branch => |br| {
-                    replaced += replaceEdgeArgs(func, br.then_edge, old_val, new_val);
-                    replaced += replaceEdgeArgs(func, br.else_edge, old_val, new_val);
-                },
-                .switch_data => |sw| {
-                    replaced += replaceEdgeArgs(func, sw.default_edge, old_val, new_val);
-                    const cases = sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
-                    for (cases) |c| {
-                        replaced += replaceEdgeArgs(func, c.edge, old_val, new_val);
-                    }
-                },
-                else => {},
-            }
-        }
+    for (func.operand_pool.items) |*v| {
+        const hit = v.raw() == old_val.raw();
+        v.* = if (hit) new_val else v.*;
+        replaced += @intFromBool(hit);
     }
+    for ([_][]module_mod.Operand{ func.rich_operand_pool.items, func.edge_arg_pool.items }) |pool| for (pool) |*op| {
+        if (op.* == .value and ids.ValueId.eql(op.value, old_val)) {
+            op.value = new_val;
+            replaced += 1;
+        }
+    };
     return replaced;
-}
-
-fn replaceEdgeArgs(
-    func: *module_mod.Function,
-    edge: module_mod.Edge,
-    old_val: ids.ValueId,
-    new_val: ids.ValueId,
-) u32 {
-    if (edge.args.len == 0) return 0;
-    const start: usize = edge.args.start;
-    const end = start + edge.args.len;
-    var count: u32 = 0;
-    for (func.edge_arg_pool.items[start..end]) |*arg| {
-        if (arg.* == .value and ids.ValueId.eql(arg.value, old_val)) {
-            arg.value = new_val;
-            count += 1;
-        }
-    }
-    return count;
 }
 
 test "use-def counts operands, rich edge args, and replaceAllUses preserves verification" {

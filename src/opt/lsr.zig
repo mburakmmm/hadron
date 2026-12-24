@@ -25,7 +25,8 @@
 //! (narrow types, extensions, other block parameters, unknown opcodes) leaves the access alone.
 //!
 //! Profitability: a group is rewritten only when the per-iteration index instructions that become
-//! dead (`mul` counted as 2, `add`/`sub`/`shl` as 1) outweigh the one `ptradd` added to the latch.
+//! dead (`mul` counted as 2, `add`/`sub`/`shl` as 1; on AArch64 also each address that does not fold
+//! into its access) outweigh the one `ptradd` added to the latch.
 
 const std = @import("std");
 const ids = @import("../core/ids.zig");
@@ -48,18 +49,18 @@ const max_eval_nodes = 64;
 const max_groups_per_loop = 8;
 
 /// `iv*iv_coef + Σ coefs[j]*vals[j] + c`, all modulo 2^64 (the index width).
-const Affine = struct {
+pub const Affine = struct {
     iv_coef: u64 = 0,
     c: u64 = 0,
     n: u8 = 0,
     vals: [max_terms]ids.ValueId = undefined,
     coefs: [max_terms]u64 = undefined,
 
-    fn isConst(self: Affine) bool {
+    pub fn isConst(self: Affine) bool {
         return self.iv_coef == 0 and self.n == 0;
     }
 
-    fn addTerm(self: *Affine, v: ids.ValueId, k: u64) bool {
+    pub fn addTerm(self: *Affine, v: ids.ValueId, k: u64) bool {
         if (k == 0) return true;
         for (0..self.n) |j| {
             if (ids.ValueId.eql(self.vals[j], v)) {
@@ -90,7 +91,7 @@ const Affine = struct {
         return true;
     }
 
-    fn combine(a: Affine, b: Affine, sign: u64) ?Affine {
+    pub fn combine(a: Affine, b: Affine, sign: u64) ?Affine {
         var r = a;
         r.iv_coef +%= b.iv_coef *% sign;
         r.c +%= b.c *% sign;
@@ -100,14 +101,14 @@ const Affine = struct {
         return r;
     }
 
-    fn scale(a: Affine, k: u64) Affine {
+    pub fn scale(a: Affine, k: u64) Affine {
         var r: Affine = .{ .iv_coef = a.iv_coef *% k, .c = a.c *% k };
         for (0..a.n) |j| _ = r.addTerm(a.vals[j], a.coefs[j] *% k);
         return r;
     }
 
     /// Same symbolic part (iv coefficient and invariant terms), constants may differ.
-    fn sameShape(a: Affine, b: Affine) bool {
+    pub fn sameShape(a: Affine, b: Affine) bool {
         if (a.iv_coef != b.iv_coef or a.n != b.n) return false;
         for (0..a.n) |j| {
             if (!ids.ValueId.eql(a.vals[j], b.vals[j]) or a.coefs[j] != b.coefs[j]) return false;
@@ -201,14 +202,14 @@ const Group = struct {
     count: usize,
 };
 
-fn terminatorOf(func: *const module_mod.Function, b: ids.BlockId) ?ids.InstId {
+pub fn terminatorOf(func: *const module_mod.Function, b: ids.BlockId) ?ids.InstId {
     const blk = func.blocks.items[b.toIndex().?];
     if (!blk.alive or blk.insts.items.len == 0) return null;
     return blk.insts.items[blk.insts.items.len - 1];
 }
 
 /// Arguments of the edge from `pred`'s terminator to `header` (exactly one such edge), or null.
-fn edgeArgs(func: *const module_mod.Function, pred: ids.BlockId, header: ids.BlockId) ?[]const Operand {
+pub fn edgeArgs(func: *const module_mod.Function, pred: ids.BlockId, header: ids.BlockId) ?[]const Operand {
     const term = terminatorOf(func, pred) orelse return null;
     const extra = func.instExtra(term) orelse return null;
     const pool = func.edge_arg_pool.items;
@@ -226,7 +227,7 @@ fn edgeArgs(func: *const module_mod.Function, pred: ids.BlockId, header: ids.Blo
 }
 
 /// Appends `extra_args` to the (single) edge from `pred` to `header`.
-fn extendEdge(allocator: std.mem.Allocator, func: *module_mod.Function, pred: ids.BlockId, header: ids.BlockId, extra_args: []const Operand) module_mod.ModuleError!void {
+pub fn extendEdge(allocator: std.mem.Allocator, func: *module_mod.Function, pred: ids.BlockId, header: ids.BlockId, extra_args: []const Operand) module_mod.ModuleError!void {
     const term = terminatorOf(func, pred).?;
     const old = edgeArgs(func, pred, header).?;
     var list: std.ArrayList(Operand) = .empty;
@@ -428,7 +429,12 @@ fn analyzeLoop(
             _ = try ev.operand(ops[1]);
             try rewritten.append(allocator, c.inst);
         }
-        const w = try deadChainWeight(allocator, func, ud, chain.items, rewritten.items);
+        var w = try deadChainWeight(allocator, func, ud, chain.items, rewritten.items);
+        if (target.arch == .aarch64) {
+            for (plan.cands.items[g.first..][0..g.count]) |c| {
+                if (needsOwnAdd(mod, func, ud, target, c.result, g.size)) w += 1;
+            }
+        }
         if (w < 2) continue;
         plan.groups.items[keep] = g;
         plan.starts.items[keep] = plan.starts.items[gi];
@@ -440,8 +446,36 @@ fn analyzeLoop(
     plan.steps.shrinkRetainingCapacity(keep);
 }
 
+/// AArch64 scales a register index only by the size of the access: an element pointer read as a
+/// whole vector is an addition of its own, which a displacement from a shared pointer saves.
+fn needsOwnAdd(
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    ud: *const use_def_mod.UseDefAnalysis,
+    target: target_mod.Target,
+    ptr: ids.ValueId,
+    elem_size: u64,
+) bool {
+    for (ud.usesOf(ptr)) |site| {
+        if (site.slot != 0) continue;
+        const val = switch (va.opcodeOf(func, site.inst) orelse continue) {
+            .load => (func.instResults(site.inst) orelse continue)[0],
+            .store => blk: {
+                var scratch: [4]Operand = undefined;
+                const ops = va.instOps(func, site.inst, &scratch) orelse continue;
+                break :blk if (ops[1] == .value) ops[1].value else continue;
+            },
+            else => continue,
+        };
+        const ty = va.valueType(func, val);
+        const size = allocStride(mod, target, ty) orelse continue;
+        if (size != elem_size and size > 1) return true;
+    }
+    return false;
+}
+
 /// `ptrindex.T` step: the size of T rounded up to its alignment (HIR "allocated size").
-fn allocStride(mod: *const module_mod.Module, target: target_mod.Target, ty: ids.TypeId) ?u64 {
+pub fn allocStride(mod: *const module_mod.Module, target: target_mod.Target, ty: ids.TypeId) ?u64 {
     const lay = layout_mod.layoutOf(target, &mod.types, ty) catch return null;
     if (lay.@"align" == 0) return null;
     const mask: u64 = @as(u64, lay.@"align") - 1;
@@ -879,5 +913,59 @@ test "P4.1 LSR: pointer IVs for strided, grouped and downward accesses; interpre
         try testing.expect(r0.status == .returned);
         try testing.expect(r1.status == .returned);
         try testing.expectEqual(r0.status.returned[0].isize_val, r1.status.returned[0].isize_val);
+    }
+}
+
+test "P6.R11 LSR: vector accesses through element pointers share one pointer on AArch64, where they need an addition each" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    // The index `%i + 4` has uses in two groups, so neither group ends it. `scalar`: the same with
+    // accesses that scale the index themselves.
+    const text =
+        \\hir 0.1
+        \\module @m
+        \\func @f(%a: ptr, %b: ptr, %n: isize) -> void {{
+        \\entry:
+        \\    jump lp(0)
+        \\lp(%i: isize):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p0 = ptrindex.f32 %a, %i
+        \\    %x0 = load.{0s} %p0 [align(4)]
+        \\    %q0 = ptrindex.f32 %b, %i
+        \\    store %q0, %x0 [align(4)]
+        \\    %i4 = add %i, 4
+        \\    %p1 = ptrindex.f32 %a, %i4
+        \\    %x1 = load.{0s} %p1 [align(4)]
+        \\    %q1 = ptrindex.f32 %b, %i4
+        \\    store %q1, %x1 [align(4)]
+        \\    %i8 = add %i, 8
+        \\    jump lp(%i8)
+        \\done:
+        \\    ret
+        \\}}
+    ;
+    const alloc = std.testing.allocator;
+    for ([_]struct { target: target_mod.Target, vector: bool, reduced: bool }{
+        .{ .target = target_mod.Target.aarch64_macos, .vector = true, .reduced = true },
+        .{ .target = target_mod.Target.aarch64_macos, .vector = false, .reduced = false },
+        .{ .target = target_mod.Target.x86_64_linux, .vector = true, .reduced = false },
+    }) |c| {
+        const src = if (c.vector) std.fmt.comptimePrint(text, .{"vec<4, f32>"}) else std.fmt.comptimePrint(text, .{"f32"});
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var am = analysis_mod.AnalysisManager.init(alloc);
+        defer am.deinit();
+        var budget = budget_mod.WorkBudget.forOptLevel(2);
+        try std.testing.expectEqual(c.reduced, try run(alloc, &am, &mod, @fromBackingInt(0), c.target, &budget, null));
+        try verifier.verify(&mod, &diags, .{});
     }
 }

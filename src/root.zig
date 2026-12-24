@@ -19,6 +19,7 @@ pub const target = struct {
     pub const math_helpers = @import("target/math_helpers.zig");
     pub const fp_canon = @import("target/fp_canon.zig");
     pub const addr_fold = @import("target/addr_fold.zig");
+    pub const wide_int = @import("target/wide_int.zig");
     pub const pair_fold = @import("target/pair_fold.zig");
     pub const code_align = @import("target/code_align.zig");
 };
@@ -116,6 +117,7 @@ pub const opt = struct {
     pub const slp_vectorize = @import("opt/slp_vectorize.zig");
     pub const loop_unroll = @import("opt/loop_unroll.zig");
     pub const lsr = @import("opt/lsr.zig");
+    pub const loop_carry = @import("opt/loop_carry.zig");
     pub const loop_rotate = @import("opt/loop_rotate.zig");
     pub const vectorize = @import("opt/vectorize.zig");
 };

@@ -242,8 +242,8 @@ pub fn computeHoistNeeds(
 /// arrived, so it is only allowed for "canon-safe" parameters, whose every incoming argument is a
 /// NaN-producing result, a literal that is not a non-canonical NaN, or another canon-safe
 /// parameter. An argument flowing into any other parameter (e.g. one also fed by a load or a
-/// bitcast, whose NaN bits must survive) is observed by that edge and canonicalized at its
-/// definition, as before. A loop accumulator that is only combined arithmetically and then
+/// bitcast, whose NaN bits must survive) is canonicalized at its definition when the parameter is
+/// observed itself, directly or through further edges. A loop accumulator that is only combined arithmetically and then
 /// returned after the loop is thus canonicalized once at the exit block, not on every iteration.
 pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *const module_mod.Function) ![]bool {
     const n = func.values.items.len;
@@ -329,22 +329,23 @@ pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *
         }
     }
 
-    // Edges into parameters that cannot be canonicalized at entry observe their arguments.
-    {
+    // An observed parameter that cannot be canonicalized at entry observes its arguments, and an
+    // observed result of a bit-moving operation observes the moved operands. A parameter that is not
+    // observed passes its values on only to such parameters and operations (a canon-safe parameter
+    // takes none of its values), so a non-canonical NaN in it stays invisible. Operands are mostly
+    // defined earlier in the order, so walking backwards settles in one or two rounds.
+    changed = true;
+    while (changed) {
+        changed = false;
         var it: EdgeIter = .{ .func = func };
         while (try it.next()) |e| {
             for (e.args, e.params) |arg, p| {
                 const pi = p.toIndex() orelse continue;
-                if (pi < n and !safe[pi] and arg == .value) markValue(observed, arg.value);
+                if (pi >= n or safe[pi] or arg != .value or !isObserved(observed, p) or isObserved(observed, arg.value)) continue;
+                markValue(observed, arg.value);
+                changed = true;
             }
         }
-    }
-
-    // An observed result of a bit-moving operation observes the moved operands. Operands are
-    // mostly defined earlier in the order, so walking backwards settles in one or two rounds.
-    changed = transparent.items.len > 0;
-    while (changed) {
-        changed = false;
         var t = transparent.items.len;
         while (t > 0) {
             t -= 1;
@@ -547,6 +548,50 @@ fn expectPlan(src: [:0]const u8, expected: []const bool) !void {
     const k = try planInOrder(src, &got);
     try std.testing.expectEqual(expected.len, k);
     try std.testing.expectEqualSlices(bool, expected, got[0..k]);
+}
+
+test "P6.R11 a raw value may enter a parameter fed by a load while nobody reads its bits" {
+    // Order: y x (entry), s c (head), t (body), r q (done). `%s` starts from a load, so it cannot be
+    // canonicalized at entry; only the divided result is returned.
+    try expectPlan(
+        \\hir 0.1
+        \\module @canon
+        \\func @f(%p: ptr<host>, %n: isize) -> f64 {
+        \\entry:
+        \\    %y = load.f64 %p [align(8)]
+        \\    %x = load.f64 %p [align(8)]
+        \\    jump head(%x)
+        \\head(%s: f64):
+        \\    %c = fcmp.olt %s, %y
+        \\    branch %c, body, done(%s)
+        \\body:
+        \\    %t = fsub %s, %y
+        \\    jump head(%t)
+        \\done(%r: f64):
+        \\    %q = fdiv %r, %y
+        \\    ret %q
+        \\}
+    , &.{ false, false, false, false, false, false, true });
+    // Order as above, without `%q`: the returned `%r` observes `%s` through one more edge, and that
+    // observes `%t`.
+    try expectPlan(
+        \\hir 0.1
+        \\module @canon
+        \\func @f(%p: ptr<host>, %n: isize) -> f64 {
+        \\entry:
+        \\    %y = load.f64 %p [align(8)]
+        \\    %x = load.f64 %p [align(8)]
+        \\    jump head(%x)
+        \\head(%s: f64):
+        \\    %c = fcmp.olt %s, %y
+        \\    branch %c, body, done(%s)
+        \\body:
+        \\    %t = fsub %s, %y
+        \\    jump head(%t)
+        \\done(%r: f64):
+        \\    ret %r
+        \\}
+    , &.{ false, false, false, false, true, false });
 }
 
 test "plan canonicalizes only NaN-producing FP values with bit-observing uses" {

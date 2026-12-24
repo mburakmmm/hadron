@@ -21,6 +21,7 @@ const div_const_mod = @import("div_const.zig");
 const gvn_mod = @import("gvn.zig");
 const loops_mod = @import("loops.zig");
 const rotate_mod = @import("loop_rotate.zig");
+const carry_mod = @import("loop_carry.zig");
 const profile_mod = @import("../core/profile.zig");
 
 /// Optimization levels. Numeric values are the stable `HC_OPT_*` / CLI `-O` encoding.
@@ -352,10 +353,19 @@ pub fn runProfiled(
             var am = analysis_mod.AnalysisManager.init(allocator);
             defer am.deinit();
             var db = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+            const has_vec_loop = try allocator.alloc(bool, mod.functions.items.len);
+            defer allocator.free(has_vec_loop);
+            @memset(has_vec_loop, false);
+            var headers = vec_headers.keyIterator();
+            while (headers.next()) |k| has_vec_loop[unroll_mod.skipFunction(k.*)] = true;
             for (mod.functions.items, 0..) |*func, f_idx| {
                 if (func.is_declaration) continue;
                 const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
                 _ = try dce_mod.run(allocator, &am, mod, fid, &db, remarks);
+                // Every copy of an interleaved body brings its own splats of the same constants.
+                if (has_vec_loop[f_idx] and try gvn_mod.run(allocator, &am, mod, fid, &db, remarks)) {
+                    _ = try dce_mod.run(allocator, &am, mod, fid, &db, remarks);
+                }
                 am.invalidateFunc(fid, .{});
                 try func.trimSlack(mod.ctx.allocator);
             }
@@ -450,6 +460,29 @@ pub fn runProfiled(
             if (try rotate_mod.run(allocator, mod, f_idx, target, .{ .max_loop_insts = policy.rotate_max_insts, .max_latches = cpu.rotate_max_latches }, &rb, remarks) == 0) continue;
             changed[f_idx] = true;
             metrics.any_changed = true;
+            try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
+        }
+        // P6.R11: a rotated body reads what its previous trip stored from a register.
+        var am = analysis_mod.AnalysisManager.init(allocator);
+        defer am.deinit();
+        for (0..mod.functions.items.len) |f_idx| {
+            const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
+            var b = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+            if (try carry_mod.run(allocator, &am, mod, fid, target, &b, remarks) == 0) continue;
+            changed[f_idx] = true;
+            metrics.any_changed = true;
+            metrics.total_rewrites += b.rewrites;
+            _ = try dce_mod.run(allocator, &am, mod, fid, &b, remarks);
+            am.invalidateFunc(fid, .{});
+            try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
+        }
+        // Values that only travel around the loops made or changed since the scalar passes.
+        for (0..mod.functions.items.len) |f_idx| {
+            var b = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+            if (!try dce_mod.dropDeadParams(allocator, &am, mod, @fromBackingInt(@intCast(f_idx)), &b)) continue;
+            changed[f_idx] = true;
+            metrics.any_changed = true;
+            metrics.total_rewrites += b.rewrites;
             try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
         }
         m_rot.end(.opt_scalar);

@@ -113,7 +113,10 @@ fn fuseSelects(allocator: std.mem.Allocator, mfunc: *mir.MFunction, policy: anyt
             const sops = mfunc.instOperands(sid);
             if (sops.len < 2 or sops[1].role != .use or sops[1].kind != .reg or sops[1].kind.reg != .vreg) continue;
             const cond = sops[1].kind.reg.vreg;
-            if (uses[cond.toIndex().?] != 1) continue;
+            // A select without its compare tests the boolean instead: one compare either way. The
+            // second of two users takes the compare itself.
+            const n_uses = uses[cond.toIndex().?];
+            if (n_uses == 0 or n_uses > 2) continue;
             const dp = findCompare(mfunc, blk, i, cond, policy) orelse continue;
             const def_id = blk.insts.items[dp];
             if (@hasDecl(@TypeOf(policy), "selectTakes") and !policy.selectTakes(mfunc.insts.items[def_id.toIndex().?].target_opcode)) continue;
@@ -123,14 +126,19 @@ fn fuseSelects(allocator: std.mem.Allocator, mfunc: *mir.MFunction, policy: anyt
             try buf.appendSlice(allocator, sops[2..]);
             try buf.append(allocator, .{ .kind = .{ .imm_u64 = mfunc.insts.items[def_id.toIndex().?].target_opcode }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } });
             try buf.appendSlice(allocator, dops[1..]);
+            const n_cmp = dops.len - 1; // `createInst` may move the operands
             var ni = sel;
             ni.target_opcode = fused_op;
             ni.clobbers_flags = true;
             const new_id = try mfunc.createInst(ni, buf.items);
             blk.insts.items[i] = new_id;
-            _ = blk.insts.orderedRemove(dp);
-            i -= 1; // the select moved one slot up
-            uses[cond.toIndex().?] = 0;
+            uses[cond.toIndex().?] -= 1;
+            if (n_uses == 1) {
+                _ = blk.insts.orderedRemove(dp);
+                i -= 1; // the select moved one slot up
+            } else for (buf.items[buf.items.len - n_cmp ..]) |o| {
+                if (o.kind == .reg) uses[o.kind.reg.vreg.toIndex().?] += 1;
+            }
             fused += 1;
         }
     }
@@ -217,7 +225,7 @@ test "branch_fuse: fuses a single-use same-block compare and keeps every other s
     }
 }
 
-test "branch_fuse: folds a single-use compare into a select and keeps a shared one" {
+test "branch_fuse: folds a compare into its one or two selects and keeps one with more" {
     const alloc = std.testing.allocator;
     var mf = mir.MFunction.init(alloc, @fromBackingInt(@intCast(0)));
     defer mf.deinit();
@@ -231,14 +239,25 @@ test "branch_fuse: folds a single-use compare into a select and keeps a shared o
     _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 7, .clobbers_flags = true }, &.{ vdef(c1, .gpr32), vuse(x, .gpr64), vuse(y, .gpr64) });
     _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 7, .clobbers_flags = true }, &.{ vdef(c2, .gpr32), vuse(y, .gpr64), vuse(x, .gpr64) });
     _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 9 }, &.{ vdef(r1, .gpr64), vuse(c1, .gpr32), vuse(x, .gpr64), vuse(y, .gpr64) });
-    // c2 feeds two selects: kept as a boolean.
+    // c2 feeds three selects: kept as a boolean. c3 feeds two: each gets its own copy.
     _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 9 }, &.{ vdef(r2, .gpr64), vuse(c2, .gpr32), vuse(r1, .gpr64), vuse(y, .gpr64) });
     _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 9 }, &.{ vdef(r2, .gpr64), vuse(c2, .gpr32), vuse(r2, .gpr64), vuse(x, .gpr64) });
-    _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{vuse(r2, .gpr64)});
+    _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 9 }, &.{ vdef(r2, .gpr64), vuse(c2, .gpr32), vuse(x, .gpr64), vuse(r2, .gpr64) });
+    const c3 = try mf.newVReg(.gpr32);
+    const r3 = try mf.newVReg(.gpr64);
+    const r4 = try mf.newVReg(.gpr64);
+    _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 7, .clobbers_flags = true }, &.{ vdef(c3, .gpr32), vuse(r2, .gpr64), vuse(y, .gpr64) });
+    _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 9 }, &.{ vdef(r3, .gpr64), vuse(c3, .gpr32), vuse(r1, .gpr64), vuse(y, .gpr64) });
+    _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 9 }, &.{ vdef(r4, .gpr64), vuse(c3, .gpr32), vuse(r3, .gpr64), vuse(x, .gpr64) });
+    _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{vuse(r4, .gpr64)});
 
-    try std.testing.expectEqual(@as(u32, 1), try run(alloc, &mf, TestPolicy{}));
+    try std.testing.expectEqual(@as(u32, 3), try run(alloc, &mf, TestPolicy{}));
     const items = mf.blocks.items[b0.toIndex().?].insts.items;
-    try std.testing.expectEqual(@as(usize, 5), items.len);
+    try std.testing.expectEqual(@as(usize, 8), items.len);
+    for (2..5, 5..) |k, f| {
+        try std.testing.expectEqual(@as(u16, 9), mf.insts.items[items[k].toIndex().?].target_opcode);
+        if (f < 7) try std.testing.expectEqual(@as(u16, 10), mf.insts.items[items[f].toIndex().?].target_opcode);
+    }
     const fsel = mf.insts.items[items[1].toIndex().?];
     try std.testing.expectEqual(@as(u16, 10), fsel.target_opcode);
     try std.testing.expect(fsel.clobbers_flags);

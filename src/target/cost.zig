@@ -403,7 +403,7 @@ pub const VectorCostModel = struct {
                     .x86_64 => {
                         if (elem_bits == 16) break :blk s.mul_cost + 1;
                         if (elem_bits == 32) break :blk if (self.features == .x86_64 and self.features.x86_64.sse4_1) s.mul_cost + 1 else 2 * s.mul_cost + 4;
-                        break :blk if (elem_bits == 8) 2 * s.mul_cost + 6 else 3 * s.mul_cost + 6;
+                        break :blk if (elem_bits == 8) 2 * s.mul_cost + 6 else 3 * s.mul_cost + 10;
                     },
                 }
             },

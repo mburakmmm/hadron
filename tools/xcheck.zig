@@ -64,6 +64,8 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "short_loops")) return "short_loops_driver.c";
     if (std.mem.eql(u8, fixture, "fcmp_use")) return "fcmp_use_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_int")) return "mixed_int_driver.c";
+    if (std.mem.eql(u8, fixture, "wide_carry")) return "wide_carry_driver.c";
+    if (std.mem.eql(u8, fixture, "rotate_const")) return "rotate_const_driver.c";
     if (std.mem.eql(u8, fixture, "vec_shift")) return "vec_shift_driver.c";
     if (std.mem.eql(u8, fixture, "vec_sat")) return "vec_sat_driver.c";
     if (std.mem.eql(u8, fixture, "wide_sum")) return "wide_sum_driver.c";
@@ -202,6 +204,16 @@ pub fn main(init: std.process.Init) !void {
     const mi_driver = try cwd.readFileAlloc(io, "tests/fixtures/mixed_int_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(mi_driver);
     try out.writeFile(io, .{ .sub_path = "mixed_int_driver.c", .data = mi_driver });
+    const wc_src = try cwd.readFileAlloc(io, "tests/fixtures/wide_carry.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(wc_src);
+    const wc_driver = try cwd.readFileAlloc(io, "tests/fixtures/wide_carry_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(wc_driver);
+    try out.writeFile(io, .{ .sub_path = "wide_carry_driver.c", .data = wc_driver });
+    const rc_src = try cwd.readFileAlloc(io, "tests/fixtures/rotate_const.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(rc_src);
+    const rc_driver = try cwd.readFileAlloc(io, "tests/fixtures/rotate_const_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(rc_driver);
+    try out.writeFile(io, .{ .sub_path = "rotate_const_driver.c", .data = rc_driver });
     const vsh_src = try cwd.readFileAlloc(io, "tests/fixtures/vec_shift.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(vsh_src);
     const vsh_driver = try cwd.readFileAlloc(io, "tests/fixtures/vec_shift_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -331,6 +343,10 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "fcmp_use", .src = fu_src },
                     // P6.R11 integer loops with values of different widths, interleaved channels.
                     .{ .name = "mixed_int", .src = mi_src },
+                    // P6.R11 double-width values, stored values read back by the next trip, stack arrays.
+                    .{ .name = "wide_carry", .src = wc_src },
+                    // P6.R1a rotates by a constant.
+                    .{ .name = "rotate_const", .src = rc_src },
                     // M05P/P4.4 loop-vectorized constant shifts (SSE2 / AVX2 / NEON immediates).
                     .{ .name = "vec_shift", .src = vsh_src },
                     // P6.R9 vector saturation, permutes, constant products; copysign; atomic values.

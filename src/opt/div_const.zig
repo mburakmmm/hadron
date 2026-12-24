@@ -190,10 +190,53 @@ fn shiftOf(mod: *const module_mod.Module, func: *const module_mod.Function, iid:
     return .{ .op = op, .x = ops[0], .amount = ops[1].value, .ty = ty, .bits = bits };
 }
 
+const Trapping = struct { op: Op, signed: bool, ops: [2]Operand, ty: Ty, bits: u8 };
+
+/// Arithmetic that traps on overflow, with the operation it is when it cannot.
+fn trappingOf(mod: *const module_mod.Module, func: *const module_mod.Function, iid: ids.InstId, target: target_mod.Target) ?Trapping {
+    const inst = func.insts.items[iid.toIndex().?];
+    if (!inst.alive) return null;
+    const op: Op, const signed: bool = switch (opcodes.fromId(inst.opcode) orelse return null) {
+        .add_trap_s => .{ .add, true },
+        .add_trap_u => .{ .add, false },
+        .sub_trap_s => .{ .sub, true },
+        .sub_trap_u => .{ .sub, false },
+        .mul_trap_s => .{ .mul, true },
+        .mul_trap_u => .{ .mul, false },
+        else => return null,
+    };
+    var buf: [2]Operand = undefined;
+    const ops = addr_fold.instOps(func, iid, &buf) orelse return null;
+    if (ops.len != 2) return null;
+    const ty = func.values.items[(func.instResults(iid) orelse return null)[0].toIndex().?].ty;
+    const bits = typeBits(&mod.types, ty, target) orelse return null;
+    return .{ .op = op, .signed = signed, .ops = .{ ops[0], ops[1] }, .ty = ty, .bits = bits };
+}
+
+/// Whether no pair of values from the two ranges overflows.
+fn cannotOverflow(t: Trapping, a: known_bits.IntRange, b: known_bits.IntRange) bool {
+    if (!t.signed) return switch (t.op) {
+        .add => @as(u128, a.umax) + b.umax <= known_bits.widthMask(t.bits),
+        .sub => a.umin >= b.umax,
+        else => @as(u128, a.umax) * b.umax <= known_bits.widthMask(t.bits),
+    };
+    const x = [2]i128{ a.smin, a.smax };
+    const y = [2]i128{ b.smin, b.smax };
+    for (x) |p| for (y) |q| {
+        const r = switch (t.op) {
+            .add => p + q,
+            .sub => p - q,
+            else => p * q,
+        };
+        if (r < known_bits.signedMinForWidth(t.bits) or r > known_bits.signedMaxForWidth(t.bits)) return false;
+    };
+    return true;
+}
+
 fn hasWork(mod: *const module_mod.Module, func: *const module_mod.Function, bid: ids.BlockId, target: target_mod.Target) bool {
     const blk = &func.blocks.items[bid.toIndex().?];
     if (!blk.alive) return false;
-    for (blk.insts.items) |iid| if (divisionOf(mod, func, iid, target) != null or shiftOf(mod, func, iid, target) != null) return true;
+    for (blk.insts.items) |iid| if (divisionOf(mod, func, iid, target) != null or shiftOf(mod, func, iid, target) != null or trappingOf(mod, func, iid, target) != null) return true;
     return false;
 }
 
@@ -284,6 +327,25 @@ pub fn run(allocator: std.mem.Allocator, am: *analysis_mod.AnalysisManager, mod:
                     continue;
                 }
             };
+            // P6.R9: overflow checks that the operands' ranges answer.
+            if (trappingOf(mod, func, iid, target)) |t| {
+                var ranges: [2]known_bits.IntRange = undefined;
+                for (t.ops, &ranges) |o, *range| {
+                    range.* = .full(t.bits);
+                    if (addr_fold.intConstOf(func, o)) |c| {
+                        range.* = .constant(t.bits, @truncate(@as(u128, @bitCast(c))));
+                    } else if (o == .value and o.value.toIndex().? < first_new) if (facts.get(o.value)) |f| {
+                        if (f.range.width == t.bits) range.* = f.range;
+                    };
+                }
+                if (cannotOverflow(t, ranges[0], ranges[1])) {
+                    r.span = func.inst_spans.items[iid.toIndex().?];
+                    with[func.instResults(iid).?[0].toIndex().?] = try r.emit(t.op, &t.ops, t.ty);
+                    func.insts.items[iid.toIndex().?].alive = false;
+                    changed = true;
+                    continue;
+                }
+            }
             try blk.insts.append(mod.ctx.allocator, iid);
         }
     }
@@ -412,4 +474,28 @@ test "P6.R10 division by constants: no divide left, same results and traps as th
             }
         }
     }
+}
+
+test "P6.R9 overflow checks go when the ranges answer them, and stay when one value pair overflows" {
+    const T = known_bits.IntRange;
+    const case = struct {
+        fn f(op: Op, signed: bool, bits: u8, a: [2]i64, b: [2]i64) bool {
+            const r = struct {
+                fn r(w: u8, x: [2]i64) T {
+                    return .{ .umin = @bitCast(x[0]), .umax = @bitCast(x[1]), .smin = x[0], .smax = x[1], .width = w };
+                }
+            }.r;
+            return cannotOverflow(.{ .op = op, .signed = signed, .ops = undefined, .ty = TP.i32_id, .bits = bits }, r(bits, a), r(bits, b));
+        }
+    }.f;
+    try std.testing.expect(case(.mul, true, 32, .{ 0, 1023 }, .{ 1000, 1000 }));
+    try std.testing.expect(!case(.mul, true, 32, .{ 0, 65535 }, .{ 40000, 40000 }));
+    try std.testing.expect(case(.mul, true, 8, .{ -16, 15 }, .{ -7, 7 }));
+    try std.testing.expect(!case(.mul, true, 8, .{ -16, 15 }, .{ -8, 7 })); // -16 * -8 = 128
+    try std.testing.expect(case(.sub, false, 16, .{ 10, 20 }, .{ 0, 10 }));
+    try std.testing.expect(!case(.sub, false, 16, .{ 10, 20 }, .{ 0, 11 }));
+    try std.testing.expect(case(.add, false, 8, .{ 0, 200 }, .{ 0, 55 }));
+    try std.testing.expect(!case(.add, false, 8, .{ 0, 200 }, .{ 0, 56 }));
+    try std.testing.expect(!case(.add, true, 64, .{ 0, std.math.maxInt(i64) }, .{ 0, 1 }));
+    try std.testing.expect(case(.sub, true, 64, .{ 0, std.math.maxInt(i64) }, .{ 0, std.math.maxInt(i64) }));
 }

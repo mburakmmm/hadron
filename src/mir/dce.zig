@@ -3,9 +3,9 @@ const std = @import("std");
 const mir = @import("mir.zig");
 
 /// Removes `const_int` and unconstrained vreg `copy` instructions whose only definition is a vreg
-/// with no uses (M05P/P3.2: constants folded into immediates or addressing modes leave their
+/// with no uses, and unused instances of the target operation `pure_op` (M05P/P3.2: constants folded into immediates or addressing modes leave their
 /// materialization unused). Repeats until no more instructions die. Returns the number removed.
-pub fn removeDeadConstDefs(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{OutOfMemory}!u32 {
+pub fn removeDeadConstDefs(allocator: std.mem.Allocator, mfunc: *mir.MFunction, pure_op: ?u16) error{OutOfMemory}!u32 {
     const n = mfunc.vregs.items.len;
     if (n == 0) return 0;
     const uses = try allocator.alloc(u32, n);
@@ -35,8 +35,11 @@ pub fn removeDeadConstDefs(allocator: std.mem.Allocator, mfunc: *mir.MFunction) 
                 const iid = blk.insts.items[i];
                 const inst = mfunc.insts.items[iid.toIndex().?];
                 if (inst.is_terminator or inst.has_side_effects) continue;
-                if (inst.op != .const_int and inst.op != .copy) continue;
                 const ops = mfunc.instOperands(iid);
+                // The address of a frame slot is as pure as a constant.
+                const slot_addr = inst.op == .target_op and ops.len == 2 and ops[1].kind == .frame_slot;
+                const pure = slot_addr or (inst.op == .target_op and pure_op != null and inst.target_opcode == pure_op.?);
+                if (inst.op != .const_int and inst.op != .copy and !pure) continue;
                 if (ops.len == 0 or ops[0].role != .def or ops[0].kind != .reg or ops[0].kind.reg != .vreg) continue;
                 if (ops[0].constraint != .any_in_class) continue;
                 var dead = uses[ops[0].kind.reg.vreg.toIndex().?] == 0;
@@ -80,6 +83,6 @@ test "removeDeadConstDefs drops unused constant chains and keeps used or constra
         .{ .kind = .{ .reg = .{ .vreg = live } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
     });
     // `kc` is unused, which makes `k` unused: both go; `live` stays.
-    try std.testing.expectEqual(@as(u32, 2), try removeDeadConstDefs(std.testing.allocator, &mf));
+    try std.testing.expectEqual(@as(u32, 2), try removeDeadConstDefs(std.testing.allocator, &mf, null));
     try std.testing.expectEqual(@as(usize, 2), mf.blocks.items[b0.toIndex().?].insts.items.len);
 }

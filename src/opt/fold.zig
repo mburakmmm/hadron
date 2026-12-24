@@ -1,4 +1,6 @@
 const std = @import("std");
+const addr_fold = @import("../target/addr_fold.zig");
+const wide_int = @import("../target/wide_int.zig");
 const ids = @import("../core/ids.zig");
 const types = @import("../hir/types.zig");
 const opcodes = @import("../hir/opcodes.zig");
@@ -489,6 +491,19 @@ fn noLookup(_: void, _: ids.ValueId) ?RuntimeValue {
 }
 
 /// The value of a `bool` constant instruction.
+/// The `i64` value equal to the low 64 bits of `v`, or of what `v` shifts right by 64.
+fn halfOf(mod: *const module_mod.Module, func: *const module_mod.Function, v: ids.ValueId) ?ids.ValueId {
+    if (wide_int.lowHalf(func, &mod.types, .{ .value = v })) |l| return l;
+    const d = func.values.items[v.toIndex().?].def;
+    if (d != .inst_result) return null;
+    const inst = func.insts.items[d.inst_result.inst.toIndex().?];
+    if (!inst.alive or opcodes.fromId(inst.opcode) != .lshr) return null;
+    var buf: [2]module_mod.Operand = undefined;
+    const ops = addr_fold.instOps(func, d.inst_result.inst, &buf) orelse return null;
+    if ((addr_fold.intConstOf(func, ops[1]) orelse return null) != 64) return null;
+    return wide_int.highHalf(func, &mod.types, ops[0]);
+}
+
 fn boolConstOf(func: *const module_mod.Function, vid: ids.ValueId) ?bool {
     const v = func.values.items[vid.toIndex().?];
     if (v.def != .inst_result) return null;
@@ -594,6 +609,18 @@ pub fn runPeepholes(
                         any_changed = true;
                     }
                 }
+                continue;
+            }
+
+            // A half of an `i128` that was built from 64-bit values is one of them.
+            if (hop == .trunc and ops.len == 1 and ty_data == .i64 and ops[0] == .value and
+                mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).? == .i128)
+            {
+                if (halfOf(mod, func, ops[0].value)) |v| if (budget.consumeRewrite(1)) {
+                    _ = use_def_mod.replaceAllUses(func, res_val, v);
+                    func.insts.items[i_idx].alive = false;
+                    any_changed = true;
+                };
                 continue;
             }
 

@@ -567,6 +567,22 @@ pub fn asrImm(w: Width, rd: abi.PReg, rn: abi.PReg, amt: u6) EncodeError!u32 {
     return encodeBitfield(w, 0b00, @backingInt(w), rd, rn, amt, @intCast(width - 1));
 }
 
+/// `ROR rd, rn, #amt` = `EXTR rd, rn, rn, #amt`.
+pub fn rorImm(w: Width, rd: abi.PReg, rn: abi.PReg, amt: u6) EncodeError!u32 {
+    const width: u7 = if (w == .x64) 64 else 32;
+    if (amt >= width) return error.ImmediateOutOfRange;
+    const rn_e: u32 = try gprEnc(rn, false, true);
+    const sf: u32 = @backingInt(w);
+    return (sf << 31) | (0b00100111 << 23) | (sf << 22) | (rn_e << 16) | (@as(u32, amt) << 10) | (rn_e << 5) | try gprEnc(rd, false, true);
+}
+
+/// `UBFX rd, rn, #lsb, #width` = `UBFM rd, rn, #lsb, #(lsb+width-1)`.
+pub fn ubfx(w: Width, rd: abi.PReg, rn: abi.PReg, lsb: u6, width: u7) EncodeError!u32 {
+    const bits: u8 = if (w == .x64) 64 else 32;
+    if (width == 0 or @as(u8, lsb) + width > bits) return error.ImmediateOutOfRange;
+    return encodeBitfield(w, 0b10, @backingInt(w), rd, rn, lsb, @intCast(@as(u8, lsb) + width - 1));
+}
+
 pub fn sxtb(w: Width, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
     return encodeBitfield(w, 0b00, @backingInt(w), rd, rn, 0, 7);
 }
@@ -1988,6 +2004,14 @@ test "M05P aarch64 immediate shifts (UBFM/SBFM aliases): goldens verified agains
     try std.testing.expectEqual(@as(u32, 0x531b6883), try lslImm(.w32, X.r(3), X.r(4), 5));
     try std.testing.expectEqual(@as(u32, 0x531f7c83), try lsrImm(.w32, X.r(3), X.r(4), 31));
     try std.testing.expectEqual(@as(u32, 0x13017c83), try asrImm(.w32, X.r(3), X.r(4), 1));
+    try std.testing.expectEqual(@as(u32, 0x93c2e441), try rorImm(.x64, X.r(1), X.r(2), 57));
+    try std.testing.expectEqual(@as(u32, 0x13841483), try rorImm(.w32, X.r(3), X.r(4), 5));
+    try std.testing.expectEqual(@as(u32, 0xd3483841), try ubfx(.x64, X.r(1), X.r(2), 8, 7));
+    try std.testing.expectEqual(@as(u32, 0x53061c83), try ubfx(.w32, X.r(3), X.r(4), 6, 2));
+    try std.testing.expectEqual(@as(u32, 0xd37ffcc5), try ubfx(.x64, X.r(5), X.r(6), 63, 1));
+    try std.testing.expectEqual(@as(u32, 0x53007d07), try ubfx(.w32, X.r(7), X.r(8), 0, 32));
+    try std.testing.expectError(error.ImmediateOutOfRange, rorImm(.w32, X.r(1), X.r(2), 32));
+    try std.testing.expectError(error.ImmediateOutOfRange, ubfx(.w32, X.r(1), X.r(2), 30, 3));
     // `lsl #0` is the same UBFM as `lsr #0` (clang prints the latter).
     try std.testing.expectEqual(@as(u32, 0xd340fc00), try lslImm(.x64, X.r(0), X.r(0), 0));
     try std.testing.expectEqual(@as(u32, 0xd340fc00), try lsrImm(.x64, X.r(0), X.r(0), 0));

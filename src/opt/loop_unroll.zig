@@ -56,6 +56,11 @@ pub fn skipKey(func_idx: usize, block: ids.BlockId) u64 {
     return (@as(u64, @intCast(func_idx)) << 32) | @as(u64, @intCast(block.toIndex().?));
 }
 
+/// The function index of a `skipKey`.
+pub fn skipFunction(key: u64) usize {
+    return @intCast(key >> 32);
+}
+
 const Candidate = struct {
     header: ids.BlockId,
     body: ids.BlockId,

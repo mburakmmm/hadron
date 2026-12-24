@@ -502,9 +502,13 @@ fn emitCanonCold(xb: *encoder.X64Buffer, ops: []const mir.MOperand, ec: *EmitCtx
         }
     }.one;
     if (n == 2 and c.vals[0] == r[1] and c.vals[1] == r[0] and r[0] != r[1]) {
-        c.vals = r; // exchanged registers: exchange with three xors
-        for ([_][2]abi.Xmm{ .{ r[0], r[1] }, .{ r[1], r[0] }, .{ r[0], r[1] } }) |m| {
-            if (wide) try xb.vporPxor256(true, m[0], m[1]) else try xb.pxor(m[0], m[1]);
+        c.vals = r; // exchanged registers: through the mask register, which was read, or with three xors
+        if (form != .f32_scalar and form != .f64_scalar) {
+            try move(xb, wide, c.t, r[0]);
+            try move(xb, wide, r[0], r[1]);
+            try move(xb, wide, r[1], c.t);
+        } else for ([_][2]abi.Xmm{ .{ r[0], r[1] }, .{ r[1], r[0] }, .{ r[0], r[1] } }) |m| {
+            try xb.pxor(m[0], m[1]);
         }
     } else if (n == 2 and c.vals[0] == r[1]) {
         try move(xb, wide, c.vals[1], r[1]);
@@ -514,6 +518,12 @@ fn emitCanonCold(xb: *encoder.X64Buffer, ops: []const mir.MOperand, ec: *EmitCtx
     c.jcc = try xb.jccRel32LocalPlaceholder(if (form == .f32_scalar or form == .f64_scalar) .p else .ne);
     c.back = xb.currentOffset();
     try ec.cold.append(ec.allocator, c);
+}
+
+/// Base register and displacement of a memory operand: a register, or a frame slot.
+fn memBase(o: mir.MOperand, disp: i32, ec: *const EmitCtx) !struct { abi.Gpr, i32 } {
+    if (o.kind == .frame_slot) return .{ .rbp, ec.slot_off[o.kind.frame_slot] + disp };
+    return .{ try gpr(o), disp };
 }
 
 fn emitColdCanonBlocks(xb: *encoder.X64Buffer, cold: []const ColdCanon) !void {
@@ -723,6 +733,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 .zx16 => try xb.movzx16(dst, src),
                 .mov32 => try xb.movGpr(.w32, dst, src),
                 .mov64 => if (dst != src) try xb.movGpr(.w64, dst, src),
+                .clear32 => if (dst != src) try xb.movGpr(.w32, dst, src),
                 .sx8_16 => {
                     try xb.movsx8(.w32, dst, src);
                     try xb.movzx16(dst, dst);
@@ -738,6 +749,29 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                     try xb.movzx8(dst, dst);
                 },
             }
+        },
+        .carry => {
+            const dst = try gpr(ops[0]);
+            var a = try gpr(ops[1]);
+            const sub = immOf(ops[5]) != 0;
+            try xb.cmpGpr(.w64, try gpr(ops[3]), try gpr(ops[4])); // CF = x <u y; moves keep it
+            if (ops[2].kind != .reg) {
+                if (dst != a) try xb.movGpr(.w64, dst, a);
+                return if (sub) xb.sbbImm32(.w64, dst, 0) else xb.adcImm32(.w64, dst, 0);
+            }
+            var b = try gpr(ops[2]);
+            if (dst == b and !sub) std.mem.swap(abi.Gpr, &a, &b);
+            if (dst != a) try xb.movGpr(.w64, dst, a);
+            if (sub) try xb.sbbGpr(.w64, dst, b) else try xb.adcGpr(.w64, dst, b);
+        },
+        .cmp128 => {
+            const dst = try gpr(ops[0]);
+            const t = try gpr(ops[6]);
+            try xb.cmpGpr(.w64, try gpr(ops[1]), try gpr(ops[3]));
+            try xb.movGpr(.w64, t, try gpr(ops[2]));
+            try xb.sbbGpr(.w64, t, try gpr(ops[4]));
+            try xb.setcc(@fromBackingInt(@intCast(@as(u4, @intCast(immOf(ops[5]))))), dst);
+            try xb.movzx8(dst, dst);
         },
         .mul_wide => {
             // lo/hi are early-clobber defs and rax/rdx are clobbered: neither is a, b, rax or rdx.
@@ -986,30 +1020,28 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             try canon(xb, bits, dst);
         },
         .load => {
-            const disp: i32 = if (ops.len > 3) @intCast(@as(i64, @bitCast(immOf(ops[3])))) else 0;
+            const base, const disp = try memBase(ops[1], if (ops.len > 3) @intCast(@as(i64, @bitCast(immOf(ops[3])))) else 0, ec);
             const index: ?encoder.MemIndex = if (ops.len > 5) .{ .reg = try gpr(ops[4]), .scale = @intCast(immOf(ops[5])) } else null;
             if (isFp(ops[0]) and immOf(ops[2]) == 5) {
-                if (index != null) return error.UnsupportedInstruction;
-                try xb.vmovdquLoad256(try xmm(ops[0]), try gpr(ops[1]), disp);
+                try xb.vmovdquLoad256Mem(try xmm(ops[0]), base, index, disp);
             } else if (isFp(ops[0]) and immOf(ops[2]) == 4)
-                try xb.movdquLoadMem(try xmm(ops[0]), try gpr(ops[1]), index, disp)
+                try xb.movdquLoadMem(try xmm(ops[0]), base, index, disp)
             else if (isFp(ops[0]))
-                try xb.loadXmmMem(if (immOf(ops[2]) == 3) .f64 else .f32, try xmm(ops[0]), try gpr(ops[1]), index, disp)
+                try xb.loadXmmMem(if (immOf(ops[2]) == 3) .f64 else .f32, try xmm(ops[0]), base, index, disp)
             else
-                try xb.loadGprMem(memSize(immOf(ops[2])), try gpr(ops[0]), try gpr(ops[1]), index, disp);
+                try xb.loadGprMem(memSize(immOf(ops[2])), try gpr(ops[0]), base, index, disp);
         },
         .store => {
-            const disp: i32 = if (ops.len > 3) @intCast(@as(i64, @bitCast(immOf(ops[3])))) else 0;
+            const base, const disp = try memBase(ops[0], if (ops.len > 3) @intCast(@as(i64, @bitCast(immOf(ops[3])))) else 0, ec);
             const index: ?encoder.MemIndex = if (ops.len > 5) .{ .reg = try gpr(ops[4]), .scale = @intCast(immOf(ops[5])) } else null;
             if (isFp(ops[1]) and immOf(ops[2]) == 5) {
-                if (index != null) return error.UnsupportedInstruction;
-                try xb.vmovdquStore256(try gpr(ops[0]), disp, try xmm(ops[1]));
+                try xb.vmovdquStore256Mem(base, index, disp, try xmm(ops[1]));
             } else if (isFp(ops[1]) and immOf(ops[2]) == 4)
-                try xb.movdquStoreMem(try gpr(ops[0]), index, disp, try xmm(ops[1]))
+                try xb.movdquStoreMem(base, index, disp, try xmm(ops[1]))
             else if (isFp(ops[1]))
-                try xb.storeXmmMem(if (immOf(ops[2]) == 3) .f64 else .f32, try gpr(ops[0]), index, disp, try xmm(ops[1]))
+                try xb.storeXmmMem(if (immOf(ops[2]) == 3) .f64 else .f32, base, index, disp, try xmm(ops[1]))
             else
-                try xb.storeGprMem(memSize(immOf(ops[2])), try gpr(ops[0]), index, disp, try gpr(ops[1]));
+                try xb.storeGprMem(memSize(immOf(ops[2])), base, index, disp, try gpr(ops[1]));
         },
         .lea_mem => {
             const disp: i32 = @intCast(@as(i64, @bitCast(immOf(ops[4]))));

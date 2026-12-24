@@ -420,7 +420,7 @@ pub fn run(
         }
     }
 
-    if (changed) _ = mod.bumpRevision();
+    if (changed) am.bumpKeepingCfg(mod, func_id);
     return changed;
 }
 

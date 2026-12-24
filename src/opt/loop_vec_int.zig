@@ -360,6 +360,7 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
                 var bits: u16 = 0;
                 if (try lv.noteAccess(ctx, plan, iid, ops, @intCast(pos), &bits)) |why| return why;
                 const acc = plan.accesses.items[plan.accesses.items.len - 1];
+                if (acc.stride == 0) return .non_affine_address;
                 if (acc.reverse or intBits(ctx, acc.elem_ty) == null) return .mixed_element_width;
                 if (op == .store) {
                     if (acc.stride != 1) return .non_affine_address;

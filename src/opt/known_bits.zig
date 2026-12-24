@@ -671,6 +671,7 @@ pub const ValueFacts = struct {
                                         .ones = (fa.kb.ones >> s) & m,
                                         .width = r_width,
                                     };
+                                    fact.range.umax = fa.range.umax >> s;
                                     fact.finalize();
                                 }
                             }
@@ -695,21 +696,21 @@ pub const ValueFacts = struct {
                             }
                         }
                     },
-                    .add => {
+                    .add, .add_trap_s, .add_trap_u => {
                         if (ops.len >= 2) {
                             const fa = out.resolveOperandFact(mod, target, ops[0], r0_ty).?;
                             const fb = out.resolveOperandFact(mod, target, ops[1], r0_ty).?;
                             fact = transferAddSub(false, fa, fb);
                         }
                     },
-                    .sub => {
+                    .sub, .sub_trap_s, .sub_trap_u => {
                         if (ops.len >= 2) {
                             const fa = out.resolveOperandFact(mod, target, ops[0], r0_ty).?;
                             const fb = out.resolveOperandFact(mod, target, ops[1], r0_ty).?;
                             fact = transferAddSub(true, fa, fb);
                         }
                     },
-                    .mul => {
+                    .mul, .mul_trap_s, .mul_trap_u => {
                         if (ops.len >= 2) {
                             const fa = out.resolveOperandFact(mod, target, ops[0], r0_ty).?;
                             const fb = out.resolveOperandFact(mod, target, ops[1], r0_ty).?;

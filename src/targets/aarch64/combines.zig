@@ -200,7 +200,7 @@ pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflo
     combined += try fuseVecMinMax(mfunc, def_counts, use_counts);
     combined += try cseSameBlockDiv(mfunc);
     combined += try fuseAddImmChain(mfunc, def_counts, use_counts);
-    combined += try mir_dce.removeDeadConstDefs(allocator, mfunc);
+    combined += try mir_dce.removeDeadConstDefs(allocator, mfunc, @backingInt(selector.AArch64Op.shift_imm));
     return combined;
 }
 
@@ -459,6 +459,7 @@ fn fuseAluShift(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []co
                             mir.VReg.eql(sops[0].kind.reg.vreg, pair.t) and
                             sops[1].role == .use and sops[1].kind == .reg and sops[1].kind.reg == .vreg and
                             sops[2].kind == .imm_u64 and sops[3].kind == .imm_u64 and sops[4].kind == .imm_u64 and
+                            sops[2].kind.imm_u64 <= @backingInt(selector.ShiftImmKind.asr) and
                             (sops[4].kind.imm_u64 != 0) == spec.is64 and
                             sops[3].kind.imm_u64 < (if (spec.is64) @as(u64, 64) else 32))
                         {

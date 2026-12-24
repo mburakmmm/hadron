@@ -88,6 +88,15 @@ pub fn runO1(
             if (try loops_mod.runLicm(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
             if (try gvn_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
             if (try dce_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
+            {
+                // Linear and with a budget of its own: the shared one is for the passes that made the
+                // values, and what this takes from it the last functions of a large module lack.
+                var own = budget_mod.WorkBudget.forOptLevel(opts.budget_level);
+                if (try dce_mod.dropDeadParams(allocator, &am, mod, fid, &own)) {
+                    round_changed = true;
+                    stats.rewrites += own.rewrites;
+                }
+            }
             if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
 
             // Analyses are keyed by the module revision, so they rarely outlive a visit to another
@@ -101,7 +110,7 @@ pub fn runO1(
     }
 
     stats.budget_exhausted = budget.exhausted;
-    stats.rewrites = budget.rewrites;
+    stats.rewrites += budget.rewrites;
 
     if (opts.verify_after and !mod.isVerified()) {
         var diags = diag_mod.DiagnosticBag.init(allocator, mod.ctx.limits.max_diagnostics);

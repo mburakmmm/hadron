@@ -443,6 +443,11 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
             const res = (func.instResults(iid) orelse continue)[0];
             const match = m.root(res, isa) orelse continue;
             if (uses.len == 0) uses = try addr_fold.countUses(allocator, func);
+            if (match.kind == .mulhi) {
+                // A product with another reader is computed in full anyway, and that gives the high half.
+                const h = m.def(m.def(res).?.ops[0].value).?;
+                if (uses[h.ops[0].value.toIndex().?] > 1) continue;
+            }
             try folds.roots.put(allocator, ii, match);
             for ([_]ids.ValueId{ match.a, match.b, match.acc }) |v| if (v.isValid()) {
                 uses[v.toIndex().?] += 1;

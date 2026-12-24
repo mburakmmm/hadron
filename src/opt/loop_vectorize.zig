@@ -381,7 +381,8 @@ fn noteDirectIvUse(
     return null;
 }
 
-const OpCost = struct { class: cost_mod.VecOpClass, is_float: bool, bits: u16 = 0 };
+/// `fixed`: a load of the same address in every iteration, which costs the scalar loop next to nothing.
+const OpCost = struct { class: cost_mod.VecOpClass, is_float: bool, bits: u16 = 0, fixed: bool = false };
 
 pub const Access = struct {
     inst: ids.InstId,
@@ -390,7 +391,8 @@ pub const Access = struct {
     offset: i64,
     base_off: ?ids.ValueId = null,
     reverse: bool = false,
-    /// Elements between two iterations; above 1 for loads of `Plan.int` only.
+    /// Elements between two iterations; above 1 for loads of `Plan.int` only. 0 is a load of the
+    /// same address in every iteration: a scalar load per vector trip, broadcast to the lanes.
     stride: u8 = 1,
     elem_ty: ids.TypeId,
     size: u64,
@@ -406,6 +408,7 @@ pub const Access = struct {
 };
 
 const GuardPair = struct { a: u32, b: u32 };
+const AddrInfo = struct { base: ids.ValueId, offset: i64, base_off: ?ids.ValueId = null, reverse: bool = false, stride: u8 = 1, elem_ty: ids.TypeId };
 
 pub const Plan = struct {
     header: ids.BlockId,
@@ -421,7 +424,7 @@ pub const Plan = struct {
     /// `ptrindex` address instructions -> access address info.
     /// Extensions and products that are part of a widening reduction.
     wide_insts: std.AutoHashMapUnmanaged(u32, void) = .empty,
-    addr_info: std.AutoHashMapUnmanaged(u32, struct { base: ids.ValueId, offset: i64, base_off: ?ids.ValueId = null, reverse: bool = false, stride: u8 = 1, elem_ty: ids.TypeId }) = .empty,
+    addr_info: std.AutoHashMapUnmanaged(u32, AddrInfo) = .empty,
     /// Set when `plan.iv.param` is used directly as fixed-width lane data.
     iv_direct_ty: ?ids.TypeId = null,
     /// `sext`/`zext`/`trunc` instructions converting `plan.iv.param` into lane data.
@@ -1081,7 +1084,7 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
                 if (!plan.noteBits(&elem_bits, bits)) return .mixed_element_width;
                 const acc = plan.accesses.items[plan.accesses.items.len - 1];
                 const is_float = va.elemInfo(&mod.types, ctx.target, acc.elem_ty).?.is_float;
-                try classes.append(ctx.allocator, .{ .class = if (op == .load) .load else .store, .is_float = is_float, .bits = bits });
+                try classes.append(ctx.allocator, .{ .class = if (op == .load) .load else .store, .is_float = is_float, .bits = bits, .fixed = acc.stride == 0 });
                 if (acc.reverse) num_reverse += 1;
                 if (op == .load) try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
             },
@@ -1261,7 +1264,7 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
     for (classes.items) |c| {
         const parts = if (plan.mixed and c.bits == 64) plan.parts64 else 1;
         vec_cost += @as(u64, parts) * (ctx.cm.vectorCost(c.class, if (plan.mixed) c.bits else elem_bits, c.is_float, vf / parts) orelse return .no_native_vector_op);
-        scalar_cost += ctx.cm.scalarCost(c.class);
+        if (!c.fixed) scalar_cost += ctx.cm.scalarCost(c.class);
     }
     if (plan.mixed) {
         vec_cost += num_ext * ctx.cm.fpResizeCost(true, ctx.vec_bits) + num_trunc * ctx.cm.fpResizeCost(false, ctx.vec_bits);
@@ -1364,10 +1367,12 @@ pub fn noteAccess(ctx: *Ctx, plan: *Plan, iid: ids.InstId, ops: []const Operand,
     const ma = va.memAlign(func, iid);
     if (ma.is_volatile) return .volatile_access;
     if (ops[0] != .value) return .non_affine_address;
-    const ai = va.defInst(func, ops[0].value) orelse return .non_affine_address;
-    const info = plan.addr_info.get(@intCast(ai.toIndex().?)) orelse return .non_affine_address;
-    if (info.reverse and is_store) return .non_affine_address;
     const val_ty = accessType(func, iid) orelse return .unsupported_inst;
+    const info = if (!definedInLoop(func, ops[0].value, plan.header, plan.body))
+        (if (is_store) return .non_affine_address else AddrInfo{ .base = ops[0].value, .offset = 0, .stride = 0, .elem_ty = val_ty })
+    else
+        plan.addr_info.get(@intCast((va.defInst(func, ops[0].value) orelse return .non_affine_address).toIndex().?)) orelse return .non_affine_address;
+    if (info.reverse and is_store) return .non_affine_address;
     if (!ids.TypeId.eql(val_ty, info.elem_ty)) return .non_affine_address;
     const ei = va.elemInfo(&ctx.mod.types, ctx.target, val_ty) orelse return .unsupported_inst;
     bits.* = ei.bits;
@@ -1596,6 +1601,12 @@ fn invariantVector(
     }
 }
 
+/// The value every lane of a vector trip reads at an address that does not change in the loop.
+fn loadSplat(mod: *module_mod.Module, vb: *va.Builder, addr: ids.ValueId, ty: ids.TypeId, lanes: u32, ma: module_mod.MemAttrs) Error!ids.ValueId {
+    const x = try vb.value(.load, ty, &.{.{ .value = addr }}, ty, .{ .mem_attrs = ma });
+    return vb.splat(try mod.types.internVec(lanes, ty), x);
+}
+
 /// Builds `<lane_base, lane_base + 1, ..., lane_base + vf - 1>` in the vector preheader.
 fn buildStepVec(vpre: *va.Builder, target: target_mod.Target, elem_ty: ids.TypeId, vec_ty: ids.TypeId, vf: u32, lane_base: i64) Error!ids.ValueId {
     // From 64-bit words instead of lane by lane.
@@ -1752,6 +1763,11 @@ fn emitBodyCopies(
                     try vmap.put(allocator, @intCast(func.instResults(iid).?[0].toIndex().?), v_iv);
                 },
                 .load, .store => {
+                    if (!definedInLoop(func, ops[0].value, plan.header, b)) {
+                        const res = func.instResults(iid).?[0];
+                        if (u == 0) try vmap.put(allocator, @intCast(res.toIndex().?), try loadSplat(mod, vb, ops[0].value, va.valueType(func, res), vf, va.memAlign(func, iid)));
+                        continue;
+                    }
                     const ai = va.defInst(func, ops[0].value).?;
                     const info = plan.addr_info.get(@intCast(ai.toIndex().?)).?;
                     const vt = try mod.types.internVec(vf, info.elem_ty);
@@ -1936,6 +1952,14 @@ fn emitMixedCopies(ctx: *Ctx, plan: *const Plan, vpre: *va.Builder, vb: *va.Buil
             switch (op) {
                 .const_op, .ptrindex, .ptradd => continue,
                 .load, .store => {
+                    if (!definedInLoop(func, ops[0].value, plan.header, plan.body)) {
+                        const res = func.instResults(iid).?[0];
+                        const ty = va.valueType(func, res);
+                        if (u != 0) continue;
+                        const v = try loadSplat(ctx.mod, vb, ops[0].value, ty, plan.vf / m.parts(ty), va.memAlign(func, iid));
+                        try m.map.put(ctx.allocator, @intCast(res.toIndex().?), .{ v, v });
+                        continue;
+                    }
                     const info = plan.addr_info.get(@intCast(va.defInst(func, ops[0].value).?.toIndex().?)).?;
                     const vt = try m.vecTy(info.elem_ty);
                     const ma = va.memAlign(func, iid);

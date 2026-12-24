@@ -734,6 +734,8 @@ fn emitTargetOp(
                 .lsl => encoder.lslv(.x64, d, x, c),
                 .lsr => encoder.lsrv(.x64, d, x, c),
                 .asr => encoder.asrv(.x64, d, x, c),
+                .ror => encoder.rorv(.x64, d, x, c),
+                .ubfx => return error.UnsupportedOpcode,
             });
         },
 
@@ -809,8 +811,10 @@ fn emitTargetOp(
         .shift_imm => {
             const kind: selector.ShiftImmKind = @fromBackingInt(@intCast(@as(u8, @intCast(ops[2].kind.imm_u64))));
             const w: encoder.Width = if (ops[4].kind.imm_u64 != 0) .x64 else .w32;
-            const amt: u6 = @intCast(ops[3].kind.imm_u64);
+            const amt: u6 = @truncate(ops[3].kind.imm_u64);
             _ = try cb.emit(try switch (kind) {
+                .ror => encoder.rorImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt),
+                .ubfx => encoder.ubfx(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt, @intCast(ops[3].kind.imm_u64 >> 8)),
                 .lsl => encoder.lslImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt),
                 .lsr => encoder.lsrImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt),
                 .asr => encoder.asrImm(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt),
@@ -1886,6 +1890,7 @@ fn emitTargetOp(
                 .lsl => .shl,
                 .lsr => .ushr,
                 .asr => .sshr,
+                .ror, .ubfx => return error.UnsupportedOpcode,
             };
             _ = try cb.emit(try encoder.vecShiftImm(ek, sz, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt));
         },
