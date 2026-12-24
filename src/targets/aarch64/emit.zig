@@ -717,6 +717,7 @@ fn emitTargetOp(
         .eor64 => _ = try cb.emit(try encoder.eorReg(.x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
         .mvn32 => _ = try cb.emit(try encoder.mvn(.w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .mvn64 => _ = try cb.emit(try encoder.mvn(.x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .smulh64 => _ = try cb.emit(try encoder.smulh(ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
         .umulh64 => _ = try cb.emit(try encoder.umulh(ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
         .shiftv64 => {
             const kind: selector.ShiftImmKind = @fromBackingInt(@intCast(@as(u8, @intCast(ops[3].kind.imm_u64))));

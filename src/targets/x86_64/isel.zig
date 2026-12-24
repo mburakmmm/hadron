@@ -68,6 +68,8 @@ pub const X86Op = enum(u16) {
     /// [early_clobber_def lo, early_clobber_def hi, use a, use b]: unsigned 64x64 -> 128 multiply
     /// (`mul` into rdx:rax); clobbers rax, rdx.
     mul_wide,
+    /// [def hi fixed rdx, use a, use b, imm signed]: high 64 bits of the 64x64 product; clobbers rax, rdx.
+    mul_high,
     /// [def dst, use ptr, imm MemSize]
     load,
     /// [use ptr, use value, imm MemSize]
@@ -1244,6 +1246,22 @@ pub fn selectFunction(
             if (fold) |m| {
                 const dst = val_to_vreg[results[0].toIndex().?];
                 switch (m.kind) {
+                    .mulhi => {
+                        const b = if (m.b.isValid()) val_to_vreg[m.b.toIndex().?] else c: {
+                            const t = try mf.newVReg(.gpr64);
+                            _ = try mf.appendInst(blk, .{ .op = .const_int }, &.{ def(t, .gpr64), .{ .kind = .{ .imm_i64 = @bitCast(m.b_const) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
+                            break :c t;
+                        };
+                        var mi = targetInst(.mul_high);
+                        mi.clobber_gpr_mask = rax_rdx_mask;
+                        mi.clobbers_flags = true;
+                        _ = try mf.appendInst(blk, mi, &.{
+                            .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .fixed = gprPreg(.rdx).preg } },
+                            use(val_to_vreg[m.a.toIndex().?], .gpr64),
+                            use(b, .gpr64),
+                            imm(@intFromBool(m.signed)),
+                        });
+                    },
                     .fp_wide => _ = try mf.appendInst(blk, targetInst(.vfwide), &.{ def(dst, .vec128), use(val_to_vreg[m.a.toIndex().?], .vec128), imm(@intFromBool(m.high)) }),
                     .fp_narrow => _ = try mf.appendInst(blk, targetInst(.vfnarrow), &.{ ecDef(dst, .vec128), use(val_to_vreg[m.a.toIndex().?], .vec128), use(val_to_vreg[m.b.toIndex().?], .vec128), ecDef(try mf.newVReg(.vec128), .vec128) }),
                     else => try selectMaddwd(&ctx, blk, m, results[0], &ones),

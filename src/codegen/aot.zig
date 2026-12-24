@@ -54,7 +54,7 @@ const A64SchedPolicy = struct {
         return switch (a) {
             .ldr8, .ldr16, .ldr32, .ldr64, .ldrf32, .ldrf64, .ldr128 => .{ .latency = cpu.load_lat, .mem = .load },
             .str8, .str16, .str32, .str64, .strf32, .strf64, .str128 => .{ .latency = cpu.store_lat, .mem = .store },
-            .mul32, .mul64, .msub32, .msub64, .madd32, .madd64, .umulh64 => .{ .latency = cpu.int_mul_lat },
+            .mul32, .mul64, .msub32, .msub64, .madd32, .madd64, .umulh64, .smulh64 => .{ .latency = cpu.int_mul_lat },
             .sdiv32, .sdiv64, .udiv32, .udiv64 => .{ .latency = cpu.int_div_lat },
             .fadd32, .fadd64, .fsub32, .fsub64, .fmin32, .fmin64, .fmax32, .fmax64, .fminnm32, .fminnm64, .fmaxnm32, .fmaxnm64, .frintm32, .frintm64, .frintp32, .frintp64, .frintz32, .frintz64, .frintn32, .frintn64, .fcvt_s2d, .fcvt_d2s, .scvtf32, .scvtf64, .ucvtf32, .ucvtf64, .scvtf32_x, .ucvtf32_x, .scvtf64_w, .ucvtf64_w, .fcvtzs32, .fcvtzs64, .fcvtzu32, .fcvtzu64, .fcvtzs_sat32, .fcvtzs_sat64, .fcvtzu_sat32, .fcvtzu_sat64 => .{ .latency = cpu.fp_alu_lat },
             .fmul32, .fmul64 => .{ .latency = cpu.fp_mul_lat },
@@ -102,7 +102,7 @@ const X64SchedPolicy = struct {
                 else => .{ .latency = cpu.vec_alu_lat },
             } else .{ .latency = cpu.vec_alu_lat },
             .vbin, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsplat, .vextract, .vinsert, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16 => .{ .latency = cpu.vec_alu_lat },
-            .mul_wide => .{ .latency = cpu.int_mul_lat },
+            .mul_wide, .mul_high => .{ .latency = cpu.int_mul_lat },
             .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .ovf, .sat, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
             else => .{ .latency = cpu.int_alu_lat },
         };

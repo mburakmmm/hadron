@@ -1,0 +1,2727 @@
+; P6.R10: division by constants (generated file).
+hir 0.1
+module @div_const
+
+func @dc0(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 3
+    %r = urem %x, 3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc1(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 3
+    %r = srem %x, 3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc2(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -3
+    %r = srem %x, -3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc3(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 3
+    %r = urem %x, 3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc4(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 3
+    %r = srem %x, 3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc5(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -3
+    %r = srem %x, -3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc6(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 3
+    %r = urem %x, 3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc7(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 3
+    %r = srem %x, 3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc8(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -3
+    %r = srem %x, -3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc9(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 3
+    %r = urem %x, 3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc10(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 3
+    %r = srem %x, 3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc11(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -3
+    %r = srem %x, -3
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc12(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 5
+    %r = urem %x, 5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc13(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 5
+    %r = srem %x, 5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc14(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -5
+    %r = srem %x, -5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc15(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 5
+    %r = urem %x, 5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc16(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 5
+    %r = srem %x, 5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc17(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -5
+    %r = srem %x, -5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc18(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 5
+    %r = urem %x, 5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc19(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 5
+    %r = srem %x, 5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc20(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -5
+    %r = srem %x, -5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc21(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 5
+    %r = urem %x, 5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc22(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 5
+    %r = srem %x, 5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc23(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -5
+    %r = srem %x, -5
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc24(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 7
+    %r = urem %x, 7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc25(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 7
+    %r = srem %x, 7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc26(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -7
+    %r = srem %x, -7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc27(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 7
+    %r = urem %x, 7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc28(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 7
+    %r = srem %x, 7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc29(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -7
+    %r = srem %x, -7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc30(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 7
+    %r = urem %x, 7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc31(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 7
+    %r = srem %x, 7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc32(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -7
+    %r = srem %x, -7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc33(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 7
+    %r = urem %x, 7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc34(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 7
+    %r = srem %x, 7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc35(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -7
+    %r = srem %x, -7
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc36(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 10
+    %r = urem %x, 10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc37(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 10
+    %r = srem %x, 10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc38(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -10
+    %r = srem %x, -10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc39(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 10
+    %r = urem %x, 10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc40(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 10
+    %r = srem %x, 10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc41(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -10
+    %r = srem %x, -10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc42(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 10
+    %r = urem %x, 10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc43(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 10
+    %r = srem %x, 10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc44(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -10
+    %r = srem %x, -10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc45(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 10
+    %r = urem %x, 10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc46(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 10
+    %r = srem %x, 10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc47(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -10
+    %r = srem %x, -10
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc48(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 11
+    %r = urem %x, 11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc49(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 11
+    %r = srem %x, 11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc50(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -11
+    %r = srem %x, -11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc51(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 11
+    %r = urem %x, 11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc52(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 11
+    %r = srem %x, 11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc53(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -11
+    %r = srem %x, -11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc54(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 11
+    %r = urem %x, 11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc55(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 11
+    %r = srem %x, 11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc56(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -11
+    %r = srem %x, -11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc57(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 11
+    %r = urem %x, 11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc58(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 11
+    %r = srem %x, 11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc59(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -11
+    %r = srem %x, -11
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc60(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 12
+    %r = urem %x, 12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc61(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 12
+    %r = srem %x, 12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc62(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -12
+    %r = srem %x, -12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc63(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 12
+    %r = urem %x, 12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc64(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 12
+    %r = srem %x, 12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc65(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -12
+    %r = srem %x, -12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc66(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 12
+    %r = urem %x, 12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc67(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 12
+    %r = srem %x, 12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc68(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -12
+    %r = srem %x, -12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc69(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 12
+    %r = urem %x, 12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc70(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 12
+    %r = srem %x, 12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc71(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -12
+    %r = srem %x, -12
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc72(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 25
+    %r = urem %x, 25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc73(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 25
+    %r = srem %x, 25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc74(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -25
+    %r = srem %x, -25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc75(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 25
+    %r = urem %x, 25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc76(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 25
+    %r = srem %x, 25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc77(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -25
+    %r = srem %x, -25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc78(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 25
+    %r = urem %x, 25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc79(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 25
+    %r = srem %x, 25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc80(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -25
+    %r = srem %x, -25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc81(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 25
+    %r = urem %x, 25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc82(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 25
+    %r = srem %x, 25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc83(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -25
+    %r = srem %x, -25
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc84(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 100
+    %r = urem %x, 100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc85(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 100
+    %r = srem %x, 100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc86(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -100
+    %r = srem %x, -100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc87(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 100
+    %r = urem %x, 100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc88(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 100
+    %r = srem %x, 100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc89(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -100
+    %r = srem %x, -100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc90(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 100
+    %r = urem %x, 100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc91(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 100
+    %r = srem %x, 100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc92(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -100
+    %r = srem %x, -100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc93(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 100
+    %r = urem %x, 100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc94(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 100
+    %r = srem %x, 100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc95(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -100
+    %r = srem %x, -100
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc96(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 125
+    %r = urem %x, 125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc97(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 125
+    %r = srem %x, 125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc98(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -125
+    %r = srem %x, -125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc99(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 125
+    %r = urem %x, 125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc100(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 125
+    %r = srem %x, 125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc101(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -125
+    %r = srem %x, -125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc102(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 125
+    %r = urem %x, 125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc103(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 125
+    %r = srem %x, 125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc104(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -125
+    %r = srem %x, -125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc105(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 125
+    %r = urem %x, 125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc106(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 125
+    %r = srem %x, 125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc107(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -125
+    %r = srem %x, -125
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc108(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 60
+    %r = urem %x, 60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc109(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 60
+    %r = srem %x, 60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc110(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -60
+    %r = srem %x, -60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc111(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 60
+    %r = urem %x, 60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc112(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 60
+    %r = srem %x, 60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc113(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -60
+    %r = srem %x, -60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc114(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 60
+    %r = urem %x, 60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc115(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 60
+    %r = srem %x, 60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc116(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -60
+    %r = srem %x, -60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc117(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 60
+    %r = urem %x, 60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc118(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 60
+    %r = srem %x, 60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc119(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -60
+    %r = srem %x, -60
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc120(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 2
+    %r = urem %x, 2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc121(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 2
+    %r = srem %x, 2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc122(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -2
+    %r = srem %x, -2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc123(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 2
+    %r = urem %x, 2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc124(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 2
+    %r = srem %x, 2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc125(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -2
+    %r = srem %x, -2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc126(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 2
+    %r = urem %x, 2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc127(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 2
+    %r = srem %x, 2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc128(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -2
+    %r = srem %x, -2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc129(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 2
+    %r = urem %x, 2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc130(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 2
+    %r = srem %x, 2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc131(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -2
+    %r = srem %x, -2
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc132(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 16
+    %r = urem %x, 16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc133(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, 16
+    %r = srem %x, 16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc134(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 31
+    %q = sdiv %x, -16
+    %r = srem %x, -16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc135(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = udiv %x, 16
+    %r = urem %x, 16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc136(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, 16
+    %r = srem %x, 16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc137(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = sdiv %x, -16
+    %r = srem %x, -16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc138(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 16
+    %r = urem %x, 16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc139(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 16
+    %r = srem %x, 16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc140(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -16
+    %r = srem %x, -16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc141(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 16
+    %r = urem %x, 16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc142(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 16
+    %r = srem %x, 16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc143(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -16
+    %r = srem %x, -16
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc144(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = xor %y, 0
+    %q = udiv %x, 128
+    %r = urem %x, 128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc145(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i8 %w
+    %x = and %y, 127
+    %q = sdiv %x, -128
+    %r = srem %x, -128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc146(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = udiv %x, 128
+    %r = urem %x, 128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc147(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 128
+    %r = srem %x, 128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc148(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, -128
+    %r = srem %x, -128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc149(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = udiv %x, 128
+    %r = urem %x, 128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc150(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 128
+    %r = srem %x, 128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc151(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, -128
+    %r = srem %x, -128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc152(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = udiv %x, 128
+    %r = urem %x, 128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc153(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 128
+    %r = srem %x, 128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc154(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, -128
+    %r = srem %x, -128
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc155(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = udiv %x, 641
+    %r = urem %x, 641
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc156(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 641
+    %r = srem %x, 641
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc157(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, -641
+    %r = srem %x, -641
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc158(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = udiv %x, 641
+    %r = urem %x, 641
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc159(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 641
+    %r = srem %x, 641
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc160(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, -641
+    %r = srem %x, -641
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc161(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = udiv %x, 641
+    %r = urem %x, 641
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc162(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 641
+    %r = srem %x, 641
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc163(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, -641
+    %r = srem %x, -641
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc164(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 2047
+    %q = udiv %x, 1000
+    %r = urem %x, 1000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc165(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 1000
+    %r = srem %x, 1000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc166(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i16 %w
+    %x = and %y, 32767
+    %q = sdiv %x, -1000
+    %r = srem %x, -1000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc167(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = udiv %x, 1000
+    %r = urem %x, 1000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc168(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 1000
+    %r = srem %x, 1000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc169(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, -1000
+    %r = srem %x, -1000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc170(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = udiv %x, 1000
+    %r = urem %x, 1000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc171(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 1000
+    %r = srem %x, 1000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc172(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, -1000
+    %r = srem %x, -1000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc173(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = udiv %x, 65537
+    %r = urem %x, 65537
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc174(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 65537
+    %r = srem %x, 65537
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc175(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, -65537
+    %r = srem %x, -65537
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc176(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = udiv %x, 65537
+    %r = urem %x, 65537
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc177(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 65537
+    %r = srem %x, 65537
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc178(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, -65537
+    %r = srem %x, -65537
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc179(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = udiv %x, 86400
+    %r = urem %x, 86400
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc180(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 86400
+    %r = srem %x, 86400
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc181(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, -86400
+    %r = srem %x, -86400
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc182(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = udiv %x, 86400
+    %r = urem %x, 86400
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc183(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 86400
+    %r = srem %x, 86400
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc184(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, -86400
+    %r = srem %x, -86400
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc185(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = udiv %x, 1000000007
+    %r = urem %x, 1000000007
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc186(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 1000000007
+    %r = srem %x, 1000000007
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc187(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, -1000000007
+    %r = srem %x, -1000000007
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc188(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = udiv %x, 1000000007
+    %r = urem %x, 1000000007
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc189(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 1000000007
+    %r = srem %x, 1000000007
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc190(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, -1000000007
+    %r = srem %x, -1000000007
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc191(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = udiv %x, 2147483647
+    %r = urem %x, 2147483647
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc192(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 2147483647
+    %r = srem %x, 2147483647
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc193(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, -2147483647
+    %r = srem %x, -2147483647
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc194(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = udiv %x, 2147483647
+    %r = urem %x, 2147483647
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc195(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 2147483647
+    %r = srem %x, 2147483647
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc196(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, -2147483647
+    %r = srem %x, -2147483647
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc197(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = udiv %x, 4294967291
+    %r = urem %x, 4294967291
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc198(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 4294967291
+    %r = urem %x, 4294967291
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc199(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 4294967291
+    %r = srem %x, 4294967291
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc200(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -4294967291
+    %r = srem %x, -4294967291
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc201(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = xor %y, 0
+    %q = udiv %x, 6700417
+    %r = urem %x, 6700417
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc202(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 2147483647
+    %q = sdiv %x, 6700417
+    %r = srem %x, 6700417
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc203(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = trunc.i32 %w
+    %x = and %y, 8388607
+    %q = sdiv %x, -6700417
+    %r = srem %x, -6700417
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = zext.i64 %u
+    ret %z
+}
+
+func @dc204(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 6700417
+    %r = urem %x, 6700417
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc205(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 6700417
+    %r = srem %x, 6700417
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc206(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -6700417
+    %r = srem %x, -6700417
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc207(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 1000000000000
+    %r = urem %x, 1000000000000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc208(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 1000000000000
+    %r = srem %x, 1000000000000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc209(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -1000000000000
+    %r = srem %x, -1000000000000
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc210(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 1000000000000000009
+    %r = urem %x, 1000000000000000009
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc211(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 1000000000000000009
+    %r = srem %x, 1000000000000000009
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc212(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -1000000000000000009
+    %r = srem %x, -1000000000000000009
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc213(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 4611686018427387904
+    %r = urem %x, 4611686018427387904
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc214(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 4611686018427387904
+    %r = srem %x, 4611686018427387904
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc215(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -4611686018427387904
+    %r = srem %x, -4611686018427387904
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc216(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 9223372036854775807
+    %r = urem %x, 9223372036854775807
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc217(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, 9223372036854775807
+    %r = srem %x, 9223372036854775807
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc218(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = sdiv %x, -9223372036854775807
+    %r = srem %x, -9223372036854775807
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc219(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 9223372036854775808
+    %r = urem %x, 9223372036854775808
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc220(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, -9223372036854775808
+    %r = srem %x, -9223372036854775808
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc221(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = udiv %x, 18446744073709551615
+    %r = urem %x, 18446744073709551615
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc222(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = udiv %x, 9223372036854775811
+    %r = urem %x, 9223372036854775811
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc223(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = udiv %x, 10711008254575557029
+    %r = urem %x, 10711008254575557029
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc224(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 140737488355327
+    %q = udiv %x, 6148914691236517206
+    %r = urem %x, 6148914691236517206
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc225(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = xor %y, 0
+    %q = sdiv %x, 6148914691236517206
+    %r = srem %x, 6148914691236517206
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}
+
+func @dc226(%w: i64) -> i64 [cc(c), export] {
+entry:
+    %y = bitcast.i64 %w
+    %x = and %y, 9223372036854775807
+    %q = sdiv %x, -6148914691236517206
+    %r = srem %x, -6148914691236517206
+    %t = rotl %q, 3
+    %u = xor %t, %r
+    %z = bitcast.i64 %u
+    ret %z
+}

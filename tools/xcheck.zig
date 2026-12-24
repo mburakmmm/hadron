@@ -60,6 +60,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "tail_rec")) return "tail_rec_driver.c";
     if (std.mem.eql(u8, fixture, "loop_rot")) return "loop_rot_driver.c";
     if (std.mem.eql(u8, fixture, "div_facts")) return "div_facts_driver.c";
+    if (std.mem.eql(u8, fixture, "div_const")) return "div_const_driver.c";
     if (std.mem.eql(u8, fixture, "vec_shift")) return "vec_shift_driver.c";
     if (std.mem.eql(u8, fixture, "vec_sat")) return "vec_sat_driver.c";
     if (std.mem.eql(u8, fixture, "wide_sum")) return "wide_sum_driver.c";
@@ -75,6 +76,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "fuzz_x86_sse2")) return "fuzz_x86_sse2_driver.c";
     if (std.mem.eql(u8, fixture, "heldout")) return "heldout_driver.c";
     if (std.mem.eql(u8, fixture, "coverage")) return "coverage_driver.c";
+    if (std.mem.eql(u8, fixture, "everyday")) return "everyday_driver.c";
     unreachable;
 }
 
@@ -177,6 +179,11 @@ pub fn main(init: std.process.Init) !void {
     const df_driver = try cwd.readFileAlloc(io, "tests/fixtures/div_facts_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(df_driver);
     try out.writeFile(io, .{ .sub_path = "div_facts_driver.c", .data = df_driver });
+    const dc_src = try cwd.readFileAlloc(io, "tests/fixtures/div_const.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(dc_src);
+    const dc_driver = try cwd.readFileAlloc(io, "tests/fixtures/div_const_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(dc_driver);
+    try out.writeFile(io, .{ .sub_path = "div_const_driver.c", .data = dc_driver });
     const vsh_src = try cwd.readFileAlloc(io, "tests/fixtures/vec_shift.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(vsh_src);
     const vsh_driver = try cwd.readFileAlloc(io, "tests/fixtures/vec_shift_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -228,6 +235,8 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(ho_src);
     const cov_src = try writeSuiteDriver(allocator, io, out, "coverage");
     defer allocator.free(cov_src);
+    const day_src = try writeSuiteDriver(allocator, io, out, "everyday");
+    defer allocator.free(day_src);
 
     const Target = hadron.target.descriptor.Target;
     const targets = [_]Target{ Target.x86_64_linux, Target.x86_64_windows, Target.aarch64_linux, Target.aarch64_macos };
@@ -297,6 +306,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "loop_rot", .src = lr_src },
                     // M05P/P6.R6 divisions without checks, paired and narrowed.
                     .{ .name = "div_facts", .src = df_src },
+                    // M05P/P6.R10 divisions by constants as multiplications and shifts.
+                    .{ .name = "div_const", .src = dc_src },
                     // M05P/P4.4 loop-vectorized constant shifts (SSE2 / AVX2 / NEON immediates).
                     .{ .name = "vec_shift", .src = vsh_src },
                     // P6.R9 vector saturation, permutes, constant products; copysign; atomic values.
@@ -323,6 +334,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "wide_ops", .src = wide_src, .arch = .x86_64 },
                     .{ .name = "heldout", .src = ho_src },
                     .{ .name = "coverage", .src = cov_src },
+                    // P6.T3 whole programs.
+                    .{ .name = "everyday", .src = day_src },
                     .{ .name = "avx2_vec", .src = avx2_src },
                 };
                 // 256-bit HIR vectors are emitted only where the CPU profile enables AVX2.

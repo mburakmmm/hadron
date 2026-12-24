@@ -17,6 +17,9 @@ const vectorize_mod = @import("vectorize.zig");
 const unroll_mod = @import("loop_unroll.zig");
 const lsr_mod = @import("lsr.zig");
 const call_sink_mod = @import("call_sink.zig");
+const div_const_mod = @import("div_const.zig");
+const gvn_mod = @import("gvn.zig");
+const loops_mod = @import("loops.zig");
 const rotate_mod = @import("loop_rotate.zig");
 const profile_mod = @import("../core/profile.zig");
 
@@ -411,6 +414,28 @@ pub fn runProfiled(
             try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
         }
         m_rot.end(.opt_scalar);
+    }
+
+    // P6.R10: after every pass that reads divisions or loop sizes. LICM then moves the multipliers
+    // out of loops, and GVN shares them and the quotient of `/` and `%`.
+    {
+        const m_div = profile_mod.begin(profile);
+        var am = analysis_mod.AnalysisManager.init(allocator);
+        defer am.deinit();
+        for (mod.functions.items, 0..) |*func, f_idx| {
+            if (func.is_declaration) continue;
+            const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
+            var b = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+            if (!try div_const_mod.run(allocator, &am, mod, fid, target, .{ .minimal_size = level == .oz }, &b)) continue;
+            changed[f_idx] = true;
+            metrics.any_changed = true;
+            _ = try loops_mod.runLicm(allocator, &am, mod, fid, &b, remarks);
+            _ = try gvn_mod.run(allocator, &am, mod, fid, &b, remarks);
+            _ = try dce_mod.run(allocator, &am, mod, fid, &b, remarks);
+            am.invalidateFunc(fid, .{});
+            try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
+        }
+        m_div.end(.opt_scalar);
     }
 
     // P6.R3: last, so that no later pass moves the operations back in front of the calls.

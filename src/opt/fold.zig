@@ -488,17 +488,14 @@ fn noLookup(_: void, _: ids.ValueId) ?RuntimeValue {
     return null;
 }
 
-fn lookupConstInstMap(func: *const module_mod.Function, vid: ids.ValueId) ?RuntimeValue {
+/// The value of a `bool` constant instruction.
+fn boolConstOf(func: *const module_mod.Function, vid: ids.ValueId) ?bool {
     const v = func.values.items[vid.toIndex().?];
     if (v.def != .inst_result) return null;
-    const inst_id = v.def.inst_result.inst;
-    const i_idx = inst_id.toIndex().?;
-    const inst = func.insts.items[i_idx];
-    if (!inst.alive) return null;
-    if (opcodes.fromId(inst.opcode) != .const_op) return null;
-    const rich = func.instRichOperands(inst_id) orelse return null;
-    if (rich.len != 1 or rich[0] != .literal) return null;
-    return value_mod.fromLiteralForTarget(rich[0].literal, inst.ty, &func.values.items[vid.toIndex().?].ty, 64) catch unreachable;
+    const inst = func.insts.items[v.def.inst_result.inst.toIndex().?];
+    if (!inst.alive or opcodes.fromId(inst.opcode) != .const_op) return null;
+    const rich = func.instRichOperands(v.def.inst_result.inst) orelse return null;
+    return if (rich.len == 1 and rich[0] == .literal and rich[0].literal == .boolean) rich[0].literal.boolean else null;
 }
 
 /// Bit-exact scalar algebraic peepholes (`x+0`, `x-0`, `x-x`, `x*1`, `x*0`, `x&0`, `x&-1`, `x&x`,
@@ -580,6 +577,16 @@ pub fn runPeepholes(
 
             // 2. Select algebraic simplification: select c, x, x -> x
             if (hop == .select and ops.len == 3) {
+                // `select` of a constant condition is one of its arms.
+                if (ops[0] == .value) if (boolConstOf(func, ops[0].value)) |cond| {
+                    const arm = ops[if (cond) 1 else 2];
+                    if (arm == .value and budget.consumeRewrite(1)) {
+                        _ = use_def_mod.replaceAllUses(func, res_val, arm.value);
+                        func.insts.items[i_idx].alive = false;
+                        any_changed = true;
+                        continue;
+                    }
+                };
                 if (ops[1] == .value and ops[2] == .value and ids.ValueId.eql(ops[1].value, ops[2].value)) {
                     if (budget.consumeRewrite(1)) {
                         _ = use_def_mod.replaceAllUses(func, res_val, ops[1].value);

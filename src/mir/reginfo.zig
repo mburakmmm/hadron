@@ -160,3 +160,15 @@ test "register info keeps AArch64 sets and describes SysV/Win64 x86-64" {
     try std.testing.expect(!sysv.isAllocatable(.fp, 15) and sysv.isAllocatable(.fp, 12));
     try std.testing.expect(win.caller_saved_fp == 0x3f and sysv.caller_saved_fp == 0xffff);
 }
+
+test "every allocatable register is either preserved by a callee or clobbered by a call" {
+    const targets = [_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows };
+    for (targets) |t| {
+        for ([_]RegInfo{ RegInfo.forTarget(t), RegInfo.forTargetTwoScratch(t), RegInfo.forTargetManyScratch(t) }) |ri| {
+            try std.testing.expectEqual(@as(u32, 0), ri.alloc_gpr & ~(ri.callee_gpr | ri.caller_saved_gpr));
+            try std.testing.expectEqual(@as(u32, 0), ri.alloc_fp & ~(ri.callee_fp | ri.caller_saved_fp));
+            try std.testing.expectEqual(@as(u32, 0), ri.callee_gpr & ri.caller_saved_gpr);
+            try std.testing.expectEqual(@as(u32, 0), ri.callee_fp & ri.caller_saved_fp);
+        }
+    }
+}

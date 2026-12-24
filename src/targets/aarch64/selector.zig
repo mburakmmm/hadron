@@ -325,6 +325,8 @@ pub const AArch64Op = enum(u16) {
     alu_shift64,
     /// `[def, use n, use m]`: `umulh xd, xn, xm` (high 64 bits of the unsigned 128-bit product).
     umulh64,
+    /// `[def, use n, use m]`: `smulh xd, xn, xm` (high 64 bits of the signed product).
+    smulh64,
     /// `[def, use n, use count, imm ShiftImmKind]`: `lslv/lsrv/asrv xd, xn, xm` without the HIR
     /// range trap; the hardware uses count mod 64 (i128 expansion, range checked once).
     shiftv64,
@@ -1336,6 +1338,11 @@ pub fn selectFunction(
                 pending_canon = null;
             }
             const fold = pairs.roots.get(@intCast(inst_id.toIndex().?));
+            if (fold) |m| if (m.kind == .mulhi) {
+                const b = if (m.b.isValid()) val_to_vreg[m.b.toIndex().?] else try const64(&mfunc, cur_mblk, m.b_const);
+                try op3_64(&mfunc, cur_mblk, if (m.signed) .smulh64 else .umulh64, val_to_vreg[results[0].toIndex().?], val_to_vreg[m.a.toIndex().?], b);
+                continue;
+            };
             if (fold) |m| if (m.kind != .fp_wide and m.kind != .fp_narrow) {
                 const dst = val_to_vreg[results[0].toIndex().?];
                 const va = val_to_vreg[m.a.toIndex().?];
@@ -1359,7 +1366,7 @@ pub fn selectFunction(
                         _ = try mfunc.appendInst(cur_mblk, targetInst(.vmulpair, false), &.{ d, vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), t, flags });
                     },
                     .dot8 => _ = try mfunc.appendInst(cur_mblk, targetInst(.vdot, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), vregUse(val_to_vreg[m.acc.toIndex().?], .vec128), immOp(@intFromBool(m.signed)) }),
-                    .fp_wide, .fp_narrow => unreachable,
+                    .fp_wide, .fp_narrow, .mulhi => unreachable,
                 }
                 continue;
             };

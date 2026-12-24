@@ -77,11 +77,12 @@ pub fn isCalleeSavedFp(idx: u8) bool {
     return idx >= 8 and idx <= 15;
 }
 
+/// Includes x18: no ABI preserves it across a call, and AAPCS64 Linux lets a callee use it.
 pub const caller_saved_gpr_mask: u32 = blk: {
     var mask: u32 = 0;
     var i: u5 = 0;
-    while (i <= 15) : (i += 1) mask |= (@as(u32, 1) << i);
-    mask |= (@as(u32, 1) << 16) | (@as(u32, 1) << 17) | (@as(u32, 1) << 30);
+    while (i <= 18) : (i += 1) mask |= (@as(u32, 1) << i);
+    mask |= (@as(u32, 1) << 30);
     break :blk mask;
 };
 

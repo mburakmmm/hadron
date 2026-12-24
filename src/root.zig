@@ -104,6 +104,7 @@ pub const opt = struct {
     pub const inliner = @import("opt/inliner.zig");
     pub const recursion = @import("opt/recursion.zig");
     pub const call_sink = @import("opt/call_sink.zig");
+    pub const div_const = @import("opt/div_const.zig");
     pub const loops = @import("opt/loops.zig");
     pub const egraph = @import("opt/egraph.zig");
     pub const expand = @import("opt/expand.zig");

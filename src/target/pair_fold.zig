@@ -21,6 +21,8 @@
 //! - `fp_narrow`: two `fptrunc.vec<2, f32>` joined by a `shuffle`              AArch64 `fcvtn`, `fcvtn2`;
 //!                                                                            x86-64 `cvtpd2ps`
 //! The last two have no plain form: no register class holds a `vec<2, f32>`.
+//! - `mulhi` (P6.R10): `trunc.i64 (lshr.i128 (mul.i128 (ext a), (ext b)), 64)`, both `zext` or both
+//!                `sext` of 64-bit values: AArch64 `umulh`/`smulh`, x86-64 one-operand `mul`/`imul`
 //! Instructions that only feed a match are not selected. Without a match the plain operations are.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
@@ -31,7 +33,7 @@ const addr_fold = @import("addr_fold.zig");
 
 const Func = module_mod.Function;
 
-pub const Kind = enum { pair, mulpair, dot8, fp_wide, fp_narrow };
+pub const Kind = enum { pair, mulpair, dot8, fp_wide, fp_narrow, mulhi };
 
 pub const Match = struct {
     kind: Kind,
@@ -45,6 +47,8 @@ pub const Match = struct {
     acc: ids.ValueId = .invalid,
     /// `fp_wide`: the upper two lanes.
     high: bool = false,
+    /// `mulhi`: the second factor when it is a constant without a 64-bit register; `b` is invalid.
+    b_const: u64 = 0,
     /// `fp_narrow`: the two converted halves, which have no register of their own.
     halves: [2]ids.ValueId = .{ .invalid, .invalid },
 };
@@ -318,7 +322,51 @@ const Matcher = struct {
         return .{ .kind = .fp_narrow, .signed = false, .bits = 64, .a = src[0], .b = src[1], .halves = s.ops };
     }
 
+    /// One factor of a `mulhi`: a 64-bit value extended to 128 bits, or a constant.
+    fn factor(self: Matcher, op: module_mod.Operand, sign: bool) ?union(enum) { reg: ids.ValueId, int: u64 } {
+        if (addr_fold.intConstOf(self.func, op)) |c| {
+            const fits = if (sign) c == @as(i64, @truncate(c)) else c >= 0 and c <= std.math.maxInt(u64);
+            return if (fits) .{ .int = @truncate(@as(u128, @bitCast(c))) } else null;
+        }
+        const d = self.def(op.value) orelse return null;
+        if (d.op != (if (sign) opcodes.Opcode.sext else .zext) or d.n != 1 or d.ops[0] != .value) return null;
+        const from = self.pool.get(self.func.values.items[d.ops[0].value.toIndex().?].ty) orelse return null;
+        return if (from == .i64) .{ .reg = d.ops[0].value } else null;
+    }
+
+    fn mulHigh(self: Matcher, v: ids.ValueId) ?Match {
+        if ((self.pool.get(self.func.values.items[v.toIndex().?].ty) orelse return null) != .i64) return null;
+        const t = self.def(v) orelse return null;
+        if (t.op != .trunc or t.n != 1 or t.ops[0] != .value) return null;
+        const h = self.def(t.ops[0].value) orelse return null;
+        if ((h.op != .lshr and h.op != .ashr) or h.n != 2 or h.ops[0] != .value or addr_fold.intConstOf(self.func, h.ops[1]) != 64) return null;
+        const p = self.def(h.ops[0].value) orelse return null;
+        if (p.op != .mul or p.n != 2) return null;
+        for ([_]bool{ false, true }) |sign| {
+            const x = self.factor(p.ops[0], sign) orelse continue;
+            const y = self.factor(p.ops[1], sign) orelse continue;
+            var out: Match = .{ .kind = .mulhi, .signed = sign, .bits = 64, .a = .invalid };
+            switch (x) {
+                .reg => |a| {
+                    out.a = a;
+                    switch (y) {
+                        .reg => |b| out.b = b,
+                        .int => |c| out.b_const = c,
+                    }
+                },
+                .int => |c| {
+                    if (y != .reg) return null;
+                    out.a = y.reg;
+                    out.b_const = c;
+                },
+            }
+            return out;
+        }
+        return null;
+    }
+
     fn root(self: Matcher, v: ids.ValueId, isa: Isa) ?Match {
+        if (self.def(v)) |d| if (d.op == .trunc) return self.mulHigh(v);
         if (self.fpWide(v) orelse self.fpNarrow(v)) |m| return m;
         switch (isa) {
             .x86_64 => return self.asMaddwd(self.mulpair(v) orelse self.pair(v) orelse return null),
@@ -340,7 +388,7 @@ const Matcher = struct {
 /// True for the pure operations a match is made of.
 fn removable(op: opcodes.Opcode) bool {
     return switch (op) {
-        .add, .mul, .shl, .ashr, .lshr, .bit_and, .bitcast, .splat, .const_op, .shuffle, .fptrunc => true,
+        .add, .mul, .shl, .ashr, .lshr, .bit_and, .bitcast, .splat, .const_op, .shuffle, .fptrunc, .zext, .sext => true,
         else => false,
     };
 }
@@ -368,7 +416,7 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
             const inst = func.insts.items[ii];
             if (!inst.alive or folds.skip.contains(ii)) continue;
             switch (opcodes.fromId(inst.opcode) orelse continue) {
-                .add, .fpext, .shuffle => {},
+                .add, .fpext, .shuffle, .trunc => {},
                 else => continue,
             }
             const res = (func.instResults(iid) orelse continue)[0];

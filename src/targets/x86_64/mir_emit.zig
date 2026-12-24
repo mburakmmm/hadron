@@ -709,6 +709,15 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             try xb.movGpr(.w64, lo, .rax);
             try xb.movGpr(.w64, hi, .rdx);
         },
+        .mul_high => {
+            // Both factors are read before rdx is written; either may sit in rax or rdx.
+            const a = try gpr(ops[1]);
+            const b = try gpr(ops[2]);
+            const other = if (b == .rax) a else b;
+            if (a != .rax and b != .rax) try xb.movGpr(.w64, .rax, a);
+            if (immOf(ops[3]) != 0) try xb.imulWideGpr(.w64, other) else try xb.mulGpr(.w64, other);
+            if (try gpr(ops[0]) != .rdx) return error.UnsupportedInstruction;
+        },
         .divrem => {
             const kind: isel.DivKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3])))));
             const signed = kind == .sdiv or kind == .srem;

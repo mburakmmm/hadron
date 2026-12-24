@@ -75,7 +75,11 @@ pub fn runO1(
             if (try sccp_mod.run(allocator, &am, mod, fid, target, &budget, remarks)) round_changed = true;
             if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
             if (try fold_mod.runPeepholes(allocator, mod, fid, target, &budget, remarks)) round_changed = true;
-            if (try known_bits_mod.simplifyKnownComparisons(allocator, &am, mod, fid, target, &budget, remarks)) round_changed = true;
+            if (try known_bits_mod.simplifyKnownComparisons(allocator, &am, mod, fid, target, &budget, remarks)) {
+                round_changed = true;
+                // This may be the last round: a `select` of such a comparison goes away now.
+                _ = try fold_mod.runPeepholes(allocator, mod, fid, target, &budget, remarks);
+            }
             if (try mem_opt_mod.run(allocator, &am, mod, fid, target, &budget, remarks)) round_changed = true;
             if (try loops_mod.runIndVarSimplify(allocator, &am, mod, fid, target, &budget, remarks)) round_changed = true;
             if (try loops_mod.runLicm(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;

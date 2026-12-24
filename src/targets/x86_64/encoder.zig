@@ -457,6 +457,14 @@ pub const X64Buffer = struct {
         try self.emitModRmReg(4, d);
     }
 
+    /// Signed `imul r/m`: rdx:rax = rax * src.
+    pub fn imulWideGpr(self: *X64Buffer, w: Width, src: abi.Gpr) !void {
+        const d = @backingInt(src);
+        try self.emitRex(w == .w64, 0, 0, d, false);
+        try self.emitByte(0xf7);
+        try self.emitModRmReg(5, d);
+    }
+
     pub fn imulGpr(self: *X64Buffer, w: Width, dst: abi.Gpr, src: abi.Gpr) !void {
         const d = @backingInt(dst);
         const s = @backingInt(src);
@@ -1376,6 +1384,15 @@ pub const X64Buffer = struct {
         try self.emitByte(0x77);
     }
 };
+
+test "one-operand multiplications verified against clang/objdump" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.mulGpr(.w64, .rcx); // 48 f7 e1
+    try xb.imulWideGpr(.w64, .rcx); // 48 f7 e9
+    try xb.imulWideGpr(.w64, .r12); // 49 f7 ec
+    try std.testing.expectEqualSlices(u8, &.{ 0x48, 0xf7, 0xe1, 0x48, 0xf7, 0xe9, 0x49, 0xf7, 0xec }, xb.bytes.items);
+}
 
 test "x86-64 binary instruction-byte goldens verified against clang/objdump" {
     var xb = X64Buffer.init(std.testing.allocator);
