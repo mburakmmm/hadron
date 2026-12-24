@@ -709,6 +709,26 @@ pub const ValueFacts = struct {
                             fact = transferAddSub(true, fa, fb);
                         }
                     },
+                    .mul => {
+                        if (ops.len >= 2) {
+                            const fa = out.resolveOperandFact(mod, target, ops[0], r0_ty).?;
+                            const fb = out.resolveOperandFact(mod, target, ops[1], r0_ty).?;
+                            const hi = @as(u128, fa.range.umax) * fb.range.umax;
+                            if (hi <= widthMask(r_width)) {
+                                fact.range.umin = fa.range.umin * fb.range.umin;
+                                fact.range.umax = @intCast(hi);
+                                fact.finalize();
+                            }
+                        }
+                    },
+                    .udiv => {
+                        if (ops.len >= 2) {
+                            const fa = out.resolveOperandFact(mod, target, ops[0], r0_ty).?;
+                            const fb = out.resolveOperandFact(mod, target, ops[1], r0_ty).?;
+                            fact.range.umax = fa.range.umax / @max(fb.range.umin, 1);
+                            fact.finalize();
+                        }
+                    },
                     .urem => {
                         if (ops.len >= 2) {
                             const fa = out.resolveOperandFact(mod, target, ops[0], r0_ty).?;

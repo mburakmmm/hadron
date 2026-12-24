@@ -1,0 +1,2498 @@
+; P6.R11: shifts with an amount in range, matrix rows, short loops (generated file).
+hir 0.1
+module @short_loops
+
+func @s_shl_8_0(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = and %n, 7
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_8_1(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = and 3, %n
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_8_2(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = urem %n, 5
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_8_3(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_8_0(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = and %n, 7
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_8_1(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = and 3, %n
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_8_2(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = urem %n, 5
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_8_3(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_8_0(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = and %n, 7
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_8_1(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = and 3, %n
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_8_2(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = urem %n, 5
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_8_3(%x: i8 [zeroext], %n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @one_8(%n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %m = and %n, 7
+    %r = shl 1, %m
+    ret %r
+}
+func @s_shl_16_0(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = and %n, 15
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_16_1(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = and 7, %n
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_16_2(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = urem %n, 13
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_16_3(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_16_0(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = and %n, 15
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_16_1(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = and 7, %n
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_16_2(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = urem %n, 13
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_16_3(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_16_0(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = and %n, 15
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_16_1(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = and 7, %n
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_16_2(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = urem %n, 13
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_16_3(%x: i16 [zeroext], %n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @one_16(%n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %m = and %n, 15
+    %r = shl 1, %m
+    ret %r
+}
+func @s_shl_32_0(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = and %n, 31
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_32_1(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = and 15, %n
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_32_2(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = urem %n, 29
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_32_3(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_32_0(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = and %n, 31
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_32_1(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = and 15, %n
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_32_2(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = urem %n, 29
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_32_3(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_32_0(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = and %n, 31
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_32_1(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = and 15, %n
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_32_2(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = urem %n, 29
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_32_3(%x: i32, %n: i32) -> i32 [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @one_32(%n: i32) -> i32 [cc(c), export] {
+entry:
+    %m = and %n, 31
+    %r = shl 1, %m
+    ret %r
+}
+func @s_shl_64_0(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = and %n, 63
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_64_1(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = and 31, %n
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_64_2(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = urem %n, 61
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_shl_64_3(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = shl %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_64_0(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = and %n, 63
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_64_1(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = and 31, %n
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_64_2(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = urem %n, 61
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_lshr_64_3(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = lshr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_64_0(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = and %n, 63
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_64_1(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = and 31, %n
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_64_2(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = urem %n, 61
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @s_ashr_64_3(%x: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %h = and %n, 3
+    %m = add %h, 2
+    %r = ashr %x, %m
+    %q = xor %r, %m
+    ret %q
+}
+func @one_64(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %m = and %n, 63
+    %r = shl 1, %m
+    ret %r
+}
+func @muls_8(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %s0 = mul %x, 0
+    %a0 = mul %x, 1
+    %b0 = xor %s0, %a0
+    %s1 = rotl %b0, 3
+    %a1 = mul %x, 2
+    %b1 = xor %s1, %a1
+    %s2 = rotl %b1, 3
+    %a2 = mul %x, 3
+    %b2 = xor %s2, %a2
+    %s3 = rotl %b2, 3
+    %a3 = mul %x, 4
+    %b3 = xor %s3, %a3
+    %s4 = rotl %b3, 3
+    %a4 = mul %x, 5
+    %b4 = xor %s4, %a4
+    %s5 = rotl %b4, 3
+    %a5 = mul %x, 7
+    %b5 = xor %s5, %a5
+    %s6 = rotl %b5, 3
+    %a6 = mul %x, 9
+    %b6 = xor %s6, %a6
+    %s7 = rotl %b6, 3
+    %a7 = mul %x, 13
+    %b7 = xor %s7, %a7
+    %s8 = rotl %b7, 3
+    %a8 = mul %x, 64
+    %b8 = xor %s8, %a8
+    %s9 = rotl %b8, 3
+    %a9 = mul %x, 100
+    %b9 = xor %s9, %a9
+    %s10 = rotl %b9, 3
+    %a10 = mul %x, 127
+    %b10 = xor %s10, %a10
+    %s11 = rotl %b10, 3
+    %a11 = mul %x, -1
+    %b11 = xor %s11, %a11
+    %s12 = rotl %b11, 3
+    %a12 = mul %x, -2
+    %b12 = xor %s12, %a12
+    %s13 = rotl %b12, 3
+    %a13 = mul %x, -3
+    %b13 = xor %s13, %a13
+    %s14 = rotl %b13, 3
+    %a14 = mul %x, -5
+    %b14 = xor %s14, %a14
+    %s15 = rotl %b14, 3
+    %a15 = mul %x, -128
+    %b15 = xor %s15, %a15
+    %s16 = rotl %b15, 3
+    ret %s16
+}
+func @range_8_0(%n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %h = and %n, 7
+    %m = mul %h, 1
+    %c = icmp.ult %m, 8
+    %s = select %c, %m, 0
+    %r = shl 1, %s
+    %q = xor %r, %m
+    ret %q
+}
+func @range_8_1(%n: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+entry:
+    %h = udiv %n, 128
+    %m = mul %h, 3
+    %c = icmp.ult %m, 8
+    %s = select %c, %m, 0
+    %r = shl 1, %s
+    %q = xor %r, %m
+    ret %q
+}
+func @muls_16(%x: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %s0 = mul %x, 0
+    %a0 = mul %x, 1
+    %b0 = xor %s0, %a0
+    %s1 = rotl %b0, 3
+    %a1 = mul %x, 2
+    %b1 = xor %s1, %a1
+    %s2 = rotl %b1, 3
+    %a2 = mul %x, 3
+    %b2 = xor %s2, %a2
+    %s3 = rotl %b2, 3
+    %a3 = mul %x, 4
+    %b3 = xor %s3, %a3
+    %s4 = rotl %b3, 3
+    %a4 = mul %x, 5
+    %b4 = xor %s4, %a4
+    %s5 = rotl %b4, 3
+    %a5 = mul %x, 7
+    %b5 = xor %s5, %a5
+    %s6 = rotl %b5, 3
+    %a6 = mul %x, 9
+    %b6 = xor %s6, %a6
+    %s7 = rotl %b6, 3
+    %a7 = mul %x, 13
+    %b7 = xor %s7, %a7
+    %s8 = rotl %b7, 3
+    %a8 = mul %x, 64
+    %b8 = xor %s8, %a8
+    %s9 = rotl %b8, 3
+    %a9 = mul %x, 100
+    %b9 = xor %s9, %a9
+    %s10 = rotl %b9, 3
+    %a10 = mul %x, 127
+    %b10 = xor %s10, %a10
+    %s11 = rotl %b10, 3
+    %a11 = mul %x, 128
+    %b11 = xor %s11, %a11
+    %s12 = rotl %b11, 3
+    %a12 = mul %x, 129
+    %b12 = xor %s12, %a12
+    %s13 = rotl %b12, 3
+    %a13 = mul %x, 1000
+    %b13 = xor %s13, %a13
+    %s14 = rotl %b13, 3
+    %a14 = mul %x, 32767
+    %b14 = xor %s14, %a14
+    %s15 = rotl %b14, 3
+    %a15 = mul %x, -1
+    %b15 = xor %s15, %a15
+    %s16 = rotl %b15, 3
+    %a16 = mul %x, -2
+    %b16 = xor %s16, %a16
+    %s17 = rotl %b16, 3
+    %a17 = mul %x, -3
+    %b17 = xor %s17, %a17
+    %s18 = rotl %b17, 3
+    %a18 = mul %x, -5
+    %b18 = xor %s18, %a18
+    %s19 = rotl %b18, 3
+    %a19 = mul %x, -128
+    %b19 = xor %s19, %a19
+    %s20 = rotl %b19, 3
+    %a20 = mul %x, -129
+    %b20 = xor %s20, %a20
+    %s21 = rotl %b20, 3
+    ret %s21
+}
+func @range_16_0(%n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %h = and %n, 7
+    %m = mul %h, 2
+    %c = icmp.ult %m, 16
+    %s = select %c, %m, 0
+    %r = shl 1, %s
+    %q = xor %r, %m
+    ret %q
+}
+func @range_16_1(%n: i16 [zeroext]) -> i16 [zeroext] [cc(c), export] {
+entry:
+    %h = udiv %n, 16384
+    %m = mul %h, 3
+    %c = icmp.ult %m, 16
+    %s = select %c, %m, 0
+    %r = shl 1, %s
+    %q = xor %r, %m
+    ret %q
+}
+func @muls_32(%x: i32) -> i32 [cc(c), export] {
+entry:
+    %s0 = mul %x, 0
+    %a0 = mul %x, 1
+    %b0 = xor %s0, %a0
+    %s1 = rotl %b0, 3
+    %a1 = mul %x, 2
+    %b1 = xor %s1, %a1
+    %s2 = rotl %b1, 3
+    %a2 = mul %x, 3
+    %b2 = xor %s2, %a2
+    %s3 = rotl %b2, 3
+    %a3 = mul %x, 4
+    %b3 = xor %s3, %a3
+    %s4 = rotl %b3, 3
+    %a4 = mul %x, 5
+    %b4 = xor %s4, %a4
+    %s5 = rotl %b4, 3
+    %a5 = mul %x, 7
+    %b5 = xor %s5, %a5
+    %s6 = rotl %b5, 3
+    %a6 = mul %x, 9
+    %b6 = xor %s6, %a6
+    %s7 = rotl %b6, 3
+    %a7 = mul %x, 13
+    %b7 = xor %s7, %a7
+    %s8 = rotl %b7, 3
+    %a8 = mul %x, 64
+    %b8 = xor %s8, %a8
+    %s9 = rotl %b8, 3
+    %a9 = mul %x, 100
+    %b9 = xor %s9, %a9
+    %s10 = rotl %b9, 3
+    %a10 = mul %x, 127
+    %b10 = xor %s10, %a10
+    %s11 = rotl %b10, 3
+    %a11 = mul %x, 128
+    %b11 = xor %s11, %a11
+    %s12 = rotl %b11, 3
+    %a12 = mul %x, 129
+    %b12 = xor %s12, %a12
+    %s13 = rotl %b12, 3
+    %a13 = mul %x, 1000
+    %b13 = xor %s13, %a13
+    %s14 = rotl %b13, 3
+    %a14 = mul %x, 32767
+    %b14 = xor %s14, %a14
+    %s15 = rotl %b14, 3
+    %a15 = mul %x, 65536
+    %b15 = xor %s15, %a15
+    %s16 = rotl %b15, 3
+    %a16 = mul %x, 2147483647
+    %b16 = xor %s16, %a16
+    %s17 = rotl %b16, 3
+    %a17 = mul %x, -1
+    %b17 = xor %s17, %a17
+    %s18 = rotl %b17, 3
+    %a18 = mul %x, -2
+    %b18 = xor %s18, %a18
+    %s19 = rotl %b18, 3
+    %a19 = mul %x, -3
+    %b19 = xor %s19, %a19
+    %s20 = rotl %b19, 3
+    %a20 = mul %x, -5
+    %b20 = xor %s20, %a20
+    %s21 = rotl %b20, 3
+    %a21 = mul %x, -128
+    %b21 = xor %s21, %a21
+    %s22 = rotl %b21, 3
+    %a22 = mul %x, -129
+    %b22 = xor %s22, %a22
+    %s23 = rotl %b22, 3
+    %a23 = mul %x, -2147483648
+    %b23 = xor %s23, %a23
+    %s24 = rotl %b23, 3
+    ret %s24
+}
+func @range_32_0(%n: i32) -> i32 [cc(c), export] {
+entry:
+    %h = and %n, 7
+    %m = mul %h, 4
+    %c = icmp.ult %m, 32
+    %s = select %c, %m, 0
+    %r = shl 1, %s
+    %q = xor %r, %m
+    ret %q
+}
+func @range_32_1(%n: i32) -> i32 [cc(c), export] {
+entry:
+    %h = udiv %n, 536870912
+    %m = mul %h, 3
+    %c = icmp.ult %m, 32
+    %s = select %c, %m, 0
+    %r = shl 1, %s
+    %q = xor %r, %m
+    ret %q
+}
+func @muls_64(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %s0 = mul %x, 0
+    %a0 = mul %x, 1
+    %b0 = xor %s0, %a0
+    %s1 = rotl %b0, 3
+    %a1 = mul %x, 2
+    %b1 = xor %s1, %a1
+    %s2 = rotl %b1, 3
+    %a2 = mul %x, 3
+    %b2 = xor %s2, %a2
+    %s3 = rotl %b2, 3
+    %a3 = mul %x, 4
+    %b3 = xor %s3, %a3
+    %s4 = rotl %b3, 3
+    %a4 = mul %x, 5
+    %b4 = xor %s4, %a4
+    %s5 = rotl %b4, 3
+    %a5 = mul %x, 7
+    %b5 = xor %s5, %a5
+    %s6 = rotl %b5, 3
+    %a6 = mul %x, 9
+    %b6 = xor %s6, %a6
+    %s7 = rotl %b6, 3
+    %a7 = mul %x, 13
+    %b7 = xor %s7, %a7
+    %s8 = rotl %b7, 3
+    %a8 = mul %x, 64
+    %b8 = xor %s8, %a8
+    %s9 = rotl %b8, 3
+    %a9 = mul %x, 100
+    %b9 = xor %s9, %a9
+    %s10 = rotl %b9, 3
+    %a10 = mul %x, 127
+    %b10 = xor %s10, %a10
+    %s11 = rotl %b10, 3
+    %a11 = mul %x, 128
+    %b11 = xor %s11, %a11
+    %s12 = rotl %b11, 3
+    %a12 = mul %x, 129
+    %b12 = xor %s12, %a12
+    %s13 = rotl %b12, 3
+    %a13 = mul %x, 1000
+    %b13 = xor %s13, %a13
+    %s14 = rotl %b13, 3
+    %a14 = mul %x, 32767
+    %b14 = xor %s14, %a14
+    %s15 = rotl %b14, 3
+    %a15 = mul %x, 65536
+    %b15 = xor %s15, %a15
+    %s16 = rotl %b15, 3
+    %a16 = mul %x, 2147483647
+    %b16 = xor %s16, %a16
+    %s17 = rotl %b16, 3
+    %a17 = mul %x, 2147483648
+    %b17 = xor %s17, %a17
+    %s18 = rotl %b17, 3
+    %a18 = mul %x, 2147483649
+    %b18 = xor %s18, %a18
+    %s19 = rotl %b18, 3
+    %a19 = mul %x, 4294967297
+    %b19 = xor %s19, %a19
+    %s20 = rotl %b19, 3
+    %a20 = mul %x, 4611686018427387904
+    %b20 = xor %s20, %a20
+    %s21 = rotl %b20, 3
+    %a21 = mul %x, -1
+    %b21 = xor %s21, %a21
+    %s22 = rotl %b21, 3
+    %a22 = mul %x, -2
+    %b22 = xor %s22, %a22
+    %s23 = rotl %b22, 3
+    %a23 = mul %x, -3
+    %b23 = xor %s23, %a23
+    %s24 = rotl %b23, 3
+    %a24 = mul %x, -5
+    %b24 = xor %s24, %a24
+    %s25 = rotl %b24, 3
+    %a25 = mul %x, -128
+    %b25 = xor %s25, %a25
+    %s26 = rotl %b25, 3
+    %a26 = mul %x, -129
+    %b26 = xor %s26, %a26
+    %s27 = rotl %b26, 3
+    %a27 = mul %x, -2147483648
+    %b27 = xor %s27, %a27
+    %s28 = rotl %b27, 3
+    %a28 = mul %x, -2147483649
+    %b28 = xor %s28, %a28
+    %s29 = rotl %b28, 3
+    ret %s29
+}
+func @range_64_0(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %h = and %n, 7
+    %m = mul %h, 8
+    %c = icmp.ult %m, 64
+    %s = select %c, %m, 0
+    %r = shl 1, %s
+    %q = xor %r, %m
+    ret %q
+}
+func @range_64_1(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %h = udiv %n, 1152921504606846976
+    %m = mul %h, 3
+    %c = icmp.ult %m, 64
+    %s = select %c, %m, 0
+    %r = shl 1, %s
+    %q = xor %r, %m
+    ret %q
+}
+func @row_f64(%b: ptr, %r: isize, %c: isize, %lo: isize, %n: isize, %k: f64) -> void [cc(c), export] {
+entry:
+    jump lp(%lo)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = add %r, %i
+    %y = add %c, %i
+    %px = ptrindex.f64 %b, %x
+    %py = ptrindex.f64 %b, %y
+    %vx = load.f64 %px [align(8)]
+    %vy = load.f64 %py [align(8)]
+    %p = fmul %vy, %k
+    %s = fsub %vx, %p
+    store %px, %s [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+func @swap_f64(%b: ptr, %r: isize, %c: isize, %lo: isize, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(%lo)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = add %r, %i
+    %y = add %c, %i
+    %px = ptrindex.f64 %b, %x
+    %py = ptrindex.f64 %b, %y
+    %vx = load.f64 %px [align(8)]
+    %vy = load.f64 %py [align(8)]
+    store %px, %vy [align(8)]
+    store %py, %vx [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+func @copy_f64(%a: ptr, %b: ptr, %off: isize, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = add %off, %i
+    %pa = ptrindex.f64 %a, %x
+    %v = load.f64 %pa [align(8)]
+    %w = fadd %v, %v
+    %pb = ptrindex.f64 %b, %i
+    store %pb, %w [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+func @row_i32(%b: ptr, %r: isize, %c: isize, %lo: isize, %n: isize, %k: i32) -> void [cc(c), export] {
+entry:
+    jump lp(%lo)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = add %r, %i
+    %y = add %c, %i
+    %px = ptrindex.i32 %b, %x
+    %py = ptrindex.i32 %b, %y
+    %vx = load.i32 %px [align(4)]
+    %vy = load.i32 %py [align(4)]
+    %p = mul %vy, %k
+    %s = sub %vx, %p
+    store %px, %s [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+func @swap_i32(%b: ptr, %r: isize, %c: isize, %lo: isize, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(%lo)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = add %r, %i
+    %y = add %c, %i
+    %px = ptrindex.i32 %b, %x
+    %py = ptrindex.i32 %b, %y
+    %vx = load.i32 %px [align(4)]
+    %vy = load.i32 %py [align(4)]
+    store %px, %vy [align(4)]
+    store %py, %vx [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+func @copy_i32(%a: ptr, %b: ptr, %off: isize, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = add %off, %i
+    %pa = ptrindex.i32 %a, %x
+    %v = load.i32 %pa [align(4)]
+    %w = add %v, %v
+    %pb = ptrindex.i32 %b, %i
+    store %pb, %w [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+func @row_i8(%b: ptr, %r: isize, %c: isize, %lo: isize, %n: isize, %k: i8 [zeroext]) -> void [cc(c), export] {
+entry:
+    jump lp(%lo)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = add %r, %i
+    %y = add %c, %i
+    %px = ptrindex.i8 %b, %x
+    %py = ptrindex.i8 %b, %y
+    %vx = load.i8 %px [align(1)]
+    %vy = load.i8 %py [align(1)]
+    %p = mul %vy, %k
+    %s = sub %vx, %p
+    store %px, %s [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+func @swap_i8(%b: ptr, %r: isize, %c: isize, %lo: isize, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(%lo)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = add %r, %i
+    %y = add %c, %i
+    %px = ptrindex.i8 %b, %x
+    %py = ptrindex.i8 %b, %y
+    %vx = load.i8 %px [align(1)]
+    %vy = load.i8 %py [align(1)]
+    store %px, %vy [align(1)]
+    store %py, %vx [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+func @copy_i8(%a: ptr, %b: ptr, %off: isize, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = add %off, %i
+    %pa = ptrindex.i8 %a, %x
+    %v = load.i8 %pa [align(1)]
+    %w = add %v, %v
+    %pb = ptrindex.i8 %b, %i
+    store %pb, %w [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+func @lp_0_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 0
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_0_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 3
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_0_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, -2
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_1_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 1
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_1_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 4
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_1_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, -1
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_2_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 2
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_2_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 5
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_2_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 0
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_3_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 3
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_3_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 6
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_3_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 1
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_4_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 4
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_4_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 7
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_4_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 2
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_5_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 5
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_5_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 8
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_5_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 3
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_6_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 6
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_6_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 9
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_6_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 4
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_7_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 7
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_7_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 10
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_7_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 5
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_8_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 8
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_8_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 11
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_8_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 6
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_9_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 9
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_9_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 12
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_9_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 7
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_10_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 10
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_10_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 13
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_10_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 8
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_11_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 11
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_11_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 14
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_11_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 9
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_12_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 12
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_12_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 15
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_12_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 10
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_13_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 13
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_13_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_13_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 11
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_14_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 14
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_14_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 17
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_14_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 12
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_15_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 15
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_15_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 18
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_15_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 13
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_16_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_16_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 19
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_16_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 14
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_17_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 17
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_17_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 20
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_17_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 15
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_18_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 18
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_18_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 21
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_18_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_40_0(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 40
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_40_3(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(3, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 43
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @lp_40_m2(%p: ptr, %x: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(-2, %x, 7)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.slt %i, 38
+    branch %go, body, done
+body:
+    %d = sub 60, %i
+    %q = urem %a, %d
+    %w = and %q, 15
+    %wi = trunc.isize %w
+    %pp = ptrindex.i8 %p, %wi
+    %v = load.i8 %pp [align(1)]
+    %v1 = add %v, 1
+    store %pp, %v1 [align(1)]
+    %e = zext.i64 %v
+    %b1 = add %b, %e
+    %t = xor %a, %b1
+    %a1 = mul %t, 6364136223846793005
+    %i1 = add %i, 1
+    jump lp(%i1, %a1, %a)
+done:
+    %r = add %a, %b
+    %r1 = xor %r, %i
+    ret %r1
+}
+func @last(%x: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i64, %s: i64):
+    %go = icmp.ult %i, 5
+    branch %go, body, done(%s)
+body:
+    %d = sub %x, %i
+    %q = sdiv 5040, %d
+    %s1 = add %s, %q
+    %i1 = add %i, 1
+    jump lp(%i1, %s1)
+done(%r: i64):
+    ret %r
+}

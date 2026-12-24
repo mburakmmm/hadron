@@ -1343,7 +1343,7 @@ pub fn selectFunction(
                 try op3_64(&mfunc, cur_mblk, if (m.signed) .smulh64 else .umulh64, val_to_vreg[results[0].toIndex().?], val_to_vreg[m.a.toIndex().?], b);
                 continue;
             };
-            if (fold) |m| if (m.kind != .fp_wide and m.kind != .fp_narrow) {
+            if (fold) |m| if (m.kind != .fp_wide and m.kind != .fp_narrow and m.kind != .masked_shift) {
                 const dst = val_to_vreg[results[0].toIndex().?];
                 const va = val_to_vreg[m.a.toIndex().?];
                 const sz: encoder.VecSize = switch (m.bits) {
@@ -1366,7 +1366,7 @@ pub fn selectFunction(
                         _ = try mfunc.appendInst(cur_mblk, targetInst(.vmulpair, false), &.{ d, vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), t, flags });
                     },
                     .dot8 => _ = try mfunc.appendInst(cur_mblk, targetInst(.vdot, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), vregUse(val_to_vreg[m.acc.toIndex().?], .vec128), immOp(@intFromBool(m.signed)) }),
-                    .fp_wide, .fp_narrow, .mulhi => unreachable,
+                    .fp_wide, .fp_narrow, .mulhi, .masked_shift => unreachable,
                 }
                 continue;
             };
@@ -1388,7 +1388,7 @@ pub fn selectFunction(
                 }
             }
 
-            if (fold) |m| {
+            if (fold) |m| if (m.kind != .masked_shift) {
                 const dst = val_to_vreg[results[0].toIndex().?];
                 if (m.kind == .fp_wide) {
                     _ = try mfunc.appendInst(cur_mblk, targetInst(.vfcvtl, false), &.{ vregDef(dst, .vec128), vregUse(val_to_vreg[m.a.toIndex().?], .vec128), immOp(@intFromBool(m.high)) });
@@ -1398,7 +1398,7 @@ pub fn selectFunction(
                     _ = try mfunc.appendInst(cur_mblk, targetInst(.vfcvtn, false), &.{ d, vregUse(val_to_vreg[m.a.toIndex().?], .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128) });
                 }
                 continue;
-            }
+            };
 
             scratch_ops.clearRetainingCapacity();
             const ops: []const module_mod.Operand = if (func.instRichOperands(inst_id)) |rich|
@@ -1705,7 +1705,8 @@ pub fn selectFunction(
                         continue;
                     }
                     const raw_lhs = try materializeOperand(&mfunc, cur_mblk, ops[0], res_ty, val_to_vreg, &mod.types);
-                    const raw_rhs = try materializeOperand(&mfunc, cur_mblk, ops[1], res_ty, val_to_vreg, &mod.types);
+                    const in_range = fold != null and fold.?.kind == .masked_shift;
+                    const raw_rhs = if (in_range) val_to_vreg[fold.?.a.toIndex().?] else try materializeOperand(&mfunc, cur_mblk, ops[1], res_ty, val_to_vreg, &mod.types);
 
                     switch (hir_op) {
                         .add, .sub, .mul, .bit_and, .bit_or, .bit_xor => {
@@ -1767,11 +1768,12 @@ pub fn selectFunction(
                                 else => unreachable,
                             };
                             const out_v = if (bits == 8 or bits == 16) try mfunc.newVReg(.gpr32) else dst;
-                            _ = try mfunc.appendInst(cur_mblk, targetInst(aop, true), &.{
+                            // The last operand is the width to check the amount against; 0: no check.
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(aop, !in_range), &.{
                                 .{ .kind = .{ .reg = .{ .vreg = out_v } }, .role = .def, .constraint = .{ .any_in_class = rc } },
                                 .{ .kind = .{ .reg = .{ .vreg = lhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
                                 .{ .kind = .{ .reg = .{ .vreg = raw_rhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
-                                .{ .kind = .{ .imm_u64 = bits }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .imm_u64 = if (in_range) 0 else bits }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
                             });
                             if (bits == 8 or bits == 16) {
                                 const mask_op: AArch64Op = if (bits == 8) .uxtb32 else .uxth32;

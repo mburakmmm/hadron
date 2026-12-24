@@ -18,6 +18,8 @@ const recursion_mod = @import("recursion.zig");
 const loops_mod = @import("loops.zig");
 
 pub const O1Options = struct {
+    /// Functions to visit and verify, by index; the others are unchanged since the last gate (null = all).
+    only: ?[]const bool = null,
     max_rounds: u32 = 2,
     verify_after: bool = true,
     /// `WorkBudget.forOptLevel` tier for this run (O1 = 1; O2 policies may raise it).
@@ -70,6 +72,7 @@ pub fn runO1(
 
         for (mod.functions.items, 0..) |*func, f_idx| {
             if (func.is_declaration) continue;
+            if (opts.only) |only| if (!only[f_idx]) continue;
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
 
             if (try sccp_mod.run(allocator, &am, mod, fid, target, &budget, remarks)) round_changed = true;
@@ -103,7 +106,8 @@ pub fn runO1(
     if (opts.verify_after and !mod.isVerified()) {
         var diags = diag_mod.DiagnosticBag.init(allocator, mod.ctx.limits.max_diagnostics);
         defer diags.deinit();
-        verifier_mod.verify(mod, &diags, .{}) catch |err| switch (err) {
+        const res = if (opts.only) |only| verifier_mod.verifyChanged(mod, &diags, .{}, only) else verifier_mod.verify(mod, &diags, .{});
+        res catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.PostOptVerifyFailed,
         };

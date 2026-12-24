@@ -17,6 +17,27 @@ pub fn instOps(func: *const module_mod.Function, iid: ids.InstId, buf: []module_
     return buf[0..vals.len];
 }
 
+/// A shift amount that is below `bits` by construction: `and y, c` with `c < bits`.
+/// `y` is the amount to shift by when the machine takes it modulo `bits` (`c == bits - 1`).
+pub const MaskedAmount = struct { amount: ids.ValueId, y: ?ids.ValueId };
+
+pub fn maskedAmount(func: *const module_mod.Function, op: module_mod.Operand, bits: u16) ?MaskedAmount {
+    if (op != .value) return null;
+    const d = func.values.items[op.value.toIndex() orelse return null].def;
+    if (d != .inst_result) return null;
+    const inst = func.insts.items[d.inst_result.inst.toIndex().?];
+    if (!inst.alive or opcodes.fromId(inst.opcode) != .bit_and) return null;
+    var buf: [2]module_mod.Operand = undefined;
+    const ops = instOps(func, d.inst_result.inst, &buf) orelse return null;
+    if (ops.len != 2) return null;
+    for (0..2) |i| {
+        const c = intConstOf(func, ops[i]) orelse continue;
+        if (c < 0 or c >= bits) continue;
+        return .{ .amount = op.value, .y = if (c == bits - 1 and ops[1 - i] == .value) ops[1 - i].value else null };
+    }
+    return null;
+}
+
 /// Integer constant behind an operand: an integer literal, or a value defined by a live `const`
 /// with an integer literal.
 pub fn intConstOf(func: *const module_mod.Function, op: module_mod.Operand) ?i128 {

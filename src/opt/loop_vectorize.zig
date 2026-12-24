@@ -389,6 +389,12 @@ const Access = struct {
     pos: u32,
     mem: module_mod.MemAttrs,
     addr_res_ty: ids.TypeId,
+
+    /// The loop touches the same bytes through both accesses.
+    fn sameRange(a: Access, b: Access) bool {
+        const same_off = if (a.base_off) |x| (if (b.base_off) |y| ids.ValueId.eql(x, y) else false) else b.base_off == null;
+        return ids.ValueId.eql(a.base, b.base) and same_off and a.offset == b.offset and a.size == b.size;
+    }
 };
 
 const GuardPair = struct { a: u32, b: u32 };
@@ -445,6 +451,21 @@ const Plan = struct {
         if (elem_bits.* != 0 and elem_bits.* != bits) return false;
         elem_bits.* = bits;
         return true;
+    }
+
+    /// Requires the byte ranges of accesses `a` and `b` to be disjoint at run time.
+    fn addGuard(self: *Plan, ctx: *const Ctx, a: usize, b: usize) Error!?Reject {
+        if (!ctx.opts.allow_runtime_alias_guards) return .alias_unproven;
+        const x = self.accesses.items[a];
+        const y = self.accesses.items[b];
+        for (self.guards.items) |g| {
+            const p = self.accesses.items[g.a];
+            const q = self.accesses.items[g.b];
+            if ((p.sameRange(x) and q.sameRange(y)) or (p.sameRange(y) and q.sameRange(x))) return null;
+        }
+        if (self.guards.items.len >= ctx.opts.max_guard_pairs) return .too_many_guards;
+        try self.guards.append(ctx.allocator, .{ .a = @intCast(a), .b = @intCast(b) });
+        return null;
     }
 
     /// Lanes of the accumulator vector of `r`.
@@ -1214,10 +1235,8 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                     switch (ctx.aa.alias(lx, ly)) {
                         .no_alias => continue,
                         else => {
-                            if (x.base_off != null or y.base_off != null or x.reverse or y.reverse) return .alias_unproven;
-                            if (!ctx.opts.allow_runtime_alias_guards) return .alias_unproven;
-                            if (plan.guards.items.len >= ctx.opts.max_guard_pairs) return .too_many_guards;
-                            try plan.guards.append(ctx.allocator, .{ .a = @intCast(xi), .b = @intCast(yi) });
+                            if (x.reverse or y.reverse) return .alias_unproven;
+                            if (try plan.addGuard(ctx, xi, yi)) |rej| return rej;
                             continue;
                         },
                     }
@@ -1226,7 +1245,12 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
             if (x.reverse != y.reverse) return .dependence_distance;
             const same_bo = (x.base_off == null and y.base_off == null) or
                 (x.base_off != null and y.base_off != null and ids.ValueId.eql(x.base_off.?, y.base_off.?));
-            if (!same_bo) return .dependence_distance;
+            if (!same_bo) {
+                // Two rows of one matrix: the distance is known at run time only.
+                if (x.reverse) return .dependence_distance;
+                if (try plan.addGuard(ctx, xi, yi)) |rej| return rej;
+                continue;
+            }
             if (x.size != y.size) return .mixed_size_same_base;
             // Element e is touched by x at iteration e-ox and by y at e-oy. Within one vector chunk
             // all lanes of x execute before y, so a dependence with y's iteration strictly earlier
@@ -1458,7 +1482,36 @@ fn invariantVector(
 }
 
 /// Builds `<lane_base, lane_base + 1, ..., lane_base + vf - 1>` in the vector preheader.
-fn buildStepVec(vpre: *va.Builder, elem_ty: ids.TypeId, vec_ty: ids.TypeId, vf: u32, lane_base: i64) Error!ids.ValueId {
+fn buildStepVec(vpre: *va.Builder, target: target_mod.Target, elem_ty: ids.TypeId, vec_ty: ids.TypeId, vf: u32, lane_base: i64) Error!ids.ValueId {
+    // From 64-bit words instead of lane by lane.
+    const words = (va.elemSize(vpre.mod, target, vec_ty) orelse 0) / 8;
+    const per_word = if (words == 2 or words == 4) vf / words else 1;
+    if (per_word > 1 and per_word * words == vf and target.endian == .little) {
+        const i64_id = types.TypePool.i64_id;
+        const word_ty = try vpre.mod.types.internVec(@intCast(words), i64_id);
+        const bits: u6 = @intCast(64 / per_word);
+        const mask = (@as(u64, 1) << bits) - 1;
+        var v: [4]ids.ValueId = undefined;
+        for (v[0..words], 0..) |*o, w| {
+            var x: u64 = 0;
+            for (0..per_word) |l| x |= (@as(u64, @bitCast(lane_base + @as(i64, @intCast(w * per_word + l)))) & mask) << @intCast(l * bits);
+            o.* = try vpre.splat(word_ty, try vpre.constant(i64_id, .{ .int = @as(i64, @bitCast(x)) }));
+        }
+        // `shuffle` cannot trap, so LICM takes the constant out of an outer loop.
+        const join = struct {
+            fn f(b: *va.Builder, x: ids.ValueId, y: ids.ValueId, ty: ids.TypeId, lanes: []const u32) Error!ids.ValueId {
+                const start = b.func.shuffle_indices.items.len;
+                try b.func.shuffle_indices.appendSlice(b.allocator, lanes);
+                return b.value(.shuffle, types.TypePool.void_id, &.{ .{ .value = x }, .{ .value = y } }, ty, .{ .shuffle_mask = .{ .start = @intCast(start), .len = @intCast(lanes.len) } });
+            }
+        }.f;
+        const all = if (words == 2) try join(vpre, v[0], v[1], word_ty, &.{ 0, 3 }) else blk: {
+            const lo = try join(vpre, v[0], v[1], word_ty, &.{ 0, 5, 2, 7 });
+            const hi = try join(vpre, v[2], v[3], word_ty, &.{ 0, 5, 2, 7 });
+            break :blk try join(vpre, lo, hi, word_ty, &.{ 0, 1, 6, 7 });
+        };
+        return vpre.value(.bitcast, vec_ty, &.{.{ .value = all }}, vec_ty, .none);
+    }
     const c0 = try vpre.constant(elem_ty, .{ .int = lane_base });
     var v = try vpre.splat(vec_ty, c0);
     var lane: u32 = 1;
@@ -1927,7 +1980,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     if (plan.iv_direct_ty) |dty| {
         const vt = try mod.types.internVec(vf, dty);
         var info: IvVecInfo = .{ .dst_ty = dty, .vec_ty = vt, .steps = undefined };
-        for (0..ic) |u| info.steps[u] = try buildStepVec(&vpre, dty, vt, vf, @as(i64, @intCast(u)) * vf);
+        for (0..ic) |u| info.steps[u] = try buildStepVec(&vpre, ctx.target, dty, vt, vf, @as(i64, @intCast(u)) * vf);
         try iv_vec_map.put(allocator, .{ .op = null, .dst_ty = dty.raw() }, info);
     }
     var conv_it = plan.iv_convs.valueIterator();
@@ -1936,7 +1989,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
         if (iv_vec_map.contains(key)) continue;
         const vt = try mod.types.internVec(vf, cv.dst_ty);
         var info: IvVecInfo = .{ .dst_ty = cv.dst_ty, .vec_ty = vt, .steps = undefined };
-        for (0..ic) |u| info.steps[u] = try buildStepVec(&vpre, cv.dst_ty, vt, vf, @as(i64, @intCast(u)) * vf);
+        for (0..ic) |u| info.steps[u] = try buildStepVec(&vpre, ctx.target, cv.dst_ty, vt, vf, @as(i64, @intCast(u)) * vf);
         try iv_vec_map.put(allocator, key, info);
     }
 
@@ -2027,7 +2080,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
         };
         const bound_v: ids.ValueId = bound.value;
         // One `ptrtoint` per base and one byte range per (base, offset, size).
-        const RangeKey = struct { base: u32, offset: i64, size: u64 };
+        const RangeKey = struct { base: u32, base_off: ?u32, offset: i64, size: u64 };
         var addr_cache: std.AutoHashMapUnmanaged(u32, ids.ValueId) = .empty;
         defer addr_cache.deinit(allocator);
         var range_cache: std.AutoHashMapUnmanaged(RangeKey, [2]ids.ValueId) = .empty;
@@ -2038,7 +2091,12 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
             var starts: [2]ids.ValueId = undefined;
             var ends: [2]ids.ValueId = undefined;
             for (pair, 0..) |acc, pi| {
-                const key: RangeKey = .{ .base = @intCast(acc.base.toIndex().?), .offset = acc.offset, .size = acc.size };
+                const key: RangeKey = .{
+                    .base = @intCast(acc.base.toIndex().?),
+                    .base_off = if (acc.base_off) |o| @intCast(o.toIndex().?) else null,
+                    .offset = acc.offset,
+                    .size = acc.size,
+                };
                 if (range_cache.get(key)) |r| {
                     starts[pi] = r[0];
                     ends[pi] = r[1];
@@ -2049,8 +2107,12 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
                     try addr_cache.put(allocator, key.base, a);
                     break :blk a;
                 };
-                const lo_i = if (acc.offset == 0) init_v else try vpre.binop(.add, .{ .value = init_v }, .{ .literal = .{ .int = acc.offset } }, isz);
-                const hi_i = if (acc.offset == 0) bound_v else try vpre.binop(.add, .{ .value = bound_v }, .{ .literal = .{ .int = acc.offset } }, isz);
+                var lo_i = if (acc.offset == 0) init_v else try vpre.binop(.add, .{ .value = init_v }, .{ .literal = .{ .int = acc.offset } }, isz);
+                var hi_i = if (acc.offset == 0) bound_v else try vpre.binop(.add, .{ .value = bound_v }, .{ .literal = .{ .int = acc.offset } }, isz);
+                if (acc.base_off) |o| {
+                    lo_i = try vpre.binop(.add, .{ .value = lo_i }, .{ .value = o }, isz);
+                    hi_i = try vpre.binop(.add, .{ .value = hi_i }, .{ .value = o }, isz);
+                }
                 const lo_b = try vpre.binop(.mul, .{ .value = lo_i }, .{ .literal = .{ .int = @intCast(acc.size) } }, isz);
                 const hi_b = try vpre.binop(.mul, .{ .value = hi_i }, .{ .literal = .{ .int = @intCast(acc.size) } }, isz);
                 starts[pi] = try vpre.binop(.add, .{ .value = addr }, .{ .value = lo_b }, isz);

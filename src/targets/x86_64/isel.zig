@@ -223,6 +223,8 @@ pub const X86Op = enum(u16) {
     // `imm disp, use index, imm scale_log2` after their MemSize operand.
     /// [def dst, use a, imm AluKind (add/sub/and/or/xor), imm bits, imm i32 value]
     alu_imm,
+    /// [def dst, use a, imm bits, imm v]: product by a constant that fits a sign-extended imm32.
+    mul_imm,
     /// [def dst, use a, imm ShiftKind (shl/lshr/ashr/rotl/rotr), imm bits, imm amount]; the selector
     /// guarantees 0 < amount < bits, rotates only at 32/64 bits. No trap check, rcx is untouched.
     shift_imm,
@@ -1243,7 +1245,7 @@ pub fn selectFunction(
                 break :blk2 scratch_ops.items;
             };
 
-            if (fold) |m| {
+            if (fold) |m| if (m.kind != .masked_shift) {
                 const dst = val_to_vreg[results[0].toIndex().?];
                 switch (m.kind) {
                     .mulhi => {
@@ -1267,7 +1269,7 @@ pub fn selectFunction(
                     else => try selectMaddwd(&ctx, blk, m, results[0], &ones),
                 }
                 continue;
-            }
+            };
             if (try selectWide(&ctx, blk, features, hop, inst.ty, ops, results, extra)) continue;
             if (try selectVectorOrGap(&ctx, blk, features, hop, inst.ty, ops, results, extra)) continue;
 
@@ -1323,6 +1325,18 @@ pub fn selectFunction(
                         });
                         continue;
                     }
+                    // P6.R11: small constants stay immediates, powers of two too (`shl` measured no faster: P6.R1).
+                    if (kind == .mul) imm_blk: {
+                        const right = addr_fold.intConstOf(func, ops[1]);
+                        const c = right orelse addr_fold.intConstOf(func, ops[0]) orelse break :imm_blk;
+                        const x_op = if (right != null) ops[0] else ops[1];
+                        if (x_op != .value) break :imm_blk;
+                        const dst = def(val_to_vreg[results[0].toIndex().?], rc);
+                        const x = use(val_to_vreg[x_op.value.toIndex().?], rc);
+                        const v = std.math.cast(i32, addr_fold.signedAt(c, bits)) orelse break :imm_blk;
+                        _ = try mf.appendInst(blk, targetInst(.mul_imm), &.{ dst, x, imm(bits), imm(@bitCast(@as(i64, v))) });
+                        continue;
+                    }
                     const a = try ctx.operand(blk, ops[0], bits);
                     const b = try ctx.operand(blk, ops[1], bits);
                     _ = try mf.appendInst(blk, targetInst(.alu), &.{
@@ -1332,10 +1346,11 @@ pub fn selectFunction(
                 .shl, .lshr, .ashr, .rotl, .rotr => {
                     const bits = try ctx.valBits(results[0]);
                     if (bits == 1) return error.MirUnsupported;
+                    const in_range = fold != null and fold.?.kind == .masked_shift;
                     const kind: ShiftKind = switch (hop) {
-                        .shl => .shl,
-                        .lshr => .lshr,
-                        .ashr => .ashr,
+                        .shl => if (in_range) .shl_inrange else .shl,
+                        .lshr => if (in_range) .lshr_inrange else .lshr,
+                        .ashr => if (in_range) .ashr_inrange else .ashr,
                         .rotl => .rotl,
                         .rotr => .rotr,
                         else => unreachable,
@@ -1346,7 +1361,7 @@ pub fn selectFunction(
                     // unsigned, `shl`/`lshr`/`ashr` by >= width trap, rotates take the amount modulo
                     // the width). Out-of-range constants keep the checked register form, which traps;
                     // 8/16-bit rotates keep the `cl` form.
-                    if (!rot or bits >= 32) imm_blk: {
+                    if (!in_range and (!rot or bits >= 32)) imm_blk: {
                         var amt = maskedConst(addr_fold.intConstOf(func, ops[1]) orelse break :imm_blk, bits);
                         if (rot) amt %= bits;
                         if (amt >= bits) break :imm_blk;
@@ -1360,11 +1375,11 @@ pub fn selectFunction(
                         continue;
                     }
                     const a = try ctx.operand(blk, ops[0], bits);
-                    const c = try ctx.operand(blk, ops[1], bits);
+                    const c = if (in_range) val_to_vreg[fold.?.a.toIndex().?] else try ctx.operand(blk, ops[1], bits);
                     var mi = targetInst(.shift);
                     mi.clobber_gpr_mask = @as(u32, 1) << @backingInt(abi.Gpr.rcx);
                     mi.clobbers_flags = true;
-                    mi.has_side_effects = !rot; // out-of-range shift traps
+                    mi.has_side_effects = !rot and !in_range; // out-of-range shift traps
                     _ = try mf.appendInst(blk, mi, &.{
                         .{ .kind = .{ .reg = .{ .vreg = val_to_vreg[results[0].toIndex().?] } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = rc } },
                         use(a, rc),

@@ -784,10 +784,12 @@ fn emitTargetOp(
             const rhs = ops[2].kind.reg.preg;
             const bits: u32 = if (ops.len > 3) @intCast(ops[3].kind.imm_u64) else (if (is64) 64 else 32);
 
-            _ = try cb.emit(try encoder.cmpImm(w, rhs, bits));
-            const br_ok = try cb.emit(try encoder.bCond(.cc, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalBCond(cb, br_ok, .cc, cb.currentOffset());
+            if (bits != 0) {
+                _ = try cb.emit(try encoder.cmpImm(w, rhs, bits));
+                const br_ok = try cb.emit(try encoder.bCond(.cc, 0));
+                _ = try cb.emit(encoder.brk(1));
+                try patchLocalBCond(cb, br_ok, .cc, cb.currentOffset());
+            }
 
             const word = switch (aop) {
                 .lsl32, .lsl64 => try encoder.lslv(w, dst, lhs, rhs),

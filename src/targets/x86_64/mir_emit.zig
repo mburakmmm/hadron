@@ -984,6 +984,18 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             }
             try canon(xb, bits, dst);
         },
+        .mul_imm => {
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const bits = immOf(ops[2]);
+            const v: i32 = @intCast(@as(i64, @bitCast(immOf(ops[3]))));
+            if (bits == 64 and (v == 3 or v == 5 or v == 9)) {
+                try xb.leaMem(dst, a, .{ .reg = a, .scale = @intCast(@ctz(v - 1)) }, 0);
+            } else {
+                try xb.imulImm(width(bits), dst, a, v);
+                try canon(xb, bits, dst);
+            }
+        },
         .shift_imm => {
             const dst = try gpr(ops[0]);
             const a = try gpr(ops[1]);

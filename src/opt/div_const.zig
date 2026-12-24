@@ -173,10 +173,27 @@ fn divisionOf(mod: *const module_mod.Module, func: *const module_mod.Function, i
     return .{ .signed = signed, .rem = op == .srem or op == .urem, .x = ops[0].value, .ty = ty, .bits = bits, .d = d, .negative = negative };
 }
 
-fn hasDivision(mod: *const module_mod.Module, func: *const module_mod.Function, bid: ids.BlockId, target: target_mod.Target) bool {
+const Shift = struct { op: Op, x: Operand, amount: V, ty: Ty, bits: u8 };
+
+/// A shift whose amount is neither a constant nor masked to the width.
+fn shiftOf(mod: *const module_mod.Module, func: *const module_mod.Function, iid: ids.InstId, target: target_mod.Target) ?Shift {
+    const inst = func.insts.items[iid.toIndex().?];
+    if (!inst.alive) return null;
+    const op = opcodes.fromId(inst.opcode) orelse return null;
+    if (op != .shl and op != .lshr and op != .ashr) return null;
+    var buf: [2]Operand = undefined;
+    const ops = addr_fold.instOps(func, iid, &buf) orelse return null;
+    if (ops.len != 2 or ops[1] != .value or addr_fold.intConstOf(func, ops[1]) != null) return null;
+    const ty = func.values.items[(func.instResults(iid) orelse return null)[0].toIndex().?].ty;
+    const bits = typeBits(&mod.types, ty, target) orelse return null;
+    if (addr_fold.maskedAmount(func, ops[1], bits) != null) return null;
+    return .{ .op = op, .x = ops[0], .amount = ops[1].value, .ty = ty, .bits = bits };
+}
+
+fn hasWork(mod: *const module_mod.Module, func: *const module_mod.Function, bid: ids.BlockId, target: target_mod.Target) bool {
     const blk = &func.blocks.items[bid.toIndex().?];
     if (!blk.alive) return false;
-    for (blk.insts.items) |iid| if (divisionOf(mod, func, iid, target) != null) return true;
+    for (blk.insts.items) |iid| if (divisionOf(mod, func, iid, target) != null or shiftOf(mod, func, iid, target) != null) return true;
     return false;
 }
 
@@ -219,9 +236,9 @@ fn replace(r: *Rewriter, v: Division, range: known_bits.IntRange, cfg: Config) E
 pub fn run(allocator: std.mem.Allocator, am: *analysis_mod.AnalysisManager, mod: *module_mod.Module, fid: ids.FuncId, target: target_mod.Target, cfg: Config, budget: *budget_mod.WorkBudget) Error!bool {
     const func = &mod.functions.items[fid.toIndex() orelse return error.InvalidFunction];
     if (func.is_declaration) return false;
-    // The common case, no such division, costs one scan.
+    // The common case, no such instruction, costs one scan.
     const found = for (func.block_order.items) |bid| {
-        if (hasDivision(mod, func, bid, target)) break true;
+        if (hasWork(mod, func, bid, target)) break true;
     } else false;
     if (!found) return false;
 
@@ -237,7 +254,7 @@ pub fn run(allocator: std.mem.Allocator, am: *analysis_mod.AnalysisManager, mod:
     defer old.deinit(allocator);
     var changed = false;
     for (func.block_order.items) |bid| {
-        if (!hasDivision(mod, func, bid, target)) continue;
+        if (!hasWork(mod, func, bid, target)) continue;
         const blk = &func.blocks.items[bid.toIndex().?];
         r.block = bid;
         old.clearRetainingCapacity();
@@ -255,6 +272,18 @@ pub fn run(allocator: std.mem.Allocator, am: *analysis_mod.AnalysisManager, mod:
                     continue;
                 }
             }
+            // P6.R11: `and amount, width - 1` tells the selectors that the shift cannot trap; the
+            // replacement of `x % d` would no longer show it.
+            if (shiftOf(mod, func, iid, target)) |s| if (s.amount.toIndex().? < first_new) if (facts.get(s.amount)) |f| {
+                if (f.range.width == s.bits and f.range.umax < s.bits) {
+                    r.span = func.inst_spans.items[iid.toIndex().?];
+                    const amount = try r.imm(.bit_and, s.amount, s.bits - 1, s.ty);
+                    with[func.instResults(iid).?[0].toIndex().?] = try r.emit(s.op, &.{ s.x, .{ .value = amount } }, s.ty);
+                    func.insts.items[iid.toIndex().?].alive = false;
+                    changed = true;
+                    continue;
+                }
+            };
             try blk.insts.append(mod.ctx.allocator, iid);
         }
     }

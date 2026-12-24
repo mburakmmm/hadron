@@ -77,6 +77,7 @@ const X64SchedPolicy = struct {
         return switch (x) {
             .load => .{ .latency = cpu.load_lat, .mem = .load },
             .store => .{ .latency = cpu.store_lat, .mem = .store },
+            .mul_imm => .{ .latency = cpu.int_mul_lat },
             .alu => if (ops.len > 3 and ops[3].kind == .imm_u64 and ops[3].kind.imm_u64 == @backingInt(x64_isel.AluKind.mul))
                 .{ .latency = cpu.int_mul_lat }
             else

@@ -1628,7 +1628,7 @@ test "M05P/P4.4 IV-as-data and base+iv: legality, interpreter parity, and negati
         \\done:
         \\    ret
         \\}
-        \\func @base_off_alias_bad(%a: ptr, %b: ptr, %base: isize, %n: isize) -> void {
+        \\func @base_off_alias(%a: ptr, %b: ptr, %base: isize, %n: isize) -> void {
         \\entry:
         \\    jump lp(0)
         \\lp(%j: isize):
@@ -1645,7 +1645,7 @@ test "M05P/P4.4 IV-as-data and base+iv: legality, interpreter parity, and negati
         \\done:
         \\    ret
         \\}
-        \\func @base_off_mismatch_bad(%a: ptr, %b1: isize, %b2: isize, %n: isize) -> void {
+        \\func @base_off_mismatch(%a: ptr, %b1: isize, %b2: isize, %n: isize) -> void {
         \\entry:
         \\    jump lp(0)
         \\lp(%j: isize):
@@ -1729,7 +1729,7 @@ test "M05P/P4.4 IV-as-data and base+iv: legality, interpreter parity, and negati
         "missed: induction variable used as data",
         "missed: induction variable used as data",
         "missed: alias unproven and runtime guards disabled",
-        "missed: loop-carried dependence distance below vector factor",
+        "missed: alias unproven and runtime guards disabled",
     };
     var neg_mod = try parseVerified(&ctx, neg_src);
     defer neg_mod.deinit();
@@ -1738,10 +1738,15 @@ test "M05P/P4.4 IV-as-data and base+iv: legality, interpreter parity, and negati
         var rl_neg = budget_mod.RemarkLog.init(testing.allocator, 16);
         defer rl_neg.deinit();
         const fid: ids.FuncId = @fromBackingInt(@intCast(fi));
-        const n = try lv_mod.run(testing.allocator, &neg_mod, fid, tgt, cm, .{}, &b_neg, &rl_neg);
+        const n = try lv_mod.run(testing.allocator, &neg_mod, fid, tgt, cm, .{ .allow_runtime_alias_guards = false }, &b_neg, &rl_neg);
         try testing.expectEqual(@as(u32, 0), n);
         try testing.expect(rl_neg.items.items.len > 0);
         try testing.expectEqualStrings(want, rl_neg.items.items[0].reason);
+    }
+    // P6.R11: with runtime guards the last two vectorize (results: `tests/fixtures/short_loops.hir`).
+    for (3..5) |fi| {
+        const fid: ids.FuncId = @fromBackingInt(@intCast(fi));
+        try testing.expectEqual(@as(u32, 1), try lv_mod.run(testing.allocator, &neg_mod, fid, tgt, cm, .{}, &budget, null));
     }
 }
 

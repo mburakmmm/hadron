@@ -1,6 +1,7 @@
 const std = @import("std");
 const ids = @import("../core/ids.zig");
 const opcodes = @import("../hir/opcodes.zig");
+const addr_fold = @import("../target/addr_fold.zig");
 const module_mod = @import("../hir/module.zig");
 const types = @import("../hir/types.zig");
 
@@ -80,9 +81,9 @@ pub fn classifyInst(func: *const module_mod.Function, inst_id: ids.InstId) Effec
         .stackalloc => {
             flags.is_allocation = true;
         },
-        // HIR §4: a shift traps only when its amount is >= the width. A constant amount below
-        // the width of a scalar integer cannot trap (M05P/P4.1: lets DCE/LICM treat it as pure).
-        .shl, .lshr, .ashr => if (constShiftInRange(func, inst_id)) {
+        // HIR §4: a shift traps only when its amount is >= the width. An amount that is a
+        // constant or masked below the width of a scalar integer cannot trap (M05P/P4.1: lets DCE/LICM treat it as pure).
+        .shl, .lshr, .ashr => if (shiftInRange(func, inst_id)) {
             flags.may_trap = false;
         },
         .call, .call_indirect => {
@@ -127,7 +128,7 @@ fn minScalarIntBits(ty: ids.TypeId) ?u64 {
     return null;
 }
 
-fn constShiftInRange(func: *const module_mod.Function, inst_id: ids.InstId) bool {
+fn shiftInRange(func: *const module_mod.Function, inst_id: ids.InstId) bool {
     const res = func.instResults(inst_id) orelse return false;
     if (res.len != 1) return false;
     const width = minScalarIntBits(func.values.items[res[0].toIndex() orelse return false].ty) orelse return false;
@@ -139,23 +140,8 @@ fn constShiftInRange(func: *const module_mod.Function, inst_id: ids.InstId) bool
         if (plain.len != 2) return false;
         amount_op = .{ .value = plain[1] };
     } else return false;
-    const lit: module_mod.Literal = switch (amount_op) {
-        .literal => |l| l,
-        .value => |v| blk: {
-            const vd = func.values.items[v.toIndex() orelse return false];
-            if (vd.def != .inst_result) return false;
-            const d = vd.def.inst_result.inst;
-            const dinst = func.insts.items[d.toIndex().?];
-            if (!dinst.alive or opcodes.fromId(dinst.opcode) != .const_op) return false;
-            const rich = func.instRichOperands(d) orelse return false;
-            if (rich.len != 1 or rich[0] != .literal) return false;
-            break :blk rich[0].literal;
-        },
-    };
-    return switch (lit) {
-        .int => |x| x >= 0 and x < width,
-        else => false,
-    };
+    if (addr_fold.intConstOf(func, amount_op)) |x| return x >= 0 and x < width;
+    return addr_fold.maskedAmount(func, amount_op, @intCast(width)) != null;
 }
 
 test "M05P/P4.1 effects: constant in-range shifts cannot trap; out-of-range, variable and i8-wide ones may" {

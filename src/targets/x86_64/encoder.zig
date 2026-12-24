@@ -474,6 +474,19 @@ pub const X64Buffer = struct {
         try self.emitModRmReg(d, s);
     }
 
+    /// `imul dst, src, imm`.
+    pub fn imulImm(self: *X64Buffer, w: Width, dst: abi.Gpr, src: abi.Gpr, imm: i32) !void {
+        const d = @backingInt(dst);
+        const s = @backingInt(src);
+        const short = std.math.cast(i8, imm);
+        try self.emitRex(w == .w64, d, 0, s, false);
+        try self.emitByte(if (short != null) 0x6b else 0x69);
+        try self.emitModRmReg(d, s);
+        if (short) |b| return self.emitByte(@bitCast(b));
+        const raw: u32 = @bitCast(imm);
+        for (0..4) |k| try self.emitByte(@truncate(raw >> @intCast(8 * k)));
+    }
+
     pub fn negGpr(self: *X64Buffer, w: Width, dst: abi.Gpr) !void {
         const d = @backingInt(dst);
         try self.emitRex(w == .w64, 0, 0, d, false);
@@ -2016,4 +2029,13 @@ test "256-bit packed word and byte operations match clang" {
     try xb.vpint256(0xd5, .xmm1, .xmm2, .xmm3); // vpmullw
     try xb.vpint256(0xf5, .xmm1, .xmm2, .xmm3); // vpmaddwd
     try std.testing.expectEqualSlices(u8, &.{ 0xc5, 0xed, 0xfc, 0xcb, 0xc5, 0xed, 0xf9, 0xcb, 0xc5, 0xed, 0xd5, 0xcb, 0xc5, 0xed, 0xf5, 0xcb }, xb.bytes.items);
+}
+
+test "imul with an immediate" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.imulImm(.w64, .rdi, .rsi, 13); // 48 6b fe 0d
+    try xb.imulImm(.w32, .r10, .r9, 1000); // 45 69 d1 e8 03 00 00
+    try xb.imulImm(.w64, .rax, .r8, -129); // 49 69 c0 7f ff ff ff
+    try std.testing.expectEqualSlices(u8, &.{ 0x48, 0x6b, 0xfe, 0x0d, 0x45, 0x69, 0xd1, 0xe8, 0x03, 0, 0, 0x49, 0x69, 0xc0, 0x7f, 0xff, 0xff, 0xff }, xb.bytes.items);
 }

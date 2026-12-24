@@ -77,6 +77,9 @@ pub const LevelPolicy = struct {
     interleave: u32 = 1,
     /// O3 only (H06): bounded unrolling of counted scalar loops (factor 2-4, scalar remainder).
     unroll: bool = false,
+    /// P6.R11: loops that run at most 16 times and make at most this many instructions become
+    /// straight code (0 = none).
+    full_unroll_insts: u32 = 0,
     /// M05P/P4.1: loop strength reduction (pointer induction variables), after unrolling.
     lsr: bool = false,
     /// M05P/P6.R3: inline the partner of a mutually tail-recursive pair so that both become loops.
@@ -126,6 +129,7 @@ pub const LevelPolicy = struct {
                 .lsr = true,
                 .mutual_recursion = true,
                 .rotate_max_insts = 24,
+                .full_unroll_insts = 160,
             },
             .o3 => .{
                 .o1_rounds = 3,
@@ -149,6 +153,7 @@ pub const LevelPolicy = struct {
                 .lsr = true,
                 .mutual_recursion = true,
                 .rotate_max_insts = 24,
+                .full_unroll_insts = 256,
             },
             .os => .{
                 .o1_rounds = 2,
@@ -351,6 +356,34 @@ pub fn runProfiled(
         }
     }
 
+    if (policy.full_unroll_insts > 0) {
+        if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
+        const m_full = profile_mod.begin(profile);
+        var ub = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+        var n_full: u32 = 0;
+        const only = try allocator.alloc(bool, mod.functions.items.len);
+        defer allocator.free(only);
+        for (only, 0..) |*o, f_idx| {
+            o.* = false;
+            if (mod.functions.items[f_idx].is_declaration or ub.exhausted) continue;
+            const n = try unroll_mod.run(allocator, mod, f_idx, .{ .full_trip = 16, .max_unrolled_insts = policy.full_unroll_insts }, &vec_headers, &ub, remarks);
+            o.* = n > 0;
+            n_full += n;
+        }
+        metrics.total_rewrites += ub.rewrites;
+        m_full.end(.opt_unroll);
+        if (n_full > 0) {
+            metrics.any_changed = true;
+            metrics.loops_unrolled += n_full;
+            const m_clean = profile_mod.begin(profile);
+            try verifyOnly(allocator, mod, only);
+            const s3 = try o1_mod.runO1(allocator, mod, target, .{ .only = only, .max_rounds = 1, .budget_level = policy.budget_level, .enable_inline = false, .tail_recursion = null }, remarks);
+            m_clean.end(.opt_scalar);
+            metrics.rounds_executed += s3.rounds_executed;
+            metrics.total_rewrites += s3.rewrites;
+        }
+    }
+
     if (policy.unroll) {
         if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
         const m_unroll = profile_mod.begin(profile);
@@ -464,12 +497,7 @@ pub fn runProfiled(
     if (!mod.isVerified()) {
         const m = profile_mod.begin(profile);
         defer m.end(.opt_verify);
-        var diags = diag_mod.DiagnosticBag.init(allocator, mod.ctx.limits.max_diagnostics);
-        defer diags.deinit();
-        verifier_mod.verifyChanged(mod, &diags, .{}, changed) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.PostOptVerifyFailed,
-        };
+        try verifyOnly(allocator, mod, changed);
     }
 
     if (remarks) |rl| {
@@ -482,6 +510,16 @@ pub fn runProfiled(
     }
 
     return metrics;
+}
+
+/// Verifies the functions marked in `only`; the others are unchanged since the last gate.
+fn verifyOnly(allocator: std.mem.Allocator, mod: *module_mod.Module, only: []const bool) PipelineError!void {
+    var diags = diag_mod.DiagnosticBag.init(allocator, mod.ctx.limits.max_diagnostics);
+    defer diags.deinit();
+    verifier_mod.verifyChanged(mod, &diags, .{}, only) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.PostOptVerifyFailed,
+    };
 }
 
 fn verifyTimed(allocator: std.mem.Allocator, mod: *module_mod.Module, profile: ?*profile_mod.CompileProfile) PipelineError!void {

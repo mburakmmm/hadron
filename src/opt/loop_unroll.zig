@@ -18,6 +18,10 @@
 //! computed once in the preheader and the per-trip guard is one compare. Copies execute the body's
 //! instructions in their original order, so memory effects, traps, atomics and FP semantics are
 //! untouched: this only removes `U - 1` compare/branch pairs per `U` iterations.
+//!
+//! P6.R11 full unrolling (`Options.full_trip`): a loop whose first value and bound are constants and
+//! that runs `T` times becomes `T` copies of `B` in a row in front of `H`, whose test then fails.
+//! Constants reach every copy, so the scalar passes run again afterwards.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
 const module_mod = @import("../hir/module.zig");
@@ -38,6 +42,8 @@ pub const Options = struct {
     max_factor: u32 = 4,
     /// `factor * body instructions` stays within this bound.
     max_unrolled_insts: u32 = 64,
+    /// Only loops of a known trip count up to this one, replaced by straight code (0 = off).
+    full_trip: u32 = 0,
 };
 
 pub const Error = module_mod.ModuleError || error{OutOfMemory};
@@ -60,6 +66,7 @@ const Candidate = struct {
     signed: bool,
     bound: Operand,
     factor: u32,
+    full: bool = false,
 };
 
 fn terminator(func: *const module_mod.Function, bid: ids.BlockId) ?ids.InstId {
@@ -158,6 +165,15 @@ fn analyze(func: *const module_mod.Function, pool: *const types.TypePool, ud: *c
             else => {},
         }
     }
+    if (opts.full_trip != 0) {
+        const ic = va.constIntOperand(func, pre_args[ivk]) orelse return null;
+        const nc = va.constIntOperand(func, cmp_ops[1]) orelse return null;
+        // Negative numbers are large unsigned ones: not a short loop.
+        if (cmp_op == .icmp_ult and (ic < 0 or nc < 0)) return null;
+        const trip = @as(i128, nc) - ic;
+        if (trip < 1 or trip > opts.full_trip or trip * n_body > opts.max_unrolled_insts) return null;
+        return .{ .header = h, .body = b, .pre = pre, .pre_term = pre_term, .iv_idx = ivk, .iv_ty = iv_ty, .signed = cmp_op == .icmp_slt, .bound = cmp_ops[1], .factor = @intCast(trip), .full = true };
+    }
     var factor = @min(opts.max_factor, 4);
     while (factor >= 2 and factor * n_body > opts.max_unrolled_insts) factor /= 2;
     if (factor < 2) return null;
@@ -191,9 +207,7 @@ fn mapOperand(map: *const std.AutoHashMapUnmanaged(u32, Operand), op: Operand) O
 fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, c: Candidate) Error!void {
     const limits = mod.ctx.limits;
     const h = c.header;
-    const b = c.body;
     const uh = try func.createBlock(allocator, limits);
-    const ub = try func.createBlock(allocator, limits);
 
     var params: std.ArrayList(ids.ValueId) = .empty;
     defer params.deinit(allocator);
@@ -205,6 +219,15 @@ fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modul
     var param_ops: std.ArrayList(Operand) = .empty;
     defer param_ops.deinit(allocator);
     for (params.items) |p| try param_ops.append(allocator, .{ .value = p });
+
+    if (c.full) {
+        // `ub` alone: entered once, from the preheader, straight into the copies.
+        try copies(allocator, mod, func, c, uh, param_ops.items, h);
+        const old = func.instExtra(c.pre_term).?.jump;
+        func.inst_extras.items[c.pre_term.toIndex().?] = .{ .jump = .{ .target = uh, .args = old.args } };
+        return;
+    }
+    const ub = try func.createBlock(allocator, limits);
 
     // Preheader: `%lim = sub.saturating %n, U-1`, placed before the preheader's terminator (the
     // bound dominates the header, hence also its unique outside predecessor).
@@ -233,12 +256,25 @@ fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modul
     const go = try bh.binop(if (c.signed) .icmp_slt else .icmp_ult, ivu, .{ .value = lim }, types.TypePool.bool_id);
     try bh.branch(go, ub, &.{}, h, param_ops.items);
 
-    // Unrolled body: `factor` copies of B.
+    try copies(allocator, mod, func, c, ub, param_ops.items, uh);
+
+    // The preheader enters the unrolled loop with the original initial values.
+    const old = func.instExtra(c.pre_term).?.jump;
+    func.inst_extras.items[c.pre_term.toIndex().?] = .{ .jump = .{ .target = uh, .args = old.args } };
+}
+
+/// Appends `factor` copies of B to `ub`, the first with the header parameters `first`, and a jump to
+/// `to` with the values after the last one.
+fn copies(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, c: Candidate, ub: ids.BlockId, first: []const Operand, to: ids.BlockId) Error!void {
+    const limits = mod.ctx.limits;
+    const h = c.header;
+    const b = c.body;
+    const n_params = first.len;
     var map: std.AutoHashMapUnmanaged(u32, Operand) = .empty;
     defer map.deinit(allocator);
     var cur: std.ArrayList(Operand) = .empty;
     defer cur.deinit(allocator);
-    try cur.appendSlice(allocator, param_ops.items);
+    try cur.appendSlice(allocator, first);
     var ops_buf: std.ArrayList(Operand) = .empty;
     defer ops_buf.deinit(allocator);
     var res_tys: std.ArrayList(ids.TypeId) = .empty;
@@ -291,11 +327,7 @@ fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modul
         try cur.appendSlice(allocator, next.items);
     }
     var bb: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = ub };
-    try bb.jump(uh, cur.items);
-
-    // The preheader enters the unrolled loop with the original initial values.
-    const old = func.instExtra(c.pre_term).?.jump;
-    func.inst_extras.items[c.pre_term.toIndex().?] = .{ .jump = .{ .target = uh, .args = old.args } };
+    try bb.jump(to, cur.items);
 }
 
 /// Unrolls eligible loops of `func_idx`. Returns the number of loops transformed.
@@ -335,7 +367,7 @@ pub fn run(
         }
         try transform(allocator, mod, func, c);
         done += 1;
-        if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = @fromBackingInt(@intCast(func_idx)), .kind = .applied, .reason = if (c.factor == 4) "unrolled counted loop by 4 with scalar remainder" else "unrolled counted loop by 2 with scalar remainder" });
+        if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = @fromBackingInt(@intCast(func_idx)), .kind = .applied, .reason = if (c.full) "unrolled short counted loop completely" else if (c.factor == 4) "unrolled counted loop by 4 with scalar remainder" else "unrolled counted loop by 2 with scalar remainder" });
     }
     if (done > 0) _ = mod.bumpRevision();
     return done;

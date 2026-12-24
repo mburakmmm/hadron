@@ -23,6 +23,8 @@
 //! The last two have no plain form: no register class holds a `vec<2, f32>`.
 //! - `mulhi` (P6.R10): `trunc.i64 (lshr.i128 (mul.i128 (ext a), (ext b)), 64)`, both `zext` or both
 //!                `sext` of 64-bit values: AArch64 `umulh`/`smulh`, x86-64 one-operand `mul`/`imul`
+//! - `masked_shift` (P6.R11): `shl|lshr|ashr x, (and y, c)` of 8 to 64 bits with `c` below the width:
+//!                the amount `a` cannot trap; `y` itself for 32 and 64 bits and `c = width - 1`
 //! Instructions that only feed a match are not selected. Without a match the plain operations are.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
@@ -33,7 +35,7 @@ const addr_fold = @import("addr_fold.zig");
 
 const Func = module_mod.Function;
 
-pub const Kind = enum { pair, mulpair, dot8, fp_wide, fp_narrow, mulhi };
+pub const Kind = enum { pair, mulpair, dot8, fp_wide, fp_narrow, mulhi, masked_shift };
 
 pub const Match = struct {
     kind: Kind,
@@ -365,8 +367,27 @@ const Matcher = struct {
         return null;
     }
 
+    fn maskedShift(self: Matcher, v: ids.ValueId, d: Def) ?Match {
+        const bits: u16 = switch (self.pool.get(self.func.values.items[v.toIndex().?].ty) orelse return null) {
+            .i8 => 8,
+            .i16 => 16,
+            .i32 => 32,
+            .i64, .isize => 64,
+            else => return null,
+        };
+        if (d.n != 2) return null;
+        const m = addr_fold.maskedAmount(self.func, d.ops[1], bits) orelse return null;
+        // Machine shifts take the amount modulo 32 or 64.
+        const a = if (bits >= 32) m.y orelse m.amount else m.amount;
+        return .{ .kind = .masked_shift, .signed = d.op == .ashr, .bits = bits, .a = a, .b = if (d.ops[0] == .value) d.ops[0].value else .invalid };
+    }
+
     fn root(self: Matcher, v: ids.ValueId, isa: Isa) ?Match {
-        if (self.def(v)) |d| if (d.op == .trunc) return self.mulHigh(v);
+        if (self.def(v)) |d| switch (d.op) {
+            .trunc => return self.mulHigh(v),
+            .shl, .lshr, .ashr => return self.maskedShift(v, d),
+            else => {},
+        };
         if (self.fpWide(v) orelse self.fpNarrow(v)) |m| return m;
         switch (isa) {
             .x86_64 => return self.asMaddwd(self.mulpair(v) orelse self.pair(v) orelse return null),
@@ -416,7 +437,7 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
             const inst = func.insts.items[ii];
             if (!inst.alive or folds.skip.contains(ii)) continue;
             switch (opcodes.fromId(inst.opcode) orelse continue) {
-                .add, .fpext, .shuffle, .trunc => {},
+                .add, .fpext, .shuffle, .trunc, .shl, .lshr, .ashr => {},
                 else => continue,
             }
             const res = (func.instResults(iid) orelse continue)[0];
@@ -563,6 +584,40 @@ test "P6.R5 FP conversions in halves: matched forms, absorbed instructions, NaN 
             try std.testing.expectEqual(case.skipped, folds.skip.count());
             const result = func.instResults(@fromBackingInt(e.key_ptr.*)).?[0];
             try std.testing.expectEqual(case.canon, folds.needsCanon(e.value_ptr.*, nan_plan, result));
+        }
+    }
+}
+
+test "compute drops the check of shift amounts masked below the width only" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const diag = @import("../core/diag.zig");
+    const Case = struct { ty: []const u8, op: []const u8, mask: u32, match: bool, skipped: u32 = 0 };
+    for ([_]Case{
+        .{ .ty = "i64", .op = "shl", .mask = 63, .match = true, .skipped = 1 },
+        .{ .ty = "i32", .op = "ashr", .mask = 31, .match = true, .skipped = 1 },
+        .{ .ty = "i32", .op = "lshr", .mask = 15, .match = true },
+        .{ .ty = "i8", .op = "lshr", .mask = 7, .match = true }, // the machine shift takes it modulo 32
+        .{ .ty = "i64", .op = "shl", .mask = 127, .match = false },
+        .{ .ty = "i32", .op = "shl", .mask = 63, .match = false },
+        .{ .ty = "i8", .op = "shl", .mask = 31, .match = false },
+    }) |case| {
+        var buf: [512]u8 = undefined;
+        const src = try std.fmt.bufPrint(&buf, "hir 0.1\nmodule @ms\nfunc @f(%x: {s}, %n: {s}) -> {s} {{\nentry:\n    %m = and %n, {d}\n    %r = {s} %x, %m\n    ret %r\n}}\n", .{ case.ty, case.ty, case.ty, case.mask, case.op });
+        const a = std.testing.allocator;
+        var ctx = context.Context.init(std.testing.allocator, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(a, 8);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        for ([_]Isa{ .{ .aarch64 = .{ .dotprod = false } }, .x86_64 }) |isa| {
+            var folds = try compute(a, &mod.functions.items[0], &mod.types, isa);
+            defer folds.deinit(a);
+            try std.testing.expectEqual(case.match, folds.roots.count() == 1);
+            try std.testing.expectEqual(case.skipped, folds.skip.count());
         }
     }
 }
