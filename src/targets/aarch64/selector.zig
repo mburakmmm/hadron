@@ -233,6 +233,12 @@ pub const AArch64Op = enum(u16) {
     vfdiv64,
     vfsqrt32,
     vfsqrt64,
+    vfcopysign32,
+    vfcopysign64,
+    /// [def dst(f64x2), use a(f32x4), imm high]: `fcvtl`/`fcvtl2`
+    vfcvtl,
+    /// [early_clobber_def dst(f32x4), use a(f64x2), use b(f64x2)]: `fcvtn`, `fcvtn2`
+    vfcvtn,
     /// HIR §5.2: def = canonical-NaN(use); scalar f32/f64 and 128-bit f32x4/f64x2.
     fcanon32,
     fcanon64,
@@ -1093,6 +1099,10 @@ pub fn selectFunction(
     var mfunc = mir.MFunction.init(allocator, func.name);
     errdefer mfunc.deinit();
 
+    // P6.R5: widening pairwise sums, dot products and FP conversions in halves.
+    var pairs = try pair_fold.compute(allocator, func, &mod.types, .{ .aarch64 = .{ .dotprod = features.dotprod } });
+    defer pairs.deinit(allocator);
+
     // Map all HIR values to typed MIR virtual registers (or GPR pairs for i128).
     const val_to_vreg = try allocator.alloc(mir.VReg, func.values.items.len);
     defer allocator.free(val_to_vreg);
@@ -1134,7 +1144,10 @@ pub fn selectFunction(
                 .hi = try mfunc.newVReg(.gpr64),
             };
         } else {
-            const rc = regClassForType(&mod.types, val.ty) orelse return error.UnsupportedInstruction;
+            const rc = regClassForType(&mod.types, val.ty) orelse {
+                if (pairs.absorbs(val.def)) continue;
+                return error.UnsupportedInstruction;
+            };
             val_to_vreg[v_idx] = try mfunc.newVReg(rc);
         }
     }
@@ -1245,9 +1258,6 @@ pub fn selectFunction(
     // M05P/P3.2: address computations absorbed into the addressing mode of every load/store using them.
     const fold_addr = try addr_fold.computeFolds(allocator, func, AddrFolder{ .target = target, .mod = mod, .func = func });
     defer allocator.free(fold_addr);
-    // P6.R5: widening pairwise sums and dot products.
-    var pairs = try pair_fold.compute(allocator, func, &mod.types, .{ .aarch64 = .{ .dotprod = features.dotprod } });
-    defer pairs.deinit(allocator);
     const PendingCanon = struct { value: usize, raw: mir.VReg, dst: mir.VReg, op: AArch64Op, class: mir.RegClass };
     var pending_canon: ?PendingCanon = null;
 
@@ -1325,7 +1335,8 @@ pub fn selectFunction(
                 val_to_vreg[pc.value] = pc.dst;
                 pending_canon = null;
             }
-            if (pairs.roots.get(@intCast(inst_id.toIndex().?))) |m| {
+            const fold = pairs.roots.get(@intCast(inst_id.toIndex().?));
+            if (fold) |m| if (m.kind != .fp_wide and m.kind != .fp_narrow) {
                 const dst = val_to_vreg[results[0].toIndex().?];
                 const va = val_to_vreg[m.a.toIndex().?];
                 const sz: encoder.VecSize = switch (m.bits) {
@@ -1348,10 +1359,11 @@ pub fn selectFunction(
                         _ = try mfunc.appendInst(cur_mblk, targetInst(.vmulpair, false), &.{ d, vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), t, flags });
                     },
                     .dot8 => _ = try mfunc.appendInst(cur_mblk, targetInst(.vdot, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), vregUse(val_to_vreg[m.acc.toIndex().?], .vec128), immOp(@intFromBool(m.signed)) }),
+                    .fp_wide, .fp_narrow => unreachable,
                 }
                 continue;
-            }
-            if (results.len == 1 and nan_plan[results[0].toIndex().?]) {
+            };
+            if (results.len == 1 and pairs.needsCanon(fold, nan_plan, results[0])) {
                 const ri = results[0].toIndex().?;
                 const dst = val_to_vreg[ri];
                 const class = mfunc.vregs.items[dst.toIndex().?];
@@ -1367,6 +1379,18 @@ pub fn selectFunction(
                     val_to_vreg[ri] = raw;
                     pending_canon = .{ .value = ri, .raw = raw, .dst = dst, .op = op, .class = class };
                 }
+            }
+
+            if (fold) |m| {
+                const dst = val_to_vreg[results[0].toIndex().?];
+                if (m.kind == .fp_wide) {
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.vfcvtl, false), &.{ vregDef(dst, .vec128), vregUse(val_to_vreg[m.a.toIndex().?], .vec128), immOp(@intFromBool(m.high)) });
+                } else {
+                    var d = vregDef(dst, .vec128);
+                    d.role = .early_clobber_def;
+                    _ = try mfunc.appendInst(cur_mblk, targetInst(.vfcvtn, false), &.{ d, vregUse(val_to_vreg[m.a.toIndex().?], .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128) });
+                }
+                continue;
             }
 
             scratch_ops.clearRetainingCapacity();
@@ -2391,6 +2415,7 @@ pub fn selectFunction(
                             .fdiv => if (is64_elem) .vfdiv64 else .vfdiv32,
                             .fmin => if (is64_elem) .vfmin64 else .vfmin32,
                             .fmax => if (is64_elem) .vfmax64 else .vfmax32,
+                            .fcopysign => if (is64_elem) .vfcopysign64 else .vfcopysign32,
                             else => return error.UnsupportedInstruction,
                         };
                         _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{

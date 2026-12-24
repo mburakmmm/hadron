@@ -29,6 +29,7 @@ pub const LaneOp = enum {
     fsub,
     fmul,
     fdiv,
+    fcopysign,
     /// Shifts: only by a constant amount below the element width (no trap), which the loop
     /// vectorizer checks; SLP does not form shift groups.
     shl,
@@ -47,6 +48,7 @@ pub const LaneOp = enum {
             .fsub => .fsub,
             .fmul => .fmul,
             .fdiv => .fdiv,
+            .fcopysign => .fcopysign,
             .shl => .shl,
             .lshr => .lshr,
             .ashr => .ashr,
@@ -70,6 +72,7 @@ pub const LaneOp = enum {
             .fsub => .fsub,
             .fmul => .fmul,
             .fdiv => .fdiv,
+            .fcopysign => .fcopysign,
             .shl => .shl,
             .lshr => .lshr,
             .ashr => .ashr,
@@ -78,7 +81,7 @@ pub const LaneOp = enum {
 
     pub fn isFloat(self: LaneOp) bool {
         return switch (self) {
-            .fadd, .fsub, .fmul, .fdiv => true,
+            .fadd, .fsub, .fmul, .fdiv, .fcopysign => true,
             else => false,
         };
     }
@@ -87,7 +90,7 @@ pub const LaneOp = enum {
         return switch (self) {
             .add, .sub, .bit_and, .bit_or, .bit_xor => .int_alu,
             .mul => .int_mul,
-            .fadd, .fsub, .fmul => .fp_alu,
+            .fadd, .fsub, .fmul, .fcopysign => .fp_alu,
             .fdiv => .fp_div,
             .shl, .lshr => .shift_imm,
             .ashr => .ashr_imm,

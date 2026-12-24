@@ -1766,6 +1766,23 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 try xb.psImm(.srlw, d, 15);
             }
         },
+        .vfwide => {
+            const dst = try xmm(ops[0]);
+            var src = try xmm(ops[1]);
+            if (immOf(ops[2]) != 0) {
+                try xb.pshufd(dst, src, 0xee);
+                src = dst;
+            }
+            try xb.ssePs(0x5a, dst, src); // cvtps2pd
+        },
+        .vfnarrow => {
+            const dst = try xmm(ops[0]);
+            const t = try xmm(ops[3]);
+            try xb.sse66(null, 0x5a, dst, try xmm(ops[1])); // cvtpd2ps
+            try xb.sse66(null, 0x5a, t, try xmm(ops[2]));
+            try xb.punpcklqdq(dst, t);
+        },
+        .yfcvt => try xb.vcvtPacked256(immOf(ops[2]) != 0, try xmm(ops[0]), try xmm(ops[1])),
         .ysqrt => if (immOf(ops[2]) != 0) try xb.vsqrtpd256(try xmm(ops[0]), try xmm(ops[1])) else try xb.vsqrtps256(try xmm(ops[0]), try xmm(ops[1])),
         .yfma => {
             // Same aliasing cases as the 128-bit form, with VEX.L = 1.

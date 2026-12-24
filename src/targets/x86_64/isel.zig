@@ -184,6 +184,12 @@ pub const X86Op = enum(u16) {
     vones16,
     /// [def dst(vec256), use a, imm PackedShift, imm amount]: AVX2 `vpsll/vpsrl/vpsra ymm, ymm, imm8`
     yshift_imm,
+    /// [def dst(f64x2), use a(f32x4), imm high]: CVTPS2PD of the low or high two lanes
+    vfwide,
+    /// [early_clobber_def dst(f32x4), use a(f64x2), use b(f64x2), early_clobber_def t]: CVTPD2PS of both, joined
+    vfnarrow,
+    /// [def dst, use src, imm wide]: VCVTPS2PD ymm, xmm / VCVTPD2PS xmm, ymm
+    yfcvt,
     /// [def dst(vec256), use src, imm is64]: VEX.256 VSQRTPS/PD
     ysqrt,
     /// [def dst(vec256), use a, use b, use c, imm is64]: VEX.256 FMA (dst = a * b + c)
@@ -1041,11 +1047,17 @@ pub fn selectFunction(
             }
         }
     }
+    // P6.R5: widening pairwise sums as `pmaddwd`; FP conversions in halves.
+    var pairs = try pair_fold.compute(allocator, func, &mod.types, .x86_64);
+    defer pairs.deinit(allocator);
     for (func.values.items, 0..) |val, v_idx| {
         if (val_to_vreg[v_idx].isValid()) continue;
         switch (wideKind(&mod.types, val.ty)) {
             .none => {
-                const rc = classForType(&mod.types, val.ty, target) orelse return error.MirUnsupported;
+                const rc = classForType(&mod.types, val.ty, target) orelse {
+                    if (pairs.absorbs(val.def)) continue;
+                    return error.MirUnsupported;
+                };
                 val_to_vreg[v_idx] = try mf.newVReg(rc);
             },
             .vec256 => if (features.avx2) {
@@ -1151,9 +1163,6 @@ pub fn selectFunction(
     const fold_addr = try addr_fold.computeFolds(allocator, func, X86AddrFolder{ .target = target, .mod = mod, .func = func });
     defer allocator.free(fold_addr);
     canon_queue.consts = canon_consts;
-    // P6.R5: widening pairwise sums as `pmaddwd`.
-    var pairs = try pair_fold.compute(allocator, func, &mod.types, .x86_64);
-    defer pairs.deinit(allocator);
 
     var scratch_ops: std.ArrayList(module_mod.Operand) = .empty;
     defer scratch_ops.deinit(allocator);
@@ -1201,7 +1210,8 @@ pub fn selectFunction(
             const extra = func.instExtra(iid) orelse .none;
             if (pairs.skip.contains(@intCast(iid.toIndex().?))) continue;
             if (canon_queue.mustFlushBefore(func, iid, hop)) try canon_queue.flush(&mf, blk, val_to_vreg, val_hi);
-            if (results.len == 1 and nan_plan[results[0].toIndex().?]) {
+            const fold = pairs.roots.get(@intCast(iid.toIndex().?));
+            if (results.len == 1 and pairs.needsCanon(fold, nan_plan, results[0])) {
                 const ri = results[0].toIndex().?;
                 const dst = val_to_vreg[ri];
                 const rc = mf.vregs.items[dst.toIndex().?];
@@ -1231,8 +1241,13 @@ pub fn selectFunction(
                 break :blk2 scratch_ops.items;
             };
 
-            if (pairs.roots.get(@intCast(iid.toIndex().?))) |m| {
-                try selectMaddwd(&ctx, blk, m, results[0], &ones);
+            if (fold) |m| {
+                const dst = val_to_vreg[results[0].toIndex().?];
+                switch (m.kind) {
+                    .fp_wide => _ = try mf.appendInst(blk, targetInst(.vfwide), &.{ def(dst, .vec128), use(val_to_vreg[m.a.toIndex().?], .vec128), imm(@intFromBool(m.high)) }),
+                    .fp_narrow => _ = try mf.appendInst(blk, targetInst(.vfnarrow), &.{ ecDef(dst, .vec128), use(val_to_vreg[m.a.toIndex().?], .vec128), use(val_to_vreg[m.b.toIndex().?], .vec128), ecDef(try mf.newVReg(.vec128), .vec128) }),
+                    else => try selectMaddwd(&ctx, blk, m, results[0], &ones),
+                }
                 continue;
             }
             if (try selectWide(&ctx, blk, features, hop, inst.ty, ops, results, extra)) continue;
@@ -3147,6 +3162,16 @@ fn selectYmm(
                 if (!res_y or !all_values) break :native;
                 const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
                 _ = try mf.appendInst(blk, targetInst(.ysqrt), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), imm(@intFromBool(vi.eb == 8)) });
+                return true;
+            },
+            .fpext, .fptrunc => {
+                // `vec<4, f32>` <-> `vec<4, f64>`: one side is an xmm register.
+                if (!all_values or results.len != 1) break :native;
+                const narrow = if (hop == .fpext) ops[0].value else results[0];
+                const vi = vecInfo(pool, ctx.valTy(narrow)) orelse break :native;
+                if (!vi.fp or vi.eb != 4 or res_y != (hop == .fpext)) break :native;
+                const rcs: [2]mir.RegClass = if (res_y) .{ .vec256, .vec128 } else .{ .vec128, .vec256 };
+                _ = try mf.appendInst(blk, targetInst(.yfcvt), &.{ def(ctx.val_to_vreg[results[0].toIndex().?], rcs[0]), use(yv(ctx, ops[0]), rcs[1]), imm(@intFromBool(res_y)) });
                 return true;
             },
             .fma => {

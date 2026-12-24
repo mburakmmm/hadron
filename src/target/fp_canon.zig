@@ -52,6 +52,7 @@ fn transparentOperand(op: opcodes.Opcode, idx: usize) bool {
         .fneg, .fabs => true,
         .fcopysign => idx == 0,
         .select => idx != 0,
+        .shuffle => true,
         else => false,
     };
 }

@@ -1063,12 +1063,12 @@ fn emitTargetOp(
         .frintn32 => _ = try cb.emit(try encoder.frintn(.s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .frintn64 => _ = try cb.emit(try encoder.frintn(.d64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
 
-        .fcopysign32, .fcopysign64 => {
+        .fcopysign32, .fcopysign64, .vfcopysign32, .vfcopysign64 => {
             const dst = ops[0].kind.reg.preg;
             const mag = ops[1].kind.reg.preg;
             const sign = ops[2].kind.reg.preg;
             const mask = try pickFreeTempFp(ops, &.{ dst, mag, sign });
-            if (aop == .fcopysign64) {
+            if (aop == .fcopysign64 or aop == .vfcopysign64) {
                 _ = try cb.emit(try encoder.moviZero(mask));
                 _ = try cb.emit(try encoder.fnegVec(.d64, mask, mask));
             } else {
@@ -1631,6 +1631,11 @@ fn emitTargetOp(
                 _ = try cb.emit(try encoder.bslVec16B(t_mask, src, t_canon));
                 _ = try cb.emit(try encoder.movVec16B(dst, t_mask));
             }
+        },
+        .vfcvtl => _ = try cb.emit(try encoder.fcvtlVec(ops[2].kind.imm_u64 != 0, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .vfcvtn => {
+            _ = try cb.emit(try encoder.fcvtnVec(false, ops[0].kind.reg.preg, ops[1].kind.reg.preg));
+            _ = try cb.emit(try encoder.fcvtnVec(true, ops[0].kind.reg.preg, ops[2].kind.reg.preg));
         },
         .vfsqrt32 => _ = try cb.emit(try encoder.fsqrtVec(.s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .vfsqrt64 => _ = try cb.emit(try encoder.fsqrtVec(.d64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),

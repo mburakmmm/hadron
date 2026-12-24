@@ -42,8 +42,9 @@ fn expectedFor(fixture: []const u8, arch: hadron.target.descriptor.Arch, cpu: []
     return null;
 }
 
-/// P6.T1 fixtures: together with the others they execute every opcode with a native lowering.
-const opcode_fixtures = [_][]const u8{ "op_scalar", "op_round", "op_vec", "op_vec256", "op_a64" };
+/// Fixtures `NAME.hir` with `NAME_driver.c`. P6.T1: together with the others, `op_*` execute every
+/// opcode with a native lowering. P6.R5: `mixed_fp`.
+const opcode_fixtures = [_][]const u8{ "op_scalar", "op_round", "op_vec", "op_vec256", "op_a64", "mixed_fp" };
 
 fn driverFor(fixture: []const u8) []const u8 {
     inline for (opcode_fixtures) |n| if (std.mem.eql(u8, fixture, n)) return n ++ "_driver.c";
@@ -311,6 +312,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "op_vec", .src = op_srcs[2] },
                     .{ .name = "op_vec256", .src = op_srcs[3], .arch = .x86_64 },
                     .{ .name = "op_a64", .src = op_srcs[4], .arch = .aarch64 },
+                    // P6.R5 loops with f32<->f64 conversions.
+                    .{ .name = "mixed_fp", .src = op_srcs[5] },
                     .{ .name = "atomics_ops", .src = aops_src },
                     .{ .name = "vec_perm", .src = vperm_src },
                     .{ .name = "if_conv", .src = ic_src },

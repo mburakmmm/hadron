@@ -1,0 +1,777 @@
+hir 0.1
+module @mixed_fp
+requires [simd]
+
+func @widen(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %st1 = ptrindex.f64 %o, %i
+    store %st1, %d [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @narrow_loop(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %y_p = ptrindex.f64 %b, %i
+    %y = load.f64 %y_p [align(4)]
+    %r = fptrunc.f32 %y
+    %st2 = ptrindex.f32 %o, %i
+    store %st2, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @kernel(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %d2 = fmul %d, %d
+    %d3 = fadd %d2, %half
+    %s = fsqrt %d3
+    %r = fptrunc.f32 %s
+    %c = fcopysign %r, %x
+    %st3 = ptrindex.f32 %o, %i
+    store %st3, %c [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @both_in(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %y_p = ptrindex.f64 %b, %i
+    %y = load.f64 %y_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fmul %d, %y
+    %s = fadd %m, %k
+    %r = fptrunc.f32 %s
+    %st4 = ptrindex.f32 %o, %i
+    store %st4, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @both_out(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fsub %d, %k
+    %r = fptrunc.f32 %m
+    %st5 = ptrindex.f64 %o, %i
+    store %st5, %m [align(4)]
+    %st6 = ptrindex.f32 %q, %i
+    store %st6, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @ops64(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %y_p = ptrindex.f64 %b, %i
+    %y = load.f64 %y_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fdiv %d, %y
+    %g = fneg %m
+    %f = fabs %y
+    %c = fcopysign %f, %g
+    %r = fptrunc.f32 %c
+    %st7 = ptrindex.f32 %o, %i
+    store %st7, %r [align(4)]
+    %st8 = ptrindex.f64 %q, %i
+    store %st8, %g [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @ops32(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %y_p = ptrindex.f64 %b, %i
+    %y = load.f64 %y_p [align(4)]
+    %d = fptrunc.f32 %y
+    %m = fdiv %d, %x
+    %e = fmul %m, %j
+    %s = fsqrt %e
+    %g = fneg %s
+    %f = fabs %g
+    %w = fpext.f64 %f
+    %st9 = ptrindex.f32 %o, %i
+    store %st9, %g [align(4)]
+    %st10 = ptrindex.f64 %q, %i
+    store %st10, %w [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @raw_bits(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %y_p = ptrindex.f64 %b, %i
+    %y = load.f64 %y_p [align(4)]
+    %g = fneg %x
+    %f = fabs %y
+    %d = fpext.f64 %g
+    %s = fadd %d, %f
+    %st11 = ptrindex.f32 %o, %i
+    store %st11, %g [align(4)]
+    %st12 = ptrindex.f64 %q, %i
+    store %st12, %s [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @ints32(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %v_p = ptrindex.i32 %a, %i
+    %v = load.i32 %v_p [align(4)]
+    %v1 = add %v, 7
+    %v2 = xor %v1, 255
+    %y_p = ptrindex.f64 %b, %i
+    %y = load.f64 %y_p [align(4)]
+    %r = fptrunc.f32 %y
+    %st13 = ptrindex.f32 %o, %i
+    store %st13, %r [align(4)]
+    store %v_p, %v2 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @ints64(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %w_p = ptrindex.i64 %q, %i
+    %w = load.i64 %w_p [align(4)]
+    %w1 = sub %w, 9
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %st14 = ptrindex.f64 %o, %i
+    store %st14, %d [align(4)]
+    store %w_p, %w1 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @twice(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fmul %d, %k
+    %r = fptrunc.f32 %m
+    %e = fpext.f64 %r
+    %s = fsub %m, %e
+    %t = fptrunc.f32 %s
+    %u = fadd %r, %t
+    %st15 = ptrindex.f32 %o, %i
+    store %st15, %u [align(4)]
+    %st16 = ptrindex.f64 %q, %i
+    store %st16, %e [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @consts(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %c1 = const.f64 -3.25
+    %m = fmul %d, %c1
+    %c2 = const.f32 1.5
+    %st17 = ptrindex.f64 %o, %i
+    store %st17, %m [align(4)]
+    %st18 = ptrindex.f32 %q, %i
+    store %st18, %c2 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep0_0(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %o, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st19 = ptrindex.f32 %o, %i
+    store %st19, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep1_0(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %o, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st20_x = add %i, 1
+    %st20 = ptrindex.f32 %o, %st20_x
+    store %st20, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep2_0(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %o, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st21_x = add %i, 2
+    %st21 = ptrindex.f32 %o, %st21_x
+    store %st21, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep3_0(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %o, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st22_x = add %i, 3
+    %st22 = ptrindex.f32 %o, %st22_x
+    store %st22, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep4_0(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %o, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st23_x = add %i, 4
+    %st23 = ptrindex.f32 %o, %st23_x
+    store %st23, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep5_0(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %o, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st24_x = add %i, 5
+    %st24 = ptrindex.f32 %o, %st24_x
+    store %st24, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep0_1(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_x = add %i, 1
+    %x_p = ptrindex.f32 %o, %x_x
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st25 = ptrindex.f32 %o, %i
+    store %st25, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep0_3(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_x = add %i, 3
+    %x_p = ptrindex.f32 %o, %x_x
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st26 = ptrindex.f32 %o, %i
+    store %st26, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep0_4(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_x = add %i, 4
+    %x_p = ptrindex.f32 %o, %x_x
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st27 = ptrindex.f32 %o, %i
+    store %st27, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep0_9(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_x = add %i, 9
+    %x_p = ptrindex.f32 %o, %x_x
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %m = fadd %d, %half
+    %r = fptrunc.f32 %m
+    %st28 = ptrindex.f32 %o, %i
+    store %st28, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep64_3(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %y_p = ptrindex.f64 %o, %i
+    %y = load.f64 %y_p [align(4)]
+    %r = fptrunc.f32 %y
+    %d = fpext.f64 %r
+    %st29_x = add %i, 3
+    %st29 = ptrindex.f64 %o, %st29_x
+    store %st29, %d [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @dep64_4(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %y_p = ptrindex.f64 %o, %i
+    %y = load.f64 %y_p [align(4)]
+    %r = fptrunc.f32 %y
+    %d = fpext.f64 %r
+    %st30_x = add %i, 4
+    %st30 = ptrindex.f64 %o, %st30_x
+    store %st30, %d [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sized(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %y_p = ptrindex.f64 %o, %i
+    %y = load.f64 %y_p [align(4)]
+    %r = fptrunc.f32 %y
+    %st31 = ptrindex.f32 %o, %i
+    store %st31, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sizeu(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %o, %i
+    %x = load.f32 %x_p [align(4)]
+    %d = fpext.f64 %x
+    %st32 = ptrindex.f64 %o, %i
+    store %st32, %d [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sqrt32(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %r = fsqrt %x
+    %st33 = ptrindex.f32 %o, %i
+    store %st33, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sqrt64(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %y_p = ptrindex.f64 %b, %i
+    %y = load.f64 %y_p [align(4)]
+    %r = fsqrt %y
+    %st34 = ptrindex.f64 %o, %i
+    store %st34, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cps32(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %z_p = ptrindex.f32 %q, %i
+    %z = load.f32 %z_p [align(4)]
+    %r = fcopysign %z, %x
+    %st35 = ptrindex.f32 %o, %i
+    store %st35, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cps64(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %y_p = ptrindex.f64 %b, %i
+    %y = load.f64 %y_p [align(4)]
+    %z_p = ptrindex.f64 %q, %i
+    %z = load.f64 %z_p [align(4)]
+    %r = fcopysign %z, %y
+    %st36 = ptrindex.f64 %o, %i
+    store %st36, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cpsm(%a: ptr, %b: ptr, %o: ptr, %q: ptr, %n: isize, %k: f64, %j: f32) -> void [cc(c), export] {
+entry:
+    %half = const.f64 0.5
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x_p = ptrindex.f32 %a, %i
+    %x = load.f32 %x_p [align(4)]
+    %m = fmul %x, %j
+    %r = fcopysign %m, %x
+    %s = fcopysign %j, %m
+    %st37 = ptrindex.f32 %o, %i
+    store %st37, %r [align(4)]
+    %st38 = ptrindex.f32 %q, %i
+    store %st38, %s [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @wide0(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %a [align(4)]
+    %q = ptrindex.i8 %a, 16
+    %y = load.vec<4, f32> %q [align(4)]
+    %s = shuffle %x, %y, [0, 1]
+    %d = fpext.vec<2, f64> %s
+    store %o, %d [align(4)]
+    ret
+}
+
+func @wide2(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %a [align(4)]
+    %q = ptrindex.i8 %a, 16
+    %y = load.vec<4, f32> %q [align(4)]
+    %s = shuffle %x, %y, [2, 3]
+    %d = fpext.vec<2, f64> %s
+    store %o, %d [align(4)]
+    ret
+}
+
+func @wide4(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %a [align(4)]
+    %q = ptrindex.i8 %a, 16
+    %y = load.vec<4, f32> %q [align(4)]
+    %s = shuffle %x, %y, [4, 5]
+    %d = fpext.vec<2, f64> %s
+    store %o, %d [align(4)]
+    ret
+}
+
+func @wide6(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %a [align(4)]
+    %q = ptrindex.i8 %a, 16
+    %y = load.vec<4, f32> %q [align(4)]
+    %s = shuffle %x, %y, [6, 7]
+    %d = fpext.vec<2, f64> %s
+    store %o, %d [align(4)]
+    ret
+}
+
+func @narrow(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, f64> %b [align(4)]
+    %q = ptrindex.i8 %b, 16
+    %y = load.vec<2, f64> %q [align(4)]
+    %s = fptrunc.vec<2, f32> %x
+    %t = fptrunc.vec<2, f32> %y
+    %d = shuffle %s, %t, [0, 1, 2, 3]
+    store %o, %d [align(4)]
+    ret
+}
+
+func @narrow_neg(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, f64> %b [align(4)]
+    %q = ptrindex.i8 %b, 16
+    %y = load.vec<2, f64> %q [align(4)]
+    %s = fptrunc.vec<2, f32> %y
+    %t = fptrunc.vec<2, f32> %x
+    %d = shuffle %s, %t, [0, 1, 2, 3]
+    %n = fneg %d
+    %p = ptrindex.i8 %o, 16
+    store %o, %n [align(4)]
+    store %p, %x [align(4)]
+    ret
+}
+
+func @perm_raw(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %a [align(4)]
+    %q = ptrindex.i8 %a, 16
+    %y = load.vec<4, f32> %q [align(4)]
+    %s = fmul %x, %y
+    %d = shuffle %s, %x, [1, 6, 3, 0]
+    store %o, %d [align(4)]
+    ret
+}

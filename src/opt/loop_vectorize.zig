@@ -26,6 +26,10 @@
 //! - P6.R5: `acc + ext(x)` and `acc + ext(x) * ext(y)` over 8/16/32-bit elements keep the vector
 //!   factor of the narrow type (`Wide`): sums modulo 2^W do not depend on the grouping, and every
 //!   intermediate lane holds its value exactly;
+//! - P6.R5: a body with `fpext.f64` of f32 or `fptrunc.f32` of f64 values (`Plan.mixed`) runs four
+//!   iterations per vector: 32-bit values are one 128-bit vector, 64-bit values one 256-bit vector or
+//!   two 128-bit ones. Reductions, lane masks and the induction variable as data are not combined
+//!   with it;
 //! - other floating-point reductions (`fadd`, `fmul`, ...) are never reassociated (HIR §8 strict
 //!   left fold) and are rejected; `fminnum`/`fmaxnum` have no vector lowering and are rejected;
 //! - trapping operations, calls, atomics, volatile accesses and IV-as-data uses are rejected.
@@ -371,7 +375,7 @@ fn noteDirectIvUse(
     return null;
 }
 
-const OpCost = struct { class: cost_mod.VecOpClass, is_float: bool };
+const OpCost = struct { class: cost_mod.VecOpClass, is_float: bool, bits: u16 = 0 };
 
 const Access = struct {
     inst: ids.InstId,
@@ -409,8 +413,13 @@ const Plan = struct {
     /// `sext`/`zext`/`trunc` instructions converting `plan.iv.param` into lane data.
     iv_convs: std.AutoHashMapUnmanaged(u32, IvConv) = .empty,
     pre_args: []const Operand,
+    /// Narrowest element of the body (its only one unless `mixed`).
     elem_bits: u16 = 0,
     vf: u32 = 0,
+    /// 32-bit and 64-bit values in one body, connected by FP conversions.
+    mixed: bool = false,
+    /// `mixed`: vectors holding the lanes of one 64-bit value (1 or 2).
+    parts64: u32 = 1,
     /// Interleave count chosen for this loop (1 = no interleaving).
     ic: u32 = 1,
     /// Dependences allow every store of an interleaved trip to run after all its copies.
@@ -424,6 +433,18 @@ const Plan = struct {
         self.addr_info.deinit(allocator);
         self.iv_convs.deinit(allocator);
         self.wide_insts.deinit(allocator);
+    }
+
+    /// Records an element width of the body; false when it does not go with the previous ones.
+    fn noteBits(self: *const Plan, elem_bits: *u16, bits: u16) bool {
+        if (self.mixed) {
+            if (bits != 32 and bits != 64) return false;
+            elem_bits.* = if (elem_bits.* == 0) bits else @min(elem_bits.*, bits);
+            return true;
+        }
+        if (elem_bits.* != 0 and elem_bits.* != bits) return false;
+        elem_bits.* = bits;
+        return true;
     }
 
     /// Lanes of the accumulator vector of `r`.
@@ -596,8 +617,21 @@ fn instPosIn(func: *const module_mod.Function, b: ids.BlockId, iid: ids.InstId) 
     return std.math.maxInt(usize);
 }
 
+/// `fpext.f64` of an f32 or `fptrunc.f32` of an f64 value.
+fn isFpResize(func: *const module_mod.Function, iid: ids.InstId) bool {
+    const op = va.opcodeOf(func, iid) orelse return false;
+    if (op != .fpext and op != .fptrunc) return false;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, iid, &os) orelse return false;
+    if (ops.len != 1 or ops[0] != .value) return false;
+    const T = types.TypePool;
+    const from = va.valueType(func, ops[0].value);
+    const to = func.insts.items[iid.toIndex().?].ty;
+    return if (op == .fpext) ids.TypeId.eql(from, T.f32_id) and ids.TypeId.eql(to, T.f64_id) else ids.TypeId.eql(from, T.f64_id) and ids.TypeId.eql(to, T.f32_id);
+}
+
 fn isUnary(op: opcodes.Opcode) bool {
-    return op == .neg or op == .bit_not or op == .fneg or op == .fabs;
+    return op == .neg or op == .bit_not or op == .fneg or op == .fabs or op == .fsqrt;
 }
 
 fn isCompare(op: opcodes.Opcode) bool {
@@ -756,6 +790,11 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     const b_insts = func.blocks.items[b.toIndex().?].insts.items;
     if (b_insts.len > ctx.opts.max_body_insts) return .too_large;
 
+    for (b_insts) |iid| {
+        if (func.insts.items[iid.toIndex().?].alive and isFpResize(func, iid)) plan.mixed = true;
+    }
+    if (plan.mixed and plan.reductions.items.len != 0) return .mixed_element_width;
+
     // IV uses: compare, increment, exit edge args, affine address indices, and legal data uses.
     for (ctx.ud.usesOf(plan.iv.param)) |site| {
         if (ids.InstId.eql(site.inst, cmp_iid) or ids.InstId.eql(site.inst, plan.iv.inc_inst)) continue;
@@ -839,6 +878,8 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     defer classes.deinit(ctx.allocator);
     var num_addr: u32 = 0;
     var num_reverse: u32 = 0;
+    var num_ext: u32 = 0;
+    var num_trunc: u32 = 0;
     // (vector cost, scalar cost) of the widening reductions.
     var wide_vec_cost: u64 = 0;
     var wide_scalar_cost: u64 = 0;
@@ -856,8 +897,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         for (plan.reductions.items) |r| {
             const w = r.wide orelse continue;
             if (!ids.InstId.eql(r.inst, iid)) continue;
-            if (elem_bits != 0 and elem_bits != w.bits) return .mixed_element_width;
-            elem_bits = w.bits;
+            if (!plan.noteBits(&elem_bits, w.bits)) return .mixed_element_width;
             for (w.src[0..w.n]) |o| {
                 if (o == .value and definedInLoop(func, o.value, h, b) and !varying.contains(@intCast(o.value.toIndex().?))) return .unsupported_carried_value;
             }
@@ -906,8 +946,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 };
                 if (!ids.TypeId.eql(val_ty, info.elem_ty)) return .non_affine_address;
                 const ei = va.elemInfo(&mod.types, ctx.target, val_ty) orelse return .unsupported_inst;
-                if (elem_bits != 0 and elem_bits != ei.bits) return .mixed_element_width;
-                elem_bits = ei.bits;
+                if (!plan.noteBits(&elem_bits, ei.bits)) return .mixed_element_width;
                 const sz = va.elemSize(mod, ctx.target, val_ty) orelse return .unsupported_inst;
                 try plan.accesses.append(ctx.allocator, .{
                     .inst = iid,
@@ -922,7 +961,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                     .mem = ma,
                     .addr_res_ty = va.valueType(func, ops[0].value),
                 });
-                try classes.append(ctx.allocator, .{ .class = if (op == .load) .load else .store, .is_float = ei.is_float });
+                try classes.append(ctx.allocator, .{ .class = if (op == .load) .load else .store, .is_float = ei.is_float, .bits = ei.bits });
                 if (info.reverse) num_reverse += 1;
                 if (op == .load) try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
             },
@@ -932,8 +971,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 const dst_ty = va.valueType(func, results[0]);
                 if (!ivConvLegal(&mod.types, ctx.target, plan.iv.ty, plan.iv.signed, op, dst_ty)) return .iv_used_as_data;
                 const ei = va.elemInfo(&mod.types, ctx.target, dst_ty) orelse return .unsupported_inst;
-                if (elem_bits != 0 and elem_bits != ei.bits) return .mixed_element_width;
-                elem_bits = ei.bits;
+                if (!plan.noteBits(&elem_bits, ei.bits)) return .mixed_element_width;
                 try plan.iv_convs.put(ctx.allocator, ii, .{ .op = op, .dst_ty = dst_ty });
                 try classes.append(ctx.allocator, .{ .class = .int_alu, .is_float = false });
                 try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
@@ -953,8 +991,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 }
                 if (mm) |r| {
                     if (mm_cmp) continue;
-                    if (elem_bits != 0 and elem_bits != r.elem.bits) return .mixed_element_width;
-                    elem_bits = r.elem.bits;
+                    if (!plan.noteBits(&elem_bits, r.elem.bits)) return .mixed_element_width;
                     const o = r.other;
                     if (o == .value) {
                         if (ids.ValueId.eql(o.value, plan.iv.param)) {
@@ -976,21 +1013,29 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 }
                 if (is_cond_sel) continue;
                 // M05P/P4.4 lane-wise unary ops (both backends select them on 128-bit vectors).
+                if (isFpResize(func, iid)) {
+                    const o = ops[0].value;
+                    if (!varying.contains(@intCast(o.toIndex().?))) return .unsupported_carried_value;
+                    try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
+                    if (op == .fpext) num_ext += 1 else num_trunc += 1;
+                    if (!plan.noteBits(&elem_bits, 32)) return .mixed_element_width;
+                    continue;
+                }
                 if (isUnary(op)) {
                     if (results.len != 1 or ops.len != 1 or ops[0] != .value) return .unsupported_inst;
                     const ei = va.elemInfo(&mod.types, ctx.target, va.valueType(func, results[0])) orelse return .unsupported_inst;
-                    if (ei.is_float != (op == .fneg or op == .fabs)) return .unsupported_inst;
-                    if (elem_bits != 0 and elem_bits != ei.bits) return .mixed_element_width;
-                    elem_bits = ei.bits;
+                    if (ei.is_float != (op == .fneg or op == .fabs or op == .fsqrt)) return .unsupported_inst;
+                    if (!plan.noteBits(&elem_bits, ei.bits)) return .mixed_element_width;
                     const o = ops[0].value;
                     if (ids.ValueId.eql(o, plan.iv.param)) {
                         if (try noteDirectIvUse(&mod.types, ctx.target, plan, &elem_bits, &classes, ctx.allocator)) |rej| return rej;
                     } else if (definedInLoop(func, o, h, b) and !varying.contains(@intCast(o.toIndex().?))) return .unsupported_carried_value;
-                    try classes.append(ctx.allocator, .{ .class = if (ei.is_float) .fp_alu else .int_alu, .is_float = ei.is_float });
+                    try classes.append(ctx.allocator, .{ .class = if (op == .fsqrt) .fp_div else if (ei.is_float) .fp_alu else .int_alu, .is_float = ei.is_float, .bits = ei.bits });
                     try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
                     continue;
                 }
                 if (isCompare(op) or op == .select) {
+                    if (plan.mixed) return .mixed_element_width;
                     if (results.len != 1) return .unsupported_inst;
                     const data = if (op == .select) ops[1..] else ops;
                     if (data.len != 2) return .unsupported_inst;
@@ -1002,8 +1047,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                         },
                     };
                     const ei = va.elemInfo(&mod.types, ctx.target, data_ty) orelse return .unsupported_inst;
-                    if (elem_bits != 0 and elem_bits != ei.bits) return .mixed_element_width;
-                    elem_bits = ei.bits;
+                    if (!plan.noteBits(&elem_bits, ei.bits)) return .mixed_element_width;
                     if (op == .select) {
                         // Only a lane mask of this iteration; a loop-invariant condition is left to
                         // unswitching.
@@ -1038,8 +1082,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 };
                 if (results.len != 1 or ops.len != 2) return .unsupported_inst;
                 const ei = va.elemInfo(&mod.types, ctx.target, va.valueType(func, results[0])) orelse return .unsupported_inst;
-                if (elem_bits != 0 and elem_bits != ei.bits) return .mixed_element_width;
-                elem_bits = ei.bits;
+                if (!plan.noteBits(&elem_bits, ei.bits)) return .mixed_element_width;
                 if (lane_op.isShift()) {
                     // Only a constant amount below the width can neither trap nor differ per lane;
                     // it becomes a splat the backends select as an immediate vector shift.
@@ -1070,7 +1113,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                     if (va.opcodeOf(func, d) == .const_op) continue;
                     return .unsupported_carried_value;
                 }
-                try classes.append(ctx.allocator, .{ .class = lane_op.costClass(), .is_float = ei.is_float });
+                try classes.append(ctx.allocator, .{ .class = lane_op.costClass(), .is_float = ei.is_float, .bits = ei.bits });
                 if (!is_red) try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
             },
         }
@@ -1078,13 +1121,16 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     // Stores must store varying values, body-local constants or invariants.
     for (plan.reductions.items) |r| {
         if (r.wide != null) continue;
-        if (elem_bits != 0 and elem_bits != r.elem.bits) return .mixed_element_width;
-        elem_bits = r.elem.bits;
+        if (!plan.noteBits(&elem_bits, r.elem.bits)) return .mixed_element_width;
     }
     if (elem_bits == 0) return .unsupported_inst;
     if (plan.reductions.items.len == 0 and plan.accesses.items.len == 0) return .unsupported_inst;
 
-    const vf: u32 = ctx.vec_bits / elem_bits;
+    if (plan.mixed) {
+        if (elem_bits != 32 or num_reverse != 0 or plan.iv_direct_ty != null or plan.iv_convs.count() != 0) return .mixed_element_width;
+        plan.parts64 = 256 / @as(u32, ctx.vec_bits);
+    }
+    const vf: u32 = if (plan.mixed) 4 else ctx.vec_bits / elem_bits;
     if (vf < 2) return .no_native_vector_op;
     plan.elem_bits = elem_bits;
     plan.vf = vf;
@@ -1093,8 +1139,13 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     var vec_cost: u64 = wide_vec_cost;
     var scalar_cost: u64 = wide_scalar_cost;
     for (classes.items) |c| {
-        vec_cost += ctx.cm.vectorCost(c.class, elem_bits, c.is_float, vf) orelse return .no_native_vector_op;
+        const parts = if (plan.mixed and c.bits == 64) plan.parts64 else 1;
+        vec_cost += @as(u64, parts) * (ctx.cm.vectorCost(c.class, if (plan.mixed) c.bits else elem_bits, c.is_float, vf / parts) orelse return .no_native_vector_op);
         scalar_cost += ctx.cm.scalarCost(c.class);
+    }
+    if (plan.mixed) {
+        vec_cost += num_ext * ctx.cm.fpResizeCost(true, ctx.vec_bits) + num_trunc * ctx.cm.fpResizeCost(false, ctx.vec_bits);
+        scalar_cost += (num_ext + num_trunc) * ctx.cm.scalarCost(.fp_alu);
     }
     for (plan.reductions.items) |r| {
         // Reductions run lane-wise inside the loop; the final horizontal fold is one-time.
@@ -1454,6 +1505,7 @@ fn emitBodyCopies(
     n_copies: u32,
     acc_next: *std.ArrayList(Operand),
 ) Error!void {
+    if (plan.mixed) return emitMixedCopies(ctx, plan, vpre, vb, inv_cache, cur_vi, n_copies);
     const allocator = ctx.allocator;
     const mod = ctx.mod;
     const func = ctx.func;
@@ -1660,6 +1712,108 @@ fn emitBodyCopies(
         }
     }
     for (sunk.items) |st| _ = try vb.emit(.store, types.TypePool.void_id, &.{ .{ .value = st.addr }, .{ .value = st.val } }, null, .{ .mem_attrs = st.ma });
+}
+
+/// One vector trip of a `Plan.mixed` body: 32-bit values are `vec<4, T>`, 64-bit values are
+/// `parts64` vectors of `4 / parts64` lanes.
+fn emitMixedCopies(ctx: *Ctx, plan: *const Plan, vpre: *va.Builder, vb: *va.Builder, inv_cache: *std.AutoHashMapUnmanaged(u32, ids.ValueId), cur_vi: ids.ValueId, n_copies: u32) Error!void {
+    const func = ctx.func;
+    const pool = &ctx.mod.types;
+    const T = types.TypePool;
+    const Parts = [2]ids.ValueId;
+    const M = struct {
+        ctx: *Ctx,
+        plan: *const Plan,
+        vpre: *va.Builder,
+        inv_cache: *std.AutoHashMapUnmanaged(u32, ids.ValueId),
+        map: std.AutoHashMapUnmanaged(u32, Parts) = .empty,
+
+        fn parts(self: *const @This(), ty: ids.TypeId) u32 {
+            return if (va.elemInfo(&self.ctx.mod.types, self.ctx.target, ty).?.bits == 64) self.plan.parts64 else 1;
+        }
+        fn vecTy(self: *const @This(), ty: ids.TypeId) Error!ids.TypeId {
+            return self.ctx.mod.types.internVec(self.plan.vf / self.parts(ty), ty);
+        }
+        fn get(self: *@This(), o: Operand, ty: ids.TypeId) Error!Parts {
+            if (o == .value) if (self.map.get(@intCast(o.value.toIndex().?))) |p| return p;
+            const v = try invariantVector(self.ctx, self.vpre, self.inv_cache, liftBodyConst(self.ctx.func, o, self.plan.body), ty, try self.vecTy(ty));
+            return .{ v, v };
+        }
+    };
+    var m: M = .{ .ctx = ctx, .plan = plan, .vpre = vpre, .inv_cache = inv_cache };
+    defer m.map.deinit(ctx.allocator);
+    const shuffle = struct {
+        fn f(c: *Ctx, b: *va.Builder, x: ids.ValueId, y: ids.ValueId, lanes: []const u32) Error!ids.ValueId {
+            const start = c.func.shuffle_indices.items.len;
+            try c.func.shuffle_indices.appendSlice(c.allocator, lanes);
+            const ty = try c.mod.types.internVec(@intCast(lanes.len), T.f32_id);
+            return b.value(.shuffle, T.void_id, &.{ .{ .value = x }, .{ .value = y } }, ty, .{ .shuffle_mask = .{ .start = @intCast(start), .len = @intCast(lanes.len) } });
+        }
+    }.f;
+
+    const n_body = func.blocks.items[plan.body.toIndex().?].insts.items.len - 1;
+    for (0..n_copies) |u| {
+        for (0..n_body) |k| {
+            const iid = func.blocks.items[plan.body.toIndex().?].insts.items[k];
+            const ii: u32 = @intCast(iid.toIndex().?);
+            if (!func.insts.items[ii].alive or ids.InstId.eql(iid, plan.iv.inc_inst) or plan.index_off.contains(ii)) continue;
+            const op = va.opcodeOf(func, iid).?;
+            var os: [4]Operand = undefined;
+            var ops_buf: [4]Operand = undefined;
+            const ops_src = va.instOps(func, iid, &os).?;
+            @memcpy(ops_buf[0..ops_src.len], ops_src);
+            const ops = ops_buf[0..ops_src.len];
+            var out: Parts = undefined;
+            switch (op) {
+                .const_op, .ptrindex, .ptradd => continue,
+                .load, .store => {
+                    const info = plan.addr_info.get(@intCast(va.defInst(func, ops[0].value).?.toIndex().?)).?;
+                    const vt = try m.vecTy(info.elem_ty);
+                    const ma = va.memAlign(func, iid);
+                    const addr_ty = va.valueType(func, ops[0].value);
+                    const n = m.parts(info.elem_ty);
+                    const val: Parts = if (op == .store) try m.get(ops[1], info.elem_ty) else undefined;
+                    const base = if (info.base_off) |bo| try vb.binop(.add, .{ .value = bo }, .{ .value = cur_vi }, plan.iv.ty) else cur_vi;
+                    for (0..n) |p| {
+                        const off = info.offset + @as(i64, @intCast(u * plan.vf + p * (plan.vf / n)));
+                        const idx = if (off == 0) base else try vb.binop(.add, .{ .value = base }, .{ .literal = .{ .int = off } }, plan.iv.ty);
+                        const addr = try vb.value(.ptrindex, info.elem_ty, &.{ .{ .value = info.base }, .{ .value = idx } }, addr_ty, .none);
+                        if (op == .load) {
+                            out[p] = try vb.value(.load, vt, &.{.{ .value = addr }}, vt, .{ .mem_attrs = ma });
+                        } else _ = try vb.emit(.store, T.void_id, &.{ .{ .value = addr }, .{ .value = val[p] } }, null, .{ .mem_attrs = ma });
+                    }
+                    if (op == .store) continue;
+                },
+                .fpext => {
+                    const x = (try m.get(ops[0], T.f32_id))[0];
+                    const vt = try m.vecTy(T.f64_id);
+                    for (0..plan.parts64) |p| {
+                        const lo: u32 = @intCast(2 * p);
+                        const src = if (plan.parts64 == 1) x else try shuffle(ctx, vb, x, x, &.{ lo, lo + 1 });
+                        out[p] = try vb.value(.fpext, vt, &.{.{ .value = src }}, vt, .none);
+                    }
+                },
+                .fptrunc => {
+                    const x = try m.get(ops[0], T.f64_id);
+                    const vt = try pool.internVec(plan.vf / plan.parts64, T.f32_id);
+                    for (0..plan.parts64) |p| out[p] = try vb.value(.fptrunc, vt, &.{.{ .value = x[p] }}, vt, .none);
+                    if (plan.parts64 == 2) out[0] = try shuffle(ctx, vb, out[0], out[1], &.{ 0, 1, 2, 3 });
+                },
+                else => {
+                    const ty = va.valueType(func, func.instResults(iid).?[0]);
+                    const vt = try m.vecTy(ty);
+                    const a = try m.get(ops[0], ty);
+                    if (isUnary(op)) {
+                        for (0..m.parts(ty)) |p| out[p] = try vb.value(op, T.void_id, &.{.{ .value = a[p] }}, vt, .none);
+                    } else {
+                        const b = try m.get(ops[1], ty);
+                        for (0..m.parts(ty)) |p| out[p] = try vb.binop(op, .{ .value = a[p] }, .{ .value = b[p] }, vt);
+                    }
+                },
+            }
+            try m.map.put(ctx.allocator, @intCast(func.instResults(iid).?[0].toIndex().?), out);
+        }
+    }
 }
 
 fn emitHorizontalExit(

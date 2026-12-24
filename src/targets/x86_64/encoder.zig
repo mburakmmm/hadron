@@ -1284,6 +1284,11 @@ pub const X64Buffer = struct {
         try self.emitVexReg3(false, true, 1, 1, 0x51, dst, .xmm0, src);
     }
 
+    /// `vcvtps2pd ymm, xmm` (`wide`) / `vcvtpd2ps xmm, ymm`.
+    pub fn vcvtPacked256(self: *X64Buffer, wide: bool, dst: abi.Xmm, src: abi.Xmm) !void {
+        try self.emitVexReg3(false, true, if (wide) 0 else 1, 1, 0x5a, dst, .xmm0, src);
+    }
+
     /// `66 0F opc` packed-integer operation on ymm registers (`vpaddb`, `vpmaddwd`, ...).
     pub fn vpint256(self: *X64Buffer, opcode: u8, dst: abi.Xmm, s1: abi.Xmm, s2: abi.Xmm) !void {
         try self.emitVexReg3(false, true, 1, 1, opcode, dst, s1, s2);
@@ -1974,6 +1979,16 @@ test "P6.R9 dependency-free conversions and word shuffles match clang" {
         0xf2, 0x0f, 0x70, 0xc1, 0x1b, 0xf3, 0x41, 0x0f, 0x70, 0xc1, 0x1b, 0x66, 0x0f, 0x3a, 0x0c, 0xc1, 0x0a,
         0xc5, 0xe3, 0x5a, 0xd3,
     }, xb.bytes.items);
+}
+
+test "packed FP conversions match clang" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.vcvtPacked256(true, .xmm2, .xmm3);
+    try xb.vcvtPacked256(false, .xmm2, .xmm3);
+    try xb.ssePs(0x5a, .xmm2, .xmm3); // cvtps2pd
+    try xb.sse66(null, 0x5a, .xmm2, .xmm3); // cvtpd2ps
+    try std.testing.expectEqualSlices(u8, &.{ 0xc5, 0xfc, 0x5a, 0xd3, 0xc5, 0xfd, 0x5a, 0xd3, 0x0f, 0x5a, 0xd3, 0x66, 0x0f, 0x5a, 0xd3 }, xb.bytes.items);
 }
 
 test "256-bit packed word and byte operations match clang" {

@@ -1,4 +1,5 @@
-//! P6.R5 target-independent recognition of widening pairwise sums for the native selectors.
+//! P6.R5 target-independent recognition, for the native selectors, of vector operations that change
+//! the lane width: widening pairwise sums, and FP conversions in halves.
 //!
 //! HIR has no widening vector operation (HIR §8 leaves integer dot products to a later extension).
 //! The loop vectorizer writes them with same-width vectors: a vector of `M`-bit lanes, read as
@@ -15,6 +16,11 @@
 //! - `mulpair`: `even(a) * even(b) + odd(a) * odd(b)`               AArch64 `smull` + `smull2` + `addp`;
 //!              x86-64 `pmaddwd` (signed 16-bit elements)
 //! - `dot8`:    the two-level sum of four 8-bit products per lane   AArch64 `sdot`/`udot`
+//! - `fp_wide`:   `fpext.vec<2, f64>` of lanes 0-1 or 2-3 of a `vec<4, f32>`  AArch64 `fcvtl`/`fcvtl2`;
+//!                (the half is a `shuffle`)                                    x86-64 `cvtps2pd`
+//! - `fp_narrow`: two `fptrunc.vec<2, f32>` joined by a `shuffle`              AArch64 `fcvtn`, `fcvtn2`;
+//!                                                                            x86-64 `cvtpd2ps`
+//! The last two have no plain form: no register class holds a `vec<2, f32>`.
 //! Instructions that only feed a match are not selected. Without a match the plain operations are.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
@@ -25,7 +31,7 @@ const addr_fold = @import("addr_fold.zig");
 
 const Func = module_mod.Function;
 
-pub const Kind = enum { pair, mulpair, dot8 };
+pub const Kind = enum { pair, mulpair, dot8, fp_wide, fp_narrow };
 
 pub const Match = struct {
     kind: Kind,
@@ -37,6 +43,10 @@ pub const Match = struct {
     b: ids.ValueId = .invalid,
     /// Value added to the sum; invalid when there is none.
     acc: ids.ValueId = .invalid,
+    /// `fp_wide`: the upper two lanes.
+    high: bool = false,
+    /// `fp_narrow`: the two converted halves, which have no register of their own.
+    halves: [2]ids.ValueId = .{ .invalid, .invalid },
 };
 
 pub const Isa = union(enum) {
@@ -50,6 +60,19 @@ pub const Folds = struct {
     roots: std.AutoHashMapUnmanaged(u32, Match) = .empty,
     /// Instructions no selected instruction reads any more.
     skip: std.AutoHashMapUnmanaged(u32, void) = .empty,
+
+    /// Whether `def` is an instruction that a match replaces.
+    pub fn absorbs(self: *const Folds, d: module_mod.ValueDef) bool {
+        return d == .inst_result and self.skip.contains(@intCast(d.inst_result.inst.toIndex() orelse return false));
+    }
+
+    /// Whether the result of an instruction needs a canonical NaN: `fp_canon.plan` marks the halves
+    /// of `fp_narrow`, not the `shuffle` that stands for them.
+    pub fn needsCanon(_: *const Folds, fold: ?Match, nan_plan: []const bool, result: ids.ValueId) bool {
+        if (nan_plan[result.toIndex().?]) return true;
+        const m = fold orelse return false;
+        return m.kind == .fp_narrow and (nan_plan[m.halves[0].toIndex().?] or nan_plan[m.halves[1].toIndex().?]);
+    }
 
     pub fn deinit(self: *Folds, allocator: std.mem.Allocator) void {
         self.roots.deinit(allocator);
@@ -248,7 +271,55 @@ const Matcher = struct {
         return null;
     }
 
+    /// The instruction defining `v` when it is an `op`.
+    fn defOf(self: Matcher, v: ids.ValueId, op: opcodes.Opcode) ?ids.InstId {
+        const d = self.func.values.items[v.toIndex() orelse return null].def;
+        if (d != .inst_result) return null;
+        const inst = self.func.insts.items[d.inst_result.inst.toIndex() orelse return null];
+        return if (inst.alive and opcodes.fromId(inst.opcode) == op) d.inst_result.inst else null;
+    }
+
+    fn isVec(self: Matcher, v: ids.ValueId, lanes: u32, elem: ids.TypeId) bool {
+        const d = self.pool.get(self.func.values.items[v.toIndex() orelse return false].ty) orelse return false;
+        return d == .vec and d.vec.lanes == lanes and ids.TypeId.eql(d.vec.elem, elem);
+    }
+
+    /// Inputs and lane list of the `shuffle` defining `v`.
+    fn shuffleOf(self: Matcher, v: ids.ValueId) ?struct { ops: [2]ids.ValueId, mask: []const u32 } {
+        const iid = self.defOf(v, .shuffle) orelse return null;
+        const extra = self.func.instExtra(iid) orelse return null;
+        var buf: [2]module_mod.Operand = undefined;
+        const ops = addr_fold.instOps(self.func, iid, &buf) orelse return null;
+        if (extra != .shuffle_mask or ops.len != 2 or ops[0] != .value or ops[1] != .value) return null;
+        return .{ .ops = .{ ops[0].value, ops[1].value }, .mask = extra.shuffle_mask.slice(u32, self.func.shuffle_indices.items) };
+    }
+
+    fn fpWide(self: Matcher, v: ids.ValueId) ?Match {
+        if (!self.isVec(v, 2, types.TypePool.f64_id)) return null;
+        const d = self.def(v) orelse return null;
+        if (d.op != .fpext or d.n != 1 or d.ops[0] != .value) return null;
+        const s = self.shuffleOf(d.ops[0].value) orelse return null;
+        if (s.mask.len != 2 or s.mask[1] != s.mask[0] + 1 or s.mask[0] % 2 != 0) return null;
+        const src = s.ops[s.mask[0] / 4];
+        if (!self.isVec(src, 4, types.TypePool.f32_id)) return null;
+        return .{ .kind = .fp_wide, .signed = false, .bits = 32, .a = src, .high = s.mask[0] % 4 == 2 };
+    }
+
+    fn fpNarrow(self: Matcher, v: ids.ValueId) ?Match {
+        if (!self.isVec(v, 4, types.TypePool.f32_id)) return null;
+        const s = self.shuffleOf(v) orelse return null;
+        if (!std.mem.eql(u32, s.mask, &.{ 0, 1, 2, 3 })) return null;
+        var src: [2]ids.ValueId = undefined;
+        for (s.ops, &src) |h, *x| {
+            const d = self.def(h) orelse return null;
+            if (d.op != .fptrunc or d.n != 1 or d.ops[0] != .value or !self.isVec(d.ops[0].value, 2, types.TypePool.f64_id)) return null;
+            x.* = d.ops[0].value;
+        }
+        return .{ .kind = .fp_narrow, .signed = false, .bits = 64, .a = src[0], .b = src[1], .halves = s.ops };
+    }
+
     fn root(self: Matcher, v: ids.ValueId, isa: Isa) ?Match {
+        if (self.fpWide(v) orelse self.fpNarrow(v)) |m| return m;
         switch (isa) {
             .x86_64 => return self.asMaddwd(self.mulpair(v) orelse self.pair(v) orelse return null),
             .aarch64 => |a| {
@@ -269,7 +340,7 @@ const Matcher = struct {
 /// True for the pure operations a match is made of.
 fn removable(op: opcodes.Opcode) bool {
     return switch (op) {
-        .add, .mul, .shl, .ashr, .lshr, .bit_and, .bitcast, .splat, .const_op => true,
+        .add, .mul, .shl, .ashr, .lshr, .bit_and, .bitcast, .splat, .const_op, .shuffle, .fptrunc => true,
         else => false,
     };
 }
@@ -295,7 +366,11 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
             const iid = blk.insts.items[k];
             const ii: u32 = @intCast(iid.toIndex().?);
             const inst = func.insts.items[ii];
-            if (!inst.alive or opcodes.fromId(inst.opcode) != .add or folds.skip.contains(ii)) continue;
+            if (!inst.alive or folds.skip.contains(ii)) continue;
+            switch (opcodes.fromId(inst.opcode) orelse continue) {
+                .add, .fpext, .shuffle => {},
+                else => continue,
+            }
             const res = (func.instResults(iid) orelse continue)[0];
             const match = m.root(res, isa) orelse continue;
             if (uses.len == 0) uses = try addr_fold.countUses(allocator, func);
@@ -382,6 +457,64 @@ test "compute finds pairwise sums and keeps operands that are still read" {
             var it = folds.roots.valueIterator();
             if (want) |k| try std.testing.expectEqual(k, it.next().?.kind);
             if (isa == .aarch64) try std.testing.expectEqual(case.skipped_arm, folds.skip.count());
+        }
+    }
+}
+
+test "P6.R5 FP conversions in halves: matched forms, absorbed instructions, NaN canonicalization of the joined halves" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const fp_canon = @import("fp_canon.zig");
+    const Case = struct { body: []const u8, kind: ?Kind, high: bool = false, skipped: u32 = 0, canon: bool = false };
+    for ([_]Case{
+        .{ .body = "    %s = shuffle %x, %x, [2, 3]\n    %r = fpext.vec<2, f64> %s\n", .kind = .fp_wide, .high = true, .skipped = 1, .canon = true },
+        .{ .body = "    %s = shuffle %x, %y, [4, 5]\n    %r = fpext.vec<2, f64> %s\n", .kind = .fp_wide, .skipped = 1, .canon = true },
+        // Not two neighbouring lanes of one half.
+        .{ .body = "    %s = shuffle %x, %y, [1, 2]\n    %r = fpext.vec<2, f64> %s\n", .kind = null },
+        .{ .body = "    %s = fptrunc.vec<2, f32> %u\n    %t = fptrunc.vec<2, f32> %v\n    %r = shuffle %s, %t, [0, 1, 2, 3]\n", .kind = .fp_narrow, .skipped = 2, .canon = true },
+        .{ .body = "    %s = fptrunc.vec<2, f32> %u\n    %t = fptrunc.vec<2, f32> %v\n    %r = shuffle %s, %t, [2, 3, 0, 1]\n", .kind = null },
+        // Only used as a number: nothing to canonicalize.
+        .{ .body = "    %s = fptrunc.vec<2, f32> %u\n    %t = fptrunc.vec<2, f32> %v\n    %j = shuffle %s, %t, [0, 1, 2, 3]\n    %r = fadd %j, %x\n", .kind = .fp_narrow, .skipped = 2 },
+    }) |case| {
+        var ctx = context.Context.init(std.testing.allocator, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+        defer diags.deinit();
+        const src = try std.mem.concat(std.testing.allocator, u8, &.{
+            \\hir 0.1
+            \\module @t
+            \\requires [simd]
+            \\func @f(%a: ptr, %b: ptr, %o: ptr) -> void {
+            \\entry:
+            \\    %x = load.vec<4, f32> %a [align(4)]
+            \\    %y = load.vec<4, f32> %b [align(4)]
+            \\    %u = load.vec<2, f64> %a [align(8)]
+            \\    %v = load.vec<2, f64> %b [align(8)]
+            \\
+            ,
+            case.body,
+            "    store %o, %r [align(4)]\n    ret\n}\n",
+        });
+        defer std.testing.allocator.free(src);
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        const func = &mod.functions.items[0];
+        const nan_plan = try fp_canon.plan(std.testing.allocator, &mod, func);
+        defer std.testing.allocator.free(nan_plan);
+        for ([_]Isa{ .{ .aarch64 = .{ .dotprod = false } }, .x86_64 }) |isa| {
+            var folds = try compute(std.testing.allocator, func, &mod.types, isa);
+            defer folds.deinit(std.testing.allocator);
+            try std.testing.expectEqual(@as(u32, if (case.kind == null) 0 else 1), folds.roots.count());
+            var it = folds.roots.iterator();
+            const e = it.next() orelse continue;
+            try std.testing.expectEqual(case.kind.?, e.value_ptr.kind);
+            try std.testing.expectEqual(case.high, e.value_ptr.high);
+            try std.testing.expectEqual(case.skipped, folds.skip.count());
+            const result = func.instResults(@fromBackingInt(e.key_ptr.*)).?[0];
+            try std.testing.expectEqual(case.canon, folds.needsCanon(e.value_ptr.*, nan_plan, result));
         }
     }
 }

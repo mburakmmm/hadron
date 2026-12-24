@@ -342,6 +342,18 @@ pub const VectorCostModel = struct {
         };
     }
 
+    /// P6.R5: cost of converting four lanes between f32 and f64 (`wide`: to f64) when 64-bit lanes are
+    /// held in vectors of `vec_bits`.
+    pub fn fpResizeCost(self: VectorCostModel, wide: bool, vec_bits: u16) u32 {
+        const c = self.scalar.fp_alu_cost;
+        if (vec_bits == 256) return c + 1;
+        // Two conversions; x86-64 moves the high half with a shuffle.
+        return 2 * c + switch (self.target.arch) {
+            .aarch64 => 0,
+            .x86_64 => @as(u32, if (wide) 1 else 2) * self.scalar.alu_cost,
+        };
+    }
+
     /// P6.R5: cost of adding one `vec_bits` vector of `narrow`-bit integers (`n` == 2: of their
     /// products) to a vector of `wide`-bit sums, as `loop_vectorize.emitWideSum` and
     /// `pair_fold.zig` lower it. `null` when the back end cannot.

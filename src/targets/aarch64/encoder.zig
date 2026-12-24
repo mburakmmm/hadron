@@ -1228,6 +1228,16 @@ pub fn fsqrtVec(fw: FpWidth, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
     return 0x6ea1_f800 | (@as(u32, @backingInt(fw)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
 
+/// `fcvtl`/`fcvtl2 vd.2d, vn.2s/4s`: the low or high two f32 lanes as f64.
+pub fn fcvtlVec(high: bool, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    return 0x0e61_7800 | (if (high) @as(u32, 0x4000_0000) else 0) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// `fcvtn vd.2s` (zeroes the high half) / `fcvtn2 vd.4s` (keeps the low half), `vn.2d`.
+pub fn fcvtnVec(high: bool, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    return 0x0e61_6800 | (if (high) @as(u32, 0x4000_0000) else 0) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
 pub fn fnegVec(fw: FpWidth, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
     return 0x6ea0_f800 | (@as(u32, @backingInt(fw)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
@@ -1771,6 +1781,10 @@ test "aarch64 NEON vector encoding goldens verified against clang/objdump" {
     try std.testing.expectEqual(@as(u32, 0x6e62fc20), try fdivVec(.d64, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6ea1f820), try fsqrtVec(.s32, v0, v1));
     try std.testing.expectEqual(@as(u32, 0x6ee1f820), try fsqrtVec(.d64, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x0e617820), try fcvtlVec(false, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x4e617820), try fcvtlVec(true, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x0e616820), try fcvtnVec(false, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x4e616820), try fcvtnVec(true, v0, v1));
     try std.testing.expectEqual(@as(u32, 0x6ea0f820), try fnegVec(.s32, v0, v1));
     try std.testing.expectEqual(@as(u32, 0x6ee0f820), try fnegVec(.d64, v0, v1));
     try std.testing.expectEqual(@as(u32, 0x4ea0f820), try fabsVec(.s32, v0, v1));
