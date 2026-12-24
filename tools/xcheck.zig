@@ -8,7 +8,9 @@
 //! interpreter results, all with the full operation profile: `fuzz` for AArch64, `fuzz_x86` and
 //! `fuzz_x86_sse2` (no FP rounding, so the SSE2 baseline runs too) for x86-64. The modules are also
 //! written as `<name>.hir` for reproduction.
-//! `manifest.tsv` lists `object<TAB>driver<TAB>triple<TAB>cpu` for `tools/xcheck_run.sh`.
+//! `manifest.tsv` lists `object<TAB>driver<TAB>triple<TAB>cpu<TAB>bundle` for `tools/xcheck_run.sh`.
+//! Objects of one bundle share target, CPU and level and define no function name twice, so the
+//! runner can link them, with their drivers, into one executable.
 //!
 //! Every combination must compile, except the entries of `expected_unsupported`, which must be
 //! rejected with exactly the listed error. Any other outcome makes the tool exit non-zero.
@@ -238,6 +240,7 @@ pub fn main(init: std.process.Init) !void {
     var manifest: std.ArrayList(u8) = .empty;
     defer manifest.deinit(allocator);
     var count: usize = 0;
+    var bundle_base: usize = 0;
     var expected_rejections: usize = 0;
     var failures: usize = 0;
     for (targets) |tgt| {
@@ -290,6 +293,15 @@ pub fn main(init: std.process.Init) !void {
                 };
                 // 256-bit HIR vectors are emitted only where the CPU profile enables AVX2.
                 const with_avx2 = tgt.arch == .x86_64 and c.cpu != null and std.mem.eql(u8, c.cpu.?, "x86-64-v3");
+                var bundles: std.ArrayList(std.StringHashMapUnmanaged(void)) = .empty;
+                defer {
+                    for (bundles.items) |*names| {
+                        var it = names.keyIterator();
+                        while (it.next()) |k| allocator.free(k.*);
+                        names.deinit(allocator);
+                    }
+                    bundles.deinit(allocator);
+                }
                 const fixtures: []const Fixture = if (with_avx2) &all else all[0 .. all.len - 1];
                 for (fixtures) |fx| {
                     if (fx.arch) |a| if (a != tgt.arch) continue;
@@ -322,12 +334,14 @@ pub fn main(init: std.process.Init) !void {
                         continue;
                     };
                     defer allocator.free(obj);
+                    const bundle = bundle_base + try joinBundle(allocator, &bundles, &mod);
                     const name = try std.fmt.allocPrint(allocator, "{s}-{s}-{s}-{s}.{s}", .{ fx.name, tgt.canonical_triple, c.name, lvl.label(), ext });
                     defer allocator.free(name);
                     try out.writeFile(io, .{ .sub_path = name, .data = obj });
-                    try manifest.print(allocator, "{s}\t{s}\t{s}\t{s}\n", .{ name, driverFor(fx.name), tgt.canonical_triple, c.name });
+                    try manifest.print(allocator, "{s}\t{s}\t{s}\t{s}\t{d}\n", .{ name, driverFor(fx.name), tgt.canonical_triple, c.name, bundle });
                     count += 1;
                 }
+                bundle_base += bundles.items.len;
             }
         }
     }
@@ -335,6 +349,32 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("xcheck: x86-64 functions via MIR regalloc={d} via stack-slot fallback={d}; spill stores={d} reloads={d}; compiled again with rbx reserved={d}\n", .{ x86_stats.mir_functions, x86_stats.stack_functions, x86_stats.spill_stores, x86_stats.spill_reloads, x86_stats.scratch_retries });
     std.debug.print("xcheck: wrote {d} objects + drivers to {s}; {d} expected rejections; {d} failures\n", .{ count, out_path, expected_rejections, failures });
     if (failures != 0) std.process.exit(1);
+}
+
+/// Puts the module's definitions into the first bundle that has none of their names; returns its index.
+fn joinBundle(allocator: std.mem.Allocator, bundles: *std.ArrayList(std.StringHashMapUnmanaged(void)), mod: *const hadron.hir.module.Module) !usize {
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(allocator);
+    for (mod.functions.items) |f| {
+        if (!f.is_declaration) try names.append(allocator, mod.symbols.resolve(f.name) orelse return error.InvalidSymbol);
+    }
+    for (mod.globals.items) |g| {
+        if (!g.is_extern) try names.append(allocator, mod.symbols.resolve(g.name) orelse return error.InvalidSymbol);
+    }
+    const index = for (bundles.items, 0..) |*used, i| {
+        for (names.items) |n| {
+            if (used.contains(n)) break;
+        } else break i;
+    } else blk: {
+        try bundles.append(allocator, .empty);
+        break :blk bundles.items.len - 1;
+    };
+    for (names.items) |n| {
+        const key = try allocator.dupe(u8, n);
+        errdefer allocator.free(key);
+        try bundles.items[index].putNoClobber(allocator, key, {});
+    }
+    return index;
 }
 
 /// x86-64 backend coverage across every compiled x86-64 object (H04 evidence).

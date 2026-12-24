@@ -6,8 +6,18 @@
 # Example: tools/xcheck_run.sh zig-out/xcheck x86_64-unknown-linux-gnu cc
 #          tools/xcheck_run.sh -j 8 zig-out/xcheck x86_64-pc-windows-msvc zig cc
 #
-# Each C driver is compiled once; objects are then linked and executed in parallel (`-j`, default:
-# number of CPUs). Results are reported in manifest order. CPU profiles the host cannot execute
+# Each C driver is compiled once at -O0 and once at -O2. The objects of one manifest bundle (same
+# CPU and level, no name defined twice) are linked with their drivers into one executable per driver
+# level, because process creation and linking, not the checks, dominate the time. The executable
+# runs every driver in one process and must report each of them as passed. When a bundle does not
+# link, fails or times out, each of its objects is linked and executed alone, so a failure is always
+# reported for one object. Bundles run in parallel (`-j`, default: number of CPUs).
+#
+# Compiled drivers are kept in $XCHECK_CACHE (default ~/.cache/hadron-xcheck; empty: no cache),
+# under a hash of the source, the flags, the triple and the compiler version; unused for 14 days
+# they are deleted. Objects and results are never cached.
+#
+# Results are reported in manifest order. CPU profiles the host cannot execute
 # are reported as skipped, never as passed. Exits non-zero on any compile/link/run failure or when
 # no object was executed. Every executable is killed after `XCHECK_TIMEOUT` seconds (default 300)
 # and reported as `TIMEOUT`, so a wrong-code infinite loop fails the run with the object's name
@@ -28,7 +38,7 @@ run_limited() {
     fi
     "$@" &
     local pid=$!
-    local flag="$work/timeout.$i.$dopt"
+    local flag="$1.timeout"
     # The watchdog must not hold the caller's output pipe (`out=$(...)` waits for every writer),
     # and it takes its `sleep` down with it when cancelled.
     (
@@ -92,20 +102,61 @@ fi
 profiles=" $("$work/probe$exe_ext" | tr -d '\r') "
 echo "host CPU profiles:$profiles"
 
-# Blocks until fewer than `jobs_max` background jobs run (portable to bash 3.2: no `wait -n`).
+# Blocks until fewer than `jobs_max` background jobs run (bash 3.2 has no `wait -n`).
 throttle() {
-    while [ "$(jobs -rp | wc -l)" -ge "$jobs_max" ]; do sleep 0.05; done
+    if [ -n "$has_wait_n" ]; then
+        if [ "$running" -ge "$jobs_max" ]; then wait -n; else running=$((running + 1)); fi
+        return 0
+    fi
+    while [ "$(jobs -rp | wc -l)" -ge "$jobs_max" ]; do sleep 0.02; done
 }
+has_wait_n="" running=0
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 3 ]; }; then has_wait_n=1; fi
 
-# Selected manifest rows, in order.
-objs=() drvs=() cpus=()
-while IFS=$'\t' read -r obj drv obj_triple cpu; do
+# Selected manifest rows, in order. A manifest without bundle numbers gets one bundle per object.
+objs=() drvs=() cpus=() bundles=()
+while IFS=$'\t' read -r obj drv obj_triple cpu bundle; do
     [ "$obj_triple" = "$triple" ] || continue
-    objs+=("$obj") drvs+=("$drv") cpus+=("$cpu")
-done <"$manifest"
+    objs+=("$obj") drvs+=("$drv") cpus+=("$cpu") bundles+=("${bundle:-row${#objs[@]}}")
+done < <(tr -d '\r' <"$manifest")
 
-# 1. Compile every driver needed on this host once per opt level (-O0 and -O2) in parallel.
+# 1. Compile every driver needed on this host once per opt level (-O0 and -O2) in parallel. Its
+# `main` becomes `xc_<driver>`; -Werror=return-type because only a real `main` may omit `return`.
 driver_opts=(O0 O2)
+driver_flags=(-std=c11 -ffp-contract=off -Werror=return-type)
+cache=${XCHECK_CACHE-${HOME:-}/.cache/hadron-xcheck}
+hasher=""
+if command -v sha256sum >/dev/null 2>&1; then hasher="sha256sum"; elif command -v shasum >/dev/null 2>&1; then hasher="shasum -a 256"; fi
+case "$cache" in /*/*) ;; *) cache="" ;; esac
+[ -n "$hasher" ] || cache=""
+if [ -n "$cache" ] && mkdir -p "$cache" 2>/dev/null; then
+    find "$cache" -name '*.drv.o' -type f -mtime +14 -delete 2>/dev/null
+    cc_id=$("$@" --version 2>&1)
+    if [ -z "$cc_id" ]; then cache=""; fi
+else
+    cache=""
+fi
+# Sets $entry. No `$(...)` per object here and below: a subshell costs 20-40 ms in Git Bash.
+set_entry() { entry=${1%.c}; entry="xc_${entry//[^A-Za-z0-9_]/_}"; }
+compile_driver() { # <driver> <opt> <cc...>
+    local drv=$1 dopt=$2 key="" out="$work/$1.$2.o"
+    shift 2
+    if [ -n "$cache" ]; then
+        key=$({ printf '%s\n' "$cc_id" "$*" "$triple" "${driver_flags[*]}" "$dopt" "$drv"; cat "$dir/$drv"; } | $hasher)
+        key="$cache/${key%% *}.drv.o"
+        if cp "$key" "$out" 2>/dev/null; then
+            touch "$key" 2>/dev/null
+            : >"$work/$drv.$dopt.ok"
+            return
+        fi
+    fi
+    set_entry "$drv"
+    if "$@" "${driver_flags[@]}" "-$dopt" "-Dmain=$entry" -c "$dir/$drv" -o "$out" 2>"$work/$drv.$dopt.err"; then
+        : >"$work/$drv.$dopt.ok"
+        # The rename makes a complete file appear at once for concurrent runs.
+        if [ -n "$key" ]; then cp "$out" "$key.$$" 2>/dev/null && mv -f "$key.$$" "$key" 2>/dev/null; fi
+    fi
+}
 : >"$work/drivers"
 for i in "${!objs[@]}"; do
     case "$profiles" in
@@ -115,16 +166,64 @@ done
 for drv in $(sort -u "$work/drivers"); do
     for dopt in "${driver_opts[@]}"; do
         throttle
-        (
-            if "$@" -std=c11 "-$dopt" -ffp-contract=off -c "$dir/$drv" -o "$work/$drv.$dopt.o" 2>"$work/$drv.$dopt.err"; then
-                : >"$work/$drv.$dopt.ok"
-            fi
-        ) &
+        compile_driver "$drv" "$dopt" "$@" &
     done
 done
-wait
+wait; running=0
 
-# 2. Link and execute every object against both -O0 and -O2 drivers (in parallel); each job leaves its verdict in res.<i>.
+# Links rows "$rows" with their -$dopt drivers and a `main` that runs them in order into $bin.
+link_rows() { # <bin> <dopt> <rows> <cc...>
+    local bin=$1 dopt=$2 rows=$3 i n=0 decl="" calls=""
+    shift 3
+    local inputs=()
+    for i in $rows; do
+        set_entry "${drvs[$i]}"
+        decl="$decl extern int $entry(int, char **);"
+        calls="$calls rc = $entry(1, argv); if (rc) bad = rc; else ok++; fflush(stdout);"
+        inputs+=("$work/${drvs[$i]}.$dopt.o" "$dir/${objs[$i]}")
+        n=$((n + 1))
+    done
+    linked=$n
+    printf '#include <stdio.h>\n%s\nint main(int argc, char **argv) { int rc, bad = 0, ok = 0; (void)argc; %s\n if (ok == %d) printf("xcheck-bundle-ok %d\\n"); return bad; }\n' \
+        "$decl" "$calls" "$n" "$n" >"$bin.c"
+    "$@" -std=c11 "$bin.c" "${inputs[@]}" "${libs[@]}" -o "$bin$exe_ext" 2>"$bin.err"
+}
+
+# Runs one linked executable; it passes only with status 0 and the line written after every driver.
+# Leaves the output in $out and the status in $rc.
+run_rows() { # <bin> <count>
+    rc=0
+    out=$(run_limited "$1$exe_ext" 2>&1) || rc=$?
+    out=${out//$'\r'/}
+    rm -f "$1$exe_ext"
+    [ "$rc" -eq 0 ] && [ "${out##*$'\n'}" = "xcheck-bundle-ok $2" ]
+}
+
+# One object alone against both drivers; leaves its verdict in res.<i>.
+check_single() { # <row> <cc...>
+    local i=$1 dopt bin
+    shift
+    for dopt in "${driver_opts[@]}"; do
+        bin="$work/run.$i.$dopt"
+        if ! link_rows "$bin" "$dopt" "$i" "$@"; then
+            { echo fail; echo "FAIL link ${objs[$i]} (-$dopt driver):"; cat "$bin.err"; } >"$work/res.$i"
+            return
+        fi
+        if ! run_rows "$bin" 1; then
+            if [ "$rc" -eq 124 ]; then
+                { echo fail; echo "TIMEOUT ${objs[$i]} (-$dopt driver, killed after ${timeout_s}s):"; printf '%s\n' "$out" | tail -n 20; } >"$work/res.$i"
+            else
+                { echo fail; echo "FAIL ${objs[$i]} (-$dopt driver, exit $rc):"; printf '%s\n' "$out" | tail -n 20; } >"$work/res.$i"
+            fi
+            return
+        fi
+    done
+    echo pass >"$work/res.$i"
+}
+
+# 2. Link and execute every bundle against both -O0 and -O2 drivers, in parallel.
+keys=()
+rows_of=()
 for i in "${!objs[@]}"; do
     obj=${objs[$i]} drv=${drvs[$i]} cpu=${cpus[$i]}
     case "$profiles" in
@@ -142,31 +241,63 @@ for i in "${!objs[@]}"; do
         { echo fail; echo "FAIL compile $drv (-$missing_drv, for $obj):"; cat "$work/$drv.$missing_drv.err"; } >"$work/res.$i"
         continue
     fi
-    throttle
-    (
-        for dopt in "${driver_opts[@]}"; do
-            bin="$work/run.$i.$dopt$exe_ext"
-            if ! "$@" "$work/$drv.$dopt.o" "$dir/$obj" "${libs[@]}" -o "$bin" 2>"$work/err.$i.$dopt"; then
-                { echo fail; echo "FAIL link $obj (-$dopt driver):"; cat "$work/err.$i.$dopt"; } >"$work/res.$i"
-                exit 0
-            fi
-            rc=0
-            out=$(run_limited "$bin" 2>&1) || rc=$?
-            if [ "$rc" -ne 0 ]; then
-                if [ "$rc" -eq 124 ]; then
-                    { echo fail; echo "TIMEOUT $obj (-$dopt driver, killed after ${timeout_s}s):"; printf '%s\n' "$out" | tail -n 20; } >"$work/res.$i"
-                else
-                    { echo fail; echo "FAIL $obj (-$dopt driver, exit $rc):"; printf '%s\n' "$out" | tail -n 20; } >"$work/res.$i"
-                fi
-                rm -f "$bin"
-                exit 0
-            fi
-            rm -f "$bin"
-        done
-        echo pass >"$work/res.$i"
-    ) &
+    slot=""
+    for k in "${!keys[@]}"; do
+        if [ "${keys[$k]}" = "${bundles[$i]}" ]; then slot=$k; break; fi
+    done
+    if [ -z "$slot" ]; then
+        slot=${#keys[@]}
+        keys+=("${bundles[$i]}")
+        rows_of+=("")
+    fi
+    rows_of[$slot]="${rows_of[$slot]} $i"
 done
-wait
+for k in "${!keys[@]}"; do
+    for dopt in "${driver_opts[@]}"; do
+        throttle
+        (
+            rows=${rows_of[$k]}
+            bin="$work/bundle.$k.$dopt"
+            if link_rows "$bin" "$dopt" "$rows" "$@" && run_rows "$bin" "$linked"; then
+                : >"$bin.pass"
+            else
+                printf 'exit %s\n%s\n' "${rc:-link}" "${out:-}" >"$bin.out"
+            fi
+        ) &
+    done
+done
+wait; running=0
+retry=0
+for k in "${!keys[@]}"; do
+    if [ -f "$work/bundle.$k.O0.pass" ] && [ -f "$work/bundle.$k.O2.pass" ]; then
+        for i in ${rows_of[$k]}; do echo pass >"$work/res.$i"; done
+        continue
+    fi
+    retry=$((retry + 1))
+    for i in ${rows_of[$k]}; do
+        throttle
+        check_single "$i" "$@" &
+    done
+done
+wait; running=0
+bundle_note=""
+if [ "$retry" -gt 0 ]; then
+    bundle_note="$retry of ${#keys[@]} bundles did not pass; their objects were checked one by one"
+    # An error that only shows with the objects linked together must not turn into a pass.
+    clean=1
+    for i in "${!objs[@]}"; do
+        verdict=fail
+        if [ -f "$work/res.$i" ]; then read -r verdict <"$work/res.$i"; fi
+        if [ "$verdict" = fail ]; then clean=0; fi
+    done
+    if [ "$clean" -eq 1 ]; then
+        for k in "${!keys[@]}"; do
+            for dopt in "${driver_opts[@]}"; do
+                if [ ! -f "$work/bundle.$k.$dopt.pass" ]; then bundle_fail="$k.$dopt"; fi
+            done
+        done
+    fi
+fi
 
 # 3. Report in manifest order.
 pass=0
@@ -178,7 +309,7 @@ for i in "${!objs[@]}"; do
         echo "FAIL ${objs[$i]}: no result (job did not finish)"
         continue
     fi
-    verdict=$(head -n 1 "$work/res.$i")
+    read -r verdict <"$work/res.$i"
     case "$verdict" in
         pass) pass=$((pass + 1)) ;;
         skip) skip=$((skip + 1)); tail -n +2 "$work/res.$i" ;;
@@ -186,5 +317,11 @@ for i in "${!objs[@]}"; do
     esac
 done
 
+if [ -n "$bundle_note" ]; then echo "$bundle_note"; fi
+if [ -n "${bundle_fail:-}" ]; then
+    fail=$((fail + 1))
+    echo "FAIL bundle $bundle_fail: every object passes alone, but not linked together:"
+    tail -n 20 "$work/bundle.$bundle_fail.err" "$work/bundle.$bundle_fail.out" 2>/dev/null
+fi
 echo "xcheck $triple: pass=$pass fail=$fail skip=$skip"
 [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]

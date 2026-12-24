@@ -6,7 +6,7 @@
  * - sdiv/udiv/srem/urem: trap on a zero divisor and on signed MIN / -1 and MIN % -1;
  * - shl/lshr/ashr: trap when the amount is >= the width; bitrev/bswap/neg/not within the width.
  * Overflow is computed with __builtin_*_overflow on the exact C type of each width. Traps are
- * checked in a forked child on POSIX hosts (the child must die); Windows evaluates non-trapping
+ * caught as fault signals on POSIX hosts; Windows evaluates non-trapping
  * inputs only. Exit status 0 = all checks passed; otherwise 1 (each failure is printed). */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L /* sigaction under -std=c11 with glibc */
@@ -15,9 +15,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #ifndef _WIN32
+#include <setjmp.h>
 #include <signal.h>
-#include <sys/wait.h>
-#include <unistd.h>
 #endif
 
 int8_t add_s8_v(int8_t, int8_t); bool add_s8_f(int8_t, int8_t); int8_t add_ts8(int8_t, int8_t);
@@ -100,35 +99,36 @@ static void check(const char *what, long long a, long long b, unsigned long long
 }
 
 #ifndef _WIN32
-/* A trap is a hardware fault signal in the child. The child turns it into exit status TRAP_EXIT
- * instead of dying, so thousands of expected traps never reach the host's core-dump handler
- * (e.g. apport on Ubuntu CI runners, which made this driver exceed its time limit). */
-#define TRAP_EXIT 86
-static void trap_exit(int sig) { (void)sig; _exit(TRAP_EXIT); }
-static void trap_child_setup(void) {
-    static const int sigs[] = { SIGILL, SIGFPE, SIGSEGV, SIGBUS, SIGTRAP };
-    struct sigaction sa;
-    sa.sa_handler = trap_exit;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = 0;
-    for (unsigned k = 0; k < sizeof sigs / sizeof sigs[0]; k++) sigaction(sigs[k], &sa, 0);
+/* A trap is a hardware fault signal. The handler jumps back into the check, so thousands of expected
+ * traps cost neither a process each (7 s per run on macOS) nor a core dump. A fault
+ * outside a check still kills the driver. */
+static const int trap_sigs[] = { SIGILL, SIGFPE, SIGSEGV, SIGBUS, SIGTRAP };
+#define NTRAP (sizeof trap_sigs / sizeof trap_sigs[0])
+static sigjmp_buf trap_env;
+static volatile sig_atomic_t trap_armed = 0;
+static void on_trap(int sig) {
+    if (!trap_armed) { signal(sig, SIG_DFL); raise(sig); return; }
+    trap_armed = 0;
+    siglongjmp(trap_env, 1);
 }
-static bool child_trapped(pid_t pid) {
-    int st = 0;
-    if (pid < 0 || waitpid(pid, &st, 0) != pid) return false;
-    return WIFSIGNALED(st) || (WIFEXITED(st) && WEXITSTATUS(st) == TRAP_EXIT);
+static void trap_handlers(bool install) {
+    static struct sigaction saved[NTRAP];
+    for (unsigned k = 0; k < NTRAP; k++) {
+        if (!install) { sigaction(trap_sigs[k], &saved[k], 0); continue; }
+        struct sigaction sa;
+        sa.sa_handler = on_trap;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        sigaction(trap_sigs[k], &sa, &saved[k]);
+    }
 }
 #define EXPECT_TRAP(what, a, b, expr)                                                         \
     do {                                                                                     \
         checks++;                                                                            \
-        fflush(stdout);                                                                      \
-        pid_t pid_ = fork();                                                                 \
-        if (pid_ == 0) {                                                                     \
-            trap_child_setup();                                                              \
+        if (sigsetjmp(trap_env, 1) == 0) {                                                   \
+            trap_armed = 1;                                                                  \
             (void)(expr);                                                                    \
-            _exit(0);                                                                        \
-        }                                                                                    \
-        if (!child_trapped(pid_)) {                                                          \
+            trap_armed = 0;                                                                  \
             failures++;                                                                      \
             printf("int_edge mismatch: %s(%lld, %lld) did not trap\n", what, (long long)(a), (long long)(b)); \
         }                                                                                    \
@@ -228,6 +228,9 @@ static void bitrev_sweep(void) {
 }
 
 int main(void) {
+#ifndef _WIN32
+    trap_handlers(true);
+#endif
     bitrev_sweep();
     WIDTH_TESTS(8, int8_t, uint8_t)
     WIDTH_TESTS(16, int16_t, uint16_t)
@@ -235,6 +238,9 @@ int main(void) {
     WIDTH_TESTS(64, int64_t, uint64_t)
     check("bnot", 0, 0, bnot(false), 1);
     check("bnot", 1, 0, bnot(true), 0);
+#ifndef _WIN32
+    trap_handlers(false);
+#endif
     if (failures) {
         printf("int_edge: %u/%u checks failed\n", failures, checks);
         return 1;

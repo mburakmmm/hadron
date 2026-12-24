@@ -137,12 +137,24 @@ else
     echo "perf-gate: base $base_sha, current $(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet HEAD -- && echo '' || echo ' + working-tree changes'); reports in $out"
 fi
 
-install_side() { # SIDE DIR
-    (cd "$2" && zig build bench-install -Doptimize=ReleaseFast --prefix "$out/$1") >"$out/$1.install.log" 2>&1 ||
-        { echo "perf-gate: build failed for $1 (log: $out/$1.install.log)" >&2; tail -n 20 "$out/$1.install.log" >&2; exit 2; }
+install_side() { # SIDE DIR EXE,EXE...
+    local only=()
+    # A base from before `-Dbench` installs every benchmark.
+    if grep -q '"bench-install: comma-separated' "$2/build.zig"; then only=("-Dbench=$3"); fi
+    (cd "$2" && zig build bench-install -Doptimize=ReleaseFast ${only[@]+"${only[@]}"} --prefix "$out/$1") >"$out/$1.install.log" 2>&1 ||
+        { echo "perf-gate: build failed for $1 (log: $out/$1.install.log)" >&2; tail -n 20 "$out/$1.install.log" >&2; return 2; }
 }
-install_side base "$wt"
-if [ -n "$self" ]; then cp -R "$out/base" "$out/cur"; else install_side cur "$repo"; fi
+if [ -n "$self" ]; then
+    install_side base "$wt" runtime-bench,compile-bench,perf-gate || exit 2
+    cp -R "$out/base" "$out/cur"
+else
+    install_side base "$wt" runtime-bench,compile-bench &
+    base_pid=$!
+    install_side cur "$repo" runtime-bench,compile-bench,perf-gate
+    cur_rc=$?
+    wait "$base_pid" || exit 2
+    [ "$cur_rc" -eq 0 ] || exit 2
+fi
 exe() { if [ -e "$out/$1/bin/$2.exe" ]; then echo "$out/$1/bin/$2.exe"; else echo "$out/$1/bin/$2"; fi; }
 
 bench() { # SIDE DIR TOOL ARGS... (run in DIR: the tools read fixtures and write .zig-cache there)

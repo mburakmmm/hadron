@@ -354,12 +354,17 @@ pub fn build(b: *std.Build) void {
 
     // H08: install the timed benchmarks without running them, so they can be cross-compiled
     // (`-Dtarget=x86_64-linux-gnu`) and executed on a host that has no Zig toolchain.
-    const bench_install_step = b.step("bench-install", "Install bench-vec and bench-native executables without running them (cross-host benchmarking)");
-    bench_install_step.dependOn(&b.addInstallArtifact(bench_vec_exe, .{}).step);
-    bench_install_step.dependOn(&b.addInstallArtifact(bench_native_exe, .{}).step);
-    bench_install_step.dependOn(&b.addInstallArtifact(bench_compile_exe, .{}).step);
-    bench_install_step.dependOn(&b.addInstallArtifact(bench_runtime_exe, .{}).step);
-    bench_install_step.dependOn(&b.addInstallArtifact(bench_reference_exe, .{}).step);
-    bench_install_step.dependOn(&b.addInstallArtifact(perf_gate_exe, .{}).step);
-    bench_install_step.dependOn(&b.addInstallArtifact(bench_scale_exe, .{}).step);
+    // Every one of them is a full compiler build, so `-Dbench=NAME[,NAME]` installs only those.
+    const bench_install_step = b.step("bench-install", "Install the benchmark executables without running them, for cross-host benchmarking (-Dbench=NAME[,NAME]: only these)");
+    const bench_only = b.option([]const u8, "bench", "bench-install: comma-separated executables to install (default: all), e.g. runtime-bench,compile-bench");
+    const bench_exes = [_]*std.Build.Step.Compile{ bench_vec_exe, bench_native_exe, bench_compile_exe, bench_runtime_exe, bench_reference_exe, perf_gate_exe, bench_scale_exe };
+    if (bench_only) |list| {
+        var names = std.mem.splitScalar(u8, list, ',');
+        while (names.next()) |name| {
+            const exe_step = for (bench_exes) |e| {
+                if (std.mem.eql(u8, e.name, name)) break e;
+            } else std.debug.panic("-Dbench: unknown benchmark executable '{s}'", .{name});
+            bench_install_step.dependOn(&b.addInstallArtifact(exe_step, .{}).step);
+        }
+    } else for (bench_exes) |e| bench_install_step.dependOn(&b.addInstallArtifact(e, .{}).step);
 }
