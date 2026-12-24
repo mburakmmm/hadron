@@ -1,0 +1,923 @@
+hir 0.1
+module @op_vec requires [simd]
+
+; P6.T1: 128-bit integer, strict FP and mask reductions, and single lanes, every lane type.
+; Oracle: op_vec_driver.c.
+
+func @red128_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r0 = reduce.add %x
+    %o0 = ptrindex.i8 %o, 0
+    store %o0, %r0 [align(1)]
+    %r1 = reduce.mul %x
+    %o1 = ptrindex.i8 %o, 1
+    store %o1, %r1 [align(1)]
+    %r2 = reduce.and %x
+    %o2 = ptrindex.i8 %o, 2
+    store %o2, %r2 [align(1)]
+    %r3 = reduce.or %x
+    %o3 = ptrindex.i8 %o, 3
+    store %o3, %r3 [align(1)]
+    %r4 = reduce.xor %x
+    %o4 = ptrindex.i8 %o, 4
+    store %o4, %r4 [align(1)]
+    %r5 = reduce.min.s %x
+    %o5 = ptrindex.i8 %o, 5
+    store %o5, %r5 [align(1)]
+    %r6 = reduce.min.u %x
+    %o6 = ptrindex.i8 %o, 6
+    store %o6, %r6 [align(1)]
+    %r7 = reduce.max.s %x
+    %o7 = ptrindex.i8 %o, 7
+    store %o7, %r7 [align(1)]
+    %r8 = reduce.max.u %x
+    %o8 = ptrindex.i8 %o, 8
+    store %o8, %r8 [align(1)]
+    ret
+}
+
+func @red128_add_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r = reduce.add %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_mul_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r = reduce.mul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_and_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r = reduce.and %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_or_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r = reduce.or %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_xor_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r = reduce.xor %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_mins_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r = reduce.min.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_minu_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r = reduce.min.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_maxs_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r = reduce.max.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_maxu_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %r = reduce.max.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r0 = reduce.add %x
+    %o0 = ptrindex.i16 %o, 0
+    store %o0, %r0 [align(1)]
+    %r1 = reduce.mul %x
+    %o1 = ptrindex.i16 %o, 1
+    store %o1, %r1 [align(1)]
+    %r2 = reduce.and %x
+    %o2 = ptrindex.i16 %o, 2
+    store %o2, %r2 [align(1)]
+    %r3 = reduce.or %x
+    %o3 = ptrindex.i16 %o, 3
+    store %o3, %r3 [align(1)]
+    %r4 = reduce.xor %x
+    %o4 = ptrindex.i16 %o, 4
+    store %o4, %r4 [align(1)]
+    %r5 = reduce.min.s %x
+    %o5 = ptrindex.i16 %o, 5
+    store %o5, %r5 [align(1)]
+    %r6 = reduce.min.u %x
+    %o6 = ptrindex.i16 %o, 6
+    store %o6, %r6 [align(1)]
+    %r7 = reduce.max.s %x
+    %o7 = ptrindex.i16 %o, 7
+    store %o7, %r7 [align(1)]
+    %r8 = reduce.max.u %x
+    %o8 = ptrindex.i16 %o, 8
+    store %o8, %r8 [align(1)]
+    ret
+}
+
+func @red128_add_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r = reduce.add %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_mul_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r = reduce.mul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_and_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r = reduce.and %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_or_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r = reduce.or %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_xor_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r = reduce.xor %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_mins_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r = reduce.min.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_minu_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r = reduce.min.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_maxs_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r = reduce.max.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_maxu_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %r = reduce.max.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r0 = reduce.add %x
+    %o0 = ptrindex.i32 %o, 0
+    store %o0, %r0 [align(1)]
+    %r1 = reduce.mul %x
+    %o1 = ptrindex.i32 %o, 1
+    store %o1, %r1 [align(1)]
+    %r2 = reduce.and %x
+    %o2 = ptrindex.i32 %o, 2
+    store %o2, %r2 [align(1)]
+    %r3 = reduce.or %x
+    %o3 = ptrindex.i32 %o, 3
+    store %o3, %r3 [align(1)]
+    %r4 = reduce.xor %x
+    %o4 = ptrindex.i32 %o, 4
+    store %o4, %r4 [align(1)]
+    %r5 = reduce.min.s %x
+    %o5 = ptrindex.i32 %o, 5
+    store %o5, %r5 [align(1)]
+    %r6 = reduce.min.u %x
+    %o6 = ptrindex.i32 %o, 6
+    store %o6, %r6 [align(1)]
+    %r7 = reduce.max.s %x
+    %o7 = ptrindex.i32 %o, 7
+    store %o7, %r7 [align(1)]
+    %r8 = reduce.max.u %x
+    %o8 = ptrindex.i32 %o, 8
+    store %o8, %r8 [align(1)]
+    ret
+}
+
+func @red128_add_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r = reduce.add %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_mul_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r = reduce.mul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_and_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r = reduce.and %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_or_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r = reduce.or %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_xor_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r = reduce.xor %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_mins_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r = reduce.min.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_minu_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r = reduce.min.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_maxs_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r = reduce.max.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_maxu_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %r = reduce.max.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r0 = reduce.add %x
+    %o0 = ptrindex.i64 %o, 0
+    store %o0, %r0 [align(1)]
+    %r1 = reduce.mul %x
+    %o1 = ptrindex.i64 %o, 1
+    store %o1, %r1 [align(1)]
+    %r2 = reduce.and %x
+    %o2 = ptrindex.i64 %o, 2
+    store %o2, %r2 [align(1)]
+    %r3 = reduce.or %x
+    %o3 = ptrindex.i64 %o, 3
+    store %o3, %r3 [align(1)]
+    %r4 = reduce.xor %x
+    %o4 = ptrindex.i64 %o, 4
+    store %o4, %r4 [align(1)]
+    %r5 = reduce.min.s %x
+    %o5 = ptrindex.i64 %o, 5
+    store %o5, %r5 [align(1)]
+    %r6 = reduce.min.u %x
+    %o6 = ptrindex.i64 %o, 6
+    store %o6, %r6 [align(1)]
+    %r7 = reduce.max.s %x
+    %o7 = ptrindex.i64 %o, 7
+    store %o7, %r7 [align(1)]
+    %r8 = reduce.max.u %x
+    %o8 = ptrindex.i64 %o, 8
+    store %o8, %r8 [align(1)]
+    ret
+}
+
+func @red128_add_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r = reduce.add %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_mul_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r = reduce.mul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_and_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r = reduce.and %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_or_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r = reduce.or %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_xor_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r = reduce.xor %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_mins_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r = reduce.min.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_minu_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r = reduce.min.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_maxs_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r = reduce.max.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_maxu_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %r = reduce.max.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_fadd_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %p [align(1)]
+    %r = reduce.fadd %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_fmul_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %p [align(1)]
+    %r = reduce.fmul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_fmin_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %p [align(1)]
+    %r = reduce.fmin %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_fmax_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %p [align(1)]
+    %r = reduce.fmax %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_fadd_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, f64> %p [align(1)]
+    %r = reduce.fadd %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_fmul_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, f64> %p [align(1)]
+    %r = reduce.fmul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_fmin_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, f64> %p [align(1)]
+    %r = reduce.fmin %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red128_fmax_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, f64> %p [align(1)]
+    %r = reduce.fmax %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red_any_i8(%p: ptr, %q: ptr) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %y = load.vec<16, i8> %q [align(1)]
+    %m = icmp.slt %x, %y
+    %c = reduce.any %m
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = reduce.any %m
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = reduce.any %m
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @red_all_i8(%p: ptr, %q: ptr) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %y = load.vec<16, i8> %q [align(1)]
+    %m = icmp.slt %x, %y
+    %c = reduce.all %m
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = reduce.all %m
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = reduce.all %m
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @red_any_i16(%p: ptr, %q: ptr) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %y = load.vec<8, i16> %q [align(1)]
+    %m = icmp.slt %x, %y
+    %c = reduce.any %m
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = reduce.any %m
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = reduce.any %m
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @red_all_i16(%p: ptr, %q: ptr) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %y = load.vec<8, i16> %q [align(1)]
+    %m = icmp.slt %x, %y
+    %c = reduce.all %m
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = reduce.all %m
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = reduce.all %m
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @red_any_i32(%p: ptr, %q: ptr) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %y = load.vec<4, i32> %q [align(1)]
+    %m = icmp.slt %x, %y
+    %c = reduce.any %m
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = reduce.any %m
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = reduce.any %m
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @red_all_i32(%p: ptr, %q: ptr) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %y = load.vec<4, i32> %q [align(1)]
+    %m = icmp.slt %x, %y
+    %c = reduce.all %m
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = reduce.all %m
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = reduce.all %m
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @red_any_i64(%p: ptr, %q: ptr) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %y = load.vec<2, i64> %q [align(1)]
+    %m = icmp.slt %x, %y
+    %c = reduce.any %m
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = reduce.any %m
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = reduce.any %m
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @red_all_i64(%p: ptr, %q: ptr) -> i32 [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %y = load.vec<2, i64> %q [align(1)]
+    %m = icmp.slt %x, %y
+    %c = reduce.all %m
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = reduce.all %m
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = reduce.all %m
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @lanes_i8(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %s = load.i8 %q [align(1)]
+    %e0 = extractlane %x, 0
+    %o0 = ptrindex.i8 %o, 0
+    store %o0, %e0 [align(1)]
+    %e1 = extractlane %x, 1
+    %o1 = ptrindex.i8 %o, 1
+    store %o1, %e1 [align(1)]
+    %e2 = extractlane %x, 2
+    %o2 = ptrindex.i8 %o, 2
+    store %o2, %e2 [align(1)]
+    %e3 = extractlane %x, 3
+    %o3 = ptrindex.i8 %o, 3
+    store %o3, %e3 [align(1)]
+    %e4 = extractlane %x, 4
+    %o4 = ptrindex.i8 %o, 4
+    store %o4, %e4 [align(1)]
+    %e5 = extractlane %x, 5
+    %o5 = ptrindex.i8 %o, 5
+    store %o5, %e5 [align(1)]
+    %e6 = extractlane %x, 6
+    %o6 = ptrindex.i8 %o, 6
+    store %o6, %e6 [align(1)]
+    %e7 = extractlane %x, 7
+    %o7 = ptrindex.i8 %o, 7
+    store %o7, %e7 [align(1)]
+    %e8 = extractlane %x, 8
+    %o8 = ptrindex.i8 %o, 8
+    store %o8, %e8 [align(1)]
+    %e9 = extractlane %x, 9
+    %o9 = ptrindex.i8 %o, 9
+    store %o9, %e9 [align(1)]
+    %e10 = extractlane %x, 10
+    %o10 = ptrindex.i8 %o, 10
+    store %o10, %e10 [align(1)]
+    %e11 = extractlane %x, 11
+    %o11 = ptrindex.i8 %o, 11
+    store %o11, %e11 [align(1)]
+    %e12 = extractlane %x, 12
+    %o12 = ptrindex.i8 %o, 12
+    store %o12, %e12 [align(1)]
+    %e13 = extractlane %x, 13
+    %o13 = ptrindex.i8 %o, 13
+    store %o13, %e13 [align(1)]
+    %e14 = extractlane %x, 14
+    %o14 = ptrindex.i8 %o, 14
+    store %o14, %e14 [align(1)]
+    %e15 = extractlane %x, 15
+    %o15 = ptrindex.i8 %o, 15
+    store %o15, %e15 [align(1)]
+    %v0 = insertlane %x, %s, 0
+    %q0 = ptrindex.i8 %o, 16
+    store %q0, %v0 [align(1)]
+    %v1 = insertlane %x, %s, 1
+    %q1 = ptrindex.i8 %o, 32
+    store %q1, %v1 [align(1)]
+    %v2 = insertlane %x, %s, 2
+    %q2 = ptrindex.i8 %o, 48
+    store %q2, %v2 [align(1)]
+    %v3 = insertlane %x, %s, 3
+    %q3 = ptrindex.i8 %o, 64
+    store %q3, %v3 [align(1)]
+    %v4 = insertlane %x, %s, 4
+    %q4 = ptrindex.i8 %o, 80
+    store %q4, %v4 [align(1)]
+    %v5 = insertlane %x, %s, 5
+    %q5 = ptrindex.i8 %o, 96
+    store %q5, %v5 [align(1)]
+    %v6 = insertlane %x, %s, 6
+    %q6 = ptrindex.i8 %o, 112
+    store %q6, %v6 [align(1)]
+    %v7 = insertlane %x, %s, 7
+    %q7 = ptrindex.i8 %o, 128
+    store %q7, %v7 [align(1)]
+    %v8 = insertlane %x, %s, 8
+    %q8 = ptrindex.i8 %o, 144
+    store %q8, %v8 [align(1)]
+    %v9 = insertlane %x, %s, 9
+    %q9 = ptrindex.i8 %o, 160
+    store %q9, %v9 [align(1)]
+    %v10 = insertlane %x, %s, 10
+    %q10 = ptrindex.i8 %o, 176
+    store %q10, %v10 [align(1)]
+    %v11 = insertlane %x, %s, 11
+    %q11 = ptrindex.i8 %o, 192
+    store %q11, %v11 [align(1)]
+    %v12 = insertlane %x, %s, 12
+    %q12 = ptrindex.i8 %o, 208
+    store %q12, %v12 [align(1)]
+    %v13 = insertlane %x, %s, 13
+    %q13 = ptrindex.i8 %o, 224
+    store %q13, %v13 [align(1)]
+    %v14 = insertlane %x, %s, 14
+    %q14 = ptrindex.i8 %o, 240
+    store %q14, %v14 [align(1)]
+    %v15 = insertlane %x, %s, 15
+    %q15 = ptrindex.i8 %o, 256
+    store %q15, %v15 [align(1)]
+    ret
+}
+
+func @lanes_i16(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %s = load.i16 %q [align(1)]
+    %e0 = extractlane %x, 0
+    %o0 = ptrindex.i16 %o, 0
+    store %o0, %e0 [align(1)]
+    %e1 = extractlane %x, 1
+    %o1 = ptrindex.i16 %o, 1
+    store %o1, %e1 [align(1)]
+    %e2 = extractlane %x, 2
+    %o2 = ptrindex.i16 %o, 2
+    store %o2, %e2 [align(1)]
+    %e3 = extractlane %x, 3
+    %o3 = ptrindex.i16 %o, 3
+    store %o3, %e3 [align(1)]
+    %e4 = extractlane %x, 4
+    %o4 = ptrindex.i16 %o, 4
+    store %o4, %e4 [align(1)]
+    %e5 = extractlane %x, 5
+    %o5 = ptrindex.i16 %o, 5
+    store %o5, %e5 [align(1)]
+    %e6 = extractlane %x, 6
+    %o6 = ptrindex.i16 %o, 6
+    store %o6, %e6 [align(1)]
+    %e7 = extractlane %x, 7
+    %o7 = ptrindex.i16 %o, 7
+    store %o7, %e7 [align(1)]
+    %v0 = insertlane %x, %s, 0
+    %q0 = ptrindex.i16 %o, 8
+    store %q0, %v0 [align(1)]
+    %v1 = insertlane %x, %s, 1
+    %q1 = ptrindex.i16 %o, 16
+    store %q1, %v1 [align(1)]
+    %v2 = insertlane %x, %s, 2
+    %q2 = ptrindex.i16 %o, 24
+    store %q2, %v2 [align(1)]
+    %v3 = insertlane %x, %s, 3
+    %q3 = ptrindex.i16 %o, 32
+    store %q3, %v3 [align(1)]
+    %v4 = insertlane %x, %s, 4
+    %q4 = ptrindex.i16 %o, 40
+    store %q4, %v4 [align(1)]
+    %v5 = insertlane %x, %s, 5
+    %q5 = ptrindex.i16 %o, 48
+    store %q5, %v5 [align(1)]
+    %v6 = insertlane %x, %s, 6
+    %q6 = ptrindex.i16 %o, 56
+    store %q6, %v6 [align(1)]
+    %v7 = insertlane %x, %s, 7
+    %q7 = ptrindex.i16 %o, 64
+    store %q7, %v7 [align(1)]
+    ret
+}
+
+func @lanes_i32(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %s = load.i32 %q [align(1)]
+    %e0 = extractlane %x, 0
+    %o0 = ptrindex.i32 %o, 0
+    store %o0, %e0 [align(1)]
+    %e1 = extractlane %x, 1
+    %o1 = ptrindex.i32 %o, 1
+    store %o1, %e1 [align(1)]
+    %e2 = extractlane %x, 2
+    %o2 = ptrindex.i32 %o, 2
+    store %o2, %e2 [align(1)]
+    %e3 = extractlane %x, 3
+    %o3 = ptrindex.i32 %o, 3
+    store %o3, %e3 [align(1)]
+    %v0 = insertlane %x, %s, 0
+    %q0 = ptrindex.i32 %o, 4
+    store %q0, %v0 [align(1)]
+    %v1 = insertlane %x, %s, 1
+    %q1 = ptrindex.i32 %o, 8
+    store %q1, %v1 [align(1)]
+    %v2 = insertlane %x, %s, 2
+    %q2 = ptrindex.i32 %o, 12
+    store %q2, %v2 [align(1)]
+    %v3 = insertlane %x, %s, 3
+    %q3 = ptrindex.i32 %o, 16
+    store %q3, %v3 [align(1)]
+    ret
+}
+
+func @lanes_i64(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %s = load.i64 %q [align(1)]
+    %e0 = extractlane %x, 0
+    %o0 = ptrindex.i64 %o, 0
+    store %o0, %e0 [align(1)]
+    %e1 = extractlane %x, 1
+    %o1 = ptrindex.i64 %o, 1
+    store %o1, %e1 [align(1)]
+    %v0 = insertlane %x, %s, 0
+    %q0 = ptrindex.i64 %o, 2
+    store %q0, %v0 [align(1)]
+    %v1 = insertlane %x, %s, 1
+    %q1 = ptrindex.i64 %o, 4
+    store %q1, %v1 [align(1)]
+    ret
+}
+
+func @lanes_f32(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f32> %p [align(1)]
+    %s = load.f32 %q [align(1)]
+    %e0 = extractlane %x, 0
+    %o0 = ptrindex.f32 %o, 0
+    store %o0, %e0 [align(1)]
+    %e1 = extractlane %x, 1
+    %o1 = ptrindex.f32 %o, 1
+    store %o1, %e1 [align(1)]
+    %e2 = extractlane %x, 2
+    %o2 = ptrindex.f32 %o, 2
+    store %o2, %e2 [align(1)]
+    %e3 = extractlane %x, 3
+    %o3 = ptrindex.f32 %o, 3
+    store %o3, %e3 [align(1)]
+    %v0 = insertlane %x, %s, 0
+    %q0 = ptrindex.f32 %o, 4
+    store %q0, %v0 [align(1)]
+    %v1 = insertlane %x, %s, 1
+    %q1 = ptrindex.f32 %o, 8
+    store %q1, %v1 [align(1)]
+    %v2 = insertlane %x, %s, 2
+    %q2 = ptrindex.f32 %o, 12
+    store %q2, %v2 [align(1)]
+    %v3 = insertlane %x, %s, 3
+    %q3 = ptrindex.f32 %o, 16
+    store %q3, %v3 [align(1)]
+    ret
+}
+
+func @lanes_f64(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, f64> %p [align(1)]
+    %s = load.f64 %q [align(1)]
+    %e0 = extractlane %x, 0
+    %o0 = ptrindex.f64 %o, 0
+    store %o0, %e0 [align(1)]
+    %e1 = extractlane %x, 1
+    %o1 = ptrindex.f64 %o, 1
+    store %o1, %e1 [align(1)]
+    %v0 = insertlane %x, %s, 0
+    %q0 = ptrindex.f64 %o, 2
+    store %q0, %v0 [align(1)]
+    %v1 = insertlane %x, %s, 1
+    %q1 = ptrindex.f64 %o, 4
+    store %q1, %v1 [align(1)]
+    ret
+}

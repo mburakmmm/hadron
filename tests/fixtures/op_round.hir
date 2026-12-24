@@ -1,0 +1,53 @@
+hir 0.1
+module @op_round
+
+; P6.T1: floor, ceil, trunc and round-to-even; NaN results are canonical.
+; Oracle: op_round_driver.c.
+
+func @ffloor_f32(%a: f32) -> f32 [cc(c), export] {
+entry:
+    %r = ffloor %a
+    ret %r
+}
+
+func @fceil_f32(%a: f32) -> f32 [cc(c), export] {
+entry:
+    %r = fceil %a
+    ret %r
+}
+
+func @ftrunc_f32(%a: f32) -> f32 [cc(c), export] {
+entry:
+    %r = ftrunc %a
+    ret %r
+}
+
+func @froundeven_f32(%a: f32) -> f32 [cc(c), export] {
+entry:
+    %r = froundeven %a
+    ret %r
+}
+
+func @ffloor_f64(%a: f64) -> f64 [cc(c), export] {
+entry:
+    %r = ffloor %a
+    ret %r
+}
+
+func @fceil_f64(%a: f64) -> f64 [cc(c), export] {
+entry:
+    %r = fceil %a
+    ret %r
+}
+
+func @ftrunc_f64(%a: f64) -> f64 [cc(c), export] {
+entry:
+    %r = ftrunc %a
+    ret %r
+}
+
+func @froundeven_f64(%a: f64) -> f64 [cc(c), export] {
+entry:
+    %r = froundeven %a
+    ret %r
+}

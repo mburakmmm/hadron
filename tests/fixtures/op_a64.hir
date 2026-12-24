@@ -1,0 +1,27 @@
+hir 0.1
+module @op_a64
+
+; P6.T1: conversions between the 16-bit FP formats (every input) and the same-space pointer cast.
+; Oracle: op_a64_driver.c.
+
+func @f2b(%p: ptr, %q: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.f16 %p
+    %r = fpconvert.bf16 %x
+    store %q, %r
+    ret
+}
+
+func @b2f(%p: ptr, %q: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.bf16 %p
+    %r = fpconvert.f16 %x
+    store %q, %r
+    ret
+}
+
+func @same_space(%a: ptr) -> ptr [cc(c), export] {
+entry:
+    %r = addrspacecast.ptr %a
+    ret %r
+}

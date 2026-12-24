@@ -1,0 +1,1349 @@
+hir 0.1
+module @op_scalar
+
+; P6.T1: comparisons, FP classes and min/max, addresses, pointer conversions, memory blocks, saturating products, traps.
+; Oracle: op_scalar_driver.c.
+
+global @op_counter: i64 = 7
+
+func @cmp_oeq_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.oeq %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.oeq %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.oeq %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_one_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.one %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.one %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.one %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_olt_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.olt %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.olt %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.olt %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ole_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ole %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ole %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ole %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ogt_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ogt %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ogt %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ogt %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_oge_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.oge %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.oge %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.oge %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ord_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ord %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ord %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ord %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ueq_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ueq %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ueq %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ueq %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_une_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.une %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.une %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.une %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ult_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ult %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ult %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ult %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ule_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ule %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ule %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ule %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ugt_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ugt %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ugt %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ugt %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_uge_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.uge %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.uge %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.uge %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_uno_f32(%a: f32, %b: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.uno %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.uno %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.uno %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fisnan_f32(%a: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fisnan %a
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fisnan %a
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fisnan %a
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fisinf_f32(%a: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fisinf %a
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fisinf %a
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fisinf %a
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fisfinite_f32(%a: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fisfinite %a
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fisfinite %a
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fisfinite %a
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fsignbit_f32(%a: f32) -> i32 [cc(c), export] {
+entry:
+    %c = fsignbit %a
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fsignbit %a
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fsignbit %a
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fmin_f32(%a: f32, %b: f32) -> f32 [cc(c), export] {
+entry:
+    %r = fmin %a, %b
+    ret %r
+}
+
+func @fmax_f32(%a: f32, %b: f32) -> f32 [cc(c), export] {
+entry:
+    %r = fmax %a, %b
+    ret %r
+}
+
+func @fminnum_f32(%a: f32, %b: f32) -> f32 [cc(c), export] {
+entry:
+    %r = fminnum %a, %b
+    ret %r
+}
+
+func @fmaxnum_f32(%a: f32, %b: f32) -> f32 [cc(c), export] {
+entry:
+    %r = fmaxnum %a, %b
+    ret %r
+}
+
+func @cmp_oeq_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.oeq %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.oeq %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.oeq %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_one_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.one %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.one %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.one %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_olt_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.olt %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.olt %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.olt %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ole_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ole %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ole %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ole %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ogt_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ogt %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ogt %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ogt %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_oge_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.oge %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.oge %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.oge %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ord_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ord %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ord %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ord %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ueq_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ueq %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ueq %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ueq %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_une_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.une %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.une %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.une %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ult_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ult %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ult %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ult %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ule_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ule %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ule %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ule %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_ugt_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.ugt %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.ugt %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.ugt %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_uge_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.uge %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.uge %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.uge %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @cmp_uno_f64(%a: f64, %b: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fcmp.uno %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fcmp.uno %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fcmp.uno %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fisnan_f64(%a: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fisnan %a
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fisnan %a
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fisnan %a
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fisinf_f64(%a: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fisinf %a
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fisinf %a
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fisinf %a
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fisfinite_f64(%a: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fisfinite %a
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fisfinite %a
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fisfinite %a
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fsignbit_f64(%a: f64) -> i32 [cc(c), export] {
+entry:
+    %c = fsignbit %a
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = fsignbit %a
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = fsignbit %a
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @fmin_f64(%a: f64, %b: f64) -> f64 [cc(c), export] {
+entry:
+    %r = fmin %a, %b
+    ret %r
+}
+
+func @fmax_f64(%a: f64, %b: f64) -> f64 [cc(c), export] {
+entry:
+    %r = fmax %a, %b
+    ret %r
+}
+
+func @fminnum_f64(%a: f64, %b: f64) -> f64 [cc(c), export] {
+entry:
+    %r = fminnum %a, %b
+    ret %r
+}
+
+func @fmaxnum_f64(%a: f64, %b: f64) -> f64 [cc(c), export] {
+entry:
+    %r = fmaxnum %a, %b
+    ret %r
+}
+
+func @ptr_eq(%a: ptr, %b: ptr) -> i32 [cc(c), export] {
+entry:
+    %c = ptrcmp.eq %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = ptrcmp.eq %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = ptrcmp.eq %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @ptr_ne(%a: ptr, %b: ptr) -> i32 [cc(c), export] {
+entry:
+    %c = ptrcmp.ne %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = ptrcmp.ne %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = ptrcmp.ne %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @ptr_lt(%a: ptr, %b: ptr) -> i32 [cc(c), export] {
+entry:
+    %c = ptrcmp.lt %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = ptrcmp.lt %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = ptrcmp.lt %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @ptr_le(%a: ptr, %b: ptr) -> i32 [cc(c), export] {
+entry:
+    %c = ptrcmp.le %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = ptrcmp.le %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = ptrcmp.le %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @ptr_gt(%a: ptr, %b: ptr) -> i32 [cc(c), export] {
+entry:
+    %c = ptrcmp.gt %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = ptrcmp.gt %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = ptrcmp.gt %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @ptr_ge(%a: ptr, %b: ptr) -> i32 [cc(c), export] {
+entry:
+    %c = ptrcmp.ge %a, %b
+    %v = booltoint.i32 %c
+    %two = const.i32 2
+    %zero = const.i32 0
+    %d = ptrcmp.ge %a, %b
+    %s = select %d, %two, %zero
+    %r = or %v, %s
+    %e = ptrcmp.ge %a, %b
+    branch %e, yes, no
+yes:
+    %four = const.i32 4
+    %t = or %r, %four
+    ret %t
+no:
+    ret %r
+}
+
+func @p2i(%a: ptr) -> isize [cc(c), export] {
+entry:
+    %r = ptrtoint.isize %a
+    ret %r
+}
+
+func @i2p(%a: isize) -> ptr [cc(c), export] {
+entry:
+    %r = inttoptr.ptr %a
+    ret %r
+}
+
+func @via_int(%a: ptr) -> i32 [cc(c), export] {
+entry:
+    %i = ptrtoint.isize %a
+    %four = const.isize 4
+    %j = add %i, %four
+    %p = inttoptr.ptr %j
+    %r = load.i32 %p [align(1)]
+    ret %r
+}
+
+func @i2b_8(%p: ptr) -> i32 [cc(c), export] {
+entry:
+    %a = load.i8 %p [align(1)]
+    %b = inttobool %a
+    %v = booltoint.i32 %b
+    %c = inttobool %a
+    %two = const.i32 2
+    %zero = const.i32 0
+    %s = select %c, %two, %zero
+    %r = or %v, %s
+    ret %r
+}
+
+func @msat_s8(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a = load.i8 %p [align(1)]
+    %b = load.i8 %q [align(1)]
+    %k = const.i8 11
+    %r = mul.saturating.s %a, %b
+    %s = mul.saturating.s %a, %k
+    %t = mul.saturating.s %a, %a
+    %o1 = ptrindex.i8 %o, 1
+    %o2 = ptrindex.i8 %o, 2
+    store %o, %r [align(1)]
+    store %o1, %s [align(1)]
+    store %o2, %t [align(1)]
+    ret
+}
+
+func @msat_u8(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a = load.i8 %p [align(1)]
+    %b = load.i8 %q [align(1)]
+    %k = const.i8 11
+    %r = mul.saturating.u %a, %b
+    %s = mul.saturating.u %a, %k
+    %t = mul.saturating.u %a, %a
+    %o1 = ptrindex.i8 %o, 1
+    %o2 = ptrindex.i8 %o, 2
+    store %o, %r [align(1)]
+    store %o1, %s [align(1)]
+    store %o2, %t [align(1)]
+    ret
+}
+
+func @i2b_16(%p: ptr) -> i32 [cc(c), export] {
+entry:
+    %a = load.i16 %p [align(1)]
+    %b = inttobool %a
+    %v = booltoint.i32 %b
+    %c = inttobool %a
+    %two = const.i32 2
+    %zero = const.i32 0
+    %s = select %c, %two, %zero
+    %r = or %v, %s
+    ret %r
+}
+
+func @msat_s16(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a = load.i16 %p [align(1)]
+    %b = load.i16 %q [align(1)]
+    %k = const.i16 11
+    %r = mul.saturating.s %a, %b
+    %s = mul.saturating.s %a, %k
+    %t = mul.saturating.s %a, %a
+    %o1 = ptrindex.i16 %o, 1
+    %o2 = ptrindex.i16 %o, 2
+    store %o, %r [align(1)]
+    store %o1, %s [align(1)]
+    store %o2, %t [align(1)]
+    ret
+}
+
+func @msat_u16(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a = load.i16 %p [align(1)]
+    %b = load.i16 %q [align(1)]
+    %k = const.i16 11
+    %r = mul.saturating.u %a, %b
+    %s = mul.saturating.u %a, %k
+    %t = mul.saturating.u %a, %a
+    %o1 = ptrindex.i16 %o, 1
+    %o2 = ptrindex.i16 %o, 2
+    store %o, %r [align(1)]
+    store %o1, %s [align(1)]
+    store %o2, %t [align(1)]
+    ret
+}
+
+func @i2b_32(%p: ptr) -> i32 [cc(c), export] {
+entry:
+    %a = load.i32 %p [align(1)]
+    %b = inttobool %a
+    %v = booltoint.i32 %b
+    %c = inttobool %a
+    %two = const.i32 2
+    %zero = const.i32 0
+    %s = select %c, %two, %zero
+    %r = or %v, %s
+    ret %r
+}
+
+func @msat_s32(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a = load.i32 %p [align(1)]
+    %b = load.i32 %q [align(1)]
+    %k = const.i32 11
+    %r = mul.saturating.s %a, %b
+    %s = mul.saturating.s %a, %k
+    %t = mul.saturating.s %a, %a
+    %o1 = ptrindex.i32 %o, 1
+    %o2 = ptrindex.i32 %o, 2
+    store %o, %r [align(1)]
+    store %o1, %s [align(1)]
+    store %o2, %t [align(1)]
+    ret
+}
+
+func @msat_u32(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a = load.i32 %p [align(1)]
+    %b = load.i32 %q [align(1)]
+    %k = const.i32 11
+    %r = mul.saturating.u %a, %b
+    %s = mul.saturating.u %a, %k
+    %t = mul.saturating.u %a, %a
+    %o1 = ptrindex.i32 %o, 1
+    %o2 = ptrindex.i32 %o, 2
+    store %o, %r [align(1)]
+    store %o1, %s [align(1)]
+    store %o2, %t [align(1)]
+    ret
+}
+
+func @i2b_64(%p: ptr) -> i32 [cc(c), export] {
+entry:
+    %a = load.i64 %p [align(1)]
+    %b = inttobool %a
+    %v = booltoint.i32 %b
+    %c = inttobool %a
+    %two = const.i32 2
+    %zero = const.i32 0
+    %s = select %c, %two, %zero
+    %r = or %v, %s
+    ret %r
+}
+
+func @msat_s64(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a = load.i64 %p [align(1)]
+    %b = load.i64 %q [align(1)]
+    %k = const.i64 11
+    %r = mul.saturating.s %a, %b
+    %s = mul.saturating.s %a, %k
+    %t = mul.saturating.s %a, %a
+    %o1 = ptrindex.i64 %o, 1
+    %o2 = ptrindex.i64 %o, 2
+    store %o, %r [align(1)]
+    store %o1, %s [align(1)]
+    store %o2, %t [align(1)]
+    ret
+}
+
+func @msat_u64(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a = load.i64 %p [align(1)]
+    %b = load.i64 %q [align(1)]
+    %k = const.i64 11
+    %r = mul.saturating.u %a, %b
+    %s = mul.saturating.u %a, %k
+    %t = mul.saturating.u %a, %a
+    %o1 = ptrindex.i64 %o, 1
+    %o2 = ptrindex.i64 %o, 2
+    store %o, %r [align(1)]
+    store %o1, %s [align(1)]
+    store %o2, %t [align(1)]
+    ret
+}
+
+func @memcpy_n(%d: ptr, %s: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_0(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 0
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_1(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 1
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_3(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 3
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_8(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 8
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_15(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 15
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_16(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 16
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_17(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 17
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_31(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 31
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_40(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 40
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_64(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 64
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memcpy_100(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 100
+    memcpy %d, %s, %n
+    ret
+}
+
+func @memmove_n(%d: ptr, %s: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_0(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 0
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_1(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 1
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_3(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 3
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_8(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 8
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_15(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 15
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_16(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 16
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_17(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 17
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_31(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 31
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_40(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 40
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_64(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 64
+    memmove %d, %s, %n
+    ret
+}
+
+func @memmove_100(%d: ptr, %s: ptr) -> void [cc(c), export] {
+entry:
+    %n = const.isize 100
+    memmove %d, %s, %n
+    ret
+}
+
+func @memset_n(%d: ptr, %b: i32, %n: isize) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_0(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 0
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_1(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 1
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_3(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 3
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_8(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 8
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_15(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 15
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_16(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 16
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_17(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 17
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_31(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 31
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_40(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 40
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_64(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 64
+    memset %d, %c, %n
+    ret
+}
+
+func @memset_100(%d: ptr, %b: i32) -> void [cc(c), export] {
+entry:
+    %c = trunc.i8 %b
+    %n = const.isize 100
+    memset %d, %c, %n
+    ret
+}
+
+func @trap_now(%p: ptr) -> void [cc(c), export] {
+entry:
+    %one = const.i32 1
+    store %p, %one
+    trap user_trap
+}
+
+func @guard_nz(%a: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %b = inttobool %a
+    %one = const.i32 1
+    store %p, %one
+    guard %b, user_trap
+    %two = const.i32 2
+    store %p, %two
+    ret
+}
+
+func @counter_add(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %p = addr @op_counter
+    %v = load.i64 %p
+    %r = add %v, %n
+    store %p, %r
+    ret %v
+}
+
+func @counter_addr() -> ptr [cc(c), export] {
+entry:
+    %p = addr @op_counter
+    ret %p
+}

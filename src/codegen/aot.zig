@@ -2653,6 +2653,130 @@ test "P6.R9 vector integer operations without a lowering are rejected cleanly" {
     }
 }
 
+test "P6.T1 every opcode is executed by a native fixture or rejected cleanly, on each architecture" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const opcodes = @import("../hir/opcodes.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const Op = opcodes.Opcode;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+
+    // Opcodes used by the fixtures `tools/xcheck.zig` links with a C driver and runs, per architecture.
+    var covered: [2]std.EnumSet(Op) = @splat(.empty); // aarch64, x86_64
+    const runner = try std.Io.Dir.cwd().readFileAlloc(io, "tools/xcheck.zig", alloc, .limited(1 << 20));
+    defer alloc.free(runner);
+    var dir = try std.Io.Dir.cwd().openDir(io, "tests/fixtures", .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        const name = std.mem.cutSuffix(u8, entry.name, "_driver.c") orelse continue;
+        const key = try std.fmt.allocPrint(alloc, ".{{ .name = \"{s}\",", .{name});
+        defer alloc.free(key);
+        const at = std.mem.indexOf(u8, runner, key) orelse {
+            std.debug.print("tests/fixtures/{s} is not in the fixture list of tools/xcheck.zig\n", .{entry.name});
+            return error.FixtureNotExecuted;
+        };
+        const line = runner[at..std.mem.indexOfScalarPos(u8, runner, at, '\n').?];
+        const hir_name = try std.fmt.allocPrint(alloc, "{s}.hir", .{name});
+        defer alloc.free(hir_name);
+        const src = try dir.readFileAlloc(io, hir_name, alloc, .limited(1 << 20));
+        defer alloc.free(src);
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        for (m.functions.items) |f| for (f.insts.items) |inst| {
+            const op = opcodes.fromId(inst.opcode).?;
+            if (std.mem.indexOf(u8, line, ".arch = .x86_64") == null) covered[0].insert(op);
+            if (std.mem.indexOf(u8, line, ".arch = .aarch64") == null) covered[1].insert(op);
+        };
+    }
+
+    // No lowering on the listed architectures: compiling must fail with a structured error.
+    const Rejected = struct { op: Op, body: []const u8, a64: bool };
+    const masked = "    %x = load.vec<4, i32> %a\n    %y = load.vec<4, i32> %b\n    %i = load.vec<4, isize> %b\n    %m = icmp.slt %x, %y\n";
+    const rejected = [_]Rejected{
+        .{ .op = .vload_masked, .a64 = true, .body = masked ++ "    %r = vload.masked.vec<4, i32> %a, %m, %x\n    store %b, %r\n" },
+        .{ .op = .vstore_masked, .a64 = true, .body = masked ++ "    vstore.masked %a, %x, %m\n" },
+        .{ .op = .gather, .a64 = true, .body = masked ++ "    %r = gather.vec<4, i32> %a, %i, %m, %x\n    store %b, %r\n" },
+        .{ .op = .scatter, .a64 = true, .body = masked ++ "    scatter %a, %i, %x, %m\n" },
+        .{ .op = .fpconvert, .a64 = false, .body = "    %h = load.f16 %a\n    %r = fpconvert.bf16 %h\n    store %b, %r\n" },
+        .{ .op = .addrspacecast, .a64 = false, .body = "    %r = addrspacecast.ptr %a\n    store %b, %r\n" },
+    };
+    var missing: usize = 0;
+    for (std.enums.values(Op)) |op| for (covered, [_][]const u8{ "aarch64", "x86_64" }, 0..) |set, arch, k| {
+        const no_lowering = for (rejected) |r| {
+            if (r.op == op and (k == 1 or r.a64)) break true;
+        } else false;
+        if (set.contains(op) != no_lowering) continue;
+        missing += 1;
+        std.debug.print("{s} on {s}: {s}\n", .{ opcodes.info(op).mnemonic, arch, if (no_lowering) "executed by a fixture, so drop it from `rejected`" else "no fixture executes it (see tests/fixtures/op_*.hir)" });
+    };
+    try std.testing.expectEqual(0, missing);
+
+    for (rejected) |r| for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| {
+        if (!r.a64 and t.arch == .aarch64) continue;
+        const src = try std.fmt.allocPrint(alloc, "hir 0.1\nmodule @t requires [simd]\nfunc @f(%a: ptr, %b: ptr) -> void [cc(c), export] {{\nentry:\n{s}    ret\n}}\n", .{r.body});
+        defer alloc.free(src);
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        try std.testing.expectError(error.UnsupportedInstruction, compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &m, .{}));
+    };
+}
+
+test "P6.T1 opcode fixtures match their C oracles natively" {
+    if (builtin.os.tag != .macos or builtin.cpu.arch != .aarch64) return error.SkipZigTest;
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const Cmd = struct {
+        fn ok(dir: std.Io.Dir, argv: []const []const u8) !void {
+            const r = try std.process.run(alloc, io, .{ .argv = argv, .cwd = .{ .dir = dir } });
+            defer alloc.free(r.stdout);
+            defer alloc.free(r.stderr);
+            if (r.term == .exited and r.term.exited == 0) return;
+            std.debug.print("{s}\n{s}{s}", .{ argv[argv.len - 1], r.stdout, r.stderr });
+            return error.CommandFailed;
+        }
+    };
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    const t: target_mod.Target = .aarch64_macos;
+    const feats = features_mod.TargetFeatures.baselineFor(t);
+    inline for (.{ "op_scalar", "op_round", "op_vec", "op_a64" }) |fixture| {
+        const src = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/" ++ fixture ++ ".hir", alloc, .limited(1 << 20));
+        defer alloc.free(src);
+        const driver = try std.Io.Dir.cwd().readFileAlloc(io, "tests/fixtures/" ++ fixture ++ "_driver.c", alloc, .limited(1 << 20));
+        defer alloc.free(driver);
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(io, .{ .sub_path = "driver.c", .data = driver });
+        try Cmd.ok(tmp.dir, &.{ "/usr/bin/cc", "-std=c11", "-O1", "-c", "driver.c" });
+        for ([_]pipeline.OptLevel{ .o0, .o2 }) |lvl| {
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+            const obj = try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = @backingInt(lvl) });
+            defer alloc.free(obj);
+            try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
+            try Cmd.ok(tmp.dir, &.{ "/usr/bin/cc", "driver.o", "m.o", "-o", "m_bin" });
+            try Cmd.ok(tmp.dir, &.{"./m_bin"});
+        }
+    }
+}
+
 test "P6.R9 vector saturation, permutes and constant products, copysign and atomics match their C oracles" {
     const context = @import("../core/context.zig");
     const diag = @import("../core/diag.zig");

@@ -1,0 +1,489 @@
+hir 0.1
+module @op_vec256 requires [simd]
+
+; P6.T1: 256-bit reductions (ymm with AVX2, halves without).
+; Oracle: op_vec256_driver.c.
+
+func @red256_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r0 = reduce.add %x
+    %o0 = ptrindex.i8 %o, 0
+    store %o0, %r0 [align(1)]
+    %r1 = reduce.mul %x
+    %o1 = ptrindex.i8 %o, 1
+    store %o1, %r1 [align(1)]
+    %r2 = reduce.and %x
+    %o2 = ptrindex.i8 %o, 2
+    store %o2, %r2 [align(1)]
+    %r3 = reduce.or %x
+    %o3 = ptrindex.i8 %o, 3
+    store %o3, %r3 [align(1)]
+    %r4 = reduce.xor %x
+    %o4 = ptrindex.i8 %o, 4
+    store %o4, %r4 [align(1)]
+    %r5 = reduce.min.s %x
+    %o5 = ptrindex.i8 %o, 5
+    store %o5, %r5 [align(1)]
+    %r6 = reduce.min.u %x
+    %o6 = ptrindex.i8 %o, 6
+    store %o6, %r6 [align(1)]
+    %r7 = reduce.max.s %x
+    %o7 = ptrindex.i8 %o, 7
+    store %o7, %r7 [align(1)]
+    %r8 = reduce.max.u %x
+    %o8 = ptrindex.i8 %o, 8
+    store %o8, %r8 [align(1)]
+    ret
+}
+
+func @red256_add_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r = reduce.add %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_mul_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r = reduce.mul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_and_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r = reduce.and %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_or_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r = reduce.or %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_xor_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r = reduce.xor %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_mins_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r = reduce.min.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_minu_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r = reduce.min.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_maxs_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r = reduce.max.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_maxu_i8(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<32, i8> %p [align(1)]
+    %r = reduce.max.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r0 = reduce.add %x
+    %o0 = ptrindex.i16 %o, 0
+    store %o0, %r0 [align(1)]
+    %r1 = reduce.mul %x
+    %o1 = ptrindex.i16 %o, 1
+    store %o1, %r1 [align(1)]
+    %r2 = reduce.and %x
+    %o2 = ptrindex.i16 %o, 2
+    store %o2, %r2 [align(1)]
+    %r3 = reduce.or %x
+    %o3 = ptrindex.i16 %o, 3
+    store %o3, %r3 [align(1)]
+    %r4 = reduce.xor %x
+    %o4 = ptrindex.i16 %o, 4
+    store %o4, %r4 [align(1)]
+    %r5 = reduce.min.s %x
+    %o5 = ptrindex.i16 %o, 5
+    store %o5, %r5 [align(1)]
+    %r6 = reduce.min.u %x
+    %o6 = ptrindex.i16 %o, 6
+    store %o6, %r6 [align(1)]
+    %r7 = reduce.max.s %x
+    %o7 = ptrindex.i16 %o, 7
+    store %o7, %r7 [align(1)]
+    %r8 = reduce.max.u %x
+    %o8 = ptrindex.i16 %o, 8
+    store %o8, %r8 [align(1)]
+    ret
+}
+
+func @red256_add_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r = reduce.add %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_mul_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r = reduce.mul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_and_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r = reduce.and %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_or_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r = reduce.or %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_xor_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r = reduce.xor %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_mins_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r = reduce.min.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_minu_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r = reduce.min.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_maxs_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r = reduce.max.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_maxu_i16(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i16> %p [align(1)]
+    %r = reduce.max.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r0 = reduce.add %x
+    %o0 = ptrindex.i32 %o, 0
+    store %o0, %r0 [align(1)]
+    %r1 = reduce.mul %x
+    %o1 = ptrindex.i32 %o, 1
+    store %o1, %r1 [align(1)]
+    %r2 = reduce.and %x
+    %o2 = ptrindex.i32 %o, 2
+    store %o2, %r2 [align(1)]
+    %r3 = reduce.or %x
+    %o3 = ptrindex.i32 %o, 3
+    store %o3, %r3 [align(1)]
+    %r4 = reduce.xor %x
+    %o4 = ptrindex.i32 %o, 4
+    store %o4, %r4 [align(1)]
+    %r5 = reduce.min.s %x
+    %o5 = ptrindex.i32 %o, 5
+    store %o5, %r5 [align(1)]
+    %r6 = reduce.min.u %x
+    %o6 = ptrindex.i32 %o, 6
+    store %o6, %r6 [align(1)]
+    %r7 = reduce.max.s %x
+    %o7 = ptrindex.i32 %o, 7
+    store %o7, %r7 [align(1)]
+    %r8 = reduce.max.u %x
+    %o8 = ptrindex.i32 %o, 8
+    store %o8, %r8 [align(1)]
+    ret
+}
+
+func @red256_add_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r = reduce.add %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_mul_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r = reduce.mul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_and_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r = reduce.and %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_or_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r = reduce.or %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_xor_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r = reduce.xor %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_mins_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r = reduce.min.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_minu_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r = reduce.min.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_maxs_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r = reduce.max.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_maxu_i32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %r = reduce.max.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r0 = reduce.add %x
+    %o0 = ptrindex.i64 %o, 0
+    store %o0, %r0 [align(1)]
+    %r1 = reduce.mul %x
+    %o1 = ptrindex.i64 %o, 1
+    store %o1, %r1 [align(1)]
+    %r2 = reduce.and %x
+    %o2 = ptrindex.i64 %o, 2
+    store %o2, %r2 [align(1)]
+    %r3 = reduce.or %x
+    %o3 = ptrindex.i64 %o, 3
+    store %o3, %r3 [align(1)]
+    %r4 = reduce.xor %x
+    %o4 = ptrindex.i64 %o, 4
+    store %o4, %r4 [align(1)]
+    %r5 = reduce.min.s %x
+    %o5 = ptrindex.i64 %o, 5
+    store %o5, %r5 [align(1)]
+    %r6 = reduce.min.u %x
+    %o6 = ptrindex.i64 %o, 6
+    store %o6, %r6 [align(1)]
+    %r7 = reduce.max.s %x
+    %o7 = ptrindex.i64 %o, 7
+    store %o7, %r7 [align(1)]
+    %r8 = reduce.max.u %x
+    %o8 = ptrindex.i64 %o, 8
+    store %o8, %r8 [align(1)]
+    ret
+}
+
+func @red256_add_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r = reduce.add %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_mul_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r = reduce.mul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_and_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r = reduce.and %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_or_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r = reduce.or %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_xor_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r = reduce.xor %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_mins_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r = reduce.min.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_minu_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r = reduce.min.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_maxs_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r = reduce.max.s %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_maxu_i64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i64> %p [align(1)]
+    %r = reduce.max.u %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_fadd_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, f32> %p [align(1)]
+    %r = reduce.fadd %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_fmul_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, f32> %p [align(1)]
+    %r = reduce.fmul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_fmin_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, f32> %p [align(1)]
+    %r = reduce.fmin %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_fmax_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, f32> %p [align(1)]
+    %r = reduce.fmax %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_fadd_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f64> %p [align(1)]
+    %r = reduce.fadd %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_fmul_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f64> %p [align(1)]
+    %r = reduce.fmul %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_fmin_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f64> %p [align(1)]
+    %r = reduce.fmin %x
+    store %o, %r [align(1)]
+    ret
+}
+
+func @red256_fmax_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, f64> %p [align(1)]
+    %r = reduce.fmax %x
+    store %o, %r [align(1)]
+    ret
+}

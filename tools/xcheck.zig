@@ -31,6 +31,7 @@ const ExpectedUnsupported = struct {
 /// that starts compiling fails the run just like an unexpected rejection does.
 const expected_unsupported = [_]ExpectedUnsupported{
     .{ .fixture = "nan_canon", .arch = .x86_64, .cpu = "baseline", .err = error.UnsupportedInstruction, .reason = "ffloor/fceil/ftrunc/froundeven need SSE4.1 roundss/roundsd" },
+    .{ .fixture = "op_round", .arch = .x86_64, .cpu = "baseline", .err = error.UnsupportedInstruction, .reason = "ffloor/fceil/ftrunc/froundeven need SSE4.1 roundss/roundsd" },
     .{ .fixture = "fuzz_x86", .arch = .x86_64, .cpu = "baseline", .err = error.UnsupportedInstruction, .reason = "ffloor/fceil/ftrunc/froundeven need SSE4.1 roundss/roundsd" },
 };
 
@@ -41,7 +42,11 @@ fn expectedFor(fixture: []const u8, arch: hadron.target.descriptor.Arch, cpu: []
     return null;
 }
 
+/// P6.T1 fixtures: together with the others they execute every opcode with a native lowering.
+const opcode_fixtures = [_][]const u8{ "op_scalar", "op_round", "op_vec", "op_vec256", "op_a64" };
+
 fn driverFor(fixture: []const u8) []const u8 {
+    inline for (opcode_fixtures) |n| if (std.mem.eql(u8, fixture, n)) return n ++ "_driver.c";
     if (std.mem.eql(u8, fixture, "vec")) return "vec_driver.c";
     if (std.mem.eql(u8, fixture, "nan_canon")) return "nan_canon_driver.c";
     if (std.mem.eql(u8, fixture, "atomics_litmus")) return "atomics_litmus_driver.c";
@@ -185,6 +190,12 @@ pub fn main(init: std.process.Init) !void {
     const vsat_driver = try cwd.readFileAlloc(io, "tests/fixtures/vec_sat_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(vsat_driver);
     try out.writeFile(io, .{ .sub_path = "vec_sat_driver.c", .data = vsat_driver });
+    var op_srcs: [opcode_fixtures.len][]const u8 = undefined;
+    inline for (opcode_fixtures, &op_srcs) |n, *src| {
+        src.* = try cwd.readFileAlloc(io, "tests/fixtures/" ++ n ++ ".hir", init.arena.allocator(), .limited(limits.max_input_bytes));
+        const drv = try cwd.readFileAlloc(io, "tests/fixtures/" ++ n ++ "_driver.c", init.arena.allocator(), .limited(limits.max_input_bytes));
+        try out.writeFile(io, .{ .sub_path = n ++ "_driver.c", .data = drv });
+    }
     const wsum_src = try cwd.readFileAlloc(io, "tests/fixtures/wide_sum.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(wsum_src);
     const wsum_driver = try cwd.readFileAlloc(io, "tests/fixtures/wide_sum_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -294,6 +305,12 @@ pub fn main(init: std.process.Init) !void {
                     // P6.R9 vector saturation, permutes, constant products; copysign; atomic values.
                     .{ .name = "vec_sat", .src = vsat_src },
                     .{ .name = "wide_sum", .src = wsum_src },
+                    // P6.T1 the opcodes no other fixture executes.
+                    .{ .name = "op_scalar", .src = op_srcs[0] },
+                    .{ .name = "op_round", .src = op_srcs[1] },
+                    .{ .name = "op_vec", .src = op_srcs[2] },
+                    .{ .name = "op_vec256", .src = op_srcs[3], .arch = .x86_64 },
+                    .{ .name = "op_a64", .src = op_srcs[4], .arch = .aarch64 },
                     .{ .name = "atomics_ops", .src = aops_src },
                     .{ .name = "vec_perm", .src = vperm_src },
                     .{ .name = "if_conv", .src = ic_src },
