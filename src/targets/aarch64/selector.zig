@@ -206,6 +206,8 @@ pub const AArch64Op = enum(u16) {
     str128,
     vadd,
     vsub,
+    /// [def dst, use a, use b, imm lane size, imm `VecSat`]
+    vqaddsub,
     vmul,
     vneg,
     vand,
@@ -343,6 +345,8 @@ fn vecSizeForElemData(data: types.TypeData) ?encoder.VecSize {
 
 /// Compare kinds of `.vcmp` (lane masks); `*_u` FP kinds are the unordered predicates.
 pub const VecCmp = enum(u8) { eq, ne, sgt, sge, slt, sle, ugt, uge, ult, ule, oeq, one, ogt, oge, olt, ole, ord, ueq, une, ugt_u, uge_u, ult_u, ule_u, uno };
+/// Saturating kinds of `.vqaddsub`.
+pub const VecSat = enum(u8) { sqadd, uqadd, sqsub, uqsub };
 pub const VecMinMax = enum(u8) { smin, smax, umin, umax };
 pub const VecIntReduce = enum(u8) { and_, or_, xor, mul, min_s, min_u, max_s, max_u };
 
@@ -1485,6 +1489,20 @@ pub fn selectFunction(
                             });
                             continue;
                         }
+                        if (hir_op == .mul) mul_const: {
+                            // x * 2^k is a shift; without a 64-bit NEON multiply x * (2^k +- 1) is too.
+                            const lane_bits: u32 = @as(u32, 8) << @intCast(@backingInt(vec_sz));
+                            const ci: usize = if (addr_fold.splatIntConstOf(func, ops[1]) != null) 1 else 0;
+                            const cv = addr_fold.splatIntConstOf(func, ops[ci]) orelse break :mul_const;
+                            const shape = addr_fold.shiftAddConst(cv, lane_bits) orelse break :mul_const;
+                            if ((shape.adjust != 0 and vec_sz != .d2) or ops[1 - ci] != .value) break :mul_const;
+                            const x = val_to_vreg[ops[1 - ci].value.toIndex().?];
+                            const shifted = if (shape.adjust == 0) dst else try mfunc.newVReg(.vec128);
+                            const packed_imm: u64 = @as(u64, @backingInt(ShiftImmKind.lsl)) | (@as(u64, @backingInt(vec_sz)) << 8) | (@as(u64, shape.amount) << 16);
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.vshift_imm, false), &.{ vregDef(shifted, .vec128), vregUse(x, .vec128), immOp(packed_imm) });
+                            if (shape.adjust != 0) _ = try mfunc.appendInst(cur_mblk, targetInst(if (shape.adjust > 0) .vadd else .vsub, false), &.{ vregDef(dst, .vec128), vregUse(shifted, .vec128), vregUse(x, .vec128), immOp(@backingInt(vec_sz)) });
+                            continue;
+                        }
                         const lhs = val_to_vreg[ops[0].value.toIndex().?];
                         const rhs = val_to_vreg[ops[1].value.toIndex().?];
                         const aop: AArch64Op = switch (hir_op) {
@@ -1741,6 +1759,7 @@ pub fn selectFunction(
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const res_ty = func.values.items[results[0].toIndex().?].ty;
                     const rc = mfunc.vregs.items[dst.toIndex().?];
+                    if (rc == .vec128) return error.UnsupportedInstruction; // no vector lowering
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const is64 = is64BitClass(rc);
                     const lhs = try materializeOperand(&mfunc, cur_mblk, ops[0], res_ty, val_to_vreg, &mod.types);
@@ -1813,6 +1832,7 @@ pub fn selectFunction(
                     const dst_ovf = val_to_vreg[results[1].toIndex().?];
                     const res_ty = func.values.items[results[0].toIndex().?].ty;
                     const rc = mfunc.vregs.items[dst_val.toIndex().?];
+                    if (rc == .vec128) return error.UnsupportedInstruction; // no vector lowering
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const is64 = is64BitClass(rc);
                     const lhs = try materializeOperand(&mfunc, cur_mblk, ops[0], res_ty, val_to_vreg, &mod.types);
@@ -1854,6 +1874,24 @@ pub fn selectFunction(
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const res_ty = func.values.items[results[0].toIndex().?].ty;
                     const rc = mfunc.vregs.items[dst.toIndex().?];
+                    if (rc == .vec128) {
+                        const kind: VecSat = switch (hir_op) {
+                            .add_saturating_s => .sqadd,
+                            .add_saturating_u => .uqadd,
+                            .sub_saturating_s => .sqsub,
+                            .sub_saturating_u => .uqsub,
+                            else => return error.UnsupportedInstruction, // no vector lowering
+                        };
+                        const vec_sz = vecSizeForElemData(mod.types.get(mod.types.get(res_ty).?.vec.elem).?) orelse return error.UnsupportedInstruction;
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.vqaddsub, false), &.{
+                            vregDef(dst, .vec128),
+                            vregUse(try materializeOperand(&mfunc, cur_mblk, ops[0], res_ty, val_to_vreg, &mod.types), .vec128),
+                            vregUse(try materializeOperand(&mfunc, cur_mblk, ops[1], res_ty, val_to_vreg, &mod.types), .vec128),
+                            immOp(@backingInt(vec_sz)),
+                            immOp(@backingInt(kind)),
+                        });
+                        continue;
+                    }
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const is64 = is64BitClass(rc);
                     const is_trap = (hir_op == .add_trap_s or hir_op == .add_trap_u or hir_op == .sub_trap_s or hir_op == .sub_trap_u or hir_op == .mul_trap_s or hir_op == .mul_trap_u);
@@ -1903,6 +1941,7 @@ pub fn selectFunction(
                     const dst = val_to_vreg[results[0].toIndex().?];
                     const res_ty = func.values.items[results[0].toIndex().?].ty;
                     const rc = mfunc.vregs.items[dst.toIndex().?];
+                    if (rc == .vec128) return error.UnsupportedInstruction; // no vector lowering
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const is64 = is64BitClass(rc);
                     const is_signed = (hir_op == .srem);
@@ -3613,14 +3652,16 @@ pub fn selectFunction(
                         .atomic_rmw_max_u => 9,
                         else => unreachable,
                     };
-                    const meta_imm: u64 = rmw_kind | (sz_log2 << 4) | (@as(u64, @backingInt(attrs.order)) << 8);
+                    const meta_imm: u64 = rmw_kind | (sz_log2 << 4) | (@as(u64, @backingInt(attrs.order)) << 8) | (@as(u64, @intFromBool(features.lse)) << 12);
                     var rmw_inst = targetInst(.atomic_rmw, true);
                     rmw_inst.clobbers_flags = true;
                     _ = try mfunc.appendInst(cur_mblk, rmw_inst, &.{
-                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = dst_rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = dst_rc } },
                         .{ .kind = .{ .reg = .{ .vreg = ptr_vr } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
                         .{ .kind = .{ .reg = .{ .vreg = val_vr } }, .role = .use, .constraint = .{ .any_in_class = val_rc } },
                         .{ .kind = .{ .imm_u64 = meta_imm }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .reg = .{ .vreg = try mfunc.newVReg(.gpr64) } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .reg = .{ .vreg = try mfunc.newVReg(.gpr64) } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = .gpr64 } },
                     });
                 },
 
@@ -3642,12 +3683,12 @@ pub fn selectFunction(
                     };
                     const is_weak: u64 = if (hir_op == .atomic_cmpxchg_weak) 1 else 0;
                     const fail_ord = attrs.failure_order orelse .relaxed;
-                    const meta_imm: u64 = is_weak | (sz_log2 << 1) | (@as(u64, @backingInt(attrs.order)) << 4) | (@as(u64, @backingInt(fail_ord)) << 8);
+                    const meta_imm: u64 = is_weak | (sz_log2 << 1) | (@as(u64, @backingInt(attrs.order)) << 4) | (@as(u64, @backingInt(fail_ord)) << 8) | (@as(u64, @intFromBool(features.lse)) << 12);
                     var cas_inst = targetInst(.atomic_cmpxchg, true);
                     cas_inst.clobbers_flags = true;
                     _ = try mfunc.appendInst(cur_mblk, cas_inst, &.{
-                        .{ .kind = .{ .reg = .{ .vreg = dst_obs } }, .role = .def, .constraint = .{ .any_in_class = dst_obs_rc } },
-                        .{ .kind = .{ .reg = .{ .vreg = dst_ok } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                        .{ .kind = .{ .reg = .{ .vreg = dst_obs } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = dst_obs_rc } },
+                        .{ .kind = .{ .reg = .{ .vreg = dst_ok } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = .gpr32 } },
                         .{ .kind = .{ .reg = .{ .vreg = ptr_vr } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
                         .{ .kind = .{ .reg = .{ .vreg = exp_vr } }, .role = .use, .constraint = .{ .any_in_class = dst_obs_rc } },
                         .{ .kind = .{ .reg = .{ .vreg = des_vr } }, .role = .use, .constraint = .{ .any_in_class = dst_obs_rc } },

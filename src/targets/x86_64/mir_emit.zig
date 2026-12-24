@@ -161,6 +161,153 @@ fn broadcastConst(xb: *encoder.X64Buffer, dst: abi.Xmm, g: abi.Gpr, word: u64) !
     try xb.punpcklqdq(dst, dst);
 }
 
+/// `imm8` of PSHUFD/SHUFPS/PSHUFLW for four 2-bit lane indices.
+fn shufImm(l: [4]u8) u8 {
+    return (l[0] & 3) | ((l[1] & 3) << 2) | ((l[2] & 3) << 4) | ((l[3] & 3) << 6);
+}
+
+/// A 128-bit shuffle with whole-register instructions; false when the lanes must be moved one by
+/// one. `dst` and `tx` differ from `a` and `b`. Lane indices `>= lanes` select from `b`.
+fn emitShuffle(xb: *encoder.X64Buffer, dst: abi.Xmm, a: abi.Xmm, b: abi.Xmm, tx: abi.Xmm, g: abi.Gpr, idx: [2]u64, eb_in: u8, lanes_in: u8, ssse3: bool) !bool {
+    var m: [16]u8 = undefined;
+    var n = lanes_in;
+    var eb = eb_in;
+    for (0..n) |i| {
+        m[i] = @truncate(idx[i / 8] >> @intCast(8 * (i % 8)));
+        if (a == b) m[i] %= n;
+    }
+    // Pairs of neighbours that move together are one lane of twice the width.
+    widen: while (eb < 8) {
+        for (0..n / 2) |i| if (m[2 * i] % 2 != 0 or m[2 * i + 1] != m[2 * i] + 1) break :widen;
+        for (0..n / 2) |i| m[i] = m[2 * i] / 2;
+        n /= 2;
+        eb *= 2;
+    }
+    var from_b: u8 = 0;
+    for (m[0..n]) |x| from_b += @intFromBool(x >= n);
+    if (from_b == 0 or from_b == n) {
+        const src = if (from_b == 0) a else b;
+        for (m[0..n]) |*x| x.* %= n;
+        switch (eb) {
+            8 => {
+                if (m[0] == 0 and m[1] == 1) try xb.movdqaReg(dst, src) else try xb.pshufd(dst, src, shufImm(.{ m[0] * 2, m[0] * 2 + 1, m[1] * 2, m[1] * 2 + 1 }));
+                return true;
+            },
+            4 => {
+                try xb.pshufd(dst, src, shufImm(m[0..4].*));
+                return true;
+            },
+            else => {},
+        }
+        if (try emitInterleave(xb, dst, src, src, m[0..n], eb)) return true;
+        if (eb == 2) {
+            var split = true;
+            for (m[0..8], 0..) |x, i| split = split and (x < 4) == (i < 4);
+            if (split) {
+                try xb.pshufWords(false, dst, src, shufImm(m[0..4].*));
+                try xb.pshufWords(true, dst, dst, shufImm(m[4..8].*));
+                return true;
+            }
+        }
+        if (!ssse3) return false;
+        var ctl = [2]u64{ 0, 0 };
+        for (0..16) |i| ctl[i / 8] |= @as(u64, m[i / eb] * eb + @as(u8, @intCast(i % eb))) << @intCast(8 * (i % 8));
+        try xb.movImm64(g, ctl[0]);
+        try xb.movGprToXmm(.w64, tx, g);
+        try xb.movImm64(g, ctl[1]);
+        try xb.movGprToXmm(.w64, dst, g);
+        try xb.punpcklqdq(tx, dst);
+        try xb.movdqaReg(dst, src);
+        try xb.sse66(0x38, 0x00, dst, tx); // pshufb
+        return true;
+    }
+    if (try emitInterleave(xb, dst, a, b, m[0..n], eb)) return true;
+    if (eb == 8) {
+        const x = if (m[0] < 2) a else b;
+        const y = if (m[1] < 2) a else b;
+        try xb.movdqaReg(dst, x);
+        try xb.shufpd(dst, y, (m[0] & 1) | ((m[1] & 1) << 1));
+        return true;
+    }
+    if (eb != 4) return false;
+    const hi = [4]bool{ m[0] >= 4, m[1] >= 4, m[2] >= 4, m[3] >= 4 };
+    if (hi[0] == hi[1] and hi[2] == hi[3]) {
+        try xb.movdqaReg(dst, if (hi[0]) b else a);
+        try xb.shufps(dst, if (hi[2]) b else a, shufImm(m[0..4].*));
+        return true;
+    }
+    var in_place = ssse3;
+    var blend: u8 = 0;
+    for (m[0..4], 0..) |x, i| {
+        in_place = in_place and x % 4 == i;
+        if (x >= 4) blend |= @as(u8, 1) << @intCast(i);
+    }
+    if (in_place) {
+        try xb.movdqaReg(dst, a);
+        try xb.blendps(dst, b, blend);
+        return true;
+    }
+    if (from_b == 2) {
+        // Gather the two lanes of each source, then put the four in order.
+        var pick: [4]u8 = undefined;
+        var perm: [4]u8 = undefined;
+        var na: u8 = 0;
+        var nb: u8 = 2;
+        for (m[0..4], 0..) |x, i| {
+            const at = if (x < 4) &na else &nb;
+            pick[at.*] = x;
+            perm[i] = at.*;
+            at.* += 1;
+        }
+        try xb.movdqaReg(dst, a);
+        try xb.shufps(dst, b, shufImm(pick));
+        try xb.pshufd(dst, dst, shufImm(perm));
+        return true;
+    }
+    // Three lanes of `major`, one of `minor` at `p`: join that lane with its neighbour first.
+    const major = if (from_b == 1) a else b;
+    const minor = if (from_b == 1) b else a;
+    const p: u8 = for (hi, 0..) |h, i| {
+        if (h == (from_b == 1)) break @intCast(i);
+    } else unreachable;
+    try xb.movdqaReg(tx, minor);
+    try xb.shufps(tx, major, shufImm(.{ m[p], m[p], m[p ^ 1], m[p ^ 1] }));
+    const l0: u8 = if (p % 2 == 0) 0 else 2;
+    if (p < 2) {
+        try xb.movdqaReg(dst, tx);
+        try xb.shufps(dst, major, shufImm(.{ l0, 2 - l0, m[2], m[3] }));
+    } else {
+        try xb.movdqaReg(dst, major);
+        try xb.shufps(dst, tx, shufImm(.{ m[0], m[1], l0, 2 - l0 }));
+    }
+    return true;
+}
+
+/// PUNPCKL/PUNPCKH when `m` interleaves the low or high halves of `a` and `b` in either order.
+fn emitInterleave(xb: *encoder.X64Buffer, dst: abi.Xmm, a: abi.Xmm, b: abi.Xmm, m: []const u8, eb: u8) !bool {
+    const n: u8 = @intCast(m.len);
+    for ([_]bool{ false, true }) |high| for ([_]bool{ false, true }) |swap| {
+        var ok = true;
+        for (m, 0..) |x, i| {
+            const lane: u8 = @as(u8, @intCast(i / 2)) + if (high) n / 2 else 0;
+            const second = (i % 2 == 1) != swap;
+            ok = ok and x == lane + if (second and a != b) n else 0;
+        }
+        if (!ok) continue;
+        const opc = ([_]u8{ 0x60, 0x61, 0x62, 0x6c })[log2Bytes(eb)] + @as(u8, if (!high) 0 else if (eb == 8) 1 else 8);
+        try xb.movdqaReg(dst, if (swap) b else a);
+        try xb.sse66(null, opc, dst, if (swap) a else b);
+        return true;
+    };
+    return false;
+}
+
+/// Fills each 32- or 64-bit lane of `r` with its sign bit (SSE2 has no 64-bit arithmetic shift).
+fn laneSignMask(xb: *encoder.X64Buffer, r: abi.Xmm, wide: bool) !void {
+    try xb.psImm(.srad, r, 31);
+    if (wide) try xb.pshufd(r, r, 0xf5);
+}
+
 fn log2Bytes(eb: u64) u6 {
     return switch (eb) {
         1 => 0,
@@ -922,7 +1069,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const is64 = immOf(ops[5]) != 0;
             const fw = fpw(immOf(ops[5]));
             switch (kind) {
-                .sqrt => try xb.sqrtFp(fw, dst, a),
+                .sqrt => try xb.unaryFpFresh(fw, 0x51, dst, a),
                 .neg, .abs => {
                     try xb.movdqaReg(dst, a);
                     const m: u64 = if (kind == .neg)
@@ -1050,7 +1197,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 32 => try xb.movsxd(t, src),
                 else => try xb.movGpr(.w64, t, src),
             }
-            try xb.cvtsi2s(fpw(immOf(ops[4])), .w64, dst, t);
+            try xb.cvtsi2sFresh(fpw(immOf(ops[4])), .w64, dst, t);
         },
         .uitofp => {
             const dst = try xmm(ops[0]);
@@ -1063,7 +1210,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 try codegen.emitU64ToFpRegs(xb, fw, t, t2, dst);
             } else {
                 try xb.movGpr(.w32, t, src); // 8/16/32-bit sources are zero-extended
-                try xb.cvtsi2s(fw, .w64, dst, t);
+                try xb.cvtsi2sFresh(fw, .w64, dst, t);
             }
         },
         .fptoint => {
@@ -1073,12 +1220,12 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const tx2 = try xmm(ops[3]);
             const tg = try gpr(ops[4]);
             const bits: u8 = @intCast(immOf(ops[5]));
-            if (immOf(ops[8]) != 0) try xb.movdqaReg(tx, src) else try xb.cvtss2sd(tx, src);
+            if (immOf(ops[8]) != 0) try xb.movdqaReg(tx, src) else try xb.unaryFpFresh(.f32, 0x5a, tx, src);
             try codegen.emitFpToIntCheckedRegs(xb, bits, immOf(ops[6]) != 0, immOf(ops[7]) != 0, tx, tx2, dst, tg);
             if (bits == 32) try xb.movGpr(.w32, dst, dst);
             try canon(xb, bits, dst);
         },
-        .fcvt => if (immOf(ops[2]) != 0) try xb.cvtss2sd(try xmm(ops[0]), try xmm(ops[1])) else try xb.cvtsd2ss(try xmm(ops[0]), try xmm(ops[1])),
+        .fcvt => try xb.unaryFpFresh(if (immOf(ops[2]) != 0) .f32 else .f64, 0x5a, try xmm(ops[0]), try xmm(ops[1])),
         .vbin => {
             const dst = try xmm(ops[0]);
             const a = try xmm(ops[1]);
@@ -1147,6 +1294,59 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             try xb.pshufd(dst, dst, 0x08);
             try xb.pshufd(t1, t1, 0x08);
             try xb.sse66(null, 0x62, dst, t1); // punpckldq
+        },
+        .vsat => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const t1 = try xmm(ops[3]);
+            const t2 = try xmm(ops[4]);
+            const t3 = try xmm(ops[5]);
+            const signed = immOf(ops[6]) != 0;
+            const sub = immOf(ops[7]) != 0;
+            const wide = immOf(ops[8]) == 8;
+            try xb.movdqaReg(dst, a);
+            const arith: u8 = if (sub) (if (wide) 0xfb else 0xfa) else (if (wide) 0xd4 else 0xfe);
+            try xb.sse66(null, arith, dst, b); // the wrapped result
+            try xb.movdqaReg(t1, a);
+            if (signed) {
+                // Overflow: add (r^a)&(r^b), subtract (r^a)&(a^b), in the sign bit of each lane.
+                try xb.pxor(t1, dst);
+                try xb.movdqaReg(t2, b);
+                try xb.pxor(t2, if (sub) a else dst);
+                try xb.pand(t1, t2);
+                try laneSignMask(xb, t1, wide);
+                // The limit has the opposite sign of the wrapped result: (r >> W-1) ^ MIN.
+                try xb.movdqaReg(t2, dst);
+                try laneSignMask(xb, t2, wide);
+                try xb.pand(t2, t1);
+                try xb.movdqaReg(t3, t1);
+                try xb.psImm(if (wide) .sllq else .slld, t3, if (wide) 63 else 31);
+                try xb.pxor(t2, t3);
+                try xb.pandn(t1, dst);
+                try xb.por(t1, t2);
+                try xb.movdqaReg(dst, t1);
+            } else if (sub) {
+                // Borrow: (~a & b) | (~(a ^ b) & r).
+                try xb.pandn(t1, b);
+                try xb.movdqaReg(t2, a);
+                try xb.pxor(t2, b);
+                try xb.pandn(t2, dst);
+                try xb.por(t1, t2);
+                try laneSignMask(xb, t1, wide);
+                try xb.pandn(t1, dst);
+                try xb.movdqaReg(dst, t1);
+            } else {
+                // Carry: (a & b) | ((a | b) & ~r).
+                try xb.por(t1, b);
+                try xb.movdqaReg(t2, dst);
+                try xb.pandn(t2, t1);
+                try xb.movdqaReg(t1, a);
+                try xb.pand(t1, b);
+                try xb.por(t1, t2);
+                try laneSignMask(xb, t1, wide);
+                try xb.por(dst, t1);
+            }
         },
         .vshift_imm => {
             const dst = try xmm(ops[0]);
@@ -1424,6 +1624,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const idx = [2]u64{ immOf(ops[6]), immOf(ops[7]) };
             const eb = immOf(ops[8]);
             const lanes: u8 = @intCast(immOf(ops[9]));
+            if (try emitShuffle(xb, dst, a, b, tx, g, idx, @intCast(eb), lanes, immOf(ops[10]) != 0)) return;
             for (0..lanes) |i| {
                 const m: u8 = @truncate(idx[i / 8] >> @intCast(8 * (i % 8)));
                 try extractLaneGpr(xb, g, if (m < lanes) a else b, tx, m % lanes, eb);
@@ -1700,13 +1901,10 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const dst = try xmm(ops[0]);
             const t1 = try xmm(ops[4]);
             const t2 = try xmm(ops[5]);
-            const g = try gpr(ops[3]);
             const is64 = immOf(ops[6]) != 0;
-            const sign: u64 = if (is64) 0x8000_0000_0000_0000 else 0x8000_0000_8000_0000;
-            if (immOf(ops[7]) != 0) try broadcastConst(xb, t1, g, sign) else {
-                try xb.movImm64(g, sign);
-                try xb.movGprToXmm(.w64, t1, g);
-            }
+            // The sign mask: all ones shifted to each lane's top bit.
+            try xb.sse66(null, 0x76, t1, t1);
+            try xb.psImm(if (is64) .sllq else .slld, t1, if (is64) 63 else 31);
             try xb.movdqaReg(t2, t1);
             try xb.pand(t2, try xmm(ops[2]));
             try xb.pandn(t1, try xmm(ops[1]));

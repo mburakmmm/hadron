@@ -114,7 +114,7 @@ fn emitU64ToFp(xb: *encoder.X64Buffer, fw: encoder.FpWidth) !void {
 pub fn emitU64ToFpRegs(xb: *encoder.X64Buffer, fw: encoder.FpWidth, val: abi.Gpr, tmp: abi.Gpr, dst: abi.Xmm) !void {
     try xb.testGpr(.w64, val, val);
     const js_big = try xb.jccRel32LocalPlaceholder(.s);
-    try xb.cvtsi2s(fw, .w64, dst, val);
+    try xb.cvtsi2sFresh(fw, .w64, dst, val);
     const jmp_done = try xb.jmpRel32LocalPlaceholder();
     xb.patchRel32At(js_big, xb.currentOffset());
     // Halve with round-to-odd (keep the shifted-out bit sticky), convert, double.
@@ -122,7 +122,7 @@ pub fn emitU64ToFpRegs(xb: *encoder.X64Buffer, fw: encoder.FpWidth, val: abi.Gpr
     try xb.shrImm(.w64, tmp, 1);
     try xb.andImm32(.w64, val, 1);
     try xb.orGpr(.w64, tmp, val);
-    try xb.cvtsi2s(fw, .w64, dst, tmp);
+    try xb.cvtsi2sFresh(fw, .w64, dst, tmp);
     try xb.addFp(fw, dst, dst);
     xb.patchRel32At(jmp_done, xb.currentOffset());
 }

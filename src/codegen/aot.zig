@@ -58,7 +58,7 @@ const A64SchedPolicy = struct {
             .fmul32, .fmul64 => .{ .latency = cpu.fp_mul_lat },
             .fmadd32, .fmadd64 => .{ .latency = cpu.fp_fma_lat },
             .fdiv32, .fdiv64, .fsqrt32, .fsqrt64 => .{ .latency = cpu.fp_div_lat },
-            .vadd, .vsub, .vneg, .vand, .vorr, .veor, .vnot, .vdup_gpr, .vdup_fp, .vins_gpr, .vins_fp, .vins_dyn_gpr, .vins_dyn_fp, .vextract_gpr, .vextract_fp, .vextract_dyn_gpr, .vextract_dyn_fp, .vshuffle128, .vcmp, .vminmax, .vbsl, .vshift_imm => .{ .latency = cpu.vec_alu_lat },
+            .vadd, .vsub, .vqaddsub, .vneg, .vand, .vorr, .veor, .vnot, .vdup_gpr, .vdup_fp, .vins_gpr, .vins_fp, .vins_dyn_gpr, .vins_dyn_fp, .vextract_gpr, .vextract_fp, .vextract_dyn_gpr, .vextract_dyn_fp, .vshuffle128, .vcmp, .vminmax, .vbsl, .vshift_imm => .{ .latency = cpu.vec_alu_lat },
             .vmul => .{ .latency = cpu.vec_mul_lat },
             .vfadd32, .vfadd64, .vfsub32, .vfsub64, .vfmul32, .vfmul64, .vfmin32, .vfmin64, .vfmax32, .vfmax64, .vscvtf32, .vucvtf32, .vscvtf64, .vucvtf64 => .{ .latency = cpu.vec_fp_lat },
             .vfmla32, .vfmla64 => .{ .latency = cpu.fp_fma_lat },
@@ -91,7 +91,7 @@ const X64SchedPolicy = struct {
             .fma => .{ .latency = cpu.fp_fma_lat },
             .yfma => .{ .latency = cpu.fp_fma_lat },
             .vsqrt, .ysqrt => .{ .latency = cpu.fp_div_lat },
-            .vmul8, .vmul32, .vmul64 => .{ .latency = cpu.vec_mul_lat },
+            .vmul8, .vmul32, .vmul64, .vsat => .{ .latency = cpu.vec_mul_lat },
             .ybin => if (ops.len > 3 and ops[3].kind == .imm_u64) switch (@as(x64_isel.YBinKind, @fromBackingInt(@intCast(ops[3].kind.imm_u64)))) {
                 .divps, .divpd => .{ .latency = cpu.fp_div_lat },
                 .mulps, .mulpd, .pmulld => .{ .latency = cpu.vec_mul_lat },
@@ -2626,6 +2626,80 @@ test "M05P/P6.R1 x86-64 constant shifts: immediate forms without a range check o
             try std.testing.expect(immediate >= fx.at_least);
         }
     };
+}
+
+test "P6.R9 vector integer operations without a lowering are rejected cleanly" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+
+    // Unsupported vector forms must fail with a structured error, never inside the encoder.
+    const forms = [_][]const u8{ "%z = add.trap.s %x, %y", "%z, %o = add.checked.u %x, %y", "%z = mul.saturating.s %x, %y", "%z = srem %x, %y", "%z = udiv %x, %y", "%z = rotl %x, %y", "%z = popcnt %x" };
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| {
+        for (forms) |f| for ([_][]const u8{ "16, i8", "8, i16", "4, i32", "2, i64" }) |ty| {
+            const src = try std.fmt.allocPrint(alloc, "hir 0.1\nmodule @t requires [simd]\nfunc @f(%a: ptr, %b: ptr) -> void [cc(c), export] {{\nentry:\n    %x = load.vec<{s}> %a [align(1)]\n    %y = load.vec<{s}> %b [align(1)]\n    {s}\n    store %b, %z [align(1)]\n    ret\n}}\n", .{ ty, ty, f });
+            defer alloc.free(src);
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            try std.testing.expectError(error.UnsupportedInstruction, compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &m, .{}));
+        };
+    }
+}
+
+test "P6.R9 vector saturation, permutes and constant products, copysign and atomics match their C oracles" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    for ([_][]const u8{ "vec_sat", "vec_perm", "atomics_ops" }) |fixture| {
+        const hir_path = try std.fmt.allocPrint(alloc, "tests/fixtures/{s}.hir", .{fixture});
+        defer alloc.free(hir_path);
+        const c_path = try std.fmt.allocPrint(alloc, "tests/fixtures/{s}_driver.c", .{fixture});
+        defer alloc.free(c_path);
+        const src = try std.Io.Dir.cwd().readFileAlloc(io, hir_path, alloc, .limited(1 << 20));
+        defer alloc.free(src);
+        const driver = try std.Io.Dir.cwd().readFileAlloc(io, c_path, alloc, .limited(1 << 20));
+        defer alloc.free(driver);
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const native = builtin.os.tag == .macos and builtin.cpu.arch == .aarch64;
+        if (native) try tmp.dir.writeFile(io, .{ .sub_path = "driver.c", .data = driver });
+        for ([_]target_mod.Target{ .aarch64_macos, .x86_64_linux, .x86_64_windows }) |t| {
+            for ([_]pipeline.OptLevel{ .o0, .o2 }) |lvl| {
+                var m = try parser.parse(&ctx, src, &diags);
+                defer m.deinit();
+                try verifier.verify(&m, &diags, .{});
+                const feats = features_mod.TargetFeatures.baselineFor(t);
+                _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+                const obj = try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = @backingInt(lvl) });
+                defer alloc.free(obj);
+                if (!native or t.os != .macos) continue;
+                try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
+                const cc = try std.process.run(alloc, io, .{ .argv = &.{ "/usr/bin/cc", "-std=c11", "-O1", "driver.c", "m.o", "-o", "m_bin" }, .cwd = .{ .dir = tmp.dir } });
+                defer alloc.free(cc.stdout);
+                defer alloc.free(cc.stderr);
+                try std.testing.expect(cc.term == .exited and cc.term.exited == 0);
+                const run = try std.process.run(alloc, io, .{ .argv = &.{"./m_bin"}, .cwd = .{ .dir = tmp.dir } });
+                defer alloc.free(run.stdout);
+                defer alloc.free(run.stderr);
+                try std.testing.expect(run.term == .exited and run.term.exited == 0);
+            }
+        }
+    }
 }
 
 test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O2/O3 only; native results match the C oracle at O0-Oz; out-of-range loops still trap" {

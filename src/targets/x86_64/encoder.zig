@@ -739,6 +739,38 @@ pub const X64Buffer = struct {
         try self.emitSseScalar(fw, 0x51, dst, src);
     }
 
+    /// `sqrts[sd]` (0x51) or `cvtss2sd`/`cvtsd2ss` (0x5a) without waiting for the old value of `dst`:
+    /// these forms keep the destination's upper bits, so a loop would otherwise chain its iterations.
+    /// VEX takes the upper bits from `src`; the legacy form first clears `dst` (a zeroing idiom).
+    pub fn unaryFpFresh(self: *X64Buffer, fw: FpWidth, opcode: u8, dst: abi.Xmm, src: abi.Xmm) !void {
+        if (dst == src) return self.emitSseScalar(fw, opcode, dst, src);
+        if (self.vex128) {
+            try self.emitVexX(false, false, if (fw == .f64) 3 else 2, 1, @backingInt(dst), 0, @backingInt(src), @backingInt(src));
+            try self.emitByte(opcode);
+            return self.emitModRmReg(@backingInt(dst), @backingInt(src));
+        }
+        try self.ssePs(0x57, dst, dst);
+        try self.emitSseScalar(fw, opcode, dst, src);
+    }
+
+    /// `cvtsi2s[sd]` after clearing `dst` (see `unaryFpFresh`; the source is a GPR, so VEX needs it too).
+    pub fn cvtsi2sFresh(self: *X64Buffer, fw: FpWidth, int_w: Width, dst: abi.Xmm, src: abi.Gpr) !void {
+        try self.ssePs(0x57, dst, dst);
+        try self.cvtsi2s(fw, int_w, dst, src);
+    }
+
+    /// PSHUFLW / PSHUFHW xmm, xmm, imm8 (SSE2).
+    pub fn pshufWords(self: *X64Buffer, high: bool, dst: abi.Xmm, src: abi.Xmm, imm8: u8) !void {
+        try self.emitSse(if (high) 0xf3 else 0xf2, null, 0x70, false, @backingInt(dst), .{ .reg = @backingInt(src) });
+        try self.emitByte(imm8);
+    }
+
+    /// BLENDPS xmm, xmm, imm8 (SSE4.1).
+    pub fn blendps(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm, imm8: u8) !void {
+        try self.sse66(0x3a, 0x0c, dst, src);
+        try self.emitByte(imm8);
+    }
+
     pub fn ucomis(self: *X64Buffer, fw: FpWidth, lhs: abi.Xmm, rhs: abi.Xmm) !void {
         try self.emitSse(if (fw == .f64) 0x66 else null, null, 0x2e, false, @backingInt(lhs), .{ .reg = @backingInt(rhs) });
     }
@@ -1920,5 +1952,22 @@ test "P6.R2 packed NaN test encodings match LLVM" {
         0xc4, 0x41, 0x7c, 0x50, 0xd1, // vmovmskps %ymm9, %r10d
         0xc5, 0x25, 0xeb, 0xdb, // vpor %ymm3, %ymm11, %ymm11
         0xc4, 0xc1, 0x65, 0xef, 0xdc, // vpxor %ymm12, %ymm3, %ymm3
+    }, xb.bytes.items);
+}
+
+test "P6.R9 dependency-free conversions and word shuffles match clang" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.unaryFpFresh(.f32, 0x5a, .xmm9, .xmm1); // xorps xmm9, xmm9; cvtss2sd xmm9, xmm1
+    try xb.cvtsi2sFresh(.f64, .w64, .xmm2, .rax); // xorps xmm2, xmm2; cvtsi2sd xmm2, rax
+    try xb.pshufWords(false, .xmm0, .xmm1, 27);
+    try xb.pshufWords(true, .xmm0, .xmm9, 27);
+    try xb.blendps(.xmm0, .xmm1, 10);
+    xb.vex128 = true;
+    try xb.unaryFpFresh(.f64, 0x5a, .xmm2, .xmm3); // vcvtsd2ss xmm2, xmm3, xmm3
+    try std.testing.expectEqualSlices(u8, &.{
+        0x45, 0x0f, 0x57, 0xc9, 0xf3, 0x44, 0x0f, 0x5a, 0xc9, 0x0f, 0x57, 0xd2, 0xf2, 0x48, 0x0f, 0x2a, 0xd0,
+        0xf2, 0x0f, 0x70, 0xc1, 0x1b, 0xf3, 0x41, 0x0f, 0x70, 0xc1, 0x1b, 0x66, 0x0f, 0x3a, 0x0c, 0xc1, 0x0a,
+        0xc5, 0xe3, 0x5a, 0xd3,
     }, xb.bytes.items);
 }

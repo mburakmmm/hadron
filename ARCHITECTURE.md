@@ -102,7 +102,7 @@ Target is immutable, fully resolved compilation configuration: architecture, OS,
 
 | Target family | Planned CPU capability | ABI/object |
 |---|---|---|
-| AArch64 macOS | baseline AArch64 + NEON, optional FP16/BF16/other supported features | Apple ARM64 / Mach-O |
+| AArch64 macOS | baseline AArch64 + NEON + LSE (present on every Apple silicon Mac), optional FP16/BF16/other supported features | Apple ARM64 / Mach-O |
 | AArch64 Linux | base + NEON; optional LSE/SVE/SVE2/SME | AAPCS64 / ELF |
 | x86-64 Linux | x86-64 baseline SSE2; optional SSE4, AVX, AVX2, FMA, AVX-512, AMX | SysV / ELF |
 | x86-64 Windows | baseline SSE2; optional feature sets | Win64 / COFF |

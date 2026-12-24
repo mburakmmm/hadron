@@ -254,3 +254,16 @@ entry:
     store %o4, %e [align(8)]
     ret
 }
+
+; P6.R9: 256-bit saturating add/subtract, always done in halves.
+func @vsat256(%p: ptr<host>, %q: ptr<host>, %o: ptr<host>) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i32> %p [align(1)]
+    %y = load.vec<8, i32> %q [align(1)]
+    %a = add.saturating.s %x, %y
+    %b = sub.saturating.u %x, %y
+    %o1 = ptrindex.i8 %o, 32
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    ret
+}

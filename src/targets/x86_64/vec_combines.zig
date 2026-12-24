@@ -1,7 +1,7 @@
 //! x86-64 MIR vector combines (M05P/P4.2).
 //!
 //! `m = vicmp x, y (signed/unsigned >, >=, <, <=)` used only by `vselect dst, m, a, b` with
-//! `{a, b} == {x, y}` is a lane-wise min or max of `x` and `y` (ties select equal values). Where the
+//! `{a, b} == {x, y}` (one, or a min and a max) is a lane-wise min or max of `x` and `y` (ties select equal values). Where the
 //! CPU has the instruction (SSE2: `pminub/pmaxub`, `pminsw/pmaxsw`; SSE4.1: the signed byte,
 //! unsigned word and both dword forms) one `vbin` replaces the compare (up to two bias `pxor`s and
 //! the compare itself) and the and/andn/or select. 64-bit lanes have no packed min/max below
@@ -89,7 +89,7 @@ pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, features: features_
             if (sops.len != 5 or !isVReg(sops[0]) or !isVReg(sops[1]) or !isVReg(sops[2]) or !isVReg(sops[3])) continue;
             if (sops[0].role != .def) continue;
             const m = sops[1].kind.reg.vreg;
-            if (defs[m.toIndex().?] != 1 or uses[m.toIndex().?] != 1) continue;
+            if (defs[m.toIndex().?] != 1) continue;
             var cmp_pos: ?usize = null;
             var k = pos;
             while (k > 0) {
@@ -125,6 +125,18 @@ pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, features: features_
                 true
             else
                 continue;
+            // A mask may serve several selects (a min and a max), all of them over x and y.
+            var pairs: u32 = 0;
+            for (blk.insts.items[cp + 1 ..]) |iid| {
+                const other = mf.insts.items[iid.toIndex().?];
+                if (other.op != .target_op or other.target_opcode != vselect_id) continue;
+                const oo = mf.instOperands(iid);
+                if (oo.len != 5 or !isVReg(oo[1]) or !isVReg(oo[2]) or !isVReg(oo[3]) or !mir.VReg.eql(oo[1].kind.reg.vreg, m)) continue;
+                const p = oo[2].kind.reg.vreg;
+                const q = oo[3].kind.reg.vreg;
+                pairs += @intFromBool((mir.VReg.eql(p, x) and mir.VReg.eql(q, y)) or (mir.VReg.eql(p, y) and mir.VReg.eql(q, x)));
+            }
+            if (pairs != uses[m.toIndex().?]) continue;
             const enc = minMaxEnc(cops[8].kind.imm_u64, nrm.unsigned, is_min, features.sse4_1) orelse continue;
             var clobbered = false;
             for (blk.insts.items[cp + 1 .. pos]) |mid| {
@@ -145,8 +157,11 @@ pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, features: features_
                 },
             );
             blk.insts.items[pos] = vb_iid;
-            _ = blk.insts.orderedRemove(cp);
-            pos -= 1;
+            uses[m.toIndex().?] -= 1;
+            if (uses[m.toIndex().?] == 0) {
+                _ = blk.insts.orderedRemove(cp);
+                pos -= 1;
+            }
             fused += 1;
         }
     }

@@ -117,6 +117,9 @@ pub const X86Op = enum(u16) {
     vmul8,
     /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2]: i32 lanes without SSE4.1
     vmul32,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def t1, early_clobber_def t2,
+    ///  early_clobber_def t3, imm signed, imm sub, imm lane bytes (4 or 8)]: saturating add/subtract
+    vsat,
     /// [early_clobber_def dst, use a, imm psub opcode]: dst = 0 - a
     vneg,
     /// M05P/P4.4: [def dst, use a, imm X64Buffer.PackedShift, imm amount]: `movdqa dst, a` + SSE2
@@ -375,6 +378,23 @@ fn wideKind(pool: *const types.TypePool, ty: ids.TypeId) WideKind {
 /// M05P/P4.4: SSE2/AVX2 immediate form of a vector `shl/lshr/ashr` whose amount is a splat of a
 /// constant below the lane width (HIR: an amount >= W traps per lane, so any other amount stays
 /// unsupported). There are no byte shifts and no 64-bit arithmetic right shift before AVX-512.
+/// `x * splat(c)` with c = 2^k, 2^k + 1 or 2^k - 1 (modulo the lane width) and 16-bit or wider
+/// lanes: the shift, and whether `x` is then added (1), subtracted (-1) or neither (0).
+fn vecMulConst(func: *const module_mod.Function, vi: VecInfo, ops: []const module_mod.Operand) ?struct { x: ids.ValueId, kind: encoder.X64Buffer.PackedShift, amount: u8, adjust: i2 } {
+    if (vi.fp or vi.eb < 2 or ops.len != 2) return null;
+    for (0..2) |i| {
+        const cv = addr_fold.splatIntConstOf(func, ops[i]) orelse continue;
+        if (ops[1 - i] != .value) return null;
+        const shape = addr_fold.shiftAddConst(cv, @as(u32, vi.eb) * 8) orelse return null;
+        return .{ .x = ops[1 - i].value, .kind = switch (vi.eb) {
+            2 => .sllw,
+            4 => .slld,
+            else => .sllq,
+        }, .amount = shape.amount, .adjust = shape.adjust };
+    }
+    return null;
+}
+
 fn vecShiftImm(func: *const module_mod.Function, hop: opcodes.Opcode, eb: u8, amount: module_mod.Operand) ?struct { kind: encoder.X64Buffer.PackedShift, amount: u8 } {
     const lane_bits: u32 = @as(u32, eb) * 8;
     const cv = addr_fold.splatIntConstOf(func, amount) orelse return null;
@@ -1995,6 +2015,11 @@ fn vbinEnc(hop: opcodes.Opcode, vi: VecInfo, features: features_mod.X86_64Featur
     return switch (hop) {
         .add => .{ .p66 = true, .map38 = false, .opc = ([_]u8{ 0xfc, 0xfd, 0xfe, 0xd4 })[lane], .comm = true },
         .sub => .{ .p66 = true, .map38 = false, .opc = ([_]u8{ 0xf8, 0xf9, 0xfa, 0xfb })[lane], .comm = false },
+        // Bytes and words have an instruction; wider lanes use `.vsat`.
+        .add_saturating_s => if (lane < 2) .{ .p66 = true, .map38 = false, .opc = ([_]u8{ 0xec, 0xed })[lane], .comm = true } else null,
+        .add_saturating_u => if (lane < 2) .{ .p66 = true, .map38 = false, .opc = ([_]u8{ 0xdc, 0xdd })[lane], .comm = true } else null,
+        .sub_saturating_s => if (lane < 2) .{ .p66 = true, .map38 = false, .opc = ([_]u8{ 0xe8, 0xe9 })[lane], .comm = false } else null,
+        .sub_saturating_u => if (lane < 2) .{ .p66 = true, .map38 = false, .opc = ([_]u8{ 0xd8, 0xd9 })[lane], .comm = false } else null,
         .bit_and => .{ .p66 = true, .map38 = false, .opc = 0xdb, .comm = true },
         .bit_or => .{ .p66 = true, .map38 = false, .opc = 0xeb, .comm = true },
         .bit_xor => .{ .p66 = true, .map38 = false, .opc = 0xef, .comm = true },
@@ -2170,14 +2195,36 @@ fn selectVectorOrGap(
 
     const dst: mir.VReg = if (results.len == 1) ctx.val_to_vreg[results[0].toIndex().?] else return error.MirUnsupported;
     switch (hop) {
-        .add, .sub, .mul, .bit_and, .bit_or, .bit_xor, .fadd, .fsub, .fmul, .fdiv => {
+        .add, .sub, .mul, .bit_and, .bit_or, .bit_xor, .fadd, .fsub, .fmul, .fdiv, .add_saturating_s, .add_saturating_u, .sub_saturating_s, .sub_saturating_u => {
             const vi = res_vi orelse return error.MirUnsupported;
             if (ops.len != 2) return error.MirUnsupported;
+            if (hop == .mul) if (vecMulConst(ctx.func, vi, ops)) |mc| {
+                // x * 2^k, x * (2^k + 1), x * (2^k - 1): shifts and one add or subtract.
+                const x = ctx.val_to_vreg[mc.x.toIndex().?];
+                const shifted = if (mc.adjust == 0) dst else try mf.newVReg(.vec128);
+                _ = try mf.appendInst(blk, targetInst(.vshift_imm), &.{ def(shifted, .vec128), use(x, .vec128), imm(@backingInt(mc.kind)), imm(mc.amount) });
+                if (mc.adjust != 0) {
+                    const e = vbinEnc(if (mc.adjust > 0) .add else .sub, vi, features).?;
+                    const dop = if (e.comm) def(dst, .vec128) else ecDef(dst, .vec128);
+                    _ = try mf.appendInst(blk, targetInst(.vbin), &.{ dop, use(shifted, .vec128), use(x, .vec128), imm(@intFromBool(e.p66)), imm(@intFromBool(e.map38)), imm(e.opc), imm(@intFromBool(e.comm)) });
+                }
+                return true;
+            };
             const a = try ctx.vreg(ops[0]);
             const b = try ctx.vreg(ops[1]);
             if (vbinEnc(hop, vi, features)) |e| {
                 const dop = if (e.comm) def(dst, .vec128) else ecDef(dst, .vec128);
                 _ = try mf.appendInst(blk, targetInst(.vbin), &.{ dop, use(a, .vec128), use(b, .vec128), imm(@intFromBool(e.p66)), imm(@intFromBool(e.map38)), imm(e.opc), imm(@intFromBool(e.comm)) });
+                return true;
+            }
+            if (hop == .add_saturating_s or hop == .add_saturating_u or hop == .sub_saturating_s or hop == .sub_saturating_u) {
+                if (vi.fp) return error.MirUnsupported;
+                const signed = hop == .add_saturating_s or hop == .sub_saturating_s;
+                const sub = hop == .sub_saturating_s or hop == .sub_saturating_u;
+                const t1 = try mf.newVReg(.vec128);
+                const t2 = try mf.newVReg(.vec128);
+                const t3 = try mf.newVReg(.vec128);
+                _ = try mf.appendInst(blk, targetInst(.vsat), &.{ ecDef(dst, .vec128), use(a, .vec128), use(b, .vec128), ecDef(t1, .vec128), ecDef(t2, .vec128), ecDef(t3, .vec128), imm(@intFromBool(signed)), imm(@intFromBool(sub)), imm(vi.eb) });
                 return true;
             }
             if (hop != .mul) return error.MirUnsupported;
@@ -2375,7 +2422,7 @@ fn selectVectorOrGap(
             const tx = try mf.newVReg(.vec128);
             const g = try mf.newVReg(.gpr64);
             const g2 = try mf.newVReg(.gpr64);
-            _ = try mf.appendInst(blk, targetInst(.vshuffle), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), ecDef(tx, .vec128), ecDef(g, .gpr64), ecDef(g2, .gpr64), imm(packed_idx[0]), imm(packed_idx[1]), imm(vi.eb), imm(vi.lanes) });
+            _ = try mf.appendInst(blk, targetInst(.vshuffle), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), ecDef(tx, .vec128), ecDef(g, .gpr64), ecDef(g2, .gpr64), imm(packed_idx[0]), imm(packed_idx[1]), imm(vi.eb), imm(vi.lanes), imm(@intFromBool(features.sse4_1)) });
         },
         .reduce_add, .reduce_mul, .reduce_and, .reduce_or, .reduce_xor, .reduce_min_s, .reduce_min_u, .reduce_max_s, .reduce_max_u => {
             const vi = op_vi orelse return error.MirUnsupported;
@@ -2513,7 +2560,7 @@ fn selectWide(
 
     // 256-bit vectors.
     switch (hop) {
-        .add, .sub, .mul, .bit_and, .bit_or, .bit_xor, .shl, .lshr, .ashr, .neg, .bit_not, .fadd, .fsub, .fmul, .fdiv, .fsqrt, .fneg, .fabs, .fma, .fmin, .fmax, .fcopysign, .sitofp => {
+        .add, .sub, .mul, .add_saturating_s, .add_saturating_u, .sub_saturating_s, .sub_saturating_u, .bit_and, .bit_or, .bit_xor, .shl, .lshr, .ashr, .neg, .bit_not, .fadd, .fsub, .fmul, .fdiv, .fsqrt, .fneg, .fabs, .fma, .fmin, .fmax, .fcopysign, .sitofp => {
             // Lane-wise: select the 128-bit operation once per half (shift amounts are read from the
             // HIR splat, so both halves get the same immediate).
             if (results.len != 1 or !dst_hi.isValid()) return error.MirUnsupported;
@@ -2628,7 +2675,25 @@ fn selectWide(
             const b = try ctx.wideOperand(blk, ops[1]);
             const srcs = [4]mir.VReg{ a[0], a[1], b[0], b[1] };
             // Each output half is built lane by lane from a copy of the first source half.
-            for ([_]mir.VReg{ dst_lo, dst_hi }, 0..) |d, h| {
+            halves: for ([_]mir.VReg{ dst_lo, dst_hi }, 0..) |d, h| {
+                // An output half that reads at most two source halves is one 128-bit shuffle.
+                pair: {
+                    var from = [2]?u32{ null, null };
+                    var packed_idx = [2]u64{ 0, 0 };
+                    for (0..half_lanes) |l| {
+                        const m = mask[h * half_lanes + l];
+                        if (m >= 4 * half_lanes) return error.MirUnsupported;
+                        const src: u32 = @intCast(m / half_lanes);
+                        const which: usize = if (from[0] == null or from[0].? == src) 0 else if (from[1] == null or from[1].? == src) 1 else break :pair;
+                        from[which] = src;
+                        packed_idx[l / 8] |= @as(u64, which * half_lanes + m % half_lanes) << @intCast(8 * (l % 8));
+                    }
+                    const tx = try mf.newVReg(.vec128);
+                    const g = try mf.newVReg(.gpr64);
+                    const g2 = try mf.newVReg(.gpr64);
+                    _ = try mf.appendInst(blk, targetInst(.vshuffle), &.{ ecDef(d, .vec128), use(srcs[from[0].?], .vec128), use(srcs[from[1] orelse from[0].?], .vec128), ecDef(tx, .vec128), ecDef(g, .gpr64), ecDef(g2, .gpr64), imm(packed_idx[0]), imm(packed_idx[1]), imm(vi.eb), imm(half_lanes), imm(@intFromBool(features.sse4_1)) });
+                    continue :halves;
+                }
                 var cur = try mf.newVReg(.vec128);
                 _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(cur, .vec128), use(a[0], .vec128) });
                 for (0..half_lanes) |l| {
@@ -3002,6 +3067,14 @@ fn selectYmm(
             .fadd, .fsub, .fmul, .fdiv, .add, .sub, .mul, .bit_and, .bit_or, .bit_xor => {
                 if (!res_y or !all_values) break :native;
                 const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
+                if (hop == .mul and features.avx2) if (vecMulConst(ctx.func, vi, ops)) |mc| if (vi.eb >= 4) {
+                    const x = ctx.val_to_vreg[mc.x.toIndex().?];
+                    const shifted = if (mc.adjust == 0) dst else try mf.newVReg(.vec256);
+                    _ = try mf.appendInst(blk, targetInst(.yshift_imm), &.{ def(shifted, .vec256), use(x, .vec256), imm(@backingInt(mc.kind)), imm(mc.amount) });
+                    const kind: YBinKind = if (vi.eb == 4) (if (mc.adjust > 0) .paddd else .psubd) else (if (mc.adjust > 0) .paddq else .psubq);
+                    if (mc.adjust != 0) _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(shifted, .vec256), use(x, .vec256), imm(@backingInt(kind)) });
+                    return true;
+                };
                 const k: YBinKind = if (vi.fp) switch (hop) {
                     .fadd => if (vi.eb == 8) .addpd else .addps,
                     .fsub => if (vi.eb == 8) .subpd else .subps,

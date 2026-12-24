@@ -509,7 +509,7 @@ fn fuseAluShift(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []co
 /// `vbsl dst, m, a, b` with `{a, b} == {x, y}` is a lane-wise min or max of `x` and `y` (ties pick
 /// equal values): one SMIN/SMAX/UMIN/UMAX replaces the compare, the select and its two copies.
 /// 64-bit lanes have no NEON min/max and keep the compare + select.
-fn fuseVecMinMax(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []const u32) error{ IdOverflow, OutOfMemory }!u32 {
+fn fuseVecMinMax(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []u32) error{ IdOverflow, OutOfMemory }!u32 {
     const vcmp_id = @backingInt(selector.AArch64Op.vcmp);
     const vbsl_id = @backingInt(selector.AArch64Op.vbsl);
     var fused: u32 = 0;
@@ -526,7 +526,7 @@ fn fuseVecMinMax(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []c
             for (sops) |o| all_vreg = all_vreg and o.kind == .reg and o.kind.reg == .vreg and o.constraint == .any_in_class;
             if (!all_vreg or sops[0].role != .def) continue;
             const m = sops[1].kind.reg.vreg;
-            if (def_counts[m.toIndex().?] != 1 or use_counts[m.toIndex().?] != 1) continue;
+            if (def_counts[m.toIndex().?] != 1) continue;
             // The unique `vcmp` defining the mask, earlier in this block.
             var cmp_pos: ?usize = null;
             var k = pos;
@@ -569,6 +569,19 @@ fn fuseVecMinMax(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []c
                 false
             else
                 continue;
+            // A mask may serve several selects (a min and a max), all of them over x and y.
+            var pairs: u32 = 0;
+            for (blk.insts.items[cp + 1 ..]) |iid| {
+                const other = mfunc.insts.items[iid.toIndex().?];
+                if (other.op != .target_op or other.target_opcode != vbsl_id) continue;
+                const oo = mfunc.instOperands(iid);
+                if (oo.len != 4 or oo[1].kind != .reg or oo[1].kind.reg != .vreg or oo[2].kind != .reg or oo[2].kind.reg != .vreg or oo[3].kind != .reg or oo[3].kind.reg != .vreg) continue;
+                if (!mir.VReg.eql(oo[1].kind.reg.vreg, m)) continue;
+                const p = oo[2].kind.reg.vreg;
+                const q = oo[3].kind.reg.vreg;
+                pairs += @intFromBool((mir.VReg.eql(p, x) and mir.VReg.eql(q, y)) or (mir.VReg.eql(p, y) and mir.VReg.eql(q, x)));
+            }
+            if (pairs != use_counts[m.toIndex().?]) continue;
             var clobbered = false;
             for (blk.insts.items[cp + 1 .. pos]) |mid| {
                 if (instDefsVReg(mfunc, mid, x) or instDefsVReg(mfunc, mid, y)) clobbered = true;
@@ -585,8 +598,11 @@ fn fuseVecMinMax(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []c
                 },
             );
             blk.insts.items[pos] = mm_iid;
-            _ = blk.insts.orderedRemove(cp);
-            pos -= 1;
+            use_counts[m.toIndex().?] -= 1;
+            if (use_counts[m.toIndex().?] == 0) {
+                _ = blk.insts.orderedRemove(cp);
+                pos -= 1;
+            }
             fused += 1;
         }
     }

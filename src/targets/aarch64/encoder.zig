@@ -1075,6 +1075,12 @@ pub fn subVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError
     return 0x6e20_8400 | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
 
+/// `sqadd`/`uqadd`/`sqsub`/`uqsub` (vector): lane-wise saturating add or subtract.
+pub fn satAddSubVec(sz: VecSize, signed: bool, sub: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    const base: u32 = 0x4e20_0c00 | (if (signed) @as(u32, 0) else 0x2000_0000) | (if (sub) @as(u32, 0x2000) else 0);
+    return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
 pub fn mulVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     if (sz == .d2) return error.InvalidRegister; // AArch64 NEON has no 64-bit vector MUL.
     return 0x4e20_9c00 | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
@@ -1243,6 +1249,36 @@ pub fn insVecElemToElem(sz: VecSize, rd: abi.PReg, dst_lane: u8, rn: abi.PReg, s
     const imm5 = try vecImm5(sz, dst_lane);
     const imm4 = try vecImm4(sz, src_lane);
     return 0x6e00_0400 | (@as(u32, imm5) << 16) | (@as(u32, imm4) << 11) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+pub const VecPerm = enum(u32) { zip1 = 0x4e00_3800, zip2 = 0x4e00_7800, uzp1 = 0x4e00_1800, uzp2 = 0x4e00_5800, trn1 = 0x4e00_2800, trn2 = 0x4e00_6800 };
+pub fn permVec(kind: VecPerm, sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return @backingInt(kind) | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// EXT Vd.16B, Vn.16B, Vm.16B, #byte: bytes `byte ..` of Vn followed by the first ones of Vm.
+pub fn extVec(rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, byte: u4) EncodeError!u32 {
+    return 0x6e00_0000 | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, byte) << 11) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// REV64 / REV32 / REV16: reverses the `sz` lanes inside each `group`-byte group.
+pub fn revVec(group: u8, sz: VecSize, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    const base: u32 = switch (group) {
+        8 => 0x4e20_0800,
+        4 => 0x6e20_0800,
+        else => 0x4e20_1800,
+    };
+    return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// `movi Vd.4s, #0x80, lsl #24`: the sign bit of every 32-bit lane.
+pub fn moviSign32(rd: abi.PReg) EncodeError!u32 {
+    return 0x4f04_6400 | @as(u32, try fpEnc(rd));
+}
+
+/// `movi Vd.2d, #0`.
+pub fn moviZero(rd: abi.PReg) EncodeError!u32 {
+    return 0x6f00_e400 | @as(u32, try fpEnc(rd));
 }
 
 pub fn umovGprFromVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, lane: u8) EncodeError!u32 {
@@ -1437,6 +1473,37 @@ pub fn stxr(size: MemSize, release: bool, rs: abi.PReg, rt: abi.PReg, rn: abi.PR
         (@as(u32, try gprEnc(rs, false, true)) << 16) |
         (@as(u32, try gprEnc(rn, true, false)) << 5) |
         try gprEnc(rt, false, true);
+}
+
+/// LSE (ARMv8.1) atomic memory operations: `Rt` = old value, memory = old op `Rs`.
+pub const LseOp = enum(u4) { add = 0, clr = 1, eor = 2, set = 3, smax = 4, smin = 5, umax = 6, umin = 7, swp = 8 };
+pub fn ldop(op: LseOp, size: MemSize, acquire: bool, release: bool, rs: abi.PReg, rt: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    return (@as(u32, @backingInt(size)) << 30) |
+        0x3820_0000 |
+        (@as(u32, @intFromBool(acquire)) << 23) |
+        (@as(u32, @intFromBool(release)) << 22) |
+        (@as(u32, try gprEnc(rs, false, true)) << 16) |
+        (@as(u32, @backingInt(op)) << 12) |
+        (@as(u32, try gprEnc(rn, true, false)) << 5) |
+        try gprEnc(rt, false, true);
+}
+
+/// CAS{A}{L}: compares memory with `Rs`, stores `Rt` when equal; `Rs` receives the old value.
+pub fn cas(size: MemSize, acquire: bool, release: bool, rs: abi.PReg, rt: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    return (@as(u32, @backingInt(size)) << 30) |
+        0x08a0_7c00 |
+        (@as(u32, @intFromBool(acquire)) << 22) |
+        (@as(u32, @intFromBool(release)) << 15) |
+        (@as(u32, try gprEnc(rs, false, true)) << 16) |
+        (@as(u32, try gprEnc(rn, true, false)) << 5) |
+        try gprEnc(rt, false, true);
+}
+
+/// `cmp Rn, Rm` where `Rm` is first extended from the low `size` bits (`cmp wn, wm, uxtb`).
+pub fn cmpExt(size: MemSize, signed: bool, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    if (size == .w32 or size == .x64) return cmpReg(if (size == .x64) .x64 else .w32, rn, rm);
+    const option: u32 = @as(u32, @backingInt(size)) | (if (signed) @as(u32, 4) else 0);
+    return 0x6b20_001f | (@as(u32, try gprEnc(rm, false, false)) << 16) | (option << 13) | (@as(u32, try gprEnc(rn, false, false)) << 5);
 }
 
 pub const RelocKind = enum {
@@ -1643,6 +1710,11 @@ test "aarch64 NEON vector encoding goldens verified against clang/objdump" {
     try std.testing.expectEqual(@as(u32, 0x4ee28420), try addVec(.d2, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6ea28420), try subVec(.s4, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6ee28420), try subVec(.d2, v0, v1, v2));
+    // Checked against clang -c (sqadd/uqadd/sqsub/uqsub).
+    try std.testing.expectEqual(@as(u32, 0x4e220c20), try satAddSubVec(.b16, true, false, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e620c20), try satAddSubVec(.h8, false, false, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4ea22c20), try satAddSubVec(.s4, true, true, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ee22c20), try satAddSubVec(.d2, false, true, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4e229c20), try mulVec(.b16, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4e629c20), try mulVec(.h8, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4ea29c20), try mulVec(.s4, v0, v1, v2));
@@ -1999,4 +2071,31 @@ test "M05P/A64Q2 encoder golden encodings for cnt.8b, addv.8b, bit.16b, bif.16b,
     try std.testing.expectEqual(@as(u32, 0x6ea21c20), try bitVec16B(X.v(0), X.v(1), X.v(2)));
     try std.testing.expectEqual(@as(u32, 0x6ee21c20), try bifVec16B(X.v(0), X.v(1), X.v(2)));
     try std.testing.expectEqual(@as(u32, 0x0e013c20), try umovGprFromVec(.b16, X.r(0), X.v(1), 0));
+}
+
+test "P6.R9 permutes, sign masks and LSE atomics match clang" {
+    const eq = std.testing.expectEqual;
+    const v0 = abi.PReg.fp(0);
+    const v1 = abi.PReg.fp(1);
+    const v2 = abi.PReg.fp(2);
+    const x0 = abi.PReg.gpr(0);
+    const x1 = abi.PReg.gpr(1);
+    const x2 = abi.PReg.gpr(2);
+    try eq(@as(u32, 0x4e823820), try permVec(.zip1, .s4, v0, v1, v2));
+    try eq(@as(u32, 0x4e425820), try permVec(.uzp2, .h8, v0, v1, v2));
+    try eq(@as(u32, 0x4ec26820), try permVec(.trn2, .d2, v0, v1, v2));
+    try eq(@as(u32, 0x6e026020), try extVec(v0, v1, v2, 12));
+    try eq(@as(u32, 0x4ea00820), try revVec(8, .s4, v0, v1));
+    try eq(@as(u32, 0x6e600820), try revVec(4, .h8, v0, v1));
+    try eq(@as(u32, 0x4e201820), try revVec(2, .b16, v0, v1));
+    try eq(@as(u32, 0x4f046400), try moviSign32(v0));
+    try eq(@as(u32, 0x6f00e400), try moviZero(v0));
+    try eq(@as(u32, 0xf8e20020), try ldop(.add, .x64, true, true, x2, x0, x1));
+    try eq(@as(u32, 0x38a21020), try ldop(.clr, .b8, true, false, x2, x0, x1));
+    try eq(@as(u32, 0x78628020), try ldop(.swp, .h16, false, true, x2, x0, x1));
+    try eq(@as(u32, 0xb8227020), try ldop(.umin, .w32, false, false, x2, x0, x1));
+    try eq(@as(u32, 0xc8e2fc20), try cas(.x64, true, true, x2, x0, x1));
+    try eq(@as(u32, 0x08a27c20), try cas(.b8, false, false, x2, x0, x1));
+    try eq(@as(u32, 0x6b21801f), try cmpExt(.b8, true, x0, x1));
+    try eq(@as(u32, 0x6b21201f), try cmpExt(.h16, false, x0, x1));
 }

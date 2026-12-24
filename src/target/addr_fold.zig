@@ -58,6 +58,31 @@ pub fn splatIntConstOf(func: *const module_mod.Function, op: module_mod.Operand)
     return intConstOf(func, ops[0]);
 }
 
+/// `c` modulo 2^bits (bits <= 64) as 2^amount + adjust with adjust 0, 1 or -1 (`x * c` is then
+/// `x << amount` plus or minus `x`); null for every other constant.
+pub fn shiftAddConst(c: i128, bits: u32) ?struct { amount: u8, adjust: i2 } {
+    const u: u128 = @as(u128, @bitCast(c)) & ((@as(u128, 1) << @intCast(bits)) - 1);
+    if (@popCount(u) == 1) return .{ .amount = @ctz(u), .adjust = 0 };
+    if (u > 1 and @popCount(u - 1) == 1) return .{ .amount = @ctz(u - 1), .adjust = 1 };
+    if (u != 0 and @popCount(u + 1) == 1 and @ctz(u + 1) < bits) return .{ .amount = @ctz(u + 1), .adjust = -1 };
+    return null;
+}
+
+test "shiftAddConst splits constants next to a power of two" {
+    const T = struct { c: i128, bits: u32, want: ?[2]i32 };
+    for ([_]T{
+        .{ .c = 0, .bits = 32, .want = null },                 .{ .c = 1, .bits = 32, .want = .{ 0, 0 } },        .{ .c = 5, .bits = 32, .want = .{ 2, 1 } },
+        .{ .c = 7, .bits = 32, .want = .{ 3, -1 } },           .{ .c = -1, .bits = 32, .want = null },            .{ .c = 11, .bits = 32, .want = null },
+        .{ .c = -2147483648, .bits = 32, .want = .{ 31, 0 } }, .{ .c = 0x7fff, .bits = 16, .want = .{ 15, -1 } }, .{ .c = 0x10000, .bits = 16, .want = null },
+    }) |t| {
+        const got = shiftAddConst(t.c, t.bits);
+        if (t.want) |w| {
+            try std.testing.expectEqual(w[0], got.?.amount);
+            try std.testing.expectEqual(w[1], got.?.adjust);
+        } else try std.testing.expect(got == null);
+    }
+}
+
 /// `c` truncated to `bits` (1..64) and read as a signed value.
 pub fn signedAt(c: i128, bits: u16) i64 {
     std.debug.assert(bits >= 1 and bits <= 64);

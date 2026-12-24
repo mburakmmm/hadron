@@ -1,0 +1,358 @@
+hir 0.1
+module @vec_sat requires [simd]
+
+; P6.R9: 128-bit vector saturating add and subtract, every lane type. Each kernel stores, 16 bytes
+; apart: x op y, y op x, x op 100, x op x, and x again (operands must survive).
+; Oracle: vec_sat_driver.c.
+
+func @add_s_i8(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %y = load.vec<16, i8> %q [align(1)]
+    %c = const.i8 100
+    %k = splat.vec<16, i8> %c
+    %a = add.saturating.s %x, %y
+    %b = add.saturating.s %y, %x
+    %d = add.saturating.s %x, %k
+    %e = add.saturating.s %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @add_u_i8(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %y = load.vec<16, i8> %q [align(1)]
+    %c = const.i8 100
+    %k = splat.vec<16, i8> %c
+    %a = add.saturating.u %x, %y
+    %b = add.saturating.u %y, %x
+    %d = add.saturating.u %x, %k
+    %e = add.saturating.u %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @sub_s_i8(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %y = load.vec<16, i8> %q [align(1)]
+    %c = const.i8 100
+    %k = splat.vec<16, i8> %c
+    %a = sub.saturating.s %x, %y
+    %b = sub.saturating.s %y, %x
+    %d = sub.saturating.s %x, %k
+    %e = sub.saturating.s %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @sub_u_i8(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<16, i8> %p [align(1)]
+    %y = load.vec<16, i8> %q [align(1)]
+    %c = const.i8 100
+    %k = splat.vec<16, i8> %c
+    %a = sub.saturating.u %x, %y
+    %b = sub.saturating.u %y, %x
+    %d = sub.saturating.u %x, %k
+    %e = sub.saturating.u %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @add_s_i16(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %y = load.vec<8, i16> %q [align(1)]
+    %c = const.i16 100
+    %k = splat.vec<8, i16> %c
+    %a = add.saturating.s %x, %y
+    %b = add.saturating.s %y, %x
+    %d = add.saturating.s %x, %k
+    %e = add.saturating.s %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @add_u_i16(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %y = load.vec<8, i16> %q [align(1)]
+    %c = const.i16 100
+    %k = splat.vec<8, i16> %c
+    %a = add.saturating.u %x, %y
+    %b = add.saturating.u %y, %x
+    %d = add.saturating.u %x, %k
+    %e = add.saturating.u %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @sub_s_i16(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %y = load.vec<8, i16> %q [align(1)]
+    %c = const.i16 100
+    %k = splat.vec<8, i16> %c
+    %a = sub.saturating.s %x, %y
+    %b = sub.saturating.s %y, %x
+    %d = sub.saturating.s %x, %k
+    %e = sub.saturating.s %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @sub_u_i16(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<8, i16> %p [align(1)]
+    %y = load.vec<8, i16> %q [align(1)]
+    %c = const.i16 100
+    %k = splat.vec<8, i16> %c
+    %a = sub.saturating.u %x, %y
+    %b = sub.saturating.u %y, %x
+    %d = sub.saturating.u %x, %k
+    %e = sub.saturating.u %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @add_s_i32(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %y = load.vec<4, i32> %q [align(1)]
+    %c = const.i32 100
+    %k = splat.vec<4, i32> %c
+    %a = add.saturating.s %x, %y
+    %b = add.saturating.s %y, %x
+    %d = add.saturating.s %x, %k
+    %e = add.saturating.s %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @add_u_i32(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %y = load.vec<4, i32> %q [align(1)]
+    %c = const.i32 100
+    %k = splat.vec<4, i32> %c
+    %a = add.saturating.u %x, %y
+    %b = add.saturating.u %y, %x
+    %d = add.saturating.u %x, %k
+    %e = add.saturating.u %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @sub_s_i32(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %y = load.vec<4, i32> %q [align(1)]
+    %c = const.i32 100
+    %k = splat.vec<4, i32> %c
+    %a = sub.saturating.s %x, %y
+    %b = sub.saturating.s %y, %x
+    %d = sub.saturating.s %x, %k
+    %e = sub.saturating.s %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @sub_u_i32(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<4, i32> %p [align(1)]
+    %y = load.vec<4, i32> %q [align(1)]
+    %c = const.i32 100
+    %k = splat.vec<4, i32> %c
+    %a = sub.saturating.u %x, %y
+    %b = sub.saturating.u %y, %x
+    %d = sub.saturating.u %x, %k
+    %e = sub.saturating.u %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @add_s_i64(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %y = load.vec<2, i64> %q [align(1)]
+    %c = const.i64 100
+    %k = splat.vec<2, i64> %c
+    %a = add.saturating.s %x, %y
+    %b = add.saturating.s %y, %x
+    %d = add.saturating.s %x, %k
+    %e = add.saturating.s %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @add_u_i64(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %y = load.vec<2, i64> %q [align(1)]
+    %c = const.i64 100
+    %k = splat.vec<2, i64> %c
+    %a = add.saturating.u %x, %y
+    %b = add.saturating.u %y, %x
+    %d = add.saturating.u %x, %k
+    %e = add.saturating.u %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @sub_s_i64(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %y = load.vec<2, i64> %q [align(1)]
+    %c = const.i64 100
+    %k = splat.vec<2, i64> %c
+    %a = sub.saturating.s %x, %y
+    %b = sub.saturating.s %y, %x
+    %d = sub.saturating.s %x, %k
+    %e = sub.saturating.s %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}
+
+func @sub_u_i64(%p: ptr, %q: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %x = load.vec<2, i64> %p [align(1)]
+    %y = load.vec<2, i64> %q [align(1)]
+    %c = const.i64 100
+    %k = splat.vec<2, i64> %c
+    %a = sub.saturating.u %x, %y
+    %b = sub.saturating.u %y, %x
+    %d = sub.saturating.u %x, %k
+    %e = sub.saturating.u %x, %x
+    %o1 = ptrindex.i8 %o, 16
+    %o2 = ptrindex.i8 %o, 32
+    %o3 = ptrindex.i8 %o, 48
+    %o4 = ptrindex.i8 %o, 64
+    store %o, %a [align(1)]
+    store %o1, %b [align(1)]
+    store %o2, %d [align(1)]
+    store %o3, %e [align(1)]
+    store %o4, %x [align(1)]
+    ret
+}

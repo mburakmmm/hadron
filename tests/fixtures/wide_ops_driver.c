@@ -22,6 +22,7 @@ float v8f_ops(const float *p, const float *q, float *o);
 int32_t v8i_ops(const int32_t *p, const int32_t *q, int32_t *o, int32_t idx, int32_t val);
 double v4d_loop(const double *p, int32_t n, double *o);
 void vmisc(const void *p, const void *q, void *o);
+void vsat256(const void *, const void *, void *);
 void v8_shifts(const void *p, void *o);
 
 static int fails = 0, checks = 0;
@@ -127,6 +128,9 @@ static void test_half(void) {
     }
 }
 
+/* Not inlined: GCC 15.2 -O2 vectorizes `a < b ? 0 : a - b` in a loop with a wrong (sign) extension. */
+__attribute__((noinline)) static uint32_t usub_sat32(uint32_t a, uint32_t b) { return a < b ? 0 : a - b; }
+
 static void test_vectors(void) {
     const uint32_t s32[] = { 0x3f800000u, 0xc0490fdbu, 0x7f800000u, 0xff800000u, 0x3eaaaaabu, 0x00000001u, 0x40400000u, 0xbf000000u, 0x41200000u, 0x3dcccccdu };
     for (int r = 0; r < 40; r++) {
@@ -211,6 +215,14 @@ static void test_vectors(void) {
             check64("v4i64 bitcast-add", r, l, g2, a + b);
         }
         for (int l = 0; l < 32; l++) check64("v32i8 xor", r, l, o[64 + l], (unsigned char)(p[l] ^ q[l]));
+        memset(o, 0xa5, sizeof o);
+        vsat256(p, q, o);
+        for (int l = 0; l < 8; l++) {
+            uint32_t a, b, g, g2; memcpy(&a, p + 4 * l, 4); memcpy(&b, q + 4 * l, 4); memcpy(&g, o + 4 * l, 4); memcpy(&g2, o + 32 + 4 * l, 4);
+            int64_t w = (int64_t)(int32_t)a + (int32_t)b;
+            check64("v8i32 add.sat.s", r, l, g, (uint32_t)(w > INT32_MAX ? INT32_MAX : w < INT32_MIN ? INT32_MIN : w));
+            check64("v8i32 sub.sat.u", r, l, g2, usub_sat32(a, b));
+        }
     }
 }
 
