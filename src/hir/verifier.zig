@@ -2330,7 +2330,19 @@ const Verifier = struct {
 };
 
 /// Verifies structural, CFG, dominance, symbol, and type invariants of `mod`.
+/// `verify` for passes that rewrite the bodies of a few functions of a verified module: checks the
+/// module-level items and the functions with `changed[index]` set. The caller vouches that the
+/// module was verified before and that nothing else has been modified since.
+pub fn verifyChanged(mod: *module_mod.Module, diags: *diag.DiagnosticBag, opts: VerifyOptions, changed: []const bool) VerifyError!void {
+    std.debug.assert(changed.len == mod.functions.items.len);
+    return verifyFunctions(mod, diags, opts, changed);
+}
+
 pub fn verify(mod: *module_mod.Module, diags: *diag.DiagnosticBag, opts: VerifyOptions) VerifyError!void {
+    return verifyFunctions(mod, diags, opts, null);
+}
+
+fn verifyFunctions(mod: *module_mod.Module, diags: *diag.DiagnosticBag, opts: VerifyOptions, only: ?[]const bool) VerifyError!void {
     mod.verified_revision = null;
 
     var verifier: Verifier = .{
@@ -2341,7 +2353,8 @@ pub fn verify(mod: *module_mod.Module, diags: *diag.DiagnosticBag, opts: VerifyO
     defer verifier.deinit();
 
     try verifier.verifyModuleGlobals();
-    for (mod.functions.items) |*func| {
+    for (mod.functions.items, 0..) |*func, i| {
+        if (only) |set| if (!set[i]) continue;
         try verifier.verifyFunction(func);
     }
 
@@ -2995,4 +3008,34 @@ test "narrow integer signext/zeroext ABI attribute verification and fnptr identi
         \\    ret %fp
         \\}
     , "HIR-E021", "return value type mismatch", .{});
+}
+
+test "P6.R4 verifyChanged: checks the listed functions and only those" {
+    const alloc = std.testing.allocator;
+    var ctx = @import("../core/context.zig").Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    var mod = try @import("parser.zig").parse(&ctx,
+        \\hir 0.1
+        \\module @t
+        \\func @a(%x: i64) -> i64 {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\func @b(%x: i64) -> i64 {
+        \\entry:
+        \\    ret %x
+        \\}
+    , &diags);
+    defer mod.deinit();
+    try verify(&mod, &diags, .{});
+    // Break @b: its block loses the terminator.
+    mod.functions.items[1].blocks.items[0].insts.clearRetainingCapacity();
+    _ = mod.bumpRevision();
+    try verifyChanged(&mod, &diags, .{}, &.{ true, false }); // the caller's promise is not checked
+    try std.testing.expect(mod.isVerified());
+    _ = mod.bumpRevision();
+    try std.testing.expectError(error.VerificationFailed, verifyChanged(&mod, &diags, .{}, &.{ false, true }));
+    try std.testing.expect(!mod.isVerified());
 }

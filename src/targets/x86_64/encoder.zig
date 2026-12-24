@@ -1000,6 +1000,28 @@ pub const X64Buffer = struct {
         try self.emitByte(pred);
     }
 
+    /// VEX three-operand CMPPS/CMPPD on 128 or 256 bits: dst = a <pred> b per lane.
+    pub fn vcmpPacked(self: *X64Buffer, l_256: bool, fw: FpWidth, dst: abi.Xmm, a: abi.Xmm, b: abi.Xmm, pred: u8) !void {
+        try self.emitVexReg3(false, l_256, if (fw == .f64) 1 else 0, 1, 0xc2, dst, a, b);
+        try self.emitByte(pred);
+    }
+
+    /// MOVMSKPS: one bit per 32-bit lane sign (all-ones 64-bit lanes set two bits).
+    pub fn movmskps(self: *X64Buffer, dst: abi.Gpr, src: abi.Xmm) !void {
+        try self.emitSseRegRm(null, null, 0x50, @backingInt(dst), @backingInt(src));
+    }
+
+    pub fn vmovmskps256(self: *X64Buffer, dst: abi.Gpr, src: abi.Xmm) !void {
+        try self.emitVex(false, true, 0, 1, @backingInt(dst), 0, @backingInt(src));
+        try self.emitByte(0x50);
+        try self.emitModRmReg(@backingInt(dst), @backingInt(src));
+    }
+
+    /// AVX2 VPOR / VPXOR on 256 bits: dst = dst op src.
+    pub fn vporPxor256(self: *X64Buffer, xor: bool, dst: abi.Xmm, src: abi.Xmm) !void {
+        try self.emitVexReg3(false, true, 1, 1, if (xor) 0xef else 0xeb, dst, dst, src);
+    }
+
     fn emitSsePacked(self: *X64Buffer, pp: ?u8, map_byte2: ?u8, opcode: u8, dst: abi.Xmm, src: abi.Xmm) !void {
         try self.emitSse(pp, map_byte2, opcode, false, @backingInt(dst), .{ .reg = @backingInt(src) });
     }
@@ -1880,4 +1902,23 @@ test "M05P/P4.4 x86-64 VEX.128 forms of every SSE emitter (AVX targets) match cl
         0xdc, 0xc4, 0x41, 0x31, 0xdf, 0xca,
     };
     try std.testing.expectEqualSlices(u8, &expected, xb.bytes.items);
+}
+
+test "P6.R2 packed NaN test encodings match LLVM" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.vcmpPacked(true, .f32, .xmm12, .xmm2, .xmm9, 3);
+    try xb.vcmpPacked(false, .f64, .xmm1, .xmm10, .xmm3, 3);
+    try xb.movmskps(.r10, .xmm9);
+    try xb.vmovmskps256(.r10, .xmm9);
+    try xb.vporPxor256(false, .xmm11, .xmm3);
+    try xb.vporPxor256(true, .xmm3, .xmm12);
+    try std.testing.expectEqualSlices(u8, &.{
+        0xc4, 0x41, 0x6c, 0xc2, 0xe1, 0x03, // vcmpunordps %ymm9, %ymm2, %ymm12
+        0xc5, 0xa9, 0xc2, 0xcb, 0x03, // vcmpunordpd %xmm3, %xmm10, %xmm1
+        0x45, 0x0f, 0x50, 0xd1, // movmskps %xmm9, %r10d
+        0xc4, 0x41, 0x7c, 0x50, 0xd1, // vmovmskps %ymm9, %r10d
+        0xc5, 0x25, 0xeb, 0xdb, // vpor %ymm3, %ymm11, %ymm11
+        0xc4, 0xc1, 0x65, 0xef, 0xdc, // vpxor %ymm12, %ymm3, %ymm3
+    }, xb.bytes.items);
 }

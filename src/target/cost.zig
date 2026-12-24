@@ -75,6 +75,10 @@ pub const CpuModel = struct {
     /// O3 scalar loop unrolling bounds (`loop_unroll.Options`).
     unroll_max_factor: u32,
     unroll_max_insts: u32,
+    /// Loops with at most this many latches get their test copied into each (`loop_rotate.Options`).
+    /// P6.R4, `bsearch` (an unpredictable branch, one latch per side): two copies win 6-8 % on an
+    /// i5-12450H and lose 7-9 % on an M4 (median over 8 code offsets).
+    rotate_max_latches: u32 = 2,
     /// M05P/P3.4 post-allocation list-scheduler issue width and instruction latencies (cycles).
     issue_width: u8 = 4,
     int_alu_lat: u8 = 1,
@@ -113,6 +117,7 @@ pub const CpuModel = struct {
                     .interleave = 4,
                     .unroll_max_factor = 4,
                     .unroll_max_insts = 128,
+                    .rotate_max_latches = 1,
                     .issue_width = 6,
                     .int_alu_lat = 1,
                     .int_mul_lat = 3,

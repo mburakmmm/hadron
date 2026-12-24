@@ -1,0 +1,906 @@
+hir 0.1
+module @nan_cold
+requires [simd]
+
+func @s_f32_1(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 1
+    %a0 = load.f32 %pa0 [align(4)]
+    %b0 = load.f32 %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    ret
+}
+
+func @s_f32_2(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 1
+    %a0 = load.f32 %pa0 [align(4)]
+    %b0 = load.f32 %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f32 %p, 2
+    %pb1 = ptrindex.f32 %p, 3
+    %a1 = load.f32 %pa1 [align(4)]
+    %b1 = load.f32 %pb1 [align(4)]
+    %s1 = fadd %a1, %b1
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    %q1 = ptrindex.f32 %o, 1
+    store %q1, %s1 [align(4)]
+    ret
+}
+
+func @s_f32_3(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 1
+    %a0 = load.f32 %pa0 [align(4)]
+    %b0 = load.f32 %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f32 %p, 2
+    %pb1 = ptrindex.f32 %p, 3
+    %a1 = load.f32 %pa1 [align(4)]
+    %b1 = load.f32 %pb1 [align(4)]
+    %s1 = fadd %a1, %b1
+    %pa2 = ptrindex.f32 %p, 4
+    %pb2 = ptrindex.f32 %p, 5
+    %a2 = load.f32 %pa2 [align(4)]
+    %b2 = load.f32 %pb2 [align(4)]
+    %s2 = fadd %a2, %b2
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    %q1 = ptrindex.f32 %o, 1
+    store %q1, %s1 [align(4)]
+    %q2 = ptrindex.f32 %o, 2
+    store %q2, %s2 [align(4)]
+    ret
+}
+
+func @s_f32_10(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 1
+    %a0 = load.f32 %pa0 [align(4)]
+    %b0 = load.f32 %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f32 %p, 2
+    %pb1 = ptrindex.f32 %p, 3
+    %a1 = load.f32 %pa1 [align(4)]
+    %b1 = load.f32 %pb1 [align(4)]
+    %s1 = fadd %a1, %b1
+    %pa2 = ptrindex.f32 %p, 4
+    %pb2 = ptrindex.f32 %p, 5
+    %a2 = load.f32 %pa2 [align(4)]
+    %b2 = load.f32 %pb2 [align(4)]
+    %s2 = fadd %a2, %b2
+    %pa3 = ptrindex.f32 %p, 6
+    %pb3 = ptrindex.f32 %p, 7
+    %a3 = load.f32 %pa3 [align(4)]
+    %b3 = load.f32 %pb3 [align(4)]
+    %s3 = fadd %a3, %b3
+    %pa4 = ptrindex.f32 %p, 8
+    %pb4 = ptrindex.f32 %p, 9
+    %a4 = load.f32 %pa4 [align(4)]
+    %b4 = load.f32 %pb4 [align(4)]
+    %s4 = fadd %a4, %b4
+    %pa5 = ptrindex.f32 %p, 10
+    %pb5 = ptrindex.f32 %p, 11
+    %a5 = load.f32 %pa5 [align(4)]
+    %b5 = load.f32 %pb5 [align(4)]
+    %s5 = fadd %a5, %b5
+    %pa6 = ptrindex.f32 %p, 12
+    %pb6 = ptrindex.f32 %p, 13
+    %a6 = load.f32 %pa6 [align(4)]
+    %b6 = load.f32 %pb6 [align(4)]
+    %s6 = fadd %a6, %b6
+    %pa7 = ptrindex.f32 %p, 14
+    %pb7 = ptrindex.f32 %p, 15
+    %a7 = load.f32 %pa7 [align(4)]
+    %b7 = load.f32 %pb7 [align(4)]
+    %s7 = fadd %a7, %b7
+    %pa8 = ptrindex.f32 %p, 16
+    %pb8 = ptrindex.f32 %p, 17
+    %a8 = load.f32 %pa8 [align(4)]
+    %b8 = load.f32 %pb8 [align(4)]
+    %s8 = fadd %a8, %b8
+    %pa9 = ptrindex.f32 %p, 18
+    %pb9 = ptrindex.f32 %p, 19
+    %a9 = load.f32 %pa9 [align(4)]
+    %b9 = load.f32 %pb9 [align(4)]
+    %s9 = fadd %a9, %b9
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    %q1 = ptrindex.f32 %o, 1
+    store %q1, %s1 [align(4)]
+    %q2 = ptrindex.f32 %o, 2
+    store %q2, %s2 [align(4)]
+    %q3 = ptrindex.f32 %o, 3
+    store %q3, %s3 [align(4)]
+    %q4 = ptrindex.f32 %o, 4
+    store %q4, %s4 [align(4)]
+    %q5 = ptrindex.f32 %o, 5
+    store %q5, %s5 [align(4)]
+    %q6 = ptrindex.f32 %o, 6
+    store %q6, %s6 [align(4)]
+    %q7 = ptrindex.f32 %o, 7
+    store %q7, %s7 [align(4)]
+    %q8 = ptrindex.f32 %o, 8
+    store %q8, %s8 [align(4)]
+    %q9 = ptrindex.f32 %o, 9
+    store %q9, %s9 [align(4)]
+    ret
+}
+
+func @s_f64_1(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 1
+    %a0 = load.f64 %pa0 [align(8)]
+    %b0 = load.f64 %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    ret
+}
+
+func @s_f64_2(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 1
+    %a0 = load.f64 %pa0 [align(8)]
+    %b0 = load.f64 %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f64 %p, 2
+    %pb1 = ptrindex.f64 %p, 3
+    %a1 = load.f64 %pa1 [align(8)]
+    %b1 = load.f64 %pb1 [align(8)]
+    %s1 = fadd %a1, %b1
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    %q1 = ptrindex.f64 %o, 1
+    store %q1, %s1 [align(8)]
+    ret
+}
+
+func @s_f64_3(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 1
+    %a0 = load.f64 %pa0 [align(8)]
+    %b0 = load.f64 %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f64 %p, 2
+    %pb1 = ptrindex.f64 %p, 3
+    %a1 = load.f64 %pa1 [align(8)]
+    %b1 = load.f64 %pb1 [align(8)]
+    %s1 = fadd %a1, %b1
+    %pa2 = ptrindex.f64 %p, 4
+    %pb2 = ptrindex.f64 %p, 5
+    %a2 = load.f64 %pa2 [align(8)]
+    %b2 = load.f64 %pb2 [align(8)]
+    %s2 = fadd %a2, %b2
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    %q1 = ptrindex.f64 %o, 1
+    store %q1, %s1 [align(8)]
+    %q2 = ptrindex.f64 %o, 2
+    store %q2, %s2 [align(8)]
+    ret
+}
+
+func @s_f64_10(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 1
+    %a0 = load.f64 %pa0 [align(8)]
+    %b0 = load.f64 %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f64 %p, 2
+    %pb1 = ptrindex.f64 %p, 3
+    %a1 = load.f64 %pa1 [align(8)]
+    %b1 = load.f64 %pb1 [align(8)]
+    %s1 = fadd %a1, %b1
+    %pa2 = ptrindex.f64 %p, 4
+    %pb2 = ptrindex.f64 %p, 5
+    %a2 = load.f64 %pa2 [align(8)]
+    %b2 = load.f64 %pb2 [align(8)]
+    %s2 = fadd %a2, %b2
+    %pa3 = ptrindex.f64 %p, 6
+    %pb3 = ptrindex.f64 %p, 7
+    %a3 = load.f64 %pa3 [align(8)]
+    %b3 = load.f64 %pb3 [align(8)]
+    %s3 = fadd %a3, %b3
+    %pa4 = ptrindex.f64 %p, 8
+    %pb4 = ptrindex.f64 %p, 9
+    %a4 = load.f64 %pa4 [align(8)]
+    %b4 = load.f64 %pb4 [align(8)]
+    %s4 = fadd %a4, %b4
+    %pa5 = ptrindex.f64 %p, 10
+    %pb5 = ptrindex.f64 %p, 11
+    %a5 = load.f64 %pa5 [align(8)]
+    %b5 = load.f64 %pb5 [align(8)]
+    %s5 = fadd %a5, %b5
+    %pa6 = ptrindex.f64 %p, 12
+    %pb6 = ptrindex.f64 %p, 13
+    %a6 = load.f64 %pa6 [align(8)]
+    %b6 = load.f64 %pb6 [align(8)]
+    %s6 = fadd %a6, %b6
+    %pa7 = ptrindex.f64 %p, 14
+    %pb7 = ptrindex.f64 %p, 15
+    %a7 = load.f64 %pa7 [align(8)]
+    %b7 = load.f64 %pb7 [align(8)]
+    %s7 = fadd %a7, %b7
+    %pa8 = ptrindex.f64 %p, 16
+    %pb8 = ptrindex.f64 %p, 17
+    %a8 = load.f64 %pa8 [align(8)]
+    %b8 = load.f64 %pb8 [align(8)]
+    %s8 = fadd %a8, %b8
+    %pa9 = ptrindex.f64 %p, 18
+    %pb9 = ptrindex.f64 %p, 19
+    %a9 = load.f64 %pa9 [align(8)]
+    %b9 = load.f64 %pb9 [align(8)]
+    %s9 = fadd %a9, %b9
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    %q1 = ptrindex.f64 %o, 1
+    store %q1, %s1 [align(8)]
+    %q2 = ptrindex.f64 %o, 2
+    store %q2, %s2 [align(8)]
+    %q3 = ptrindex.f64 %o, 3
+    store %q3, %s3 [align(8)]
+    %q4 = ptrindex.f64 %o, 4
+    store %q4, %s4 [align(8)]
+    %q5 = ptrindex.f64 %o, 5
+    store %q5, %s5 [align(8)]
+    %q6 = ptrindex.f64 %o, 6
+    store %q6, %s6 [align(8)]
+    %q7 = ptrindex.f64 %o, 7
+    store %q7, %s7 [align(8)]
+    %q8 = ptrindex.f64 %o, 8
+    store %q8, %s8 [align(8)]
+    %q9 = ptrindex.f64 %o, 9
+    store %q9, %s9 [align(8)]
+    ret
+}
+
+func @v4_f32_1(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 4
+    %a0 = load.vec<4, f32> %pa0 [align(4)]
+    %b0 = load.vec<4, f32> %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    ret
+}
+
+func @v4_f32_2(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 4
+    %a0 = load.vec<4, f32> %pa0 [align(4)]
+    %b0 = load.vec<4, f32> %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f32 %p, 8
+    %pb1 = ptrindex.f32 %p, 12
+    %a1 = load.vec<4, f32> %pa1 [align(4)]
+    %b1 = load.vec<4, f32> %pb1 [align(4)]
+    %s1 = fadd %a1, %b1
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    %q1 = ptrindex.f32 %o, 4
+    store %q1, %s1 [align(4)]
+    ret
+}
+
+func @v4_f32_3(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 4
+    %a0 = load.vec<4, f32> %pa0 [align(4)]
+    %b0 = load.vec<4, f32> %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f32 %p, 8
+    %pb1 = ptrindex.f32 %p, 12
+    %a1 = load.vec<4, f32> %pa1 [align(4)]
+    %b1 = load.vec<4, f32> %pb1 [align(4)]
+    %s1 = fadd %a1, %b1
+    %pa2 = ptrindex.f32 %p, 16
+    %pb2 = ptrindex.f32 %p, 20
+    %a2 = load.vec<4, f32> %pa2 [align(4)]
+    %b2 = load.vec<4, f32> %pb2 [align(4)]
+    %s2 = fadd %a2, %b2
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    %q1 = ptrindex.f32 %o, 4
+    store %q1, %s1 [align(4)]
+    %q2 = ptrindex.f32 %o, 8
+    store %q2, %s2 [align(4)]
+    ret
+}
+
+func @v2_f64_1(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 2
+    %a0 = load.vec<2, f64> %pa0 [align(8)]
+    %b0 = load.vec<2, f64> %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    ret
+}
+
+func @v2_f64_2(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 2
+    %a0 = load.vec<2, f64> %pa0 [align(8)]
+    %b0 = load.vec<2, f64> %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f64 %p, 4
+    %pb1 = ptrindex.f64 %p, 6
+    %a1 = load.vec<2, f64> %pa1 [align(8)]
+    %b1 = load.vec<2, f64> %pb1 [align(8)]
+    %s1 = fadd %a1, %b1
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    %q1 = ptrindex.f64 %o, 2
+    store %q1, %s1 [align(8)]
+    ret
+}
+
+func @v2_f64_3(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 2
+    %a0 = load.vec<2, f64> %pa0 [align(8)]
+    %b0 = load.vec<2, f64> %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f64 %p, 4
+    %pb1 = ptrindex.f64 %p, 6
+    %a1 = load.vec<2, f64> %pa1 [align(8)]
+    %b1 = load.vec<2, f64> %pb1 [align(8)]
+    %s1 = fadd %a1, %b1
+    %pa2 = ptrindex.f64 %p, 8
+    %pb2 = ptrindex.f64 %p, 10
+    %a2 = load.vec<2, f64> %pa2 [align(8)]
+    %b2 = load.vec<2, f64> %pb2 [align(8)]
+    %s2 = fadd %a2, %b2
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    %q1 = ptrindex.f64 %o, 2
+    store %q1, %s1 [align(8)]
+    %q2 = ptrindex.f64 %o, 4
+    store %q2, %s2 [align(8)]
+    ret
+}
+
+func @m_fmin_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pb = ptrindex.f32 %p, 4
+    %a = load.vec<4, f32> %p [align(4)]
+    %b = load.vec<4, f32> %pb [align(4)]
+    %r = fmin %a, %b
+    store %o, %r [align(4)]
+    ret
+}
+
+func @m_fmax_f32(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pb = ptrindex.f32 %p, 4
+    %a = load.vec<4, f32> %p [align(4)]
+    %b = load.vec<4, f32> %pb [align(4)]
+    %r = fmax %a, %b
+    store %o, %r [align(4)]
+    ret
+}
+
+func @m_fmin_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pb = ptrindex.f64 %p, 2
+    %a = load.vec<2, f64> %p [align(8)]
+    %b = load.vec<2, f64> %pb [align(8)]
+    %r = fmin %a, %b
+    store %o, %r [align(8)]
+    ret
+}
+
+func @m_fmax_f64(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pb = ptrindex.f64 %p, 2
+    %a = load.vec<2, f64> %p [align(8)]
+    %b = load.vec<2, f64> %pb [align(8)]
+    %r = fmax %a, %b
+    store %o, %r [align(8)]
+    ret
+}
+
+func @swap_loop(%x0: f32, %y0: f32, %c: f32, %n: isize, %o: ptr) -> void [cc(c), export] {
+entry:
+    jump lp(0, %x0, %y0)
+lp(%i: isize, %x: f32, %y: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x1 = fadd %x, %c
+    %y1 = fsub %y, %c
+    %i2 = mul %i, 2
+    %i3 = add %i2, 1
+    %p = ptrindex.f32 %o, %i2
+    %q = ptrindex.f32 %o, %i3
+    store %p, %x1 [align(4)]
+    store %q, %y1 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %y1, %x1)
+done:
+    ret
+}
+
+func @transparent(%a: f32, %b: f32, %c: f32, %k: bool, %o: ptr) -> void [cc(c), export] {
+entry:
+    %m = fmul %a, %b
+    %neg = fneg %m
+    %r0 = fadd %neg, %c
+    store %o, %r0 [align(4)]
+    %m1 = fsub %a, %b
+    %n1 = fneg %m1
+    %o1 = ptrindex.f32 %o, 1
+    store %o1, %n1 [align(4)]
+    %m2 = fdiv %a, %b
+    %n2 = fneg %m2
+    %b2 = fabs %n2
+    %n3 = fneg %b2
+    %o2 = ptrindex.f32 %o, 2
+    store %o2, %n3 [align(4)]
+    %m3 = fmul %b, %c
+    %one = const.f32 1.0
+    %s3 = fcopysign %one, %m3
+    %o3 = ptrindex.f32 %o, 3
+    store %o3, %s3 [align(4)]
+    %m4 = fadd %b, %c
+    %s4 = fcopysign %m4, %a
+    %o4 = ptrindex.f32 %o, 4
+    store %o4, %s4 [align(4)]
+    %m5 = fadd %a, %c
+    %s5 = select %k, %m5, %b
+    %o5 = ptrindex.f32 %o, 5
+    store %o5, %s5 [align(4)]
+    %m6 = fsub %a, %c
+    %s6 = select %k, %m6, %b
+    %r6 = fmul %s6, %c
+    %o6 = ptrindex.f32 %o, 6
+    store %o6, %r6 [align(4)]
+    %m7 = fsub %c, %a
+    %s7 = fcopysign %m7, %b
+    %r7 = fadd %s7, %b
+    %o7 = ptrindex.f32 %o, 7
+    store %o7, %r7 [align(4)]
+    ret
+}
+
+func @neg_edge(%a: f32, %b: f32, %n: isize, %o: ptr) -> void [cc(c), export] {
+entry:
+    jump lp(0, %a)
+lp(%i: isize, %x: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %m = fmul %x, %b
+    %y = fneg %m
+    %i1 = add %i, 1
+    jump lp(%i1, %y)
+done:
+    store %o, %x [align(4)]
+    ret
+}
+
+func @other_block(%a: f32, %b: f32, %k: bool, %o: ptr) -> void [cc(c), export] {
+entry:
+    %s = fadd %a, %b
+    %d = fsub %a, %b
+    branch %k, one, two
+one:
+    store %o, %s [align(4)]
+    ret
+two:
+    store %o, %d [align(4)]
+    ret
+}
+
+func @same_0_0_0(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 0
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 0
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 0
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_0_1_3(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 1
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 3
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 0
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_4_0_0(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 0
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 0
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 4
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_5_0_1(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 0
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 1
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 5
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_8_0_0(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 0
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 0
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 8
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_11_0_0(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 0
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 0
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 11
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_15_0_0(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 0
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 0
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 15
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_16_0_0(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 0
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 0
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 16
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_20_0_2(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 0
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 2
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 20
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_0_4_4(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 4
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 4
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 0
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @same_0_16_0(%y: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %il = add %i, 16
+    %pl = ptrindex.f32 %y, %il
+    %u = load.f32 %pl [align(4)]
+    %im = add %i, 0
+    %pm = ptrindex.f32 %y, %im
+    %v = load.f32 %pm [align(4)]
+    %m = fmul %u, %a
+    %r = fadd %m, %v
+    %is = add %i, 0
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @after_0(%y: ptr, %z: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pz = ptrindex.f32 %z, %i
+    %u = load.f32 %pz [align(4)]
+    %r = fmul %u, %a
+    %is = add %i, 0
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %pl = ptrindex.f32 %y, %i
+    %v = load.f32 %pl [align(4)]
+    %w = fadd %v, %u
+    store %pz, %w [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @after_1(%y: ptr, %z: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pz = ptrindex.f32 %z, %i
+    %u = load.f32 %pz [align(4)]
+    %r = fmul %u, %a
+    %is = add %i, 1
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %pl = ptrindex.f32 %y, %i
+    %v = load.f32 %pl [align(4)]
+    %w = fadd %v, %u
+    store %pz, %w [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @after_4(%y: ptr, %z: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pz = ptrindex.f32 %z, %i
+    %u = load.f32 %pz [align(4)]
+    %r = fmul %u, %a
+    %is = add %i, 4
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %pl = ptrindex.f32 %y, %i
+    %v = load.f32 %pl [align(4)]
+    %w = fadd %v, %u
+    store %pz, %w [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @after_9(%y: ptr, %z: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pz = ptrindex.f32 %z, %i
+    %u = load.f32 %pz [align(4)]
+    %r = fmul %u, %a
+    %is = add %i, 9
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %pl = ptrindex.f32 %y, %i
+    %v = load.f32 %pl [align(4)]
+    %w = fadd %v, %u
+    store %pz, %w [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @after_16(%y: ptr, %z: ptr, %a: f32, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pz = ptrindex.f32 %z, %i
+    %u = load.f32 %pz [align(4)]
+    %r = fmul %u, %a
+    %is = add %i, 16
+    %ps = ptrindex.f32 %y, %is
+    store %ps, %r [align(4)]
+    %pl = ptrindex.f32 %y, %i
+    %v = load.f32 %pl [align(4)]
+    %w = fadd %v, %u
+    store %pz, %w [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @mixed(%a: f32, %b: f32, %c: f64, %d: f64, %v: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %w = load.vec<4, f32> %v [align(4)]
+    %x = fadd %a, %b
+    %y = fadd %c, %d
+    %z = fadd %w, %w
+    store %o, %x [align(4)]
+    %o1 = ptrindex.f64 %o, 1
+    store %o1, %y [align(8)]
+    %o2 = ptrindex.f64 %o, 2
+    store %o2, %z [align(4)]
+    ret
+}

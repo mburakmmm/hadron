@@ -73,6 +73,7 @@ pub const mir = struct {
     pub const dce = @import("mir/dce.zig");
     pub const branch_fuse = @import("mir/branch_fuse.zig");
     pub const peephole = @import("mir/peephole.zig");
+    pub const jump_thread = @import("mir/jump_thread.zig");
     pub const sched = @import("mir/sched.zig");
     pub const regalloc = @import("mir/regalloc.zig");
     pub const reginfo = @import("mir/reginfo.zig");
@@ -98,6 +99,8 @@ pub const opt = struct {
     pub const mem_opt = @import("opt/mem_opt.zig");
     pub const call_graph = @import("opt/call_graph.zig");
     pub const inliner = @import("opt/inliner.zig");
+    pub const recursion = @import("opt/recursion.zig");
+    pub const call_sink = @import("opt/call_sink.zig");
     pub const loops = @import("opt/loops.zig");
     pub const egraph = @import("opt/egraph.zig");
     pub const rewrite_validator = @import("opt/rewrite_validator.zig");
@@ -108,6 +111,7 @@ pub const opt = struct {
     pub const slp_vectorize = @import("opt/slp_vectorize.zig");
     pub const loop_unroll = @import("opt/loop_unroll.zig");
     pub const lsr = @import("opt/lsr.zig");
+    pub const loop_rotate = @import("opt/loop_rotate.zig");
     pub const vectorize = @import("opt/vectorize.zig");
 };
 

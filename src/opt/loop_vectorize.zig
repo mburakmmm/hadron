@@ -41,6 +41,7 @@ const budget_mod = @import("budget.zig");
 const va = @import("vec_analysis.zig");
 const if_convert_mod = @import("if_convert.zig");
 const effects_mod = @import("effects.zig");
+const fp_canon = @import("../target/fp_canon.zig");
 
 const Operand = module_mod.Operand;
 pub const pass_id = "O2-LOOPVEC";
@@ -390,6 +391,8 @@ const Plan = struct {
     vf: u32 = 0,
     /// Interleave count chosen for this loop (1 = no interleaving).
     ic: u32 = 1,
+    /// Dependences allow every store of an interleaved trip to run after all its copies.
+    sink_stores: bool = true,
 
     fn deinit(self: *Plan, allocator: std.mem.Allocator) void {
         self.reductions.deinit(allocator);
@@ -1107,6 +1110,16 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
             // (delta = ox - oy < 0) and closer than VF would be reordered.
             const delta: i128 = @as(i128, ox) - @as(i128, oy);
             if (delta < 0 and -delta < vf) return .dependence_distance;
+            // Moving stores behind all interleaved copies: a load must not read an element that a
+            // store of the same or an earlier copy writes before it.
+            if (x.is_store != y.is_store) {
+                const st = if (x.is_store) ox else oy;
+                const ld = if (x.is_store) oy else ox;
+                var d: i128 = if (x.is_store) 0 else 1;
+                while (d < plan.ic) : (d += 1) {
+                    if (@abs(d * vf + @as(i128, ld) - @as(i128, st)) < vf) plan.sink_stores = false;
+                }
+            }
         }
     }
     if (plan.guards.items.len > 0 and !ids.TypeId.eql(plan.iv.ty, types.TypePool.isize_id)) return .alias_unproven;
@@ -1167,6 +1180,19 @@ const IvVecInfo = struct {
     steps: [4]ids.ValueId,
 };
 
+/// Whether the block stores a result that a backend has to canonicalize (HIR §5.2) first.
+fn storesArithFp(func: *const module_mod.Function, b: ids.BlockId) bool {
+    for (func.blocks.items[b.toIndex().?].insts.items) |iid| {
+        if (!func.insts.items[iid.toIndex().?].alive or va.opcodeOf(func, iid) != .store) continue;
+        var os: [4]Operand = undefined;
+        const ops = va.instOps(func, iid, &os) orelse continue;
+        if (ops.len < 2 or ops[1] != .value) continue;
+        const d = va.defInst(func, ops[1].value) orelse continue;
+        if (fp_canon.producesArithNan(va.opcodeOf(func, d) orelse continue)) return true;
+    }
+    return false;
+}
+
 fn emitBodyCopies(
     ctx: *Ctx,
     plan: *const Plan,
@@ -1204,6 +1230,10 @@ fn emitBodyCopies(
     }
 
     try acc_next.resize(allocator, plan.reductions.items.len * n_copies);
+    // P6.R2: with the stores last, the NaN tests of all copies' stored values can share compares.
+    const sink = n_copies > 1 and plan.sink_stores and ctx.target.arch == .x86_64 and storesArithFp(func, b);
+    var sunk: std.ArrayList(struct { addr: ids.ValueId, val: ids.ValueId, ma: module_mod.MemAttrs }) = .empty;
+    defer sunk.deinit(allocator);
 
     for (0..n_copies) |u| {
         for (plan.reductions.items, 0..) |r, ri| try vmap.put(allocator, @intCast(r.param.toIndex().?), cur_vaccs[ri * n_copies + u]);
@@ -1266,7 +1296,9 @@ fn emitBodyCopies(
                     } else {
                         const sv = ops[1].value;
                         const vec_val = vmap.get(@intCast(sv.toIndex().?)) orelse try invariantVector(ctx, vpre, inv_cache, liftBodyConst(func, ops[1], b), info.elem_ty, vt);
-                        _ = try vb.emit(.store, types.TypePool.void_id, &.{ .{ .value = addr }, .{ .value = vec_val } }, null, .{ .mem_attrs = ma });
+                        if (sink) {
+                            try sunk.append(allocator, .{ .addr = addr, .val = vec_val, .ma = ma });
+                        } else _ = try vb.emit(.store, types.TypePool.void_id, &.{ .{ .value = addr }, .{ .value = vec_val } }, null, .{ .mem_attrs = ma });
                     }
                 },
                 else => {
@@ -1362,6 +1394,7 @@ fn emitBodyCopies(
             }
         }
     }
+    for (sunk.items) |st| _ = try vb.emit(.store, types.TypePool.void_id, &.{ .{ .value = st.addr }, .{ .value = st.val } }, null, .{ .mem_attrs = st.ma });
 }
 
 fn emitHorizontalExit(

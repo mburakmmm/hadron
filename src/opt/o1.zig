@@ -14,6 +14,7 @@ const gvn_mod = @import("gvn.zig");
 const known_bits_mod = @import("known_bits.zig");
 const mem_opt_mod = @import("mem_opt.zig");
 const inliner_mod = @import("inliner.zig");
+const recursion_mod = @import("recursion.zig");
 const loops_mod = @import("loops.zig");
 
 pub const O1Options = struct {
@@ -23,6 +24,8 @@ pub const O1Options = struct {
     budget_level: u32 = 1,
     enable_inline: bool = true,
     inline_config: inliner_mod.InlineConfig = .{},
+    /// M05P/P6.R3: tail recursion to loops, before inlining (a loop is no longer a recursive callee).
+    tail_recursion: ?recursion_mod.Config = .{},
 };
 
 pub const O1Stats = struct {
@@ -37,7 +40,7 @@ pub const O1Error = module_mod.ModuleError || error{
     PostOptVerifyFailed,
 };
 
-/// Runs the bounded O1 scalar optimization pipeline (`Inline -> [SCCP -> CFG Simplify -> Peepholes -> KnownBits -> MemOpt -> IndVar -> LICM -> GVN -> DCE -> CFG Simplify]`)
+/// Runs the bounded O1 scalar optimization pipeline (`TailRec -> Inline -> [SCCP -> CFG Simplify -> Peepholes -> KnownBits -> MemOpt -> IndVar -> LICM -> GVN -> DCE -> CFG Simplify]`)
 /// on a verified `Module` and re-verifies invariants after mutation.
 pub fn runO1(
     allocator: std.mem.Allocator,
@@ -53,6 +56,9 @@ pub fn runO1(
     var budget = budget_mod.WorkBudget.forOptLevel(opts.budget_level);
     var stats: O1Stats = .{};
 
+    if (opts.tail_recursion) |cfg| {
+        if (try recursion_mod.run(allocator, mod, cfg, &budget, remarks)) stats.any_changed = true;
+    }
     if (opts.enable_inline and try inliner_mod.run(allocator, mod, opts.inline_config, &budget, remarks)) {
         stats.any_changed = true;
     }

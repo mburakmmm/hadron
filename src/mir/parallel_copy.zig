@@ -69,7 +69,9 @@ pub fn resolveParallelMoves(
                     .src = candidate.src,
                     .class = candidate.class,
                 });
-                _ = pending.swapRemove(i);
+                // P6.R3: keep the given order. Arguments are mostly computed in order, so the value that
+                // lived longest is read first and its register is free for the parameters written next.
+                _ = pending.orderedRemove(i);
                 emitted_any = true;
                 break;
             }
@@ -117,6 +119,19 @@ fn emitSequentialMovesBeforeTerminator(
     try blk.insts.append(mfunc.allocator, term_id);
 }
 
+fn emitMovesAtStart(mfunc: *mir.MFunction, blk_idx: usize, gpr_seq: []const SeqMove, fp_seq: []const SeqMove) !void {
+    const n = gpr_seq.len + fp_seq.len;
+    if (n == 0) return;
+    const old_len = mfunc.blocks.items[blk_idx].insts.items.len;
+    for ([_][]const SeqMove{ gpr_seq, fp_seq }) |seq| for (seq) |mv| {
+        _ = try mfunc.appendInst(@fromBackingInt(@intCast(blk_idx)), .{ .op = .copy }, &.{
+            .{ .kind = .{ .reg = mv.dst.reg }, .role = .def, .constraint = .{ .any_in_class = mv.class } },
+            .{ .kind = .{ .reg = mv.src.reg }, .role = .use, .constraint = .{ .any_in_class = mv.class } },
+        });
+    };
+    std.mem.rotate(mir.MInstId, mfunc.blocks.items[blk_idx].insts.items, old_len);
+}
+
 /// Redirects the terminator's first block operand still naming `old_target` to `new_target`.
 /// Only one operand: a terminator may name the same block on several edges with different
 /// arguments (`branch %c, j(%x), j(%y)`), and each such edge gets its own split block. Selectors add
@@ -136,12 +151,28 @@ fn updateTerminatorTarget(mfunc: *mir.MFunction, blk_idx: usize, old_target: mir
     }
 }
 
+/// `resolveParallelMoves` between virtual registers. The value saved to break a cycle gets a virtual
+/// register of its own. It must not sit in a spill scratch register: allocation may turn a copy in
+/// between into a memory-to-memory move, which goes through that very register.
+fn resolveWithTemps(mfunc: *mir.MFunction, moves: []const ParallelMove) ![]SeqMove {
+    const marker: MoveLoc = .{ .imm = 0 }; // no operand of an edge copy is an immediate
+    const seq = try resolveParallelMoves(mfunc.allocator, moves, marker);
+    errdefer mfunc.allocator.free(seq);
+    var temp: MoveLoc = marker;
+    for (seq) |*mv| {
+        if (MoveLoc.eql(mv.src, marker)) mv.src = temp;
+        if (MoveLoc.eql(mv.dst, marker)) {
+            temp = .{ .reg = .{ .vreg = try mfunc.newVReg(mv.class) } };
+            mv.dst = temp;
+        }
+    }
+    return seq;
+}
+
 /// Lowers all MIR block parameters into sequential parallel-copy sequences on edges,
 /// splitting critical edges automatically when needed.
 pub fn lowerBlockParams(
     mfunc: *mir.MFunction,
-    scratch_gpr: mir.Reg,
-    scratch_fp: mir.Reg,
 ) !void {
     const orig_block_count = mfunc.blocks.items.len;
     const pred_counts = try mfunc.allocator.alloc(u32, orig_block_count);
@@ -154,9 +185,24 @@ pub fn lowerBlockParams(
         }
     }
 
+    // P6.R4: the block of a split back edge follows the block it leaves, so that the loop falls into
+    // its copies and stays contiguous. So does that of a forward edge, unless this would separate
+    // the block from a successor it falls into; then the copies go to the end, off that path.
+    var after: std.ArrayList(struct { from: u32, block: mir.MBlockId }) = .empty;
+    defer after.deinit(mfunc.allocator);
+    const orig_order = mfunc.block_order.items.len;
+    const layout = try mfunc.allocator.alloc(u32, orig_block_count);
+    defer mfunc.allocator.free(layout);
+    @memset(layout, std.math.maxInt(u32));
+    for (mfunc.block_order.items, 0..) |bid, i| layout[bid.toIndex().?] = @intCast(i);
+
     var b_idx: usize = 0;
     while (b_idx < orig_block_count) : (b_idx += 1) {
         const num_succs = mfunc.blocks.items[b_idx].succ_edges.items.len;
+        // The edge to the next block in the layout, if any (targets change while edges are split).
+        const falls_into: ?usize = for (mfunc.blocks.items[b_idx].succ_edges.items, 0..) |edge, k| {
+            if (layout[b_idx] != std.math.maxInt(u32) and layout[edge.target.toIndex().?] == layout[b_idx] + 1) break k;
+        } else null;
         var e_idx: usize = 0;
         while (e_idx < num_succs) : (e_idx += 1) {
             const edge = mfunc.blocks.items[b_idx].succ_edges.items[e_idx];
@@ -164,7 +210,7 @@ pub fn lowerBlockParams(
             const args = mfunc.edgeArgs(edge);
             if (args.len == 0) continue;
 
-            // Partition moves into GPR vs FP banks so each bank uses its own scratch register cleanly.
+            // GPR and FP moves never share a register: two independent sequences.
             var gpr_moves: std.ArrayList(ParallelMove) = .empty;
             defer gpr_moves.deinit(mfunc.allocator);
             var fp_moves: std.ArrayList(ParallelMove) = .empty;
@@ -184,15 +230,19 @@ pub fn lowerBlockParams(
                 }
             }
 
-            const gpr_seq = try resolveParallelMoves(mfunc.allocator, gpr_moves.items, .{ .reg = scratch_gpr });
+            const gpr_seq = try resolveWithTemps(mfunc, gpr_moves.items);
             defer mfunc.allocator.free(gpr_seq);
-            const fp_seq = try resolveParallelMoves(mfunc.allocator, fp_moves.items, .{ .reg = scratch_fp });
+            const fp_seq = try resolveWithTemps(mfunc, fp_moves.items);
             defer mfunc.allocator.free(fp_seq);
 
             const is_critical = (num_succs > 1) and (pred_counts[dst_idx] > 1);
             if (is_critical) {
                 const split_id = try mfunc.createBlock();
                 const split_idx = split_id.toIndex().?;
+                if (layout[dst_idx] > layout[b_idx]) mfunc.blocks.items[split_idx].forward_split = true;
+                if (layout[dst_idx] <= layout[b_idx] or falls_into == null or falls_into.? == e_idx) {
+                    try after.append(mfunc.allocator, .{ .from = @intCast(b_idx), .block = split_id });
+                }
 
                 _ = try mfunc.appendInst(split_id, .{ .op = .jump, .is_terminator = true }, &.{
                     .{ .kind = .{ .block = edge.target }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
@@ -204,6 +254,11 @@ pub fn lowerBlockParams(
                 // Redirect predecessor edge and terminator operand to the split trampoline block.
                 mfunc.blocks.items[b_idx].succ_edges.items[e_idx] = .{ .target = split_id, .args = .empty };
                 updateTerminatorTarget(mfunc, b_idx, edge.target, split_id);
+            } else if (num_succs > 1) {
+                // The target has no other predecessor: its copies run there, not on every path that
+                // leaves this block (P6.R4: a loop's exit values are copied once, not per trip).
+                try emitMovesAtStart(mfunc, dst_idx, gpr_seq, fp_seq);
+                mfunc.blocks.items[b_idx].succ_edges.items[e_idx].args = .empty;
             } else {
                 try emitSequentialMovesBeforeTerminator(mfunc, b_idx, gpr_seq);
                 try emitSequentialMovesBeforeTerminator(mfunc, b_idx, fp_seq);
@@ -214,6 +269,33 @@ pub fn lowerBlockParams(
 
     for (mfunc.blocks.items) |*blk| {
         blk.params.clearRetainingCapacity();
+    }
+
+    if (after.items.len > 0) {
+        // `after` is grouped by source block; emit each group behind its block.
+        const first = try mfunc.allocator.alloc(u32, orig_block_count);
+        defer mfunc.allocator.free(first);
+        @memset(first, std.math.maxInt(u32));
+        var k = after.items.len;
+        while (k > 0) {
+            k -= 1;
+            first[after.items[k].from] = @intCast(k);
+        }
+        const placed = try mfunc.allocator.alloc(bool, mfunc.blocks.items.len);
+        defer mfunc.allocator.free(placed);
+        @memset(placed, false);
+        for (after.items) |a| placed[a.block.toIndex().?] = true;
+        const old = try mfunc.allocator.dupe(mir.MBlockId, mfunc.block_order.items);
+        defer mfunc.allocator.free(old);
+        mfunc.block_order.clearRetainingCapacity();
+        for (old, 0..) |bid, pos| {
+            const from: u32 = @intCast(bid.toIndex().?);
+            if (placed[from]) continue;
+            mfunc.block_order.appendAssumeCapacity(bid);
+            if (pos >= orig_order) continue;
+            var i: usize = first[from];
+            while (i < after.items.len and after.items[i].from == from) : (i += 1) mfunc.block_order.appendAssumeCapacity(after.items[i].block);
+        }
     }
 }
 
@@ -335,9 +417,18 @@ test "block parameter lowering with critical edge splitting and swap" {
 
     try mir.verifyMir(&mf, .{});
 
-    try lowerBlockParams(&mf, .{ .preg = aarch64_abi.PReg.ip0 }, .{ .preg = aarch64_abi.PReg.fp(31) });
+    try lowerBlockParams(&mf);
     try mir.verifyMir(&mf, .{ .require_no_block_params = true });
     try std.testing.expectEqual(@as(usize, 7), mf.blocks.items.len); // 3 original + 4 split critical edges
+    // P6.R4: the swap saves a value in a virtual register, never in a spill scratch register.
+    var saved: u32 = 0;
+    for (mf.insts.items, 0..) |inst, i| {
+        if (inst.op != .copy) continue;
+        const ops = mf.instOperands(@fromBackingInt(@intCast(i)));
+        for (ops) |op| try std.testing.expect(op.kind.reg == .vreg);
+        if (ops[0].kind.reg.vreg.toIndex().? > p_out.toIndex().?) saved += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 1), saved);
 }
 
 test "P3.5 regression: both branch edges to one block with different arguments keep their own copies" {
@@ -363,7 +454,7 @@ test "P3.5 regression: both branch edges to one block with different arguments k
     });
     try mir.verifyMir(&mf, .{});
 
-    try lowerBlockParams(&mf, .{ .preg = aarch64_abi.PReg.ip0 }, .{ .preg = aarch64_abi.PReg.fp(31) });
+    try lowerBlockParams(&mf);
     try mir.verifyMir(&mf, .{ .require_no_block_params = true });
 
     const ops = mf.instOperands(term);
@@ -380,5 +471,64 @@ test "P3.5 regression: both branch edges to one block with different arguments k
             }
         }
         try std.testing.expect(found);
+    }
+}
+
+test "P6.R4 edge copies: loop values on the back edge, exit values only where the loop ends" {
+    const alloc = std.testing.allocator;
+    const Op = struct {
+        fn blk(t: mir.MBlockId) mir.MOperand {
+            return .{ .kind = .{ .block = t }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+        fn use(v: mir.VReg) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    };
+    const branch: mir.MInst = .{ .op = .branch_cond, .is_terminator = true };
+    const ret: mir.MInst = .{ .op = .ret, .is_terminator = true };
+    // Guard b0 -> loop b1 | exit b2; latch b1 -> b1 | b2: all four edges are critical.
+    {
+        var mf = mir.MFunction.init(alloc, .invalid);
+        defer mf.deinit();
+        var b: [3]mir.MBlockId = undefined;
+        for (&b) |*x| x.* = try mf.createBlock();
+        const v = try mf.newVReg(.gpr64);
+        const p1 = try mf.newVReg(.gpr64);
+        const p2 = try mf.newVReg(.gpr64);
+        try mf.blocks.items[1].params.append(alloc, p1);
+        try mf.blocks.items[2].params.append(alloc, p2);
+        _ = try mf.appendInst(b[0], branch, &.{ Op.use(v), Op.blk(b[1]), Op.blk(b[2]) });
+        _ = try mf.appendInst(b[1], branch, &.{ Op.use(v), Op.blk(b[1]), Op.blk(b[2]) });
+        _ = try mf.appendInst(b[2], ret, &.{});
+        for ([_]usize{ 0, 1 }) |from| for ([_]usize{ 1, 2 }) |to| try mf.addEdge(b[from], b[to], &.{v});
+        try lowerBlockParams(&mf);
+        // Split blocks in creation order: b3 = b0->b1, b4 = b0->b2, b5 = b1->b1, b6 = b1->b2.
+        // b0 falls into the loop, so its exit copies (b4) go to the end.
+        const want = [_]u32{ 0, 3, 1, 5, 6, 2, 4 };
+        try std.testing.expectEqual(want.len, mf.block_order.items.len);
+        for (want, mf.block_order.items) |w, g| try std.testing.expectEqual(w, @as(u32, @intCast(g.toIndex().?)));
+        try mir.verifyMir(&mf, .{ .require_no_block_params = true });
+    }
+    // b1 -> b1 | b2 where only b1 enters b2: the exit copy is the first instruction of b2.
+    {
+        var mf = mir.MFunction.init(alloc, .invalid);
+        defer mf.deinit();
+        var b: [2]mir.MBlockId = undefined;
+        for (&b) |*x| x.* = try mf.createBlock();
+        const v = try mf.newVReg(.gpr64);
+        const p = try mf.newVReg(.gpr64);
+        try mf.blocks.items[1].params.append(alloc, p);
+        const c = try mf.createBlock();
+        _ = try mf.appendInst(b[0], branch, &.{ Op.use(v), Op.blk(c), Op.blk(b[1]) });
+        _ = try mf.appendInst(b[1], ret, &.{Op.use(p)});
+        _ = try mf.appendInst(c, ret, &.{});
+        try mf.addEdge(b[0], c, &.{});
+        try mf.addEdge(b[0], b[1], &.{v});
+        try lowerBlockParams(&mf);
+        try std.testing.expectEqual(@as(usize, 1), mf.blocks.items[0].insts.items.len);
+        const first = mf.blocks.items[1].insts.items[0];
+        try std.testing.expectEqual(mir.MOp.copy, mf.insts.items[first.toIndex().?].op);
+        try std.testing.expect(mir.VReg.eql(mf.instOperands(first)[0].kind.reg.vreg, p));
+        try std.testing.expectEqual(@as(usize, 3), mf.block_order.items.len);
     }
 }

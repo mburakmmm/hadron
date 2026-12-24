@@ -269,6 +269,70 @@ pub const Function = struct {
         }
     }
 
+    /// Rebuilds the operand and edge-argument pools from the live instructions. Passes append new
+    /// lists and leave the old ones behind; the module keeps every pool until code generation ends.
+    pub fn compactPools(self: *Function, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        var n_ops: usize = 0;
+        var n_rich: usize = 0;
+        var n_args: usize = 0;
+        for (self.insts.items, 0..) |inst, i| {
+            if (!inst.alive) continue;
+            if (inst.uses_rich_operands) n_rich += inst.operands.len else n_ops += inst.operands.len;
+            switch (self.inst_extras.items[i]) {
+                .jump => |e| n_args += e.args.len,
+                .branch => |br| n_args += br.then_edge.args.len + br.else_edge.args.len,
+                .switch_data => return, // case tables point into the pool as well; rare, left alone
+                else => {},
+            }
+        }
+        if (n_ops == self.operand_pool.items.len and n_rich == self.rich_operand_pool.items.len and n_args == self.edge_arg_pool.items.len) return;
+
+        var ops: std.ArrayList(ids.ValueId) = .empty;
+        errdefer ops.deinit(allocator);
+        try ops.ensureTotalCapacityPrecise(allocator, n_ops);
+        var rich: std.ArrayList(Operand) = .empty;
+        errdefer rich.deinit(allocator);
+        try rich.ensureTotalCapacityPrecise(allocator, n_rich);
+        var args: std.ArrayList(Operand) = .empty;
+        errdefer args.deinit(allocator);
+        try args.ensureTotalCapacityPrecise(allocator, n_args);
+        for (self.insts.items, 0..) |*inst, i| {
+            const old = inst.operands;
+            if (!inst.alive) {
+                inst.operands = .empty;
+                self.inst_extras.items[i] = .none;
+                continue;
+            }
+            if (inst.uses_rich_operands) {
+                inst.operands.start = @intCast(rich.items.len);
+                rich.appendSliceAssumeCapacity(self.rich_operand_pool.items[old.start..][0..old.len]);
+            } else {
+                inst.operands.start = @intCast(ops.items.len);
+                ops.appendSliceAssumeCapacity(self.operand_pool.items[old.start..][0..old.len]);
+            }
+            switch (self.inst_extras.items[i]) {
+                .jump => |*e| self.moveArgs(e, &args),
+                .branch => |*br| {
+                    self.moveArgs(&br.then_edge, &args);
+                    self.moveArgs(&br.else_edge, &args);
+                },
+                else => {},
+            }
+        }
+        self.operand_pool.deinit(allocator);
+        self.operand_pool = ops;
+        self.rich_operand_pool.deinit(allocator);
+        self.rich_operand_pool = rich;
+        self.edge_arg_pool.deinit(allocator);
+        self.edge_arg_pool = args;
+    }
+
+    fn moveArgs(self: *const Function, edge: *Edge, to: *std.ArrayList(Operand)) void {
+        const old = edge.args;
+        edge.args.start = @intCast(to.items.len);
+        to.appendSliceAssumeCapacity(self.edge_arg_pool.items[old.start..][0..old.len]);
+    }
+
     /// Whether any list `trimSlack` covers holds unused capacity.
     pub fn hasSlack(self: *const Function) bool {
         inline for (comptime std.meta.fieldNames(FunctionBuffers.Lists)) |name| {

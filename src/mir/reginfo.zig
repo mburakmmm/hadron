@@ -22,6 +22,8 @@ pub const RegInfo = struct {
     /// Reserved, never allocated: spill reloads/defs use them in order; index 0 also breaks
     /// parallel-copy cycles.
     gpr_scratch: [3]PReg,
+    /// How many of `gpr_scratch` are reserved; the rest may be allocated.
+    n_gpr_scratch: u8 = 3,
     fp_scratch: [3]PReg,
 
     pub fn forTarget(target: target_mod.Target) RegInfo {
@@ -31,6 +33,22 @@ pub const RegInfo = struct {
             },
             .x86_64 => x86_64(target),
         };
+    }
+
+    /// P6.R3: x86-64 also allocates `rbx`, the third spill scratch. An instruction with three spilled
+    /// general-purpose operands then fails with `ScratchExhausted`; its function is compiled again
+    /// with `forTarget`. Other targets are unchanged.
+    pub fn forTargetTwoScratch(target: target_mod.Target) RegInfo {
+        var ri = forTarget(target);
+        if (target.arch == .x86_64) {
+            ri.n_gpr_scratch = 2;
+            ri.alloc_gpr |= @as(u32, 1) << @intCast(ri.gpr_scratch[2].index);
+        }
+        return ri;
+    }
+
+    pub fn gprScratch(self: *const RegInfo) []const PReg {
+        return self.gpr_scratch[0..self.n_gpr_scratch];
     }
 
     pub fn isAllocatable(self: *const RegInfo, bank: a64.RegBank, idx: u8) bool {
@@ -86,7 +104,7 @@ fn mask(comptime idxs: []const u8) u32 {
 }
 
 /// x86-64 hardware numbering: rax=0 rcx=1 rdx=2 rbx=3 rsp=4 rbp=5 rsi=6 rdi=7 r8..r15; xmm0..15.
-/// Reserved: rsp, rbp (frame pointer), scratch r11/r10/rbx and xmm15/xmm14/xmm13. Scratch
+/// Reserved: rsp, rbp (frame pointer), scratch r11/r10/rbx (see `forTargetTwoScratch`) and xmm15/xmm14/xmm13. Scratch
 /// registers that are callee-saved under the ABI (rbx; xmm13-15 on Win64) are saved by the
 /// x86-64 frame whenever they appear in the allocated MIR.
 fn x86_64(target: target_mod.Target) RegInfo {
@@ -120,6 +138,10 @@ test "register info keeps AArch64 sets and describes SysV/Win64 x86-64" {
     const sysv = RegInfo.forTarget(target_mod.Target.x86_64_linux);
     const win = RegInfo.forTarget(target_mod.Target.x86_64_windows);
     for ([_]u8{ 4, 5, 3, 10, 11 }) |r| try std.testing.expect(!sysv.isAllocatable(.gpr, r));
+    const two = RegInfo.forTargetTwoScratch(target_mod.Target.x86_64_linux);
+    try std.testing.expect(two.isAllocatable(.gpr, 3) and two.isCalleeSaved(.gpr, 3) and two.gprScratch().len == 2);
+    for ([_]u8{ 4, 5, 10, 11 }) |r| try std.testing.expect(!two.isAllocatable(.gpr, r));
+    try std.testing.expectEqual(mac, RegInfo.forTargetTwoScratch(target_mod.Target.aarch64_macos));
     try std.testing.expect(sysv.isAllocatable(.gpr, 0) and sysv.isAllocatable(.gpr, 15));
     try std.testing.expect(!sysv.isCalleeSaved(.gpr, 6) and win.isCalleeSaved(.gpr, 6)); // rsi
     try std.testing.expect(!sysv.isCalleeSaved(.fp, 6) and win.isCalleeSaved(.fp, 6)); // xmm6

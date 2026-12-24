@@ -15,6 +15,8 @@ const dce_mod = @import("dce.zig");
 const vectorize_mod = @import("vectorize.zig");
 const unroll_mod = @import("loop_unroll.zig");
 const lsr_mod = @import("lsr.zig");
+const call_sink_mod = @import("call_sink.zig");
+const rotate_mod = @import("loop_rotate.zig");
 const profile_mod = @import("../core/profile.zig");
 
 /// Optimization levels. Numeric values are the stable `HC_OPT_*` / CLI `-O` encoding.
@@ -73,6 +75,12 @@ pub const LevelPolicy = struct {
     unroll: bool = false,
     /// M05P/P4.1: loop strength reduction (pointer induction variables), after unrolling.
     lsr: bool = false,
+    /// M05P/P6.R3: inline the partner of a mutually tail-recursive pair so that both become loops.
+    mutual_recursion: bool = false,
+    /// M05P/P6.R4: loops of at most this many instructions get their test at the bottom (0 = none).
+    /// It copies the test, so not at the size levels. Not at O1 either: +1.5 % run time for +8 %
+    /// compile time (P6.R4).
+    rotate_max_insts: u32 = 0,
 
     pub fn forLevel(level: OptLevel) LevelPolicy {
         return switch (level) {
@@ -112,6 +120,8 @@ pub const LevelPolicy = struct {
                 .max_guard_pairs = 8,
                 .max_loop_body_insts = 256,
                 .lsr = true,
+                .mutual_recursion = true,
+                .rotate_max_insts = 24,
             },
             .o3 => .{
                 .o1_rounds = 3,
@@ -133,6 +143,8 @@ pub const LevelPolicy = struct {
                 .interleave = 2,
                 .unroll = true,
                 .lsr = true,
+                .mutual_recursion = true,
+                .rotate_max_insts = 24,
             },
             .os => .{
                 .o1_rounds = 2,
@@ -244,6 +256,7 @@ pub fn runProfiled(
         .budget_level = policy.budget_level,
         .enable_inline = policy.enable_inline,
         .inline_config = policy.inline_config,
+        .tail_recursion = .{ .mutual = policy.mutual_recursion },
     }, remarks);
     m_scalar.end(.opt_scalar);
     metrics.rounds_executed += s1.rounds_executed;
@@ -276,6 +289,7 @@ pub fn runProfiled(
                 .max_rounds = 1,
                 .budget_level = policy.budget_level,
                 .enable_inline = false,
+                .tail_recursion = null,
             }, remarks);
             metrics.rounds_executed += s2.rounds_executed;
             metrics.total_rewrites += s2.rewrites;
@@ -347,8 +361,13 @@ pub fn runProfiled(
         }
     }
 
+    // The passes from here on touch single functions: the final gate checks only those.
+    if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
+    const changed = try allocator.alloc(bool, mod.functions.items.len);
+    defer allocator.free(changed);
+    @memset(changed, false);
+
     if (policy.lsr) {
-        if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
         const m_lsr = profile_mod.begin(profile);
         var am = analysis_mod.AnalysisManager.init(allocator);
         defer am.deinit();
@@ -359,6 +378,7 @@ pub fn runProfiled(
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
             if (try lsr_mod.run(allocator, &am, mod, fid, target, &lb, remarks)) {
                 lsr_changed = true;
+                changed[f_idx] = true;
                 metrics.loops_strength_reduced += 1;
                 // The replaced index arithmetic is dead now.
                 _ = try dce_mod.run(allocator, &am, mod, fid, &lb, remarks);
@@ -369,13 +389,57 @@ pub fn runProfiled(
         metrics.total_rewrites += lb.rewrites;
         if (lb.exhausted) metrics.budget_exhausted = true;
         m_lsr.end(.opt_scalar);
-        if (lsr_changed) {
-            metrics.any_changed = true;
-            try verifyTimed(allocator, mod, profile);
-        }
+        if (lsr_changed) metrics.any_changed = true;
     }
 
-    if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
+    if (policy.rotate_max_insts > 0) {
+        const m_rot = profile_mod.begin(profile);
+        for (0..mod.functions.items.len) |f_idx| {
+            if (mod.functions.items[f_idx].is_declaration) continue;
+            // Per function: the work is linear, and a late function deserves the same loops.
+            var rb = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+            defer metrics.total_rewrites += rb.rewrites;
+            if (try rotate_mod.run(allocator, mod, f_idx, target, .{ .max_loop_insts = policy.rotate_max_insts, .max_latches = cpu.rotate_max_latches }, &rb, remarks) == 0) continue;
+            changed[f_idx] = true;
+            metrics.any_changed = true;
+            try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
+        }
+        m_rot.end(.opt_scalar);
+    }
+
+    // P6.R3: last, so that no later pass moves the operations back in front of the calls.
+    {
+        const m_sink = profile_mod.begin(profile);
+        var moved: u32 = 0;
+        for (mod.functions.items, 0..) |*func, f_idx| {
+            if (func.is_declaration) continue;
+            const n = try call_sink_mod.run(allocator, func);
+            if (n > 0) changed[f_idx] = true;
+            moved += n;
+        }
+        if (moved > 0) {
+            metrics.any_changed = true;
+            _ = mod.bumpRevision();
+        }
+        m_sink.end(.opt_scalar);
+    }
+
+    if (policy.egraph) {
+        const m_pack = profile_mod.begin(profile);
+        for (mod.functions.items) |*func| if (!func.is_declaration) try func.compactPools(mod.ctx.allocator);
+        m_pack.end(.opt_scalar);
+    }
+
+    if (!mod.isVerified()) {
+        const m = profile_mod.begin(profile);
+        defer m.end(.opt_verify);
+        var diags = diag_mod.DiagnosticBag.init(allocator, mod.ctx.limits.max_diagnostics);
+        defer diags.deinit();
+        verifier_mod.verifyChanged(mod, &diags, .{}, changed) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.PostOptVerifyFailed,
+        };
+    }
 
     if (remarks) |rl| {
         for (rl.items.items[start_remark_idx..]) |entry| {

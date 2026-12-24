@@ -1,0 +1,117 @@
+hir 0.1
+module @nan_cold_wide
+requires [simd]
+
+func @v8_f32_1(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 8
+    %a0 = load.vec<8, f32> %pa0 [align(4)]
+    %b0 = load.vec<8, f32> %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    ret
+}
+
+func @v8_f32_2(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 8
+    %a0 = load.vec<8, f32> %pa0 [align(4)]
+    %b0 = load.vec<8, f32> %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f32 %p, 16
+    %pb1 = ptrindex.f32 %p, 24
+    %a1 = load.vec<8, f32> %pa1 [align(4)]
+    %b1 = load.vec<8, f32> %pb1 [align(4)]
+    %s1 = fadd %a1, %b1
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    %q1 = ptrindex.f32 %o, 8
+    store %q1, %s1 [align(4)]
+    ret
+}
+
+func @v8_f32_3(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f32 %p, 0
+    %pb0 = ptrindex.f32 %p, 8
+    %a0 = load.vec<8, f32> %pa0 [align(4)]
+    %b0 = load.vec<8, f32> %pb0 [align(4)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f32 %p, 16
+    %pb1 = ptrindex.f32 %p, 24
+    %a1 = load.vec<8, f32> %pa1 [align(4)]
+    %b1 = load.vec<8, f32> %pb1 [align(4)]
+    %s1 = fadd %a1, %b1
+    %pa2 = ptrindex.f32 %p, 32
+    %pb2 = ptrindex.f32 %p, 40
+    %a2 = load.vec<8, f32> %pa2 [align(4)]
+    %b2 = load.vec<8, f32> %pb2 [align(4)]
+    %s2 = fadd %a2, %b2
+    %q0 = ptrindex.f32 %o, 0
+    store %q0, %s0 [align(4)]
+    %q1 = ptrindex.f32 %o, 8
+    store %q1, %s1 [align(4)]
+    %q2 = ptrindex.f32 %o, 16
+    store %q2, %s2 [align(4)]
+    ret
+}
+
+func @v4_f64_1(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 4
+    %a0 = load.vec<4, f64> %pa0 [align(8)]
+    %b0 = load.vec<4, f64> %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    ret
+}
+
+func @v4_f64_2(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 4
+    %a0 = load.vec<4, f64> %pa0 [align(8)]
+    %b0 = load.vec<4, f64> %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f64 %p, 8
+    %pb1 = ptrindex.f64 %p, 12
+    %a1 = load.vec<4, f64> %pa1 [align(8)]
+    %b1 = load.vec<4, f64> %pb1 [align(8)]
+    %s1 = fadd %a1, %b1
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    %q1 = ptrindex.f64 %o, 4
+    store %q1, %s1 [align(8)]
+    ret
+}
+
+func @v4_f64_3(%p: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %pa0 = ptrindex.f64 %p, 0
+    %pb0 = ptrindex.f64 %p, 4
+    %a0 = load.vec<4, f64> %pa0 [align(8)]
+    %b0 = load.vec<4, f64> %pb0 [align(8)]
+    %s0 = fadd %a0, %b0
+    %pa1 = ptrindex.f64 %p, 8
+    %pb1 = ptrindex.f64 %p, 12
+    %a1 = load.vec<4, f64> %pa1 [align(8)]
+    %b1 = load.vec<4, f64> %pb1 [align(8)]
+    %s1 = fadd %a1, %b1
+    %pa2 = ptrindex.f64 %p, 16
+    %pb2 = ptrindex.f64 %p, 20
+    %a2 = load.vec<4, f64> %pa2 [align(8)]
+    %b2 = load.vec<4, f64> %pb2 [align(8)]
+    %s2 = fadd %a2, %b2
+    %q0 = ptrindex.f64 %o, 0
+    store %q0, %s0 [align(8)]
+    %q1 = ptrindex.f64 %o, 4
+    store %q1, %s1 [align(8)]
+    %q2 = ptrindex.f64 %o, 8
+    store %q2, %s2 [align(8)]
+    ret
+}

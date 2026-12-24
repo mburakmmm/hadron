@@ -6,10 +6,11 @@
 //! canonicalize such results with an explicit `isnan ? canonical : x` sequence.
 //!
 //! A NaN's payload/sign is only observable through bit-preserving uses (stores, returns, calls,
-//! bitcasts, sign operations, lane moves, selects, ...). A use that only depends on
+//! bitcasts, lane moves, ...). A use that only depends on
 //! whether the operand is NaN — arithmetic that itself canonicalizes, comparisons, classification,
 //! FP-to-int conversions — yields identical results for every NaN encoding, so a value whose uses
-//! are all of that kind may skip canonicalization. Anything unknown counts as observing. Block
+//! are all of that kind may skip canonicalization. Sign operations and selects only pass the bits on:
+//! they observe an operand when their own result is observed. Anything unknown counts as observing. Block
 //! arguments copy bits without observing them; see `plan` for where canonicalization is placed.
 const std = @import("std");
 const module_mod = @import("../hir/module.zig");
@@ -32,13 +33,25 @@ pub fn producesArithNan(op: opcodes.Opcode) bool {
 }
 
 /// Uses whose observable result is identical for every NaN encoding of the operand.
-fn nanInsensitiveUse(op: opcodes.Opcode) bool {
+pub fn nanInsensitiveUse(op: opcodes.Opcode) bool {
     if (producesArithNan(op)) return true;
     return switch (op) {
         .fcmp_oeq, .fcmp_one, .fcmp_olt, .fcmp_ole, .fcmp_ogt, .fcmp_oge, .fcmp_ord => true,
         .fcmp_ueq, .fcmp_une, .fcmp_ult, .fcmp_ule, .fcmp_ugt, .fcmp_uge, .fcmp_uno => true,
         .fisnan, .fisinf, .fisfinite => true,
         .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating => true,
+        else => false,
+    };
+}
+
+/// P6.R2: whether operand `idx` of `op` only has its bits moved (possibly with a changed sign) into
+/// the result. Such a use observes the operand's NaN encoding exactly when the result is observed.
+/// The sign source of `fcopysign` is not one: its sign ends up on a number.
+fn transparentOperand(op: opcodes.Opcode, idx: usize) bool {
+    return switch (op) {
+        .fneg, .fabs => true,
+        .fcopysign => idx == 0,
+        .select => idx != 0,
         else => false,
     };
 }
@@ -249,6 +262,9 @@ pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *
     var splats: std.ArrayList(Splat) = .empty;
     defer splats.deinit(allocator);
 
+    var transparent: std.ArrayList(ids.InstId) = .empty;
+    defer transparent.deinit(allocator);
+
     // Direct uses, raw results and canon-safe definitions.
     for (func.block_order.items) |bid| {
         const blk = &func.blocks.items[bid.toIndex().?];
@@ -260,12 +276,15 @@ pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *
             const op = opcodes.fromId(inst.opcode) orelse return error.InvalidOpcode;
             const insensitive = nanInsensitiveUse(op);
             const rich = func.instRichOperands(iid);
+            if (transparentOperand(op, 1) or transparentOperand(op, 0)) try transparent.append(allocator, iid);
             if (rich) |ops| {
-                for (ops) |o| {
-                    if (o == .value and !insensitive) markValue(observed, o.value);
+                for (ops, 0..) |o, k| {
+                    if (o == .value and !insensitive and !transparentOperand(op, k)) markValue(observed, o.value);
                 }
             } else if (func.instOperands(iid)) |vals| {
-                if (!insensitive) for (vals) |v| markValue(observed, v);
+                if (!insensitive) for (vals, 0..) |v, k| {
+                    if (!transparentOperand(op, k)) markValue(observed, v);
+                };
             }
             const results = func.instResults(iid) orelse &.{};
             if (producesArithNan(op)) {
@@ -316,6 +335,34 @@ pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *
             for (e.args, e.params) |arg, p| {
                 const pi = p.toIndex() orelse continue;
                 if (pi < n and !safe[pi] and arg == .value) markValue(observed, arg.value);
+            }
+        }
+    }
+
+    // An observed result of a bit-moving operation observes the moved operands. Operands are
+    // mostly defined earlier in the order, so walking backwards settles in one or two rounds.
+    changed = transparent.items.len > 0;
+    while (changed) {
+        changed = false;
+        var t = transparent.items.len;
+        while (t > 0) {
+            t -= 1;
+            const iid = transparent.items[t];
+            const results = func.instResults(iid) orelse continue;
+            if (results.len != 1 or !isObserved(observed, results[0])) continue;
+            const op = opcodes.fromId(func.insts.items[iid.toIndex().?].opcode).?;
+            if (func.instRichOperands(iid)) |ops| {
+                for (ops, 0..) |o, k| {
+                    if (o != .value or !transparentOperand(op, k) or isObserved(observed, o.value)) continue;
+                    markValue(observed, o.value);
+                    changed = true;
+                }
+            } else if (func.instOperands(iid)) |vals| {
+                for (vals, 0..) |v, k| {
+                    if (!transparentOperand(op, k) or isObserved(observed, v)) continue;
+                    markValue(observed, v);
+                    changed = true;
+                }
             }
         }
     }
@@ -450,6 +497,11 @@ fn rawOut(observed: []const bool, raw: []const bool, v: anytype) bool {
     return vi < raw.len and raw[vi] and !observed[vi];
 }
 
+fn isObserved(observed: []const bool, v: ids.ValueId) bool {
+    const vi = v.toIndex() orelse return true;
+    return vi >= observed.len or observed[vi]; // unknown values count as observed
+}
+
 fn markValue(observed: []bool, v: anytype) void {
     const vi = v.toIndex() orelse return;
     if (vi < observed.len) observed[vi] = true;
@@ -499,6 +551,7 @@ fn expectPlan(src: [:0]const u8, expected: []const bool) !void {
 test "plan canonicalizes only NaN-producing FP values with bit-observing uses" {
     // Order: m s c q n r k t (entry), v (x param), w.
     // %s and %t only reach %v, which is merely added: no canonicalization on the edges (P3.5).
+    // %r only reaches the fadd through a negation (P6.R2).
     try expectPlan(
         \\hir 0.1
         \\module @canon
@@ -518,7 +571,7 @@ test "plan canonicalizes only NaN-producing FP values with bit-observing uses" {
         \\    %w = fadd %v, %k
         \\    ret %w
         \\}
-    , &.{ false, false, false, true, false, true, false, false, false, true });
+    , &.{ false, false, false, true, false, false, false, false, false, true });
 }
 
 test "P3.5 plan: loop accumulator is canonicalized once at the exit block, not per iteration" {
@@ -847,4 +900,54 @@ test "M05P/P3.5 computeHoistNeeds: single exit skipped, in-loop & repeated hoist
         const h_entry = computeHoistNeeds(&mod, func, p);
         try std.testing.expect(!h_entry.any());
     }
+}
+
+test "P6.R2 plan: sign operations and selects observe their operands only when their result is observed" {
+    // %m only reaches the fsub through fneg/fabs/select/copysign magnitude; %r is stored.
+    try expectPlan(
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: f32, %b: f32, %k: bool, %o: ptr) -> void {
+        \\entry:
+        \\    %m = fmul %a, %b
+        \\    %n = fneg %m
+        \\    %u = fabs %n
+        \\    %s = select %k, %u, %a
+        \\    %c = fcopysign %s, %b
+        \\    %r = fsub %c, %b
+        \\    store %o, %r [align(4)]
+        \\    ret
+        \\}
+    , &.{ false, false, false, false, false, true });
+    // Observed at the end of the chain: the source is canonicalized. A sign source always is.
+    try expectPlan(
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: f32, %b: f32, %o: ptr) -> void {
+        \\entry:
+        \\    %m = fmul %a, %b
+        \\    %n = fneg %m
+        \\    %u = fabs %n
+        \\    store %o, %u [align(4)]
+        \\    %d = fdiv %a, %b
+        \\    %c = fcopysign %a, %d
+        \\    %r = fsub %c, %b
+        \\    store %o, %r [align(4)]
+        \\    ret
+        \\}
+    , &.{ true, false, false, true, false, true });
+    // Passed on an edge: the parameter cannot be canonicalized (its NaN may be negative), so the
+    // edge observes the negation and with it the product.
+    try expectPlan(
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: f32, %b: f32) -> f32 {
+        \\entry:
+        \\    %m = fmul %a, %b
+        \\    %n = fneg %m
+        \\    jump out(%n)
+        \\out(%x: f32):
+        \\    ret %x
+        \\}
+    , &.{ true, false, false });
 }

@@ -5,7 +5,7 @@
 //! `loop_align` bytes, provided that takes at most `loop_max_pad` bytes of padding; the padding is
 //! executable NOPs because the previous block may fall through into the header. The decision
 //! depends only on the target, the optimization level and the MIR layout, so output stays
-//! deterministic.
+//! deterministic. Loops that contain a call are not padded (P6.R3).
 //!
 //! Policy (measured, see ROADMAP P3.7): x86-64 aligns functions and loop headers to 64 bytes (one
 //! instruction-fetch / decoded-icache line) at O0-O3 — on an i5-12450H this lifted the runtime-
@@ -49,7 +49,9 @@ pub fn forTarget(target: target_mod.Target, opt_level: u8) CodeAlign {
 }
 
 /// Marks blocks that start a loop in layout order: some block at the same or a later position in
-/// `block_order` has an edge to it. The result is indexed by block index; caller frees.
+/// `block_order` has an edge to it. Loops that contain a call are left out (P6.R3): fetching their
+/// first line is a small part of a trip, while a tail-recursive function runs the padding on every
+/// activation, most of which never repeat the loop (`tak` on an i5-12450H: 359 -> 270 us). The result is indexed by block index; caller frees.
 pub fn loopHeaders(allocator: std.mem.Allocator, mf: *const mir.MFunction) ![]bool {
     const n = mf.blocks.items.len;
     const heads = try allocator.alloc(bool, n);
@@ -58,11 +60,23 @@ pub fn loopHeaders(allocator: std.mem.Allocator, mf: *const mir.MFunction) ![]bo
     const pos = try allocator.alloc(u32, n);
     defer allocator.free(pos);
     @memset(pos, std.math.maxInt(u32));
-    for (mf.block_order.items, 0..) |bid, i| pos[bid.toIndex().?] = @intCast(i);
+    // calls_before[i] = calls in the blocks before layout position i.
+    const calls_before = try allocator.alloc(u32, mf.block_order.items.len + 1);
+    defer allocator.free(calls_before);
+    calls_before[0] = 0;
     for (mf.block_order.items, 0..) |bid, i| {
+        pos[bid.toIndex().?] = @intCast(i);
+        var calls: u32 = 0;
+        for (mf.blocks.items[bid.toIndex().?].insts.items) |iid| {
+            if (mf.insts.items[iid.toIndex().?].op == .call) calls += 1;
+        }
+        calls_before[i + 1] = calls_before[i] + calls;
+    }
+    for (mf.block_order.items, 0..) |bid, i| {
+        if (mf.blocks.items[bid.toIndex().?].forward_split) continue;
         for (mf.blocks.items[bid.toIndex().?].succ_edges.items) |edge| {
             const t = edge.target.toIndex().?;
-            if (pos[t] <= i) heads[t] = true;
+            if (pos[t] <= i and calls_before[i + 1] == calls_before[pos[t]]) heads[t] = true;
         }
     }
     // The entry block cannot be padded usefully (the prologue precedes it and is part of the
@@ -111,4 +125,19 @@ test "code_align: policy per level, padding budget and layout loop headers" {
     const heads = try loopHeaders(std.testing.allocator, &mf);
     defer std.testing.allocator.free(heads);
     try std.testing.expectEqualSlices(bool, &.{ false, true, false, true }, heads);
+
+    // P6.R3: a call in b2 takes the loop b1..b2 out; the self loop b3 keeps its alignment.
+    _ = try mf.appendInst(b2, .{ .op = .call }, &.{});
+    const with_call = try loopHeaders(std.testing.allocator, &mf);
+    defer std.testing.allocator.free(with_call);
+    try std.testing.expectEqualSlices(bool, &.{ false, false, false, true }, with_call);
+
+    // P6.R4: b5 stands behind b4 and holds the copies of a forward edge into it: no loop.
+    const b4 = try mf.createBlock();
+    const b5 = try mf.createBlock();
+    try mf.addEdge(b5, b4, &.{});
+    mf.blocks.items[5].forward_split = true;
+    const split = try loopHeaders(std.testing.allocator, &mf);
+    defer std.testing.allocator.free(split);
+    try std.testing.expectEqualSlices(bool, &.{ false, false, false, true, false, false }, split);
 }

@@ -1,0 +1,445 @@
+hir 0.1
+module @loop_rot
+
+; Value needed after the loop, zero trips possible.
+func @lr_sum(%n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = mul %i, %i
+    %s1 = xor %s, %x
+    %s2 = add %s1, 3
+    %i1 = add %i, 1
+    jump lp(%i1, %s2)
+done:
+    %r = mul %i, 1000
+    %t = add %r, %s
+    ret %t
+}
+
+; The latch exchanges the parameters; both leave the loop.
+func @lr_swap(%n: i64, %a0: i64, %b0: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %a0, %b0)
+lp(%i: i64, %a: i64, %b: i64):
+    %go = icmp.ne %i, %n
+    branch %go, body, done(%a, %b)
+body:
+    %c = add %a, %b
+    %i1 = add %i, 1
+    jump lp(%i1, %b, %c)
+done(%x: i64, %y: i64):
+    %m = mul %x, 7
+    %r = sub %m, %y
+    ret %r
+}
+
+; The loop leaves on the true edge and continues from two latches.
+func @lr_latches(%n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(%n, 0)
+lp(%x: i64, %c: i64):
+    %stop = icmp.sle %x, 1
+    branch %stop, done(%c), body
+body:
+    %o = and %x, 1
+    %odd = icmp.ne %o, 0
+    %c1 = add %c, 1
+    branch %odd, up, down
+up:
+    %t = mul %x, 3
+    %x1 = add %t, 1
+    jump lp(%x1, %c1)
+down:
+    %x2 = lshr %x, 1
+    jump lp(%x2, %c1)
+done(%r: i64):
+    ret %r
+}
+
+; Store and load in the header run once more than the body.
+func @lr_header_effects(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %p = stackalloc.i64 2 [align(8)]
+    %q = ptrindex.i64 %p, 1
+    %zero = const.i64 0
+    %one = const.i64 1
+    store %p, %zero [align(8)]
+    store %q, %one [align(8)]
+    jump lp(0)
+lp(%i: i64):
+    %v = load.i64 %p [align(8)]
+    %v1 = add %v, 1
+    store %p, %v1 [align(8)]
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %w = load.i64 %q [align(8)]
+    %w1 = mul %w, 3
+    %w2 = add %w1, %v
+    store %q, %w2 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    %a = load.i64 %p [align(8)]
+    %b = load.i64 %q [align(8)]
+    %m = mul %a, 1000003
+    %r = add %m, %b
+    ret %r
+}
+
+; The header divides: the trap must come after the stores of all earlier trips, and only then.
+func @lr_header_div(%d: i64, %p: ptr) -> i64 [cc(c), export] {
+entry:
+    jump lp(%d, 0)
+lp(%i: i64, %s: i64):
+    %q = sdiv 1000, %i
+    %go = icmp.slt %q, 500
+    branch %go, body, done(%s)
+body:
+    %s1 = add %s, %q
+    store %p, %s1 [align(8)]
+    %i1 = sub %i, 1
+    jump lp(%i1, %s1)
+done(%r: i64):
+    ret %r
+}
+
+; Leaves from the body too; the header value is used where both exits meet.
+func @lr_break(%n: i64, %m: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, out(%s)
+body:
+    %s1 = add %s, %i
+    %big = icmp.sgt %s1, %m
+    branch %big, out(%s1), next
+next:
+    %i1 = add %i, 1
+    jump lp(%i1, %s1)
+out(%r: i64):
+    %z = mul %i, 100000
+    %t = add %z, %r
+    ret %t
+}
+
+; Leaves from the body, without header values behind the exits.
+func @lr_break2(%n: i64, %m: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, out(%s)
+body:
+    %s1 = add %s, %i
+    %big = icmp.sgt %s1, %m
+    branch %big, out(%s1), next
+next:
+    %i1 = add %i, 1
+    jump lp(%i1, %s1)
+out(%r: i64):
+    ret %r
+}
+
+; As lr_break, with a block of its own on the header's exit.
+func @lr_break3(%n: i64, %m: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, fin
+body:
+    %s1 = add %s, %i
+    %big = icmp.sgt %s1, %m
+    branch %big, out(%s1), next
+next:
+    %i1 = add %i, 1
+    jump lp(%i1, %s1)
+fin:
+    %s7 = add %s, 7
+    jump out(%s7)
+out(%r: i64):
+    %z = mul %i, 100000
+    %t = add %z, %r
+    ret %t
+}
+
+; Triangular nest: the outer values are live through the inner loop, the inner start varies.
+func @lr_nest(%n: i64) -> i64 [cc(c), export] {
+entry:
+    jump li(0, 1)
+li(%i: i64, %s: i64):
+    %gi = icmp.slt %i, %n
+    branch %gi, ib, done(%s)
+ib:
+    %i3 = mul %i, 3
+    jump lj(%i, %s)
+lj(%j: i64, %t: i64):
+    %gj = icmp.slt %j, 9
+    branch %gj, jb, inext(%t)
+jb:
+    %x = xor %i3, %j
+    %t5 = mul %t, 5
+    %t1 = add %t5, %x
+    %j1 = add %j, 1
+    jump lj(%j1, %t1)
+inext(%u: i64):
+    %i1 = add %i, 1
+    jump li(%i1, %u)
+done(%r: i64):
+    ret %r
+}
+
+; The inner test reads the outer counter and the outer latch the inner loop's value: each rotation
+; copies uses of the other loop's header values.
+func @lr_nest2(%n: i64) -> i64 [cc(c), export] {
+entry:
+    jump li(0, 1)
+li(%i: i64, %s: i64):
+    %gi = icmp.slt %i, %n
+    branch %gi, ib, done
+ib:
+    jump lj(0, %s)
+lj(%j: i64, %t: i64):
+    %gj = icmp.slt %j, %i
+    branch %gj, jb, inext
+jb:
+    %x = xor %i, %j
+    %t5 = mul %t, 5
+    %t1 = add %t5, %x
+    %j1 = add %j, 1
+    jump lj(%j1, %t1)
+inext:
+    %i1 = add %i, 1
+    jump li(%i1, %t)
+done:
+    %r = add %s, %i
+    ret %r
+}
+
+; The first test is known, in the second loop it fails.
+func @lr_known(%x: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %x)
+lp(%i: i32, %s: i64):
+    %go = icmp.ult %i, 17
+    branch %go, body, mid
+body:
+    %s3 = mul %s, 3
+    %s1 = add %s3, 1
+    %i1 = add %i, 1
+    jump lp(%i1, %s1)
+mid:
+    jump l2(17, %s)
+l2(%j: i32, %u: i64):
+    %g2 = icmp.ult %j, 17
+    branch %g2, b2, done(%u)
+b2:
+    %u1 = add %u, 99
+    %j1 = add %j, 1
+    jump l2(%j1, %u1)
+done(%r: i64):
+    ret %r
+}
+
+; Known first tests again, leaving on the true edge: no trip, then four.
+func @lr_known2(%x: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(5, %x)
+lp(%i: i32, %s: i64):
+    %stop = icmp.uge %i, 5
+    branch %stop, mid, body
+body:
+    %s1 = add %s, 1000
+    %i1 = add %i, 1
+    jump lp(%i1, %s1)
+mid:
+    jump l2(0, %s)
+l2(%j: i32, %u: i64):
+    %st2 = icmp.uge %j, 4
+    branch %st2, done(%u), b2
+b2:
+    %u3 = mul %u, 3
+    %j1 = add %j, 1
+    jump l2(%j1, %u3)
+done(%r: i64):
+    ret %r
+}
+
+; Each loop leaves straight into the header of the next one.
+func @lr_chain(%x: i64) -> i64 [cc(c), export] {
+entry:
+    jump l1(0, %x)
+l1(%i: i32, %s: i64):
+    %g1 = icmp.ult %i, 6
+    branch %g1, b1, l2(%s, 0, 3)
+b1:
+    %s3 = mul %s, 3
+    %i1 = add %i, 1
+    jump l1(%i1, %s3)
+l2(%t: i64, %j: i32, %m: i32):
+    %g2 = icmp.ult %j, %m
+    branch %g2, b2, l3(%t)
+b2:
+    %t1 = add %t, 5
+    %j1 = add %j, 1
+    jump l2(%t1, %j1, %m)
+l3(%u: i64):
+    %g3 = icmp.ugt %u, 100
+    branch %g3, b3, done
+b3:
+    %u1 = lshr %u, 2
+    jump l3(%u1)
+done:
+    ret %u
+}
+
+; Floating point and an integer cross the back edge together.
+func @lr_fp(%n: i32, %x: f64) -> f64 [cc(c), export] {
+entry:
+    jump lp(0, 0.0, %x)
+lp(%i: i32, %s: f64, %y: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %s1 = fadd %s, %y
+    %y1 = fmul %y, -0.5
+    %i1 = add %i, 1
+    jump lp(%i1, %y1, %s1)
+done:
+    %r = fsub %s, %y
+    ret %r
+}
+
+func @step(%x: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(%x)
+lp(%y: i64):
+    %big = icmp.ugt %y, 1000
+    branch %big, body, done
+body:
+    %y1 = lshr %y, 3
+    jump lp(%y1)
+done:
+    ret %y
+}
+
+; A call in the loop.
+func @lr_call(%n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done(%s)
+body:
+    %m = mul %s, 1103515245
+    %a = add %m, %i
+    %c = call @step(%a)
+    %i1 = add %i, 1
+    jump lp(%i1, %c)
+done(%r: i64):
+    ret %r
+}
+
+; 28 values rotate through the parameters: the cycle's saved value must survive the copies between
+; stack slots (miscompiled at O0-O2 before P6.R4).
+func @lr_cycle(%n: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %a0 = mul %x, 3
+    %a1 = mul %x, 4
+    %a2 = mul %x, 7
+    %a3 = mul %x, 12
+    %a4 = mul %x, 19
+    %a5 = mul %x, 28
+    %a6 = mul %x, 39
+    %a7 = mul %x, 52
+    %a8 = mul %x, 67
+    %a9 = mul %x, 84
+    %a10 = mul %x, 103
+    %a11 = mul %x, 124
+    %a12 = mul %x, 147
+    %a13 = mul %x, 172
+    %a14 = mul %x, 199
+    %a15 = mul %x, 228
+    %a16 = mul %x, 259
+    %a17 = mul %x, 292
+    %a18 = mul %x, 327
+    %a19 = mul %x, 364
+    %a20 = mul %x, 403
+    %a21 = mul %x, 444
+    %a22 = mul %x, 487
+    %a23 = mul %x, 532
+    %a24 = mul %x, 579
+    %a25 = mul %x, 628
+    %a26 = mul %x, 679
+    %a27 = mul %x, 732
+    jump lp(0, %a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %a8, %a9, %a10, %a11, %a12, %a13, %a14, %a15, %a16, %a17, %a18, %a19, %a20, %a21, %a22, %a23, %a24, %a25, %a26, %a27)
+lp(%i: i64, %p0: i64, %p1: i64, %p2: i64, %p3: i64, %p4: i64, %p5: i64, %p6: i64, %p7: i64, %p8: i64, %p9: i64, %p10: i64, %p11: i64, %p12: i64, %p13: i64, %p14: i64, %p15: i64, %p16: i64, %p17: i64, %p18: i64, %p19: i64, %p20: i64, %p21: i64, %p22: i64, %p23: i64, %p24: i64, %p25: i64, %p26: i64, %p27: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %i1 = add %i, 1
+    jump lp(%i1, %p1, %p2, %p3, %p4, %p5, %p6, %p7, %p8, %p9, %p10, %p11, %p12, %p13, %p14, %p15, %p16, %p17, %p18, %p19, %p20, %p21, %p22, %p23, %p24, %p25, %p26, %p27, %p0)
+done:
+    %s0 = add %p0, 0
+    %m1 = mul %s0, 31
+    %s1 = add %m1, %p1
+    %m2 = mul %s1, 31
+    %s2 = add %m2, %p2
+    %m3 = mul %s2, 31
+    %s3 = add %m3, %p3
+    %m4 = mul %s3, 31
+    %s4 = add %m4, %p4
+    %m5 = mul %s4, 31
+    %s5 = add %m5, %p5
+    %m6 = mul %s5, 31
+    %s6 = add %m6, %p6
+    %m7 = mul %s6, 31
+    %s7 = add %m7, %p7
+    %m8 = mul %s7, 31
+    %s8 = add %m8, %p8
+    %m9 = mul %s8, 31
+    %s9 = add %m9, %p9
+    %m10 = mul %s9, 31
+    %s10 = add %m10, %p10
+    %m11 = mul %s10, 31
+    %s11 = add %m11, %p11
+    %m12 = mul %s11, 31
+    %s12 = add %m12, %p12
+    %m13 = mul %s12, 31
+    %s13 = add %m13, %p13
+    %m14 = mul %s13, 31
+    %s14 = add %m14, %p14
+    %m15 = mul %s14, 31
+    %s15 = add %m15, %p15
+    %m16 = mul %s15, 31
+    %s16 = add %m16, %p16
+    %m17 = mul %s16, 31
+    %s17 = add %m17, %p17
+    %m18 = mul %s17, 31
+    %s18 = add %m18, %p18
+    %m19 = mul %s18, 31
+    %s19 = add %m19, %p19
+    %m20 = mul %s19, 31
+    %s20 = add %m20, %p20
+    %m21 = mul %s20, 31
+    %s21 = add %m21, %p21
+    %m22 = mul %s21, 31
+    %s22 = add %m22, %p22
+    %m23 = mul %s22, 31
+    %s23 = add %m23, %p23
+    %m24 = mul %s23, 31
+    %s24 = add %m24, %p24
+    %m25 = mul %s24, 31
+    %s25 = add %m25, %p25
+    %m26 = mul %s25, 31
+    %s26 = add %m26, %p26
+    %m27 = mul %s26, 31
+    %s27 = add %m27, %p27
+    ret %s27
+}

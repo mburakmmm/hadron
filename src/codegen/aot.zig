@@ -12,6 +12,7 @@ const aarch64_combines = @import("../targets/aarch64/combines.zig");
 const mir_dce = @import("../mir/dce.zig");
 const branch_fuse = @import("../mir/branch_fuse.zig");
 const mir_peephole = @import("../mir/peephole.zig");
+const jump_thread = @import("../mir/jump_thread.zig");
 const mir_sched = @import("../mir/sched.zig");
 const cost_mod = @import("../target/cost.zig");
 const RegInfo = @import("../mir/reginfo.zig").RegInfo;
@@ -137,6 +138,8 @@ pub const X86MirStats = struct {
     stack_functions: u32 = 0,
     spill_stores: u32 = 0,
     spill_reloads: u32 = 0,
+    /// Functions compiled again with `rbx` reserved (P6.R3).
+    scratch_retries: u32 = 0,
 };
 
 pub const AotError = error{
@@ -495,6 +498,7 @@ pub fn compileModuleToImageWithOptions(
             if (opts.opt_level >= 1) {
                 const m_pp = profile_mod.begin(opts.profile);
                 _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
+                _ = try jump_thread.run(allocator, &mf);
                 m_pp.end(.mir_combine);
             }
             if (opts.opt_level == 2 or opts.opt_level == 3) {
@@ -597,65 +601,83 @@ pub fn compileX86Function(
     stats: ?*X86MirStats,
 ) AotError!x64_codegen.EmittedX64Function {
     if (!opts.x86_stack_backend) {
-        if (!features.sse2) return error.UnsupportedInstruction; // x86-64 floating point and vectors use SSE2
-        const m_isel = profile_mod.begin(opts.profile);
-        var mf = x64_isel.selectFunction(allocator, target, features, mod, func) catch |err| switch (err) {
-            error.MirUnsupported => return error.UnsupportedInstruction,
-            else => |e| return e,
+        return compileX86Mir(allocator, target, features, mod, func, opts, stats, RegInfo.forTargetTwoScratch(target)) catch |err| {
+            if (err != error.ScratchExhausted) return err;
+            // Some instruction needs the third spill scratch: reserve `rbx` for this function.
+            if (stats) |st| st.scratch_retries += 1;
+            return compileX86Mir(allocator, target, features, mod, func, opts, stats, RegInfo.forTarget(target));
         };
-        defer mf.deinit();
-        m_isel.end(.isel);
-        if (opts.opt_level >= 1) {
-            const m_comb = profile_mod.begin(opts.profile);
-            _ = try x64_vec_combines.run(allocator, &mf, features);
-            _ = try mir_dce.removeDeadConstDefs(allocator, &mf);
-            m_comb.end(.mir_combine);
-        }
-        {
-            // P3.1: one linear scan, cheap enough for O0 as well.
-            const m_fuse = profile_mod.begin(opts.profile);
-            _ = try branch_fuse.run(allocator, &mf, X64FusePolicy{});
-            m_fuse.end(.mir_combine);
-        }
-        const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
-        const m_ra = profile_mod.begin(opts.profile);
-        const res = try regalloc.allocateWithStrategy(allocator, target, &mf, strategy);
-        m_ra.end(.regalloc);
-        if (opts.opt_level >= 1) {
-            const m_pp = profile_mod.begin(opts.profile);
-            _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-            m_pp.end(.mir_combine);
-        }
-        if (opts.opt_level == 2 or opts.opt_level == 3) {
-            const m_sched = profile_mod.begin(opts.profile);
-            const ri = RegInfo.forTarget(target);
-            const cpu = cost_mod.CpuModel.forTune(target.arch, features.tune);
-            _ = mir_sched.run(&mf, &ri, cpu, X64SchedPolicy{});
-            m_sched.end(.mir_combine);
-        }
-        if (opts.profile) |p| {
-            p.mir_insts += mf.insts.items.len;
-            p.spill_stores += res.store_count;
-            p.spill_reloads += res.reload_count;
-            p.moves_coalesced += res.moves_coalesced;
-            p.moves_left += res.moves_left;
-        }
-        const m_emit = profile_mod.begin(opts.profile);
-        defer m_emit.end(.emit);
-        const emitted = x64_mir_emit.emitFunction(allocator, target, mod, &mf, code_align.forTarget(target, opts.opt_level), features.avx) catch |err| switch (err) {
-            error.UnsupportedInstruction => return error.UnsupportedInstruction,
-            error.LayoutOverflow => return error.LayoutOverflow,
-            error.OutOfMemory => return error.OutOfMemory,
-        };
-        if (stats) |st| {
-            st.mir_functions += 1;
-            st.spill_stores += res.store_count;
-            st.spill_reloads += res.reload_count;
-        }
-        return emitted;
     }
     if (stats) |st| st.stack_functions += 1;
     return x64_codegen.compileFunction(allocator, target, features, mod, func);
+}
+
+fn compileX86Mir(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    features: features_mod.X86_64Features,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    opts: AotOptions,
+    stats: ?*X86MirStats,
+    ri: RegInfo,
+) AotError!x64_codegen.EmittedX64Function {
+    if (!features.sse2) return error.UnsupportedInstruction; // x86-64 floating point and vectors use SSE2
+    const m_isel = profile_mod.begin(opts.profile);
+    var mf = x64_isel.selectFunction(allocator, target, features, mod, func, opts.opt_level > 3) catch |err| switch (err) {
+        error.MirUnsupported => return error.UnsupportedInstruction,
+        else => |e| return e,
+    };
+    defer mf.deinit();
+    m_isel.end(.isel);
+    if (opts.opt_level >= 1) {
+        const m_comb = profile_mod.begin(opts.profile);
+        _ = try x64_vec_combines.run(allocator, &mf, features);
+        _ = try mir_dce.removeDeadConstDefs(allocator, &mf);
+        m_comb.end(.mir_combine);
+    }
+    {
+        // P3.1: one linear scan, cheap enough for O0 as well.
+        const m_fuse = profile_mod.begin(opts.profile);
+        _ = try branch_fuse.run(allocator, &mf, X64FusePolicy{});
+        m_fuse.end(.mir_combine);
+    }
+    const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
+    const m_ra = profile_mod.begin(opts.profile);
+    const res = try regalloc.allocateWithRegs(allocator, target, ri, &mf, strategy);
+    m_ra.end(.regalloc);
+    if (opts.opt_level >= 1) {
+        const m_pp = profile_mod.begin(opts.profile);
+        _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
+        _ = try jump_thread.run(allocator, &mf);
+        m_pp.end(.mir_combine);
+    }
+    if (opts.opt_level == 2 or opts.opt_level == 3) {
+        const m_sched = profile_mod.begin(opts.profile);
+        const cpu = cost_mod.CpuModel.forTune(target.arch, features.tune);
+        _ = mir_sched.run(&mf, &ri, cpu, X64SchedPolicy{});
+        m_sched.end(.mir_combine);
+    }
+    if (opts.profile) |p| {
+        p.mir_insts += mf.insts.items.len;
+        p.spill_stores += res.store_count;
+        p.spill_reloads += res.reload_count;
+        p.moves_coalesced += res.moves_coalesced;
+        p.moves_left += res.moves_left;
+    }
+    const m_emit = profile_mod.begin(opts.profile);
+    defer m_emit.end(.emit);
+    const emitted = x64_mir_emit.emitFunction(allocator, target, mod, &mf, code_align.forTarget(target, opts.opt_level), features.avx) catch |err| switch (err) {
+        error.UnsupportedInstruction => return error.UnsupportedInstruction,
+        error.LayoutOverflow => return error.LayoutOverflow,
+        error.OutOfMemory => return error.OutOfMemory,
+    };
+    if (stats) |st| {
+        st.mir_functions += 1;
+        st.spill_stores += res.store_count;
+        st.spill_reloads += res.reload_count;
+    }
+    return emitted;
 }
 
 /// Compiles a verified HIR `Module` into an `EncodedImage` (legacy AArch64-features helper).
@@ -2186,8 +2208,8 @@ test "M05 HIR §5.2 NaN canonicalization: native Apple Silicon oracle at O0/O2, 
     var diags = diag.DiagnosticBag.init(alloc, 32);
     defer diags.deinit();
 
-    // x86-64: SSE4.1 profile lowers everything; NaN lanes are fixed with cmpunordps + blend and
-    // scalars with ucomis/jnp. Baseline (SSE2) rejects exact rounding instead of miscompiling.
+    // x86-64: SSE4.1 profile lowers everything; NaNs are found with cmpunordps/ucomis and
+    // fixed out of line (pslld builds the canonical NaN from the lane mask). Baseline (SSE2) rejects exact rounding instead of miscompiling.
     const x64 = target_mod.Target.x86_64_linux;
     {
         var m = try parser.parse(&ctx, src, &diags);
@@ -2211,7 +2233,7 @@ test "M05 HIR §5.2 NaN canonicalization: native Apple Silicon oracle at O0/O2, 
         try std.testing.expect(od.term == .exited and od.term.exited == 0);
         try std.testing.expect(std.mem.indexOf(u8, od.stdout, "cmpunordps") != null);
         try std.testing.expect(std.mem.indexOf(u8, od.stdout, "cmpunordpd") != null);
-        try std.testing.expect(std.mem.indexOf(u8, od.stdout, "pandn") != null);
+        try std.testing.expect(std.mem.indexOf(u8, od.stdout, "pslld") != null);
         try std.testing.expect(std.mem.indexOf(u8, od.stdout, "roundss") != null);
     }
 
@@ -2555,7 +2577,7 @@ test "M05P/P6.R1 x86-64 constant shifts: immediate forms without a range check o
                 const oob = std.mem.startsWith(u8, name, "oob_");
                 const narrow_rot = std.mem.startsWith(u8, name, "rotl_i8") or std.mem.startsWith(u8, name, "rotr_i8") or
                     std.mem.startsWith(u8, name, "rotl_i16") or std.mem.startsWith(u8, name, "rotr_i16");
-                var mf = try x64_isel.selectFunction(alloc, t, feats.x86_64, &m, f);
+                var mf = try x64_isel.selectFunction(alloc, t, feats.x86_64, &m, f, false);
                 defer mf.deinit();
                 for (mf.insts.items) |inst| {
                     if (inst.op != .target_op) continue;
@@ -3108,6 +3130,15 @@ test "M05P/P3.7 code alignment: x86-64 functions and loop back-edge targets on 6
         var funcs: u32 = 0;
         var back_edges: u32 = 0;
         var nops: u32 = 0;
+        // Fall-through address of every forward jp/jne -> its target: an out-of-line NaN fix-up
+        // (P6.R2) starts at the target and jumps back to the fall-through, which is no loop.
+        var cold: std.AutoHashMapUnmanaged(u64, u64) = .empty;
+        defer cold.deinit(alloc);
+        var cond_target: ?u64 = null;
+        var last_call: u64 = 0;
+        // P6.R4: true while a block entered by jumps only (behind jmp/ret) has nothing but moves: the
+        // copies of a split forward edge, whose jump back to the exit block is no loop.
+        var only_moves = false;
         var lines = std.mem.splitScalar(u8, od.stdout, '\n');
         while (lines.next()) |line| {
             // "0000000000000140 <name>:" starts a function.
@@ -3121,14 +3152,29 @@ test "M05P/P3.7 code alignment: x86-64 functions and loop back-edge targets on 6
             const here = std.fmt.parseInt(u64, std.mem.trim(u8, line[0..colon], " "), 16) catch continue;
             const insn = std.mem.trim(u8, line[colon + 1 ..], " \t");
             if (std.mem.startsWith(u8, insn, "nop")) nops += 1;
-            // Unconditional block back edges ("jmp 0x... <f+0x..>" / "b 0x..."); emitter-internal
-            // loops (bit reversal, cmpxchg retry, stack probes) use conditional jumps only.
-            const is_jmp = std.mem.startsWith(u8, insn, "jmp\t0x") or std.mem.startsWith(u8, insn, "b\t0x");
+            if (std.mem.startsWith(u8, insn, "call")) last_call = here;
+            const split_copies = only_moves;
+            const ends = std.mem.startsWith(u8, insn, "jmp") or std.mem.startsWith(u8, insn, "ret") or std.mem.startsWith(u8, insn, "b\t") or std.mem.startsWith(u8, insn, "ud2");
+            only_moves = ends or (only_moves and (std.mem.startsWith(u8, insn, "mov") or std.mem.startsWith(u8, insn, "nop") or std.mem.startsWith(u8, insn, "xor")));
+            if (cond_target) |ct| if (ct > here) try cold.put(alloc, here, ct);
+            cond_target = null;
+            if (std.mem.startsWith(u8, insn, "jp\t0x") or std.mem.startsWith(u8, insn, "jne\t0x")) {
+                const e = std.mem.indexOfScalar(u8, insn, ' ') orelse insn.len;
+                cond_target = try std.fmt.parseInt(u64, insn[std.mem.indexOfScalar(u8, insn, '\t').? + 3 .. e], 16);
+            }
+            // Back edges. Rotated loops (P6.R4, x86-64 at O2/O3) end in the loop test, nearly always
+            // `jl`; the other levels jump back unconditionally ("jmp 0x... <f+0x..>" / "b 0x...").
+            // Emitter-internal loops (bit reversal, cmpxchg retry, stack probes) use `jne`. At O2/O3 a
+            // backward `jmp` may also leave a vector loop for its scalar rest, which is no loop.
+            const rotated = c.t.arch == .x86_64 and (c.lvl == .o2 or c.lvl == .o3);
+            const is_jmp = if (rotated) std.mem.startsWith(u8, insn, "jl\t0x") else std.mem.startsWith(u8, insn, "jmp\t0x") or std.mem.startsWith(u8, insn, "b\t0x");
             if (!is_jmp) continue;
             const sp = std.mem.indexOfScalar(u8, insn, '\t').?;
             const end = std.mem.indexOfScalarPos(u8, insn, sp, ' ') orelse insn.len;
             const target = try std.fmt.parseInt(u64, insn[sp + 3 .. end], 16);
-            if (target >= here) continue;
+            if (target >= here or split_copies) continue;
+            if (cold.get(target)) |start| if (start < here and here - start < 80) continue;
+            if (c.aligned and last_call >= target) continue; // P6.R3: loops with calls are not padded
             back_edges += 1;
             if (c.aligned) try std.testing.expectEqual(@as(u64, 0), target % 64);
         }
@@ -3822,5 +3868,44 @@ test "P6.0b native i128 mul/shl/lshr/ashr: AArch64 execution against clang __int
             return error.TestUnexpectedResult;
         }
         try std.testing.expect(std.mem.indexOf(u8, run_res.stdout, "bad=0") != null);
+    }
+}
+
+test "M05P/P6.R3 x86-64 rbx: allocated, and reserved again where an instruction needs three spill scratches" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    const src = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "tests/fixtures/tail_rec.hir", alloc, .limited(1 << 20));
+    for ([_]target_mod.Target{ .x86_64_linux, .x86_64_windows }) |t| {
+        const feats = features_mod.TargetFeatures.baselineFor(t);
+        for ([_]pipeline.OptLevel{ .o0, .o2 }) |lvl| {
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+            _ = try pipeline.runWithFeatures(alloc, &m, t, feats, lvl, null);
+            for (m.functions.items) |*f| {
+                const name = m.symbols.resolve(f.name).?;
+                var stats: X86MirStats = .{};
+                const code = try compileX86Function(alloc, t, feats.x86_64, &m, f, .{ .opt_level = @backingInt(lvl) }, &stats);
+                // No epilogue takes rsp from rbp (lea rsp, [rbp-n]; mov rsp, rbp).
+                try std.testing.expect(std.mem.indexOf(u8, code.code, &.{ 0x48, 0x8d, 0x65 }) == null);
+                try std.testing.expect(std.mem.indexOf(u8, code.code, &.{ 0x48, 0x89, 0xec, 0x5d }) == null);
+                // Its behaviour is checked by the xcheck runs of the fixture on Linux and Windows.
+                if (std.mem.eql(u8, name, "tr_pressure") and t.abi == .sysv and lvl == .o0) try std.testing.expectEqual(@as(u32, 1), stats.scratch_retries);
+                if (std.mem.eql(u8, name, "tr_fib")) {
+                    try std.testing.expectEqual(@as(u32, 0), stats.scratch_retries + stats.spill_stores);
+                    // push rbp; mov rbp, rsp; push rbx
+                    try std.testing.expectEqualSlices(u8, &.{ 0x55, 0x48, 0x89, 0xe5, 0x53 }, code.code[0..5]);
+                }
+            }
+        }
     }
 }

@@ -63,7 +63,7 @@ fn cloneEdge(
     };
 }
 
-fn inlineCallSite(
+pub fn inlineCallSite(
     allocator: std.mem.Allocator,
     mod: *module_mod.Module,
     caller_idx: usize,

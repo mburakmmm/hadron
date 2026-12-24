@@ -1,0 +1,337 @@
+hir 0.1
+module @tail_rec
+
+func @tr_gcd(%a: i64, %b: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.eq %b, 0
+    branch %z, out, rec
+out:
+    ret %a
+rec:
+    %m = urem %a, %b
+    %r = call @tr_gcd(%b, %m)
+    ret %r
+}
+
+; Every argument moves to another parameter.
+func @tr_rot(%a: i64, %b: i64, %c: i64, %n: i32) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, rec
+out:
+    %b2 = mul %b, 3
+    %c2 = mul %c, 5
+    %s = add %a, %b2
+    %t = add %s, %c2
+    ret %t
+rec:
+    %m = sub %n, 1
+    %r = call @tr_rot(%b, %c, %a, %m)
+    ret %r
+}
+
+; Arguments passed on the stack.
+func @tr_many(%a: i64, %b: i64, %c: i64, %d: i64, %e: i64, %f: i64, %g: i64, %h: i64, %i: i64, %j: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %a, 0
+    branch %z, out, rec
+out:
+    %x1 = mul %b, 3
+    %x2 = add %x1, %c
+    %x3 = mul %x2, 3
+    %x4 = add %x3, %d
+    %x5 = mul %x4, 3
+    %x6 = add %x5, %e
+    %x7 = mul %x6, 3
+    %x8 = add %x7, %f
+    %x9 = mul %x8, 3
+    %x10 = add %x9, %g
+    %x11 = mul %x10, 3
+    %x12 = add %x11, %h
+    %x13 = mul %x12, 3
+    %x14 = add %x13, %i
+    %x15 = mul %x14, 3
+    %x16 = add %x15, %j
+    ret %x16
+rec:
+    %m = sub %a, 1
+    %r = call @tr_many(%m, %j, %b, %c, %d, %e, %f, %g, %h, %i)
+    ret %r
+}
+
+func @tr_mixed_fp(%n: i32, %x: f64, %y: f32, %z: f64) -> f64 [cc(c), export] {
+entry:
+    %c = icmp.sle %n, 0
+    branch %c, out, rec
+out:
+    %w = fpext.f64 %y
+    %s = fsub %x, %w
+    %t = fmul %s, %z
+    ret %t
+rec:
+    %m = sub %n, 1
+    %y2 = fadd %y, 1.5
+    %r = call @tr_mixed_fp(%m, %z, %y2, %x)
+    ret %r
+}
+
+func @tr_sum_i8(%n: i8 [signext], %k: i8 [signext]) -> i8 [signext] [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, rec
+out:
+    ret %k
+rec:
+    %m = sub %n, 1
+    %x = mul %n, 37
+    %r = call @tr_sum_i8(%m, %k)
+    %s = add %r, %x
+    ret %s
+}
+
+func @tr_prod_i32(%n: i32, %k: i32) -> i32 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, rec
+out:
+    ret %k
+rec:
+    %m = sub %n, 1
+    %x = or %n, 1
+    %r = call @tr_prod_i32(%m, %k)
+    %s = mul %x, %r
+    ret %s
+}
+
+func @tr_and(%n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, rec
+out:
+    ret %k
+rec:
+    %m = sub %n, 1
+    %x = sub -1, %n
+    %r = call @tr_and(%m, %k)
+    %s = and %r, %x
+    ret %s
+}
+
+func @tr_or(%n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, rec
+out:
+    ret %k
+rec:
+    %m = sub %n, 3
+    %r = call @tr_or(%m, %k)
+    %s = or %r, %n
+    ret %s
+}
+
+func @tr_xor(%n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, rec
+out:
+    ret %k
+rec:
+    %m = sub %n, 1
+    %x = mul %n, 2654435761
+    %r = call @tr_xor(%m, %k)
+    %s = xor %x, %r
+    ret %s
+}
+
+; Two recursive calls: only the last one becomes a jump. The accumulator of an early return counts.
+func @tr_fib(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %small = icmp.slt %n, 2
+    branch %small, base, rec
+base:
+    ret %n
+rec:
+    %n1 = sub %n, 1
+    %n2 = sub %n, 2
+    %f1 = call @tr_fib(%n1)
+    %f2 = call @tr_fib(%n2)
+    %s = add %f1, %f2
+    ret %s
+}
+
+; Different operations on the two paths.
+func @tr_two_ops(%n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, rec
+out:
+    ret %k
+rec:
+    %m = sub %n, 1
+    %o = and %n, 3
+    switch %o, plain, [0: plus, 1: times]
+plus:
+    %r1 = call @tr_two_ops(%m, %k)
+    %s1 = add %r1, %n
+    ret %s1
+times:
+    %r2 = call @tr_two_ops(%m, %k)
+    %s2 = mul %r2, 3
+    ret %s2
+plain:
+    %r3 = call @tr_two_ops(%m, %k)
+    ret %r3
+}
+
+; Stores before the call happen in call order; the store after the call keeps the frame.
+func @tr_log(%p: ptr, %i: isize, %n: isize) -> void [cc(c), export] {
+entry:
+    %z = icmp.sge %i, %n
+    branch %z, out, rec
+out:
+    ret
+rec:
+    %q = ptrindex.i64 %p, 0
+    %c = load.i64 %q [align(8)]
+    %c1 = add %c, 1
+    store %q, %c1 [align(8)]
+    %j = add %i, 1
+    %s = ptrindex.i64 %p, %j
+    store %s, %c1 [align(8)]
+    call @tr_log(%p, %j, %n)
+    ret
+}
+
+func @tr_log_after(%p: ptr, %i: isize, %n: isize) -> void [cc(c), export] {
+entry:
+    %z = icmp.sge %i, %n
+    branch %z, out, rec
+out:
+    ret
+rec:
+    %j = add %i, 1
+    call @tr_log_after(%p, %j, %n)
+    %q = ptrindex.i64 %p, 0
+    %c = load.i64 %q [align(8)]
+    %c1 = add %c, 1
+    store %q, %c1 [align(8)]
+    %s = ptrindex.i64 %p, %j
+    store %s, %c1 [align(8)]
+    ret
+}
+
+; Every activation has its own slot; the chain of slots is read at the end.
+func @tr_frames(%n: i64, %prev: ptr) -> i64 [cc(c), export] {
+entry:
+    %slot = stackalloc.i64 2 [align(8)]
+    %nx = ptrindex.i64 %slot, 1
+    store %slot, %n [align(8)]
+    store %nx, %prev [align(8)]
+    %z = icmp.sle %n, 0
+    branch %z, walk(%slot, 0), rec
+walk(%at: ptr, %acc: i64):
+    %v = load.i64 %at [align(8)]
+    %m3 = mul %acc, 3
+    %acc1 = add %m3, %v
+    %l = ptrindex.i64 %at, 1
+    %up = load.ptr %l [align(8)]
+    %e = ptrcmp.eq %up, null
+    branch %e, out, walk(%up, %acc1)
+out:
+    ret %acc1
+rec:
+    %m = sub %n, 1
+    %r = call @tr_frames(%m, %slot)
+    ret %r
+}
+
+; Mutual tail recursion with exchanged parameters, a store in one partner and different exits.
+func @tr_ping(%n: i64, %a: i64, %b: i64, %p: ptr) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, rec
+out:
+    %r0 = sub %a, %b
+    ret %r0
+rec:
+    %m = sub %n, 1
+    %a1 = add %a, %n
+    %r = call @tr_pong(%m, %b, %a1, %p)
+    ret %r
+}
+
+func @tr_pong(%n: i64, %a: i64, %b: i64, %p: ptr) -> i64 [cc(c), export] {
+entry:
+    %c = load.i64 %p [align(8)]
+    %c1 = add %c, %n
+    store %p, %c1 [align(8)]
+    %z = icmp.sle %n, 0
+    branch %z, out, rec
+out:
+    %r0 = xor %a, %b
+    ret %r0
+rec:
+    %m = sub %n, 2
+    %b1 = mul %b, 3
+    %r = call @tr_ping(%m, %b1, %a, %p)
+    ret %r
+}
+
+; More values than call-preserved registers: a store needs three spilled operands at once.
+func @tr_pressure(%p: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %b0 = ptrindex.i64 %p, 0
+    %v0 = load.i64 %b0 [align(8)]
+    %i0 = and %v0, 3
+    %j0 = trunc.isize %i0
+    %b1 = ptrindex.i64 %p, 4
+    %v1 = load.i64 %b1 [align(8)]
+    %i1 = and %v1, 3
+    %j1 = trunc.isize %i1
+    %b2 = ptrindex.i64 %p, 8
+    %v2 = load.i64 %b2 [align(8)]
+    %i2 = and %v2, 3
+    %j2 = trunc.isize %i2
+    %b3 = ptrindex.i64 %p, 12
+    %v3 = load.i64 %b3 [align(8)]
+    %i3 = and %v3, 3
+    %j3 = trunc.isize %i3
+    %b4 = ptrindex.i64 %p, 16
+    %v4 = load.i64 %b4 [align(8)]
+    %i4 = and %v4, 3
+    %j4 = trunc.isize %i4
+    %b5 = ptrindex.i64 %p, 20
+    %v5 = load.i64 %b5 [align(8)]
+    %i5 = and %v5, 3
+    %j5 = trunc.isize %i5
+    %c0 = call @tr_fib(%n)
+    %q0 = ptrindex.i64 %b0, %j0
+    %w0 = xor %v0, %c0
+    store %q0, %v1 [align(8)]
+    %q1 = ptrindex.i64 %b1, %j1
+    %w1 = xor %v1, %c0
+    store %q1, %v2 [align(8)]
+    %q2 = ptrindex.i64 %b2, %j2
+    %w2 = xor %v2, %c0
+    store %q2, %v3 [align(8)]
+    %q3 = ptrindex.i64 %b3, %j3
+    %w3 = xor %v3, %c0
+    store %q3, %v4 [align(8)]
+    %q4 = ptrindex.i64 %b4, %j4
+    %w4 = xor %v4, %c0
+    store %q4, %v5 [align(8)]
+    %q5 = ptrindex.i64 %b5, %j5
+    %w5 = xor %v5, %c0
+    store %q5, %v0 [align(8)]
+    %s0 = add %w0, %w1
+    %s1 = mul %s0, 31
+    %t1 = add %s1, %w2
+    %s2 = mul %t1, 31
+    %t2 = add %s2, %w3
+    %s3 = mul %t2, 31
+    %t3 = add %s3, %w4
+    %s4 = mul %t3, 31
+    %t4 = add %s4, %w5
+    ret %t4
+}

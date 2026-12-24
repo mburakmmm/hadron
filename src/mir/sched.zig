@@ -40,7 +40,7 @@ pub const DefaultPolicy = struct {
     }
 };
 
-fn buildScratchMask(regs: [3]abi.PReg, bank: abi.RegBank) u32 {
+fn buildScratchMask(regs: []const abi.PReg, bank: abi.RegBank) u32 {
     var m: u32 = 0;
     for (regs) |r| {
         if (r.bank == bank and r.index < 32) m |= @as(u32, 1) << @intCast(r.index);
@@ -468,8 +468,8 @@ pub fn run(
     policy: anytype,
 ) SchedStats {
     var stats: SchedStats = .{};
-    const scratch_gpr_mask = buildScratchMask(reg_info.gpr_scratch, .gpr);
-    const scratch_fp_mask = buildScratchMask(reg_info.fp_scratch, .fp);
+    const scratch_gpr_mask = buildScratchMask(reg_info.gprScratch(), .gpr);
+    const scratch_fp_mask = buildScratchMask(&reg_info.fp_scratch, .fp);
 
     var meta_buf: [max_window]NodeMeta = undefined;
     var scratch: SchedScratch = .{};

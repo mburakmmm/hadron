@@ -410,6 +410,22 @@ const Affinity = struct {
     fn build(allocator: std.mem.Allocator, mfunc: *const mir.MFunction, n: usize) !Affinity {
         var pairs: std.ArrayList([2]u32) = .empty;
         defer pairs.deinit(allocator);
+        // P6.R4: copies on a loop's back edge come first. When all of them go away, so does the jump
+        // of the block that holds them; a two-address operand saves one move at most.
+        const layout = try allocator.alloc(u32, mfunc.blocks.items.len);
+        defer allocator.free(layout);
+        @memset(layout, 0);
+        for (mfunc.block_order.items, 0..) |bid, i| layout[bid.toIndex().?] = @intCast(i);
+        for (mfunc.blocks.items, 0..) |blk, b| {
+            if (blk.forward_split or blk.succ_edges.items.len != 1 or layout[blk.succ_edges.items[0].target.toIndex().?] > layout[b]) continue;
+            for (blk.insts.items) |iid| {
+                if (mfunc.insts.items[iid.toIndex().?].op != .copy) continue;
+                const ops = mfunc.instOperands(iid);
+                if (ops.len != 2 or ops[0].kind != .reg or ops[1].kind != .reg) continue;
+                if (ops[0].kind.reg != .vreg or ops[1].kind.reg != .vreg) continue;
+                try pairs.append(allocator, .{ @intCast(ops[0].kind.reg.vreg.toIndex().?), @intCast(ops[1].kind.reg.vreg.toIndex().?) });
+            }
+        }
         for (mfunc.blocks.items) |blk| {
             for (blk.succ_edges.items) |edge| {
                 const args = mfunc.edgeArgs(edge);
@@ -824,7 +840,18 @@ pub fn allocateWithStrategy(
     mfunc: *mir.MFunction,
     strategy: AllocStrategy,
 ) RegAllocError!RegAllocResult {
-    const ri = RegInfo.forTarget(target);
+    return allocateWithRegs(allocator, target, RegInfo.forTarget(target), mfunc, strategy);
+}
+
+/// `allocateWithStrategy` over an explicit register file. With fewer than three reserved GPRs it may
+/// fail with `ScratchExhausted`; `mfunc` is then partly rewritten and must be selected again.
+pub fn allocateWithRegs(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    ri: RegInfo,
+    mfunc: *mir.MFunction,
+    strategy: AllocStrategy,
+) RegAllocError!RegAllocResult {
     const cost_model = cost_mod.TargetCostModel.forTarget(target);
 
     mir.verifyMir(mfunc, .{}) catch return error.MirVerifyFailed;
@@ -837,11 +864,7 @@ pub fn allocateWithStrategy(
         }
     }
     if (has_block_params) {
-        try parallel_copy.lowerBlockParams(
-            mfunc,
-            .{ .preg = ri.gpr_scratch[0] },
-            .{ .preg = ri.fp_scratch[0] },
-        );
+        try parallel_copy.lowerBlockParams(mfunc);
     }
 
     const n_blocks = mfunc.blocks.items.len;
@@ -1039,6 +1062,7 @@ pub fn allocateWithStrategy(
     @memset(blk_loop_weight, 1);
     for (mfunc.block_order.items, 0..) |bid, ord_idx| {
         const b_idx = bid.toIndex().?;
+        if (mfunc.blocks.items[b_idx].forward_split) continue;
         for (mfunc.blocks.items[b_idx].succ_edges.items) |edge| {
             const s_ord = blk_order_pos[edge.target.toIndex().?];
             if (s_ord <= ord_idx) {
@@ -1701,7 +1725,7 @@ pub fn allocateWithStrategy(
                                 }
                                 const scratch = existing orelse blk: {
                                     const s = if (bankOf(entry.class) == .gpr) blk2: {
-                                        if (next_gpr_scratch >= ri.gpr_scratch.len) return error.ScratchExhausted;
+                                        if (next_gpr_scratch >= ri.gprScratch().len) return error.ScratchExhausted;
                                         const r = ri.gpr_scratch[next_gpr_scratch];
                                         next_gpr_scratch += 1;
                                         break :blk2 r;
@@ -1731,7 +1755,7 @@ pub fn allocateWithStrategy(
                                 }
                                 const scratch = existing orelse blk: {
                                     const s = if (bankOf(rc) == .gpr) blk2: {
-                                        if (next_gpr_scratch >= ri.gpr_scratch.len) return error.ScratchExhausted;
+                                        if (next_gpr_scratch >= ri.gprScratch().len) return error.ScratchExhausted;
                                         const r = ri.gpr_scratch[next_gpr_scratch];
                                         next_gpr_scratch += 1;
                                         break :blk2 r;
@@ -1804,7 +1828,7 @@ pub fn allocateWithStrategy(
                                 .stack => |slot| {
                                     const scratch = if (op.role == .def) blk: {
                                         if (bankOf(rc) == .gpr) {
-                                            if (normal_def_gpr_idx >= ri.gpr_scratch.len) return error.ScratchExhausted;
+                                            if (normal_def_gpr_idx >= ri.gprScratch().len) return error.ScratchExhausted;
                                             const r = ri.gpr_scratch[normal_def_gpr_idx];
                                             normal_def_gpr_idx += 1;
                                             break :blk r;
@@ -1817,7 +1841,7 @@ pub fn allocateWithStrategy(
                                     } else blk: {
                                         // early_clobber_def must not overlap any input reload scratch!
                                         if (bankOf(rc) == .gpr) {
-                                            if (def_gpr_scratch >= ri.gpr_scratch.len) return error.ScratchExhausted;
+                                            if (def_gpr_scratch >= ri.gprScratch().len) return error.ScratchExhausted;
                                             const r = ri.gpr_scratch[def_gpr_scratch];
                                             def_gpr_scratch += 1;
                                             break :blk r;

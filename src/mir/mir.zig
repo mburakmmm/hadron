@@ -103,6 +103,9 @@ pub const MEdge = struct {
 };
 
 pub const MBlock = struct {
+    /// Holds the copies of a split forward edge and may stand behind its target in the layout: its
+    /// jump back there is no loop (P6.R4).
+    forward_split: bool = false,
     params: std.ArrayList(VReg) = .empty,
     insts: std.ArrayList(MInstId) = .empty,
     succ_edges: std.ArrayList(MEdge) = .empty,
