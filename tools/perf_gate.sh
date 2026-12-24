@@ -21,7 +21,8 @@
 #
 # Both sides are built ReleaseFast (`zig build bench-install --prefix`, outside zig-out/), the base
 # in a temporary detached git worktree; `bench-runtime` runs ROUNDS times per side, interleaved
-# base/current, then `bench-compile` once per side; `perf-gate` judges with
+# base/current, then `bench-compile` once per side; when that shows a compile-time slowdown, a second
+# compile round runs, and only a slowdown in both counts. `perf-gate` judges with
 # benchmarks/perf_gate_policy.json. With -S both sides are the current build and the result is a
 # host profile from `perf-gate --calibrate` (store it in the policy file under the host's name).
 # Exit: 0 pass, 1 regression, 2 setup error. The working tree is never modified.
@@ -180,5 +181,17 @@ if [ -n "$self" ]; then
     "$gate" --calibrate "${gate_args[@]}" | tee "$out/profile.json"
     exit "${PIPESTATUS[0]}"
 fi
-"$gate" --policy "$repo/benchmarks/perf_gate_policy.json" --profile "$profile" "${gate_args[@]}" $report_only $checkpoint 2>&1 | tee "$out/verdict.txt"
-exit "${PIPESTATUS[0]}"
+judge() { "$gate" --policy "$repo/benchmarks/perf_gate_policy.json" --profile "$profile" "${gate_args[@]}" $report_only $checkpoint 2>&1 | tee "$out/verdict.txt"; return "${PIPESTATUS[0]}"; }
+judge
+rc=$?
+# A machine that slows down between the two sides looks like a slower compiler; runtime rounds are
+# interleaved for the same reason. A round without a slowdown would clear it, so no other case needs one.
+if grep -Eq '^ +fail +compile-time' "$out/verdict.txt"; then
+    echo "perf-gate: compile-time slowdown; confirming with a second round"
+    bench base "$wt" compile-bench --samples "$samples" --out "$out/ct_base_2.json"
+    bench cur "$repo" compile-bench --samples "$samples" --out "$out/ct_cur_2.json"
+    gate_args+=(--compile "$out/ct_base_2.json:$out/ct_cur_2.json")
+    judge
+    rc=$?
+fi
+exit "$rc"

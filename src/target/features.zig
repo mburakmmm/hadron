@@ -716,7 +716,9 @@ test "CPU and ISA feature validation rejects cross-arch, invalid, and unsupporte
 
     // Host capability smoke check respects host architecture and OS feature state.
     if (@import("builtin").cpu.arch == .aarch64) {
-        try std.testing.expect(hostSupportsFeatures(mac, .{ .aarch64 = AArch64Features.appleBaseline() }));
+        // LSE and the dot products of the Apple baseline are only assumed on Apple hosts.
+        try std.testing.expectEqual(builtin.os.tag == .macos, hostSupportsFeatures(mac, .{ .aarch64 = AArch64Features.appleBaseline() }));
+        try std.testing.expect(hostSupportsFeatures(target_mod.Target.aarch64_linux, .{ .aarch64 = AArch64Features.linuxBaseline() }));
         try std.testing.expect(!hostSupportsFeatures(x64, .{ .x86_64 = X86_64Features.baseline() }));
     }
 

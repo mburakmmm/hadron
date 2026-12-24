@@ -166,9 +166,19 @@ fn shufImm(l: [4]u8) u8 {
     return (l[0] & 3) | ((l[1] & 3) << 2) | ((l[2] & 3) << 4) | ((l[3] & 3) << 6);
 }
 
+/// Registers of `emitShuffle`. A struct because the x86-64 backend of Zig 0.17.1, the default for Debug
+/// builds on Linux, fails on the function when `tx` and `g` are parameters of their own, passed on the
+/// stack ("emit MIR failed: CannotEncode").
+const ShuffleRegs = struct { dst: abi.Xmm, a: abi.Xmm, b: abi.Xmm, tx: abi.Xmm, g: abi.Gpr };
+
 /// A 128-bit shuffle with whole-register instructions; false when the lanes must be moved one by
 /// one. `dst` and `tx` differ from `a` and `b`. Lane indices `>= lanes` select from `b`.
-fn emitShuffle(xb: *encoder.X64Buffer, dst: abi.Xmm, a: abi.Xmm, b: abi.Xmm, tx: abi.Xmm, g: abi.Gpr, idx: [2]u64, eb_in: u8, lanes_in: u8, ssse3: bool) !bool {
+fn emitShuffle(xb: *encoder.X64Buffer, regs: *const ShuffleRegs, idx: [2]u64, eb_in: u8, lanes_in: u8, ssse3: bool) !bool {
+    const dst = regs.dst;
+    const a = regs.a;
+    const b = regs.b;
+    const tx = regs.tx;
+    const g = regs.g;
     var m: [16]u8 = undefined;
     var n = lanes_in;
     var eb = eb_in;
@@ -1624,7 +1634,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const idx = [2]u64{ immOf(ops[6]), immOf(ops[7]) };
             const eb = immOf(ops[8]);
             const lanes: u8 = @intCast(immOf(ops[9]));
-            if (try emitShuffle(xb, dst, a, b, tx, g, idx, @intCast(eb), lanes, immOf(ops[10]) != 0)) return;
+            if (try emitShuffle(xb, &.{ .dst = dst, .a = a, .b = b, .tx = tx, .g = g }, idx, @intCast(eb), lanes, immOf(ops[10]) != 0)) return;
             for (0..lanes) |i| {
                 const m: u8 = @truncate(idx[i / 8] >> @intCast(8 * (i % 8)));
                 try extractLaneGpr(xb, g, if (m < lanes) a else b, tx, m % lanes, eb);

@@ -1,7 +1,7 @@
 //! M05P/P5.2 performance regression gate (development and CI tool, never a product dependency).
 //!
 //!     perf-gate --policy FILE --profile NAME --runtime BASE.json:CUR.json [--runtime ...]
-//!               [--compile BASE.json:CUR.json] [--report-only]
+//!               [--compile BASE.json:CUR.json [--compile ...]] [--report-only]
 //!
 //! Compares `bench-runtime` and `bench-compile` reports of a base build (normally the previous
 //! commit) with the current build and fails when a slowdown exceeds the thresholds recorded in the
@@ -17,9 +17,11 @@
 //!     then it is reported as LAYOUT and does not fail (the geomean check still applies).
 //! Compile (per target in the report):
 //!   * time, levels in `compile_levels`: `e2e_median_ns` change above `max(compile_slowdown,
-//!     compile_spread_factor * max relative min..max spread)` -> FAIL; above `compile_warn` -> WARN;
-//!   * peak heap, every level: growth above `heap_growth` -> FAIL (exact counter);
-//!   * code bytes, levels listed in `size_growth`: growth above the listed fraction -> FAIL.
+//!     compile_spread_factor * max relative min..max spread)` in every `--compile` round -> FAIL;
+//!     above `compile_warn` in every round -> WARN;
+//!   * peak heap, every level: growth above `heap_growth` -> FAIL (exact counter, first round);
+//!   * code bytes, levels listed in `size_growth`: growth above the listed fraction -> FAIL (first
+//!     round).
 //! Reports with different `suite_version`/`corpus_version`, target, CPU profile or build mode are
 //! refused (exit 2), as are non-`ReleaseFast` reports. Exit status: 0 pass, 1 regression, 2 error.
 const std = @import("std");
@@ -233,33 +235,54 @@ fn relSpread(r: Json) f64 {
     return if (mn > 0) mx / mn - 1.0 else 0;
 }
 
-/// One (base, current) pair of parsed `bench-compile` reports.
-pub fn evaluateCompile(gpa: std.mem.Allocator, policy: Policy, base: Json, cur: Json, res: *Result) Error!void {
-    try checkSame(res, base, cur, &.{ "corpus_version", "host_arch", "host_os", "hadron_build_mode" });
-    const brs = arr(base, "results") orelse return refuse(res, "compile report without results");
-    const crs = arr(cur, "results") orelse return refuse(res, "compile report without results");
+fn findResult(report: Json, target: []const u8, level: []const u8) ?Json {
+    for (arr(report, "results") orelse return null) |x| {
+        if (std.mem.eql(u8, str(x, "target") orelse "", target) and std.mem.eql(u8, str(x, "opt_level") orelse "", level)) return x;
+    }
+    return null;
+}
+
+/// Compile rounds: each element is a (base, current) pair of parsed `bench-compile` reports.
+pub fn evaluateCompile(gpa: std.mem.Allocator, policy: Policy, rounds: []const [2]Json, res: *Result) Error!void {
+    if (rounds.len == 0) return;
+    const keys = [_][]const u8{ "corpus_version", "host_arch", "host_os", "hadron_build_mode" };
+    for (rounds) |p| try checkSame(res, p[0], p[1], &keys);
+    for (rounds[1..]) |p| try checkSame(res, rounds[0][0], p[0], &keys);
+    const crs = arr(rounds[0][1], "results") orelse return refuse(res, "compile report without results");
     for (crs) |cr| {
         const tname = str(cr, "target") orelse return refuse(res, "result without target");
         const lname = str(cr, "opt_level") orelse return refuse(res, "result without opt_level");
-        var br: ?Json = null;
-        for (brs) |x| {
-            if (std.mem.eql(u8, str(x, "target") orelse "", tname) and std.mem.eql(u8, str(x, "opt_level") orelse "", lname)) br = x;
-        }
-        const b = br orelse return refuse(res, "compile configurations differ between reports");
+        const b = findResult(rounds[0][0], tname, lname) orelse return refuse(res, "compile configurations differ between reports");
         const scope = try std.fmt.allocPrint(gpa, "{s}/{s}", .{ tname, lname });
 
         if (contains(policy.compile_levels, lname)) {
-            const bm = num(b, "e2e_median_ns") orelse return refuse(res, "result without e2e_median_ns");
-            const cm = num(cr, "e2e_median_ns") orelse return refuse(res, "result without e2e_median_ns");
-            const thr = @max(policy.compile_slowdown, policy.compile_spread_factor * @max(relSpread(b), relSpread(cr)));
-            const dt = cm / bm - 1.0;
-            if (dt > thr) {
-                try res.findings.append(gpa, .{ .verdict = .fail, .what = "compile-time", .scope = scope, .name = "", .change = dt, .threshold = thr });
+            var slower_all = true;
+            var warn_all = policy.compile_warn > 0;
+            var faster_all = true;
+            var least_slow: f64 = std.math.inf(f64);
+            var least_fast: f64 = -std.math.inf(f64);
+            var thr_used: f64 = 0;
+            for (rounds) |p| {
+                const rb = findResult(p[0], tname, lname) orelse return refuse(res, "compile configurations differ between reports");
+                const rc = findResult(p[1], tname, lname) orelse return refuse(res, "compile configurations differ between reports");
+                const bm = num(rb, "e2e_median_ns") orelse return refuse(res, "result without e2e_median_ns");
+                const cm = num(rc, "e2e_median_ns") orelse return refuse(res, "result without e2e_median_ns");
+                const thr = @max(policy.compile_slowdown, policy.compile_spread_factor * @max(relSpread(rb), relSpread(rc)));
+                thr_used = @max(thr_used, thr);
+                const dt = cm / bm - 1.0;
+                if (!(dt > thr)) slower_all = false;
+                if (!(dt > policy.compile_warn)) warn_all = false;
+                if (!(dt < -thr)) faster_all = false;
+                least_slow = @min(least_slow, dt);
+                least_fast = @max(least_fast, dt);
+            }
+            if (slower_all) {
+                try res.findings.append(gpa, .{ .verdict = .fail, .what = "compile-time", .scope = scope, .name = "", .change = least_slow, .threshold = thr_used });
                 res.failed = true;
-            } else if (policy.compile_warn > 0 and dt > policy.compile_warn) {
-                try res.findings.append(gpa, .{ .verdict = .warn, .what = "compile-time", .scope = scope, .name = "", .change = dt, .threshold = policy.compile_warn });
-            } else if (dt < -thr) {
-                try res.findings.append(gpa, .{ .verdict = .faster, .what = "compile-time", .scope = scope, .name = "", .change = dt, .threshold = thr });
+            } else if (warn_all) {
+                try res.findings.append(gpa, .{ .verdict = .warn, .what = "compile-time", .scope = scope, .name = "", .change = least_slow, .threshold = policy.compile_warn });
+            } else if (faster_all) {
+                try res.findings.append(gpa, .{ .verdict = .faster, .what = "compile-time", .scope = scope, .name = "", .change = least_fast, .threshold = thr_used });
             }
         }
         const bh = num(b, "peak_heap_bytes") orelse return refuse(res, "result without peak_heap_bytes");
@@ -376,7 +399,7 @@ pub fn main(init: std.process.Init) !u8 {
     var calibrate_mode = false;
     var checkpoint = false;
     var rt_pairs: std.ArrayList([2][]const u8) = .empty;
-    var ct_pair: ?[2][]const u8 = null;
+    var ct_pairs: std.ArrayList([2][]const u8) = .empty;
     var ai: usize = 1;
     while (ai < args.len) : (ai += 1) {
         const a = args[ai];
@@ -402,13 +425,13 @@ pub fn main(init: std.process.Init) !u8 {
         } else if (std.mem.eql(u8, a, "--runtime")) {
             try rt_pairs.append(arena, splitPair(v) orelse return usage());
         } else if (std.mem.eql(u8, a, "--compile")) {
-            ct_pair = splitPair(v) orelse return usage();
+            try ct_pairs.append(arena, splitPair(v) orelse return usage());
         } else return usage();
     }
     if (calibrate_mode) {
         var rounds: std.ArrayList([2]Json) = .empty;
         for (rt_pairs.items) |p| try rounds.append(arena, .{ try readJson(arena, io, p[0]), try readJson(arena, io, p[1]) });
-        const cp: ?[2]Json = if (ct_pair) |p| .{ try readJson(arena, io, p[0]), try readJson(arena, io, p[1]) } else null;
+        const cp: ?[2]Json = if (ct_pairs.items.len > 0) .{ try readJson(arena, io, ct_pairs.items[0][0]), try readJson(arena, io, ct_pairs.items[0][1]) } else null;
         var buf: [4096]u8 = undefined;
         var fw: std.Io.File.Writer = .init(.stdout(), io, &buf);
         calibrate(arena, rounds.items, cp, &fw.interface) catch |e| {
@@ -420,7 +443,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     const pp = policy_path orelse return usage();
     const pname = profile orelse return usage();
-    if (rt_pairs.items.len == 0 and ct_pair == null) return usage();
+    if (rt_pairs.items.len == 0 and ct_pairs.items.len == 0) return usage();
 
     const pdoc = try readJson(arena, io, pp);
     const profiles = field(pdoc, "profiles") orelse {
@@ -450,17 +473,17 @@ pub fn main(init: std.process.Init) !u8 {
         },
         else => return e,
     };
-    if (ct_pair) |p| {
-        evaluateCompile(arena, policy, try readJson(arena, io, p[0]), try readJson(arena, io, p[1]), &res) catch |e| switch (e) {
-            error.Refused => {
-                std.debug.print("perf-gate: compile comparison refused: {s}\n", .{res.refusal.?});
-                return 2;
-            },
-            else => return e,
-        };
-    }
+    var compile_rounds: std.ArrayList([2]Json) = .empty;
+    for (ct_pairs.items) |p| try compile_rounds.append(arena, .{ try readJson(arena, io, p[0]), try readJson(arena, io, p[1]) });
+    evaluateCompile(arena, policy, compile_rounds.items, &res) catch |e| switch (e) {
+        error.Refused => {
+            std.debug.print("perf-gate: compile comparison refused: {s}\n", .{res.refusal.?});
+            return 2;
+        },
+        else => return e,
+    };
 
-    std.debug.print("perf-gate ({s}, {d} runtime round(s){s})\n", .{ pname, rounds.items.len, if (ct_pair != null) ", compile" else "" });
+    std.debug.print("perf-gate ({s}, {d} runtime round(s), {d} compile round(s))\n", .{ pname, rounds.items.len, ct_pairs.items.len });
     for (res.findings.items) |f| {
         std.debug.print("  {s:<7} {s:<12} {s:<34} {s:<12} {s}{d:>6.1}%  (threshold {d:.1}%)\n", .{ @tagName(f.verdict), f.what, f.scope, f.name, if (f.change < 0) "-" else "+", @abs(f.change) * 100, f.threshold * 100 });
     }
@@ -469,7 +492,7 @@ pub fn main(init: std.process.Init) !u8 {
 }
 
 fn usage() u8 {
-    std.debug.print("usage: perf-gate --policy FILE --profile NAME --runtime BASE:CUR [--runtime ...] [--compile BASE:CUR] [--report-only] [--checkpoint]\n       perf-gate --calibrate --runtime BASE:CUR (x3 or more, self-vs-self) [--compile BASE:CUR]\n", .{});
+    std.debug.print("usage: perf-gate --policy FILE --profile NAME --runtime BASE:CUR [--runtime ...] [--compile BASE:CUR ...] [--report-only] [--checkpoint]\n       perf-gate --calibrate --runtime BASE:CUR (x3 or more, self-vs-self) [--compile BASE:CUR]\n", .{});
     return 2;
 }
 
@@ -625,7 +648,7 @@ test "P5.2 perf-gate compile: time on gated levels, heap everywhere, size where 
         .{ "oz", 1000, 990, 1010, 1000, 1010 }, // +1% code over 0.5%: fail
     });
     var res: Result = .{};
-    try evaluateCompile(a, test_policy, b, c, &res);
+    try evaluateCompile(a, test_policy, &.{.{ b, c }}, &res);
     try testing.expect(res.failed);
     try testing.expect(has(res, .fail, "compile-time", "t/o1", ""));
     try testing.expect(!has(res, .fail, "compile-time", "t/o2", ""));
@@ -638,13 +661,22 @@ test "P5.2 perf-gate compile: time on gated levels, heap everywhere, size where 
     // A 20% min..max spread gives 10% threshold: +4% is noise.
     const b_w = try ctReport(a, &.{ .{ "o1", 1000, 900, 1080, 1000, 1000 }, .{ "o2", 1000, 990, 1010, 1000, 1000 }, .{ "o3", 1000, 990, 1010, 1000, 1000 }, .{ "oz", 1000, 990, 1010, 1000, 1000 } });
     res = .{};
-    try evaluateCompile(a, test_policy, b_w, c, &res);
+    try evaluateCompile(a, test_policy, &.{.{ b_w, c }}, &res);
     try testing.expect(!has(res, .fail, "compile-time", "t/o1", ""));
+
+    // Two rounds: a slowdown counts only when both show it; heap and code size are exact counters.
+    res = .{};
+    try evaluateCompile(a, test_policy, &.{ .{ b, c }, .{ b, c } }, &res);
+    try testing.expect(has(res, .fail, "compile-time", "t/o1", ""));
+    res = .{};
+    try evaluateCompile(a, test_policy, &.{ .{ b, c }, .{ b, b } }, &res);
+    try testing.expect(!has(res, .fail, "compile-time", "t/o1", "") and !has(res, .warn, "compile-time", "t/o1", ""));
+    try testing.expect(res.failed and has(res, .fail, "heap", "t/o2", "") and has(res, .fail, "code-size", "t/oz", ""));
 
     // Mismatched configuration sets are refused.
     const c_less = try ctReport(a, &.{.{ "o9", 1000, 990, 1010, 1000, 1000 }});
     res = .{};
-    try testing.expectError(error.Refused, evaluateCompile(a, test_policy, b, c_less, &res));
+    try testing.expectError(error.Refused, evaluateCompile(a, test_policy, &.{.{ b, c_less }}, &res));
 }
 
 test "P5.2 perf-gate: the CLI entry point compiles" {
