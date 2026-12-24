@@ -301,9 +301,12 @@ pub const AArch64Op = enum(u16) {
     /// `[def, use n, use m, use a]`: `madd rd, n, m, a` (`n * m + a`).
     madd64,
     // M05P/P3.1 (produced by `mir/branch_fuse`): select with its compare folded in:
-    // [def, use t, use f, imm compare op (cmp_set*/cmp_set_imm*), <compare operands>].
+    // [def, use t, use f, imm compare op (cmp_set*/cmp_set_imm*), <compare operands>];
+    // the compare may be `fcmp_set*` too.
     csel_cmp32,
     csel_cmp64,
+    fcsel_cmp32,
+    fcsel_cmp64,
     // M05P/P4.3 follow-up: shift by a constant in-range amount, `LSL/LSR/ASR #n` (UBFM/SBFM).
     // [def, use src, imm ShiftImmKind, imm amount, imm is64]. No range check, so no trap.
     shift_imm,

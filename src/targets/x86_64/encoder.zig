@@ -753,6 +753,10 @@ pub const X64Buffer = struct {
     pub fn mulFp(self: *X64Buffer, fw: FpWidth, dst: abi.Xmm, src: abi.Xmm) !void {
         try self.emitSseScalar(fw, 0x59, dst, src);
     }
+    /// `minss/minsd dst, src` or `maxss/maxsd`: `src` when the operands are equal or unordered.
+    pub fn minMaxFp(self: *X64Buffer, fw: FpWidth, max: bool, dst: abi.Xmm, src: abi.Xmm) !void {
+        try self.emitSseScalar(fw, if (max) 0x5f else 0x5d, dst, src);
+    }
     pub fn divFp(self: *X64Buffer, fw: FpWidth, dst: abi.Xmm, src: abi.Xmm) !void {
         try self.emitSseScalar(fw, 0x5e, dst, src);
     }
@@ -2038,4 +2042,22 @@ test "imul with an immediate" {
     try xb.imulImm(.w32, .r10, .r9, 1000); // 45 69 d1 e8 03 00 00
     try xb.imulImm(.w64, .rax, .r8, -129); // 49 69 c0 7f ff ff ff
     try std.testing.expectEqualSlices(u8, &.{ 0x48, 0x6b, 0xfe, 0x0d, 0x45, 0x69, 0xd1, 0xe8, 0x03, 0, 0, 0x49, 0x69, 0xc0, 0x7f, 0xff, 0xff, 0xff }, xb.bytes.items);
+}
+
+test "scalar min/max and lane packing match clang" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.minMaxFp(.f32, false, .xmm1, .xmm9); // minss
+    try xb.minMaxFp(.f32, true, .xmm8, .xmm2); // maxss
+    try xb.minMaxFp(.f64, false, .xmm1, .xmm2); // minsd
+    try xb.minMaxFp(.f64, true, .xmm9, .xmm10); // maxsd
+    try xb.sse66(null, 0x67, .xmm1, .xmm9); // packuswb
+    try xb.sse66(null, 0x6b, .xmm8, .xmm2); // packssdw
+    xb.vex128 = true;
+    try xb.sse66(null, 0x67, .xmm1, .xmm9);
+    try xb.minMaxFp(.f64, true, .xmm1, .xmm2);
+    try std.testing.expectEqualSlices(u8, &.{
+        0xf3, 0x41, 0x0f, 0x5d, 0xc9, 0xf3, 0x44, 0x0f, 0x5f, 0xc2, 0xf2, 0x0f, 0x5d, 0xca, 0xf2, 0x45, 0x0f, 0x5f, 0xca,
+        0x66, 0x41, 0x0f, 0x67, 0xc9, 0x66, 0x44, 0x0f, 0x6b, 0xc2, 0xc4, 0xc1, 0x71, 0x67, 0xc9, 0xc5, 0xf3, 0x5f, 0xca,
+    }, xb.bytes.items);
 }

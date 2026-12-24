@@ -319,6 +319,12 @@ fn emitCompare(cb: *encoder.CodeBuffer, aop: selector.AArch64Op, ops: []const mi
                 try encoder.cmpImmSh(w, ops[0].kind.reg.preg, imm12, sh));
             return @fromBackingInt(@intCast(@as(u4, @intCast(ops[4].kind.imm_u64))));
         },
+        // The conditions of `fcmp_set*` are false on unordered operands exactly when the HIR
+        // compare is, and so are their inversions the other way round (`mi`/`pl`, `ls`/`hi`, ...).
+        .fcmp_set32, .fcmp_set64 => {
+            _ = try cb.emit(try encoder.fcmp(if (aop == .fcmp_set64) .d64 else .s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg));
+            return @fromBackingInt(@intCast(@as(u4, @intCast(ops[2].kind.imm_u64))));
+        },
         else => return error.UnsupportedOpcode,
     }
 }
@@ -848,6 +854,11 @@ fn emitTargetOp(
             const cmp_op: selector.AArch64Op = @fromBackingInt(@intCast(ops[3].kind.imm_u64));
             const cond = try emitCompare(cb, cmp_op, ops[4..]);
             _ = try cb.emit(try encoder.csel(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, cond));
+        },
+        .fcsel_cmp32, .fcsel_cmp64 => {
+            const cmp_op: selector.AArch64Op = @fromBackingInt(@intCast(ops[3].kind.imm_u64));
+            const cond = try emitCompare(cb, cmp_op, ops[4..]);
+            _ = try cb.emit(try encoder.fcsel(if (aop == .fcsel_cmp64) .d64 else .s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, cond));
         },
         .csel32, .csel64 => {
             const w: encoder.Width = if (aop == .csel64) .x64 else .w32;

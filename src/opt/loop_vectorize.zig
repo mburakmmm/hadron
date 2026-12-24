@@ -30,6 +30,8 @@
 //!   iterations per vector: 32-bit values are one 128-bit vector, 64-bit values one 256-bit vector or
 //!   two 128-bit ones. Reductions, lane masks and the induction variable as data are not combined
 //!   with it;
+//! - P6.R11: integer bodies with values of different widths and loads of all elements of 2 to 4
+//!   interleaved channels are classified and emitted by `loop_vec_int.zig`;
 //! - other floating-point reductions (`fadd`, `fmul`, ...) are never reassociated (HIR §8 strict
 //!   left fold) and are rejected; `fminnum`/`fmaxnum` have no vector lowering and are rejected;
 //! - trapping operations, calls, atomics, volatile accesses and IV-as-data uses are rejected.
@@ -46,6 +48,7 @@ const alias_mod = @import("alias.zig");
 const loops_mod = @import("loops.zig");
 const budget_mod = @import("budget.zig");
 const va = @import("vec_analysis.zig");
+const int_mod = @import("loop_vec_int.zig");
 const if_convert_mod = @import("if_convert.zig");
 const effects_mod = @import("effects.zig");
 const fp_canon = @import("../target/fp_canon.zig");
@@ -149,7 +152,7 @@ const Induction = struct {
 };
 
 /// Reduction operators whose result is independent of the grouping (exact regrouping).
-const RedOp = enum {
+pub const RedOp = enum {
     add,
     mul,
     bit_and,
@@ -180,7 +183,7 @@ const RedOp = enum {
         };
     }
 
-    fn isIntMinMax(self: RedOp) bool {
+    pub fn isIntMinMax(self: RedOp) bool {
         return switch (self) {
             .min_s, .min_u, .max_s, .max_u => true,
             else => false,
@@ -226,7 +229,7 @@ const RedOp = enum {
         };
     }
 
-    fn costClass(self: RedOp) cost_mod.VecOpClass {
+    pub fn costClass(self: RedOp) cost_mod.VecOpClass {
         return switch (self) {
             .add, .bit_and, .bit_or, .bit_xor => .int_alu,
             .mul => .int_mul,
@@ -265,7 +268,7 @@ const RedOp = enum {
     }
 };
 
-const Reduction = struct {
+pub const Reduction = struct {
     param_idx: usize,
     param: ids.ValueId,
     op: RedOp,
@@ -283,6 +286,8 @@ const Reduction = struct {
     cond_mask: ids.ValueId = .invalid,
     cond_true: bool = true,
     wide: ?Wide = null,
+    /// `Plan.int`: accumulator with lanes narrower than the type (min/max of values that fit them).
+    acc: ?struct { bits: u16, signed: bool, ty: ids.TypeId, op: RedOp } = null,
 };
 
 /// P6.R5 widening `add` reduction: `other` is the extension of a narrow element, or of the full
@@ -302,7 +307,7 @@ const Wide = struct {
 };
 
 /// `op(a, b)` for reduction `op`; vectors when `vlanes` is set (lane masks for integer min/max).
-fn emitCombine(bld: *va.Builder, op: RedOp, a: Operand, b: Operand, ty: ids.TypeId, vlanes: ?u32) Error!ids.ValueId {
+pub fn emitCombine(bld: *va.Builder, op: RedOp, a: Operand, b: Operand, ty: ids.TypeId, vlanes: ?u32) Error!ids.ValueId {
     if (!op.isIntMinMax()) return bld.binop(op.opcode(), a, b, ty);
     const mask_ty = if (vlanes) |n| try bld.mod.types.internVec(n, types.TypePool.bool_id) else types.TypePool.bool_id;
     const c = try bld.binop(op.compare(), a, b, mask_ty);
@@ -313,6 +318,7 @@ const IndexOff = struct {
     offset: i64 = 0,
     base_off: ?ids.ValueId = null,
     reverse: bool = false,
+    stride: u8 = 1,
 };
 
 const IvConv = struct {
@@ -377,13 +383,15 @@ fn noteDirectIvUse(
 
 const OpCost = struct { class: cost_mod.VecOpClass, is_float: bool, bits: u16 = 0 };
 
-const Access = struct {
+pub const Access = struct {
     inst: ids.InstId,
     is_store: bool,
     base: ids.ValueId,
     offset: i64,
     base_off: ?ids.ValueId = null,
     reverse: bool = false,
+    /// Elements between two iterations; above 1 for loads of `Plan.int` only.
+    stride: u8 = 1,
     elem_ty: ids.TypeId,
     size: u64,
     pos: u32,
@@ -393,13 +401,13 @@ const Access = struct {
     /// The loop touches the same bytes through both accesses.
     fn sameRange(a: Access, b: Access) bool {
         const same_off = if (a.base_off) |x| (if (b.base_off) |y| ids.ValueId.eql(x, y) else false) else b.base_off == null;
-        return ids.ValueId.eql(a.base, b.base) and same_off and a.offset == b.offset and a.size == b.size;
+        return ids.ValueId.eql(a.base, b.base) and same_off and a.offset == b.offset and a.size == b.size and a.stride == b.stride;
     }
 };
 
 const GuardPair = struct { a: u32, b: u32 };
 
-const Plan = struct {
+pub const Plan = struct {
     header: ids.BlockId,
     body: ids.BlockId,
     pre: ids.BlockId,
@@ -413,7 +421,7 @@ const Plan = struct {
     /// `ptrindex` address instructions -> access address info.
     /// Extensions and products that are part of a widening reduction.
     wide_insts: std.AutoHashMapUnmanaged(u32, void) = .empty,
-    addr_info: std.AutoHashMapUnmanaged(u32, struct { base: ids.ValueId, offset: i64, base_off: ?ids.ValueId = null, reverse: bool = false, elem_ty: ids.TypeId }) = .empty,
+    addr_info: std.AutoHashMapUnmanaged(u32, struct { base: ids.ValueId, offset: i64, base_off: ?ids.ValueId = null, reverse: bool = false, stride: u8 = 1, elem_ty: ids.TypeId }) = .empty,
     /// Set when `plan.iv.param` is used directly as fixed-width lane data.
     iv_direct_ty: ?ids.TypeId = null,
     /// `sext`/`zext`/`trunc` instructions converting `plan.iv.param` into lane data.
@@ -426,6 +434,8 @@ const Plan = struct {
     mixed: bool = false,
     /// `mixed`: vectors holding the lanes of one 64-bit value (1 or 2).
     parts64: u32 = 1,
+    /// Integer values of different widths, or strided loads (`loop_vec_int.zig`).
+    int: ?int_mod.IntPlan = null,
     /// Interleave count chosen for this loop (1 = no interleaving).
     ic: u32 = 1,
     /// Dependences allow every store of an interleaved trip to run after all its copies.
@@ -439,6 +449,7 @@ const Plan = struct {
         self.addr_info.deinit(allocator);
         self.iv_convs.deinit(allocator);
         self.wide_insts.deinit(allocator);
+        if (self.int) |*ip| ip.deinit(allocator);
     }
 
     /// Records an element width of the body; false when it does not go with the previous ones.
@@ -470,7 +481,12 @@ const Plan = struct {
 
     /// Lanes of the accumulator vector of `r`.
     fn accLanes(self: *const Plan, r: Reduction) u32 {
+        if (self.int != null) return 128 / @as(u32, if (r.acc) |a| a.bits else r.elem.bits);
         return if (r.wide) |w| self.vf * w.bits / r.elem.bits else self.vf;
+    }
+
+    fn accVec(self: *const Plan, pool: *types.TypePool, r: Reduction) Error!ids.TypeId {
+        return pool.internVec(self.accLanes(r), if (r.acc) |a| a.ty else r.elem.ty);
     }
 };
 
@@ -503,7 +519,7 @@ fn inBlock(func: *const module_mod.Function, v: ids.ValueId, bid: ids.BlockId) b
     };
 }
 
-fn definedInLoop(func: *const module_mod.Function, v: ids.ValueId, h: ids.BlockId, b: ids.BlockId) bool {
+pub fn definedInLoop(func: *const module_mod.Function, v: ids.ValueId, h: ids.BlockId, b: ids.BlockId) bool {
     return inBlock(func, v, h) or inBlock(func, v, b);
 }
 
@@ -511,7 +527,7 @@ fn isUnitConst(func: *const module_mod.Function, op: Operand) bool {
     return (va.constIntOperand(func, op) orelse return false) == 1;
 }
 
-const Ctx = struct {
+pub const Ctx = struct {
     allocator: std.mem.Allocator,
     mod: *module_mod.Module,
     func: *module_mod.Function,
@@ -878,6 +894,15 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 ivConvLegal(&mod.types, ctx.target, plan.iv.ty, plan.iv.signed, null, plan.iv.ty)) continue;
             return .iv_used_as_data;
         }
+        if ((op == .mul or op == .shl) and ids.TypeId.eql(plan.iv.ty, types.TypePool.isize_id)) {
+            var ms: [4]Operand = undefined;
+            const mops = va.instOps(func, site.inst, &ms) orelse return .iv_used_as_data;
+            const c = va.constIntOperand(func, mops[1 - site.slot]) orelse return .iv_used_as_data;
+            if (c < 1 or c > 4 or (op == .shl and (c > 2 or site.slot != 0))) return .iv_used_as_data;
+            const stride: u8 = if (op == .shl) @as(u8, 1) << @intCast(c) else @intCast(c);
+            if (stride == 1 or !try noteStride(ctx, plan, site.inst, .{ .stride = stride })) return .iv_used_as_data;
+            continue;
+        }
         if (op == .sext or op == .zext or op == .trunc) {
             if (!ids.BlockId.eql(func.insts.items[site.inst.toIndex().?].block, b)) return .iv_used_as_data;
             const dst_ty = func.insts.items[site.inst.toIndex().?].ty;
@@ -889,6 +914,120 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         return .iv_used_as_data;
     }
 
+    var use_int = false;
+    for (b_insts) |iid| {
+        const ii: u32 = @intCast(iid.toIndex().?);
+        if (!func.insts.items[ii].alive) continue;
+        if (plan.index_off.get(ii)) |x| use_int = use_int or x.stride != 1;
+        const op = va.opcodeOf(func, iid) orelse continue;
+        if (plan.wide_insts.contains(ii) or (op != .zext and op != .sext and op != .trunc)) continue;
+        var es: [4]Operand = undefined;
+        const eops = va.instOps(func, iid, &es) orelse continue;
+        if (eops[0] == .value and !ids.ValueId.eql(eops[0].value, plan.iv.param)) use_int = true;
+    }
+    // Vector operations per trip.
+    var n_ops: u32 = 0;
+    if (try (if (use_int) int_mod.analyze(ctx, plan, &n_ops) else analyzeLanes(ctx, plan, &n_ops))) |why| return why;
+    const vf = plan.vf;
+
+    // Constant trip count shorter than one vector iteration.
+    const init_op = pre_args[plan.iv.param_idx];
+    if (va.constIntOperand(func, init_op)) |ic| {
+        if (va.constIntOperand(func, plan.iv.bound)) |nc| {
+            const trip: i128 = @as(i128, nc) - @as(i128, ic);
+            if (trip < vf) return .trip_count_too_small;
+        }
+    }
+    plan.ic = @max(1, @min(ctx.opts.interleave, 4));
+    if (plan.ic > 2 and ctx.opts.wide_interleave_max_ops != 0 and n_ops > ctx.opts.wide_interleave_max_ops) plan.ic = 2;
+    if (plan.ic > 2 and ctx.opts.wide_interleave_addr_regs != 0) {
+        var streams: u32 = 0;
+        for (plan.accesses.items, 0..) |a, ai| {
+            const first = for (plan.accesses.items[0..ai]) |p| {
+                if (ids.ValueId.eql(p.base, a.base)) break false;
+            } else true;
+            if (first) streams += 1;
+        }
+        if (streams * plan.ic > ctx.opts.wide_interleave_addr_regs) plan.ic = 2;
+    }
+    if (va.constIntOperand(func, init_op)) |ic| {
+        if (va.constIntOperand(func, plan.iv.bound)) |nc| {
+            // A constant trip count shorter than one interleaved trip keeps a single copy.
+            if (@as(i128, nc) - @as(i128, ic) < @as(i128, vf) * plan.ic) plan.ic = 1;
+        }
+    }
+
+    // Dependence analysis over every pair with at least one store.
+    const accs = plan.accesses.items;
+    for (accs, 0..) |x, xi| {
+        for (accs[xi + 1 ..], xi + 1..) |y, yi| {
+            if (!x.is_store and !y.is_store) continue;
+            // x precedes y in body order.
+            var same_base = ids.ValueId.eql(x.base, y.base);
+            const strided = x.stride != 1 or y.stride != 1;
+            if (strided and same_base) return .dependence_distance;
+            const ox = x.offset;
+            var oy = y.offset;
+            if (!same_base) {
+                const lx = ctx.aa.resolveLocation(mod, func, x.base, null);
+                const ly = ctx.aa.resolveLocation(mod, func, y.base, null);
+                if (!strided and lx.base.isKnownDistinctObject() and lx.base.eql(ly.base) and lx.offset != null and ly.offset != null and x.size == y.size) {
+                    const diff: i128 = @as(i128, ly.offset.?) - @as(i128, lx.offset.?);
+                    if (@rem(diff, @as(i128, x.size)) == 0) {
+                        const de = std.math.cast(i64, @divExact(diff, @as(i128, x.size))) orelse return .dependence_distance;
+                        oy = std.math.add(i64, oy, de) catch return .dependence_distance;
+                        same_base = true;
+                    }
+                }
+                if (!same_base) {
+                    switch (ctx.aa.alias(lx, ly)) {
+                        .no_alias => continue,
+                        else => {
+                            if (x.reverse or y.reverse) return .alias_unproven;
+                            if (try plan.addGuard(ctx, xi, yi)) |rej| return rej;
+                            continue;
+                        },
+                    }
+                }
+            }
+            if (x.reverse != y.reverse) return .dependence_distance;
+            const same_bo = (x.base_off == null and y.base_off == null) or
+                (x.base_off != null and y.base_off != null and ids.ValueId.eql(x.base_off.?, y.base_off.?));
+            if (!same_bo) {
+                // Two rows of one matrix: the distance is known at run time only.
+                if (x.reverse) return .dependence_distance;
+                if (try plan.addGuard(ctx, xi, yi)) |rej| return rej;
+                continue;
+            }
+            if (x.size != y.size) return .mixed_size_same_base;
+            // Element e is touched by x at iteration e-ox and by y at e-oy. Within one vector chunk
+            // all lanes of x execute before y, so a dependence with y's iteration strictly earlier
+            // (delta = ox - oy < 0) and closer than VF would be reordered.
+            const delta: i128 = @as(i128, ox) - @as(i128, oy);
+            if (delta < 0 and -delta < vf) return .dependence_distance;
+            // Moving stores behind all interleaved copies: a load must not read an element that a
+            // store of the same or an earlier copy writes before it.
+            if (x.is_store != y.is_store) {
+                const st = if (x.is_store) ox else oy;
+                const ld = if (x.is_store) oy else ox;
+                var d: i128 = if (x.is_store) 0 else 1;
+                while (d < plan.ic) : (d += 1) {
+                    if (@abs(d * vf + @as(i128, ld) - @as(i128, st)) < vf) plan.sink_stores = false;
+                }
+            }
+        }
+    }
+    if (plan.guards.items.len > 0 and !ids.TypeId.eql(plan.iv.ty, types.TypePool.isize_id)) return .alias_unproven;
+    return null;
+}
+
+/// Classifies a body whose lanes all have one width (or two, `Plan.mixed`) and weighs its cost.
+fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
+    const func = ctx.func;
+    const mod = ctx.mod;
+    const h = plan.header;
+    const b = plan.body;
+    const b_insts = func.blocks.items[b.toIndex().?].insts.items;
     // Body classification.
     var varying: std.AutoHashMapUnmanaged(u32, void) = .empty;
     defer varying.deinit(ctx.allocator);
@@ -930,60 +1069,20 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         switch (op) {
             .const_op => continue,
             .ptrindex, .ptradd => {
-                if (ops.len != 2 or ops[0] != .value or ops[1] != .value) return .non_affine_address;
-                if (definedInLoop(func, ops[0].value, h, b)) return .non_affine_address;
-                const idx = ops[1].value;
-                const ioff: IndexOff = if (ids.ValueId.eql(idx, plan.iv.param))
-                    .{}
-                else blk: {
-                    const di = va.defInst(func, idx) orelse return .non_affine_address;
-                    break :blk plan.index_off.get(@intCast(di.toIndex().?)) orelse return .non_affine_address;
-                };
-                var elem_ty = func.insts.items[ii].ty;
-                for (ctx.ud.usesOf(results[0])) |site| {
-                    const uop = va.opcodeOf(func, site.inst) orelse return .non_affine_address;
-                    if ((uop != .load and uop != .store) or site.slot != 0) return .non_affine_address;
-                    if (op == .ptradd) {
-                        elem_ty = accessType(func, site.inst) orelse return .non_affine_address;
-                        if ((va.elemSize(mod, ctx.target, elem_ty) orelse return .non_affine_address) != 1) return .non_affine_address;
-                    }
-                }
-                try plan.addr_info.put(ctx.allocator, ii, .{ .base = ops[0].value, .offset = ioff.offset, .base_off = ioff.base_off, .reverse = ioff.reverse, .elem_ty = elem_ty });
+                if (try noteAddress(ctx, plan, iid, ops)) |why| return why;
                 num_addr += 1;
             },
             .load, .store => {
-                const ma = va.memAlign(func, iid);
-                if (ma.is_volatile) return .volatile_access;
-                if (ops[0] != .value) return .non_affine_address;
-                const ai = va.defInst(func, ops[0].value) orelse return .non_affine_address;
-                const info = plan.addr_info.get(@intCast(ai.toIndex().?)) orelse return .non_affine_address;
-                if (info.reverse and op == .store) return .non_affine_address;
-                const val_ty = if (op == .load) func.insts.items[ii].ty else blk: {
-                    if (ops[1] != .value) return .unsupported_inst;
-                    if (ids.ValueId.eql(ops[1].value, plan.iv.param)) {
-                        if (try noteDirectIvUse(&mod.types, ctx.target, plan, &elem_bits, &classes, ctx.allocator)) |rej| return rej;
-                    }
-                    break :blk va.valueType(func, ops[1].value);
-                };
-                if (!ids.TypeId.eql(val_ty, info.elem_ty)) return .non_affine_address;
-                const ei = va.elemInfo(&mod.types, ctx.target, val_ty) orelse return .unsupported_inst;
-                if (!plan.noteBits(&elem_bits, ei.bits)) return .mixed_element_width;
-                const sz = va.elemSize(mod, ctx.target, val_ty) orelse return .unsupported_inst;
-                try plan.accesses.append(ctx.allocator, .{
-                    .inst = iid,
-                    .is_store = op == .store,
-                    .base = info.base,
-                    .offset = info.offset,
-                    .base_off = info.base_off,
-                    .reverse = info.reverse,
-                    .elem_ty = val_ty,
-                    .size = sz,
-                    .pos = @intCast(pos),
-                    .mem = ma,
-                    .addr_res_ty = va.valueType(func, ops[0].value),
-                });
-                try classes.append(ctx.allocator, .{ .class = if (op == .load) .load else .store, .is_float = ei.is_float, .bits = ei.bits });
-                if (info.reverse) num_reverse += 1;
+                if (op == .store and ops[1] == .value and ids.ValueId.eql(ops[1].value, plan.iv.param)) {
+                    if (try noteDirectIvUse(&mod.types, ctx.target, plan, &elem_bits, &classes, ctx.allocator)) |rej| return rej;
+                }
+                var bits: u16 = 0;
+                if (try noteAccess(ctx, plan, iid, ops, @intCast(pos), &bits)) |why| return why;
+                if (!plan.noteBits(&elem_bits, bits)) return .mixed_element_width;
+                const acc = plan.accesses.items[plan.accesses.items.len - 1];
+                const is_float = va.elemInfo(&mod.types, ctx.target, acc.elem_ty).?.is_float;
+                try classes.append(ctx.allocator, .{ .class = if (op == .load) .load else .store, .is_float = is_float, .bits = bits });
+                if (acc.reverse) num_reverse += 1;
                 if (op == .load) try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
             },
             .sext, .zext, .trunc => {
@@ -1183,98 +1282,114 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     };
     vec_cost += num_addr * s.alu_cost + num_reverse * rev_cost + 4 * s.alu_cost + s.branch_cost;
     if (vec_cost >= scalar_cost * vf) return .unprofitable;
+    n_ops.* = @intCast(classes.items.len);
+    return null;
+}
 
-    // Constant trip count shorter than one vector iteration.
-    const init_op = pre_args[plan.iv.param_idx];
-    if (va.constIntOperand(func, init_op)) |ic| {
-        if (va.constIntOperand(func, plan.iv.bound)) |nc| {
-            const trip: i128 = @as(i128, nc) - @as(i128, ic);
-            if (trip < vf) return .trip_count_too_small;
+/// Records the index values computed from `%v` = `stride * iv + off.offset (+ off.base_off)`, which
+/// must be used as indices only.
+fn noteStride(ctx: *Ctx, plan: *Plan, def: ids.InstId, off: IndexOff) Error!bool {
+    const func = ctx.func;
+    if (!ids.BlockId.eql(func.insts.items[def.toIndex().?].block, plan.body)) return false;
+    const res = func.instResults(def).?[0];
+    if (ctx.ud.useCount(res) == 0) return false;
+    try plan.index_off.put(ctx.allocator, @intCast(def.toIndex().?), off);
+    for (ctx.ud.usesOf(res)) |site| {
+        const op = va.opcodeOf(func, site.inst) orelse return false;
+        if (isAddrOp(op) and site.slot == 1) continue;
+        if (op != .add and !(op == .sub and site.slot == 0)) return false;
+        var os: [4]Operand = undefined;
+        const ops = va.instOps(func, site.inst, &os) orelse return false;
+        const other = ops[1 - site.slot];
+        var next = off;
+        if (va.constIntOperand(func, other)) |c| {
+            const d = if (op == .add) c else std.math.negate(c) catch return false;
+            next.offset = std.math.add(i64, off.offset, d) catch return false;
+        } else {
+            if (op == .sub or other != .value or off.base_off != null or definedInLoop(func, other.value, plan.header, plan.body)) return false;
+            next.base_off = other.value;
         }
+        if (!try noteStride(ctx, plan, site.inst, next)) return false;
     }
-    plan.ic = @max(1, @min(ctx.opts.interleave, 4));
-    if (plan.ic > 2 and ctx.opts.wide_interleave_max_ops != 0 and classes.items.len > ctx.opts.wide_interleave_max_ops) plan.ic = 2;
-    if (plan.ic > 2 and ctx.opts.wide_interleave_addr_regs != 0) {
-        var streams: u32 = 0;
-        for (plan.accesses.items, 0..) |a, ai| {
-            const first = for (plan.accesses.items[0..ai]) |p| {
-                if (ids.ValueId.eql(p.base, a.base)) break false;
-            } else true;
-            if (first) streams += 1;
-        }
-        if (streams * plan.ic > ctx.opts.wide_interleave_addr_regs) plan.ic = 2;
-    }
-    if (va.constIntOperand(func, init_op)) |ic| {
-        if (va.constIntOperand(func, plan.iv.bound)) |nc| {
-            // A constant trip count shorter than one interleaved trip keeps a single copy.
-            if (@as(i128, nc) - @as(i128, ic) < @as(i128, vf) * plan.ic) plan.ic = 1;
-        }
-    }
+    return true;
+}
 
-    // Dependence analysis over every pair with at least one store.
-    const accs = plan.accesses.items;
-    for (accs, 0..) |x, xi| {
-        for (accs[xi + 1 ..], xi + 1..) |y, yi| {
-            if (!x.is_store and !y.is_store) continue;
-            // x precedes y in body order.
-            var same_base = ids.ValueId.eql(x.base, y.base);
-            const ox = x.offset;
-            var oy = y.offset;
-            if (!same_base) {
-                const lx = ctx.aa.resolveLocation(mod, func, x.base, null);
-                const ly = ctx.aa.resolveLocation(mod, func, y.base, null);
-                if (lx.base.isKnownDistinctObject() and lx.base.eql(ly.base) and lx.offset != null and ly.offset != null and x.size == y.size) {
-                    const diff: i128 = @as(i128, ly.offset.?) - @as(i128, lx.offset.?);
-                    if (@rem(diff, @as(i128, x.size)) == 0) {
-                        const de = std.math.cast(i64, @divExact(diff, @as(i128, x.size))) orelse return .dependence_distance;
-                        oy = std.math.add(i64, oy, de) catch return .dependence_distance;
-                        same_base = true;
-                    }
-                }
-                if (!same_base) {
-                    switch (ctx.aa.alias(lx, ly)) {
-                        .no_alias => continue,
-                        else => {
-                            if (x.reverse or y.reverse) return .alias_unproven;
-                            if (try plan.addGuard(ctx, xi, yi)) |rej| return rej;
-                            continue;
-                        },
-                    }
-                }
-            }
-            if (x.reverse != y.reverse) return .dependence_distance;
-            const same_bo = (x.base_off == null and y.base_off == null) or
-                (x.base_off != null and y.base_off != null and ids.ValueId.eql(x.base_off.?, y.base_off.?));
-            if (!same_bo) {
-                // Two rows of one matrix: the distance is known at run time only.
-                if (x.reverse) return .dependence_distance;
-                if (try plan.addGuard(ctx, xi, yi)) |rej| return rej;
-                continue;
-            }
-            if (x.size != y.size) return .mixed_size_same_base;
-            // Element e is touched by x at iteration e-ox and by y at e-oy. Within one vector chunk
-            // all lanes of x execute before y, so a dependence with y's iteration strictly earlier
-            // (delta = ox - oy < 0) and closer than VF would be reordered.
-            const delta: i128 = @as(i128, ox) - @as(i128, oy);
-            if (delta < 0 and -delta < vf) return .dependence_distance;
-            // Moving stores behind all interleaved copies: a load must not read an element that a
-            // store of the same or an earlier copy writes before it.
-            if (x.is_store != y.is_store) {
-                const st = if (x.is_store) ox else oy;
-                const ld = if (x.is_store) oy else ox;
-                var d: i128 = if (x.is_store) 0 else 1;
-                while (d < plan.ic) : (d += 1) {
-                    if (@abs(d * vf + @as(i128, ld) - @as(i128, st)) < vf) plan.sink_stores = false;
-                }
-            }
+/// Records the address instruction `iid` of the body in `plan.addr_info`.
+pub fn noteAddress(ctx: *Ctx, plan: *Plan, iid: ids.InstId, ops: []const Operand) Error!?Reject {
+    const func = ctx.func;
+    const ii: u32 = @intCast(iid.toIndex().?);
+    const op = va.opcodeOf(func, iid).?;
+    if (ops.len != 2 or ops[0] != .value) return .non_affine_address;
+    var elem_ty = func.insts.items[ii].ty;
+    var base = ops[0].value;
+    var ioff: IndexOff = .{};
+    if (definedInLoop(func, base, plan.header, plan.body)) {
+        // An address relative to another one of this iteration.
+        const from = plan.addr_info.get(@intCast((va.defInst(func, base) orelse return .non_affine_address).toIndex().?)) orelse return .non_affine_address;
+        if (op != .ptrindex or from.reverse or !ids.TypeId.eql(from.elem_ty, elem_ty)) return .non_affine_address;
+        ioff = .{ .offset = from.offset, .base_off = from.base_off, .stride = from.stride };
+        base = from.base;
+        if (va.constIntOperand(func, ops[1])) |c| {
+            ioff.offset = std.math.add(i64, ioff.offset, c) catch return .non_affine_address;
+        } else {
+            if (ops[1] != .value or ioff.base_off != null or definedInLoop(func, ops[1].value, plan.header, plan.body)) return .non_affine_address;
+            ioff.base_off = ops[1].value;
+        }
+    } else {
+        if (ops[1] != .value) return .non_affine_address;
+        const idx = ops[1].value;
+        if (!ids.ValueId.eql(idx, plan.iv.param)) {
+            const di = va.defInst(func, idx) orelse return .non_affine_address;
+            ioff = plan.index_off.get(@intCast(di.toIndex().?)) orelse return .non_affine_address;
         }
     }
-    if (plan.guards.items.len > 0 and !ids.TypeId.eql(plan.iv.ty, types.TypePool.isize_id)) return .alias_unproven;
+    for (ctx.ud.usesOf(func.instResults(iid).?[0])) |site| {
+        const uop = va.opcodeOf(func, site.inst) orelse return .non_affine_address;
+        if (site.slot != 0) return .non_affine_address;
+        if (op == .ptrindex and uop == .ptrindex) continue;
+        if (uop != .load and uop != .store) return .non_affine_address;
+        if (op == .ptradd) {
+            elem_ty = accessType(func, site.inst) orelse return .non_affine_address;
+            if ((va.elemSize(ctx.mod, ctx.target, elem_ty) orelse return .non_affine_address) != 1) return .non_affine_address;
+        }
+    }
+    try plan.addr_info.put(ctx.allocator, ii, .{ .base = base, .offset = ioff.offset, .base_off = ioff.base_off, .reverse = ioff.reverse, .stride = ioff.stride, .elem_ty = elem_ty });
+    return null;
+}
+
+/// Appends the load or store `iid` to `plan.accesses`; `bits` receives the width of its element.
+pub fn noteAccess(ctx: *Ctx, plan: *Plan, iid: ids.InstId, ops: []const Operand, pos: u32, bits: *u16) Error!?Reject {
+    const func = ctx.func;
+    const is_store = va.opcodeOf(func, iid).? == .store;
+    const ma = va.memAlign(func, iid);
+    if (ma.is_volatile) return .volatile_access;
+    if (ops[0] != .value) return .non_affine_address;
+    const ai = va.defInst(func, ops[0].value) orelse return .non_affine_address;
+    const info = plan.addr_info.get(@intCast(ai.toIndex().?)) orelse return .non_affine_address;
+    if (info.reverse and is_store) return .non_affine_address;
+    const val_ty = accessType(func, iid) orelse return .unsupported_inst;
+    if (!ids.TypeId.eql(val_ty, info.elem_ty)) return .non_affine_address;
+    const ei = va.elemInfo(&ctx.mod.types, ctx.target, val_ty) orelse return .unsupported_inst;
+    bits.* = ei.bits;
+    try plan.accesses.append(ctx.allocator, .{
+        .inst = iid,
+        .is_store = is_store,
+        .base = info.base,
+        .offset = info.offset,
+        .base_off = info.base_off,
+        .reverse = info.reverse,
+        .stride = info.stride,
+        .elem_ty = val_ty,
+        .size = va.elemSize(ctx.mod, ctx.target, val_ty) orelse return .unsupported_inst,
+        .pos = pos,
+        .mem = ma,
+        .addr_res_ty = va.valueType(func, ops[0].value),
+    });
     return null;
 }
 
 /// Type of the value a `load` or `store` transfers.
-fn accessType(func: *const module_mod.Function, iid: ids.InstId) ?ids.TypeId {
+pub fn accessType(func: *const module_mod.Function, iid: ids.InstId) ?ids.TypeId {
     if (va.opcodeOf(func, iid) == .load) return func.insts.items[iid.toIndex().?].ty;
     var os: [4]Operand = undefined;
     const ops = va.instOps(func, iid, &os) orelse return null;
@@ -1374,7 +1489,7 @@ fn wideTerm(ctx: *Ctx, plan: *Plan, v: Operand, acc: va.ElemInfo, iv: ids.ValueI
 }
 
 /// Splat of an integer constant, shared within the vector preheader.
-fn constSplat(ctx: *Ctx, vpre: *va.Builder, vec_ty: ids.TypeId, elem_ty: ids.TypeId, val: i64) Error!ids.ValueId {
+pub fn constSplat(ctx: *Ctx, vpre: *va.Builder, vec_ty: ids.TypeId, elem_ty: ids.TypeId, val: i64) Error!ids.ValueId {
     const key: SplatKey = .{ .ty = vec_ty.raw(), .val = val };
     if (ctx.splats.get(key)) |v| return v;
     const v = try vpre.splat(vec_ty, try vpre.constant(elem_ty, .{ .int = val }));
@@ -1558,6 +1673,7 @@ fn emitBodyCopies(
     n_copies: u32,
     acc_next: *std.ArrayList(Operand),
 ) Error!void {
+    if (plan.int != null) return int_mod.emitCopies(ctx, plan, vpre, vb, inv_cache, cur_vi, cur_vaccs, n_copies, acc_next);
     if (plan.mixed) return emitMixedCopies(ctx, plan, vpre, vb, inv_cache, cur_vi, n_copies);
     const allocator = ctx.allocator;
     const mod = ctx.mod;
@@ -1879,19 +1995,21 @@ fn emitHorizontalExit(
     pre_args: []const Operand,
 ) Error!void {
     const h = plan.header;
-    const vf = plan.vf;
     var h_args: std.ArrayList(Operand) = .empty;
     defer h_args.deinit(allocator);
     try h_args.resize(allocator, func.blocks.items[h.toIndex().?].params.items.len);
     h_args.items[plan.iv.param_idx] = .{ .value = exit_vi };
     for (plan.reductions.items, 0..) |r, ri| {
         const vacc = final_vaccs[ri];
-        const folded: ids.ValueId = if (r.op.reduceOpcode()) |rop|
+        const folded: ids.ValueId = if (r.acc) |a| blk: {
+            const x = try ex.value(a.op.reduceOpcode().?, types.TypePool.void_id, &.{.{ .value = vacc }}, a.ty, .none);
+            break :blk try ex.value(if (a.signed) .sext else .zext, r.elem.ty, &.{.{ .value = x }}, r.elem.ty, .none);
+        } else if (r.op.reduceOpcode()) |rop|
             try ex.value(rop, types.TypePool.void_id, &.{.{ .value = vacc }}, r.elem.ty, .none)
         else blk: {
             var cur = try ex.binop(.extractlane, .{ .value = vacc }, .{ .literal = .{ .int = 0 } }, r.elem.ty);
             var lane: u32 = 1;
-            while (lane < vf) : (lane += 1) {
+            while (lane < plan.accLanes(r)) : (lane += 1) {
                 const e = try ex.binop(.extractlane, .{ .value = vacc }, .{ .literal = .{ .int = lane } }, r.elem.ty);
                 cur = try ex.binop(r.op.opcode(), .{ .value = cur }, .{ .value = e }, r.elem.ty);
             }
@@ -1900,7 +2018,8 @@ fn emitHorizontalExit(
         const init_op = pre_args[r.param_idx];
         const init_v: Operand = if (init_op == .literal) .{ .value = try ex.constant(r.elem.ty, init_op.literal) } else init_op;
         const combined = try emitCombine(ex, r.op, init_v, .{ .value = folded }, r.elem.ty, null);
-        if (r.op == .fmin or r.op == .fmax) {
+        // Not the identity of the type: the accumulator counts only if a vector trip ran.
+        if (r.op == .fmin or r.op == .fmax or r.acc != null) {
             const ran = try ex.binop(.icmp_ne, .{ .value = exit_vi }, pre_args[plan.iv.param_idx], types.TypePool.bool_id);
             h_args.items[r.param_idx] = .{ .value = try ex.value(.select, types.TypePool.void_id, &.{ .{ .value = ran }, .{ .value = combined }, init_v }, r.elem.ty, .none) };
         } else h_args.items[r.param_idx] = .{ .value = combined };
@@ -1935,7 +2054,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     var vaccs: std.ArrayList(ids.ValueId) = .empty;
     defer vaccs.deinit(allocator);
     for (plan.reductions.items) |r| {
-        const vt = try mod.types.internVec(plan.accLanes(r), r.elem.ty);
+        const vt = try plan.accVec(&mod.types, r);
         for (0..ic) |_| try vaccs.append(allocator, try func.addBlockParam(allocator, vh_id, vt, &mod.types, limits));
     }
 
@@ -1953,8 +2072,8 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     var acc_init: std.ArrayList(Operand) = .empty;
     defer acc_init.deinit(allocator);
     for (plan.reductions.items) |r| {
-        const vt = try mod.types.internVec(plan.accLanes(r), r.elem.ty);
-        const idc = try vpre.constant(r.elem.ty, r.op.identity(r.elem.bits));
+        const vt = try plan.accVec(&mod.types, r);
+        const idc = if (r.acc) |a| try vpre.constant(a.ty, a.op.identity(a.bits)) else try vpre.constant(r.elem.ty, r.op.identity(r.elem.bits));
         const ident = try vpre.splat(vt, idc);
         for (0..ic) |_| try acc_init.append(allocator, .{ .value = ident });
     }
@@ -2008,7 +2127,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     defer folded_vaccs.deinit(allocator);
     for (plan.reductions.items, 0..) |r, ri| {
         var vacc = vaccs.items[ri * ic];
-        for (1..ic) |u| vacc = try emitCombine(&vx, r.op, .{ .value = vacc }, .{ .value = vaccs.items[ri * ic + u] }, va.valueType(func, vacc), vf);
+        for (1..ic) |u| vacc = try emitCombine(&vx, if (r.acc) |a| a.op else r.op, .{ .value = vacc }, .{ .value = vaccs.items[ri * ic + u] }, va.valueType(func, vacc), plan.accLanes(r));
         try folded_vaccs.append(allocator, vacc);
     }
 
@@ -2040,7 +2159,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
         var ep_accs: std.ArrayList(ids.ValueId) = .empty;
         defer ep_accs.deinit(allocator);
         for (plan.reductions.items) |r| {
-            const vt = try mod.types.internVec(plan.accLanes(r), r.elem.ty);
+            const vt = try plan.accVec(&mod.types, r);
             try ep_accs.append(allocator, try func.addBlockParam(allocator, eh_id, vt, &mod.types, limits));
         }
 
@@ -2080,7 +2199,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
         };
         const bound_v: ids.ValueId = bound.value;
         // One `ptrtoint` per base and one byte range per (base, offset, size).
-        const RangeKey = struct { base: u32, base_off: ?u32, offset: i64, size: u64 };
+        const RangeKey = struct { base: u32, base_off: ?u32, offset: i64, size: u64, stride: u8 };
         var addr_cache: std.AutoHashMapUnmanaged(u32, ids.ValueId) = .empty;
         defer addr_cache.deinit(allocator);
         var range_cache: std.AutoHashMapUnmanaged(RangeKey, [2]ids.ValueId) = .empty;
@@ -2096,6 +2215,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
                     .base_off = if (acc.base_off) |o| @intCast(o.toIndex().?) else null,
                     .offset = acc.offset,
                     .size = acc.size,
+                    .stride = acc.stride,
                 };
                 if (range_cache.get(key)) |r| {
                     starts[pi] = r[0];
@@ -2107,8 +2227,13 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
                     try addr_cache.put(allocator, key.base, a);
                     break :blk a;
                 };
-                var lo_i = if (acc.offset == 0) init_v else try vpre.binop(.add, .{ .value = init_v }, .{ .literal = .{ .int = acc.offset } }, isz);
-                var hi_i = if (acc.offset == 0) bound_v else try vpre.binop(.add, .{ .value = bound_v }, .{ .literal = .{ .int = acc.offset } }, isz);
+                // Strided: `[stride*init + o, stride*(n-1) + o + 1)`.
+                const st: Operand = .{ .literal = .{ .int = acc.stride } };
+                const end_off = acc.offset + 1 - @as(i64, acc.stride);
+                var lo_i = if (acc.stride == 1) init_v else try vpre.binop(.mul, .{ .value = init_v }, st, isz);
+                var hi_i = if (acc.stride == 1) bound_v else try vpre.binop(.mul, .{ .value = bound_v }, st, isz);
+                if (acc.offset != 0) lo_i = try vpre.binop(.add, .{ .value = lo_i }, .{ .literal = .{ .int = acc.offset } }, isz);
+                if (end_off != 0) hi_i = try vpre.binop(.add, .{ .value = hi_i }, .{ .literal = .{ .int = end_off } }, isz);
                 if (acc.base_off) |o| {
                     lo_i = try vpre.binop(.add, .{ .value = lo_i }, .{ .value = o }, isz);
                     hi_i = try vpre.binop(.add, .{ .value = hi_i }, .{ .value = o }, isz);

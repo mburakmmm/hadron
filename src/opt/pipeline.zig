@@ -73,8 +73,11 @@ pub const LevelPolicy = struct {
     slp_vectorize: bool,
     max_guard_pairs: u32,
     max_loop_body_insts: u32,
-    /// O3 only (H06): vector iterations per vector-loop trip with split reduction accumulators.
+    /// O2 and O3 (H06, P6.R11): most vector iterations per vector-loop trip, with split reduction
+    /// accumulators; the CPU model may choose fewer.
     interleave: u32 = 1,
+    /// More than 2 of them only for bodies of at most this many vector operations.
+    wide_interleave_max_ops: u32 = 0,
     /// O3 only (H06): bounded unrolling of counted scalar loops (factor 2-4, scalar remainder).
     unroll: bool = false,
     /// P6.R11: loops that run at most 16 times and make at most this many instructions become
@@ -128,6 +131,8 @@ pub const LevelPolicy = struct {
                 .max_loop_body_insts = 256,
                 .lsr = true,
                 .mutual_recursion = true,
+                .interleave = 4,
+                .wide_interleave_max_ops = 4,
                 .rotate_max_insts = 24,
                 .full_unroll_insts = 160,
             },
@@ -148,7 +153,8 @@ pub const LevelPolicy = struct {
                 .slp_vectorize = true,
                 .max_guard_pairs = 16,
                 .max_loop_body_insts = 512,
-                .interleave = 2,
+                .interleave = 4,
+                .wide_interleave_max_ops = 8,
                 .unroll = true,
                 .lsr = true,
                 .mutual_recursion = true,
@@ -326,9 +332,9 @@ pub fn runProfiled(
                 .max_guard_pairs = policy.max_guard_pairs,
                 .allow_runtime_alias_guards = policy.max_guard_pairs > 0,
                 .max_body_insts = policy.max_loop_body_insts,
-                // O3 interleaving: copies per trip from the CPU model (P4.3).
-                .interleave = if (policy.interleave > 1) cpu.interleave else 1,
-                .wide_interleave_max_ops = cpu.wide_interleave_max_ops,
+                // Copies per trip: the CPU model's (P4.3), bounded by the level.
+                .interleave = @min(policy.interleave, cpu.interleave),
+                .wide_interleave_max_ops = @min(policy.wide_interleave_max_ops, cpu.wide_interleave_max_ops),
                 .wide_interleave_addr_regs = cpu.wide_interleave_addr_regs,
                 .vectorized_headers = &vec_headers,
             },

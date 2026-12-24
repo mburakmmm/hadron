@@ -235,6 +235,13 @@ pub const X86Op = enum(u16) {
     /// M05P/P3.1 (produced by `mir/branch_fuse`): `select` with its compare folded in:
     /// [def dst, use t, use f, imm bits, imm compare op (cmp_set/cmp_set_imm), <compare operands>].
     select_cmp,
+    /// [def dst(gpr32), use a, use b, imm FCmpKind, imm is64]: FP compare that one flag decides.
+    fcmp_set,
+    /// As `fcmp_set` for `oeq` and `une`, which need ZF and PF.
+    fcmp_eq,
+    /// (Produced by `mir/branch_fuse`): `fselect` with its compare folded in:
+    /// [ecdef dst, use t, use f, imm compare op (cmp_set/cmp_set_imm/fcmp_set), <compare operands>].
+    fselect_cmp,
 };
 
 pub const VMaskKind = enum(u8) { not, fneg, fabs };
@@ -1520,6 +1527,12 @@ pub fn selectFunction(
                     };
                     const a = try ctx.fpOperand(blk, ops[0], is64);
                     const b = try ctx.fpOperand(blk, ops[1], is64);
+                    if (kind != .one) {
+                        var mi = targetInst(if (kind == .oeq or kind == .une) .fcmp_eq else .fcmp_set);
+                        mi.clobbers_flags = true;
+                        _ = try mf.appendInst(blk, mi, &.{ def(val_to_vreg[results[0].toIndex().?], .gpr32), use(a, rc), use(b, rc), imm(@backingInt(kind)), imm(@intFromBool(is64)) });
+                        continue;
+                    }
                     const t = try mf.newVReg(.gpr32);
                     var mi = targetInst(.fcmp);
                     mi.clobbers_flags = true;

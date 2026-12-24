@@ -13,7 +13,8 @@ const mir = @import("mir.zig");
 /// Returns the number of fused branches.
 /// Also folds such a compare into a select (`policy.selectFused(op) ?u16` gives the fused target
 /// op for a select whose operands are `[def, use cond, ...]`; the fused instruction's operands are
-/// `[def, <select operands after cond>, imm compare op, <compare operands>]`).
+/// `[def, <select operands after cond>, imm compare op, <compare operands>]`; the optional
+/// `policy.selectTakes(compare_op)` excludes compares that only a branch can test).
 pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction, policy: anytype) !u32 {
     const n = mfunc.vregs.items.len;
     if (n == 0) return 0;
@@ -115,6 +116,7 @@ fn fuseSelects(allocator: std.mem.Allocator, mfunc: *mir.MFunction, policy: anyt
             if (uses[cond.toIndex().?] != 1) continue;
             const dp = findCompare(mfunc, blk, i, cond, policy) orelse continue;
             const def_id = blk.insts.items[dp];
+            if (@hasDecl(@TypeOf(policy), "selectTakes") and !policy.selectTakes(mfunc.insts.items[def_id.toIndex().?].target_opcode)) continue;
             const dops = mfunc.instOperands(def_id);
             buf.clearRetainingCapacity();
             try buf.append(allocator, sops[0]);

@@ -55,9 +55,30 @@ fn invertCond(c: encoder.Cond) encoder.Cond {
 /// `cmp_set_imm` (`[a, cond, bits, value]`), both without the def, and returns the condition that
 /// holds when the compare is true.
 fn emitCompare(xb: *encoder.X64Buffer, x_op: isel.X86Op, ops: []const mir.MOperand) !encoder.Cond {
-    const a = try gpr(ops[0]);
     switch (x_op) {
+        .fcmp_set => {
+            const kind: isel.FCmpKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[2])))));
+            const a = try xmm(ops[0]);
+            const b = try xmm(ops[1]);
+            const fw = fpw(immOf(ops[3]));
+            switch (kind) {
+                // a < b, a <= b ordered and a > b, a >= b unordered: compare swapped.
+                .olt, .ole, .ugt, .uge => try xb.ucomis(fw, b, a),
+                else => try xb.ucomis(fw, a, b),
+            }
+            return switch (kind) {
+                .uno => .p,
+                .ord => .np,
+                .ogt, .olt => .a,
+                .oge, .ole => .ae,
+                .ult, .ugt => .b,
+                .ule, .uge => .be,
+                .ueq => .e,
+                .oeq, .une, .one => error.UnsupportedInstruction,
+            };
+        },
         .cmp_set => {
+            const a = try gpr(ops[0]);
             const b = try gpr(ops[1]);
             const bits = immOf(ops[3]);
             const signed = immOf(ops[4]) != 0;
@@ -71,6 +92,7 @@ fn emitCompare(xb: *encoder.X64Buffer, x_op: isel.X86Op, ops: []const mir.MOpera
             return @fromBackingInt(@intCast(@as(u4, @intCast(immOf(ops[2])))));
         },
         .cmp_set_imm => {
+            const a = try gpr(ops[0]);
             const w = width(immOf(ops[2]));
             const v: i32 = @intCast(@as(i64, @bitCast(immOf(ops[3]))));
             // `test a, a` sets ZF/SF like `cmp a, 0` and clears CF/OF as it does.
@@ -79,6 +101,13 @@ fn emitCompare(xb: *encoder.X64Buffer, x_op: isel.X86Op, ops: []const mir.MOpera
         },
         else => return error.UnsupportedInstruction,
     }
+}
+
+/// Compares the operands `[a, b, kind, is64]` of `fcmp_eq`. Returns whether the predicate is `oeq`
+/// (ZF and not PF); `une` is the opposite (not ZF or PF).
+fn emitFcmpEq(xb: *encoder.X64Buffer, ops: []const mir.MOperand) !bool {
+    try xb.ucomis(fpw(immOf(ops[3])), try xmm(ops[0]), try xmm(ops[1]));
+    return immOf(ops[2]) == @backingInt(isel.FCmpKind.oeq);
 }
 
 fn immOf(op: mir.MOperand) u64 {
@@ -193,6 +222,7 @@ fn emitShuffle(xb: *encoder.X64Buffer, regs: *const ShuffleRegs, idx: [2]u64, eb
         n /= 2;
         eb *= 2;
     }
+    if (try emitUnzip(xb, dst, a, b, tx, m[0..n], eb)) return true;
     var from_b: u8 = 0;
     for (m[0..n]) |x| from_b += @intFromBool(x >= n);
     if (from_b == 0 or from_b == n) {
@@ -290,6 +320,25 @@ fn emitShuffle(xb: *encoder.X64Buffer, regs: *const ShuffleRegs, idx: [2]u64, eb
         try xb.movdqaReg(dst, major);
         try xb.shufps(dst, tx, shufImm(.{ m[0], m[1], l0, 2 - l0 }));
     }
+    return true;
+}
+
+/// Even or odd 8- or 16-bit lanes of `a`, then of `b`: each pair of lanes is reduced to the wanted one,
+/// extended to both, and PACKUSWB/PACKSSDW, which then cannot saturate, joins the two registers.
+fn emitUnzip(xb: *encoder.X64Buffer, dst: abi.Xmm, a: abi.Xmm, b: abi.Xmm, tx: abi.Xmm, m: []const u8, eb: u8) !bool {
+    if (eb > 2) return false;
+    const odd = m[0] == 1;
+    for (m, 0..) |x, i| {
+        const want = 2 * i + @intFromBool(odd);
+        if (x != if (a == b) want % m.len else want) return false;
+    }
+    for ([_]abi.Xmm{ dst, tx }, [_]abi.Xmm{ a, b }) |r, src| {
+        if (r == tx and a == b) break;
+        try xb.movdqaReg(r, src);
+        if (!odd) try xb.psImm(if (eb == 1) .sllw else .slld, r, 8 * eb);
+        try xb.psImm(if (eb == 1) .srlw else .srad, r, 8 * eb);
+    }
+    try xb.sse66(null, if (eb == 1) 0x67 else 0x6b, dst, if (a == b) dst else tx);
     return true;
 }
 
@@ -1160,42 +1209,56 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             }
         },
         .fcmp => {
+            // `one` only (the other predicates are `fcmp_set` and `fcmp_eq`).
             const dst = try gpr(ops[0]);
-            const a = try xmm(ops[1]);
-            const b = try xmm(ops[2]);
             const t = try gpr(ops[3]);
-            const kind: isel.FCmpKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[4])))));
-            const fw = fpw(immOf(ops[5]));
-            switch (kind) {
-                // a < b, a <= b ordered and a > b, a >= b unordered: compare swapped.
-                .olt, .ole, .ugt, .uge => try xb.ucomis(fw, b, a),
-                else => try xb.ucomis(fw, a, b),
-            }
-            switch (kind) {
-                .uno => try xb.setcc(.p, dst),
-                .ord => try xb.setcc(.np, dst),
-                .ogt, .olt => try xb.setcc(.a, dst),
-                .oge, .ole => try xb.setcc(.ae, dst),
-                .ult, .ugt => try xb.setcc(.b, dst),
-                .ule, .uge => try xb.setcc(.be, dst),
-                .ueq => try xb.setcc(.e, dst),
-                .oeq => {
-                    try xb.setcc(.e, dst);
-                    try xb.setcc(.np, t);
-                    try xb.andGpr(.w32, dst, t);
-                },
-                .une => {
-                    try xb.setcc(.ne, dst);
-                    try xb.setcc(.p, t);
-                    try xb.orGpr(.w32, dst, t);
-                },
-                .one => {
-                    try xb.setcc(.ne, dst);
-                    try xb.setcc(.np, t);
-                    try xb.andGpr(.w32, dst, t);
-                },
-            }
+            if (immOf(ops[4]) != @backingInt(isel.FCmpKind.one)) return error.UnsupportedInstruction;
+            try xb.ucomis(fpw(immOf(ops[5])), try xmm(ops[1]), try xmm(ops[2]));
+            try xb.setcc(.ne, dst);
+            try xb.setcc(.np, t);
+            try xb.andGpr(.w32, dst, t);
             try xb.movzx8(dst, dst);
+        },
+        .fcmp_set => {
+            const dst = try gpr(ops[0]);
+            try xb.setcc(try emitCompare(xb, .fcmp_set, ops[1..]), dst);
+            try xb.movzx8(dst, dst);
+        },
+        .fcmp_eq => {
+            const dst = try gpr(ops[0]);
+            const eq = try emitFcmpEq(xb, ops[1..]);
+            try xb.setcc(if (eq) .e else .ne, dst);
+            try xb.movzx8(dst, dst); // keeps the flags
+            const ordered = try xb.jccRel32LocalPlaceholder(.np);
+            try xb.movImm64(dst, @intFromBool(!eq));
+            xb.patchRel32At(ordered, xb.currentOffset());
+        },
+        .fselect_cmp => {
+            const dst = try xmm(ops[0]);
+            const t = try xmm(ops[1]);
+            const f = try xmm(ops[2]);
+            const cmp_op: isel.X86Op = @fromBackingInt(@intCast(immOf(ops[3])));
+            const cmp = ops[4..];
+            if (cmp_op == .fcmp_set and classOf(ops[0]) != .vec128) {
+                const kind: isel.FCmpKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(cmp[2])))));
+                // x > y in either spelling. MINSx/MAXSx return their second source for unordered
+                // or equal operands, as the select does.
+                const gt: ?[2]abi.Xmm = switch (kind) {
+                    .ogt => .{ try xmm(cmp[0]), try xmm(cmp[1]) },
+                    .olt => .{ try xmm(cmp[1]), try xmm(cmp[0]) },
+                    else => null,
+                };
+                if (gt) |xy| if ((t == xy[0] and f == xy[1]) or (t == xy[1] and f == xy[0])) {
+                    try xb.movdqaReg(dst, t);
+                    try xb.minMaxFp(fpw(immOf(cmp[3])), t == xy[0], dst, f);
+                    return;
+                };
+            }
+            const cond = try emitCompare(xb, cmp_op, cmp);
+            try xb.movdqaReg(dst, f); // moves leave the flags intact
+            const skip = try xb.jccRel32LocalPlaceholder(invertCond(cond));
+            try xb.movdqaReg(dst, t);
+            xb.patchRel32At(skip, xb.currentOffset());
         },
         .fselect => {
             const dst = try xmm(ops[0]);
@@ -2272,6 +2335,15 @@ pub fn emitFunction(
                     // M05P/P3.1: [then, else, <cmp_set / cmp_set_imm operands without the def>].
                     const t: u32 = @intCast(ops[0].kind.block.toIndex().?);
                     const e: u32 = @intCast(ops[1].kind.block.toIndex().?);
+                    if (inst.target_opcode == @backingInt(isel.X86Op.fcmp_eq)) {
+                        const eq = try emitFcmpEq(&xb, ops[2..]);
+                        const other = if (eq) e else t; // unordered or different operands
+                        const same = if (eq) t else e;
+                        try xb.jccRel32(.ne, other);
+                        try xb.jccRel32(.p, other);
+                        if (next == null or next.? != same) try xb.jmpRel32(same);
+                        continue;
+                    }
                     const cond = try emitCompare(&xb, @fromBackingInt(@intCast(inst.target_opcode)), ops[2..]);
                     if (next != null and next.? == t and t != e) {
                         try xb.jccRel32(invertCond(cond), e);

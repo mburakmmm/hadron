@@ -20,31 +20,47 @@ const cost_mod = @import("../target/cost.zig");
 const RegInfo = @import("../mir/reginfo.zig").RegInfo;
 
 /// M05P/P3.1: compare-and-set ops whose result may be folded into the branch that tests it.
+/// Selects of FP values take their compare only while the function has not run out of spill scratches: the
+/// fused form may read four FP registers, and three are reserved.
 const A64FusePolicy = struct {
+    fp_selects: bool,
+
     pub fn fusable(_: A64FusePolicy, op: u16) bool {
         const a: selector.AArch64Op = @fromBackingInt(@intCast(op));
         return switch (a) {
-            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64 => true,
+            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64 => true,
             else => false,
         };
     }
-    pub fn selectFused(_: A64FusePolicy, op: u16) ?u16 {
+    pub fn selectFused(self: A64FusePolicy, op: u16) ?u16 {
         const a: selector.AArch64Op = @fromBackingInt(@intCast(op));
         return switch (a) {
             .csel32 => @backingInt(selector.AArch64Op.csel_cmp32),
             .csel64 => @backingInt(selector.AArch64Op.csel_cmp64),
+            .fcsel32 => if (self.fp_selects) @backingInt(selector.AArch64Op.fcsel_cmp32) else null,
+            .fcsel64 => if (self.fp_selects) @backingInt(selector.AArch64Op.fcsel_cmp64) else null,
             else => null,
         };
     }
 };
 const X64FusePolicy = struct {
+    fp_selects: bool,
+
     pub fn fusable(_: X64FusePolicy, op: u16) bool {
         const x: x64_isel.X86Op = @fromBackingInt(@intCast(op));
-        return x == .cmp_set or x == .cmp_set_imm;
+        return x == .cmp_set or x == .cmp_set_imm or x == .fcmp_set or x == .fcmp_eq;
     }
-    pub fn selectFused(_: X64FusePolicy, op: u16) ?u16 {
+    /// `fcmp_eq` needs two flags; only a branch tests both.
+    pub fn selectTakes(_: X64FusePolicy, op: u16) bool {
+        return op != @backingInt(x64_isel.X86Op.fcmp_eq);
+    }
+    pub fn selectFused(self: X64FusePolicy, op: u16) ?u16 {
         const x: x64_isel.X86Op = @fromBackingInt(@intCast(op));
-        return if (x == .select) @backingInt(x64_isel.X86Op.select_cmp) else null;
+        return switch (x) {
+            .select => @backingInt(x64_isel.X86Op.select_cmp),
+            .fselect => if (self.fp_selects) @backingInt(x64_isel.X86Op.fselect_cmp) else null,
+            else => null,
+        };
     }
 };
 
@@ -633,7 +649,7 @@ fn selectA64(
     {
         // P3.1: one linear scan, cheap enough for O0 as well.
         const m_fuse = profile_mod.begin(opts.profile);
-        _ = try branch_fuse.run(allocator, &mf, A64FusePolicy{});
+        _ = try branch_fuse.run(allocator, &mf, A64FusePolicy{ .fp_selects = regs.n_gpr_scratch < 5 });
         m_fuse.end(.mir_combine);
     }
     const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
@@ -670,7 +686,7 @@ fn compileX86Mir(
     {
         // P3.1: one linear scan, cheap enough for O0 as well.
         const m_fuse = profile_mod.begin(opts.profile);
-        _ = try branch_fuse.run(allocator, &mf, X64FusePolicy{});
+        _ = try branch_fuse.run(allocator, &mf, X64FusePolicy{ .fp_selects = ri.n_gpr_scratch < 5 });
         m_fuse.end(.mir_combine);
     }
     const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
@@ -4148,6 +4164,37 @@ test "M05P/P6.R3 x86-64 rbx: allocated, and reserved again where an instruction 
                     try std.testing.expectEqualSlices(u8, &.{ 0x55, 0x48, 0x89, 0xe5, 0x53 }, code.code[0..5]);
                 }
             }
+        }
+    }
+}
+
+test "P6.R11 FP selects keep their own compare in a function without enough spill scratches" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    // 48 values stay live, so that all four inputs of a fused select are spilled.
+    var src: std.Io.Writer.Allocating = .init(alloc);
+    const w = &src.writer;
+    try w.writeAll("hir 0.1\nmodule @fsel\nfunc @f(%p: ptr) -> void [cc(c), export] {\nentry:\n");
+    for (0..48) |i| try w.print("    %p{d} = ptrindex.f32 %p, {d}\n    %x{d} = load.f32 %p{d} [align(4)]\n", .{ i, i, i, i });
+    for (0..48) |i| try w.print("    %c{d} = fcmp.olt %x{d}, %x{d}\n    %s{d} = select %c{d}, %x{d}, %x{d}\n", .{ i, i, (i + 11) % 48, i, i, (i + 23) % 48, (i + 37) % 48 });
+    for (0..48) |i| try w.print("    store %p{d}, %s{d} [align(4)]\n", .{ i, i });
+    try w.writeAll("    ret\n}\n");
+    var mod = try parser.parse(&ctx, src.written(), &diags);
+    defer mod.deinit();
+    try @import("../hir/verifier.zig").verify(&mod, &diags, .{});
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| {
+        for ([_]u8{ 0, 2 }) |lvl| {
+            var stats: X86MirStats = .{};
+            _ = try compileModuleToObjectWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &mod, .{ .opt_level = lvl, .x86_stats = &stats });
+            if (t.arch == .x86_64) try std.testing.expect(stats.scratch_retries > 0);
         }
     }
 }

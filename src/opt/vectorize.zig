@@ -1025,15 +1025,15 @@ test "M05P/P4.3 interleave 4: interpreter parity; more than 2 copies only for sm
     }
 
     // 3. The pipeline takes the counts from the CPU model: Apple M and generic x86-64 interleave 4
-    //    at O3, generic AArch64 keeps 2; O2 never interleaves.
-    const Pick = struct { tgt: target_mod.Target, cpu: ?[]const u8, o3: usize };
+    //    small loops, generic AArch64 keeps 2; O2 follows it too (P6.R11).
+    const Pick = struct { tgt: target_mod.Target, cpu: ?[]const u8, copies: usize };
     for ([_]Pick{
-        .{ .tgt = .aarch64_macos, .cpu = null, .o3 = 4 },
-        .{ .tgt = .aarch64_linux, .cpu = "apple-m4", .o3 = 4 },
-        .{ .tgt = .aarch64_linux, .cpu = null, .o3 = 2 },
-        .{ .tgt = .aarch64_linux, .cpu = "neoverse-n1", .o3 = 2 },
-        .{ .tgt = .x86_64_linux, .cpu = null, .o3 = 4 },
-        .{ .tgt = .x86_64_linux, .cpu = "znver4", .o3 = 4 },
+        .{ .tgt = .aarch64_macos, .cpu = null, .copies = 4 },
+        .{ .tgt = .aarch64_linux, .cpu = "apple-m4", .copies = 4 },
+        .{ .tgt = .aarch64_linux, .cpu = null, .copies = 2 },
+        .{ .tgt = .aarch64_linux, .cpu = "neoverse-n1", .copies = 2 },
+        .{ .tgt = .x86_64_linux, .cpu = null, .copies = 4 },
+        .{ .tgt = .x86_64_linux, .cpu = "znver4", .copies = 4 },
     }) |pk| {
         const feats = try features_mod.parseCpuAndFeatures(pk.tgt, pk.cpu, null);
         const vt: []const u8 = if (feats == .x86_64 and feats.x86_64.avx2) "load.vec<8, i32>" else "load.vec<4, i32>";
@@ -1047,8 +1047,8 @@ test "M05P/P4.3 interleave 4: interpreter parity; more than 2 copies only for sm
             try printer.printModule(&m, &aw.writer);
             const text = aw.written();
             const split = std.mem.indexOf(u8, text, "func @big").?;
-            try testing.expectEqual(if (lvl == .o3) pk.o3 + 1 else 1, std.mem.count(u8, text[0..split], vt));
-            try testing.expectEqual(if (lvl == .o3) @as(usize, 6) else 2, std.mem.count(u8, text[split..], vt));
+            try testing.expectEqual(pk.copies + 1, std.mem.count(u8, text[0..split], vt));
+            try testing.expectEqual(@as(usize, 6), std.mem.count(u8, text[split..], vt));
         }
     }
 
@@ -1484,7 +1484,7 @@ fn funcIndex(mod: *const module_mod.Module, name: []const u8) ?usize {
     return null;
 }
 
-test "H06 O3 pipeline: interleaving + unrolling keep interpreter parity; O2 neither interleaves nor unrolls; vector epilogues stay rolled" {
+test "H06 O3 pipeline: interleaving + unrolling keep interpreter parity; O2 does not unroll; vector epilogues stay rolled" {
     const context = @import("../core/context.zig");
     const pipeline = @import("pipeline.zig");
     var ctx = context.Context.init(testing.allocator, .{});
@@ -1989,5 +1989,181 @@ test "M05P/P4.4 reverse-stride loads and vector epilogues: legality, interpreter
         try testing.expectEqual(@as(u32, 0), n);
         try testing.expect(rl_neg.items.items.len > 0);
         try testing.expectEqualStrings(want, rl_neg.items.items[0].reason);
+    }
+}
+
+test "P6.R11 integer loops with values of different widths and interleaved channels: interpreter parity, and negative cases" {
+    const context = @import("../core/context.zig");
+    const interp = @import("../interp/interp.zig");
+    const lv_mod = @import("loop_vectorize.zig");
+    var ctx = context.Context.init(testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+
+    const fill =
+        \\    %buf = stackalloc.i8 512 [align(8)]
+        \\    jump fill(0)
+        \\fill(%f: isize):
+        \\    %fc = icmp.slt %f, 512
+        \\    branch %fc, fb, start
+        \\fb:
+        \\    %f8 = trunc.i8 %f
+        \\    %fv = mul %f8, 77
+        \\    %fp = ptrindex.i8 %buf, %f
+        \\    store %fp, %fv [align(1)]
+        \\    %f1 = add %f, 1
+        \\    jump fill(%f1)
+        \\start:
+        \\    %out = ptrindex.i8 %buf, 320
+        \\
+    ;
+    // RGB to gray; a clamped difference with its extremes; the sum of what is stored.
+    const src = "hir 0.1\nmodule @mixed_ints\nfunc @pixels(%n: isize) -> i64 {\nentry:\n" ++ fill ++
+        \\    jump gray(0)
+        \\gray(%i: isize):
+        \\    %gc = icmp.slt %i, %n
+        \\    branch %gc, gb, mid
+        \\gb:
+        \\    %i3 = mul %i, 3
+        \\    %pr = ptrindex.i8 %buf, %i3
+        \\    %r = load.i8 %pr [align(1)]
+        \\    %ig = add %i3, 1
+        \\    %pg = ptrindex.i8 %buf, %ig
+        \\    %g = load.i8 %pg [align(1)]
+        \\    %ib = add %i3, 2
+        \\    %pb = ptrindex.i8 %buf, %ib
+        \\    %b = load.i8 %pb [align(1)]
+        \\    %rw = zext.i32 %r
+        \\    %gw = zext.i32 %g
+        \\    %bw = zext.i32 %b
+        \\    %r1 = mul %rw, 77
+        \\    %g1 = mul %gw, 150
+        \\    %b1 = mul %bw, 29
+        \\    %s1 = add %r1, %g1
+        \\    %s2 = add %s1, %b1
+        \\    %y = lshr %s2, 8
+        \\    %y8 = trunc.i8 %y
+        \\    %po = ptrindex.i8 %out, %i
+        \\    store %po, %y8 [align(1)]
+        \\    %i1 = add %i, 1
+        \\    jump gray(%i1)
+        \\mid:
+        \\    jump diff(0, 100000, -100000)
+        \\diff(%k: isize, %lo: i32, %hi: i32):
+        \\    %dc = icmp.slt %k, %n
+        \\    branch %dc, db, last
+        \\db:
+        \\    %p0 = ptrindex.i8 %out, %k
+        \\    %x0 = load.i8 %p0 [align(1)]
+        \\    %p1 = ptrindex.i8 %p0, 1
+        \\    %x1 = load.i8 %p1 [align(1)]
+        \\    %w0 = sext.i32 %x0
+        \\    %w1 = zext.i32 %x1
+        \\    %m0 = mul %w0, 5
+        \\    %d = sub %m0, %w1
+        \\    %neg = icmp.slt %d, -300
+        \\    %e = select %neg, -300, %d
+        \\    %lc = icmp.slt %e, %lo
+        \\    %lo1 = select %lc, %e, %lo
+        \\    %hc = icmp.sgt %e, %hi
+        \\    %hi1 = select %hc, %e, %hi
+        \\    %k1 = add %k, 1
+        \\    jump diff(%k1, %lo1, %hi1)
+        \\last:
+        \\    jump sum(0, 0)
+        \\sum(%j: isize, %acc: i32):
+        \\    %sc = icmp.slt %j, %n
+        \\    branch %sc, sb, done
+        \\sb:
+        \\    %ps = ptrindex.i8 %out, %j
+        \\    %xs = load.i8 %ps [align(1)]
+        \\    %ws = sext.i32 %xs
+        \\    %qs = mul %ws, %ws
+        \\    %us = xor %qs, %ws
+        \\    %acc1 = add %acc, %us
+        \\    %j1 = add %j, 1
+        \\    jump sum(%j1, %acc1)
+        \\done:
+        \\    %z0 = sext.i64 %lo
+        \\    %z1 = sext.i64 %hi
+        \\    %z2 = sext.i64 %acc
+        \\    %h1 = mul %z1, 1000003
+        \\    %h2 = mul %z2, 1000000007
+        \\    %q1 = xor %z0, %h1
+        \\    %q2 = xor %q1, %h2
+        \\    ret %q2
+        \\}
+    ;
+    // Two of three channels are read: a vector would touch the third. A strided store.
+    const neg_src =
+        \\hir 0.1
+        \\module @mixed_neg
+        \\func @two_of_three(%a: ptr, %d: ptr, %n: isize) -> void {
+        \\entry:
+        \\    jump lp(0)
+        \\lp(%i: isize):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %i3 = mul %i, 3
+        \\    %p0 = ptrindex.i8 %a, %i3
+        \\    %x = load.i8 %p0 [align(1)]
+        \\    %i4 = add %i3, 1
+        \\    %p1 = ptrindex.i8 %a, %i4
+        \\    %y = load.i8 %p1 [align(1)]
+        \\    %z = add %x, %y
+        \\    %po = ptrindex.i8 %d, %i
+        \\    store %po, %z [align(1)]
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1)
+        \\done:
+        \\    ret
+        \\}
+        \\func @strided_store(%a: ptr, %d: ptr, %n: isize) -> void {
+        \\entry:
+        \\    jump lp(0)
+        \\lp(%i: isize):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p0 = ptrindex.i8 %a, %i
+        \\    %x = load.i8 %p0 [align(1)]
+        \\    %i2 = mul %i, 2
+        \\    %po = ptrindex.i8 %d, %i2
+        \\    store %po, %x [align(1)]
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1)
+        \\done:
+        \\    ret
+        \\}
+    ;
+    for ([_]target_mod.Target{ .aarch64_macos, .x86_64_linux }) |tgt| {
+        const cm = cost_mod.VectorCostModel.init(tgt, features_mod.TargetFeatures.baselineFor(tgt));
+        var base = try parseVerified(&ctx, src);
+        defer base.deinit();
+        for ([_]u32{ 1, 2, 4 }) |copies| {
+            var vec = try parseVerified(&ctx, src);
+            defer vec.deinit();
+            var budget = budget_mod.WorkBudget.forOptLevel(3);
+            const n_vec = try lv_mod.run(testing.allocator, &vec, @fromBackingInt(0), tgt, cm, .{ .interleave = copies }, &budget, null);
+            try testing.expect(n_vec >= 3);
+            var diags = diag_mod.DiagnosticBag.init(testing.allocator, 16);
+            defer diags.deinit();
+            try verifier_mod.verify(&vec, &diags, .{});
+            for ([_]i64{ 0, 1, 15, 16, 17, 31, 33, 48, 63, 64, 100 }) |n| {
+                const args = [_]interp.RuntimeValue{.{ .isize_val = @bitCast(n) }};
+                var r0 = try interp.runFunction(testing.allocator, &base, "pixels", &args, .{ .target = tgt });
+                defer r0.deinit();
+                var r1 = try interp.runFunction(testing.allocator, &vec, "pixels", &args, .{ .target = tgt });
+                defer r1.deinit();
+                try testing.expect(r0.status == .returned and r1.status == .returned);
+                try testing.expect(r0.status.returned[0].eqlBits(r1.status.returned[0]));
+            }
+        }
+        var neg = try parseVerified(&ctx, neg_src);
+        defer neg.deinit();
+        for (0..2) |f| {
+            var budget = budget_mod.WorkBudget.forOptLevel(3);
+            try testing.expectEqual(@as(u32, 0), try lv_mod.run(testing.allocator, &neg, @fromBackingInt(@intCast(f)), tgt, cm, .{}, &budget, null));
+        }
     }
 }
