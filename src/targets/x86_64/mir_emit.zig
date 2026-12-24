@@ -1748,6 +1748,22 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 .pand => try xb.vpand256(d, a, b),
                 .por => try xb.vpor256(d, a, b),
                 .pxor => try xb.vpxor256(d, a, b),
+                .paddb => try xb.vpint256(0xfc, d, a, b),
+                .psubb => try xb.vpint256(0xf8, d, a, b),
+                .paddw => try xb.vpint256(0xfd, d, a, b),
+                .psubw => try xb.vpint256(0xf9, d, a, b),
+                .pmullw => try xb.vpint256(0xd5, d, a, b),
+                .pmaddwd => try xb.vpint256(0xf5, d, a, b),
+            }
+        },
+        .vones16 => {
+            const d = try xmm(ops[0]);
+            if (immOf(ops[1]) != 0) {
+                try xb.vpint256(0x75, d, d, d); // vpcmpeqw: all ones
+                try xb.psImm256(.srlw, d, d, 15);
+            } else {
+                try sseOp(xb, true, false, 0x75, d, d);
+                try xb.psImm(.srlw, d, 15);
             }
         },
         .ysqrt => if (immOf(ops[2]) != 0) try xb.vsqrtpd256(try xmm(ops[0]), try xmm(ops[1])) else try xb.vsqrtps256(try xmm(ops[0]), try xmm(ops[1])),

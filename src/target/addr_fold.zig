@@ -116,26 +116,15 @@ pub fn addrDef(func: *const module_mod.Function, ptr: ids.ValueId, buf: *[2]modu
     return .{ .op = op, .inst = iid, .ops = ops };
 }
 
-/// Per value: true when it is an address computation whose every use is the address operand of a
-/// `load` or `store` for which `folder.foldable(ptr, access_ty)` holds, so the selector can absorb
-/// it into each access and never materialize it. Any other use (edge argument, stored as data,
-/// call argument, ...) keeps it in a register. Caller owns the slice.
-pub fn computeFolds(allocator: std.mem.Allocator, func: *const module_mod.Function, folder: anytype) ![]bool {
-    const n = func.values.items.len;
-    const total = try allocator.alloc(u32, n);
-    defer allocator.free(total);
-    const folded = try allocator.alloc(u32, n);
-    defer allocator.free(folded);
+/// Number of operand and edge-argument uses of every value in live blocks. Caller owns the slice.
+pub fn countUses(allocator: std.mem.Allocator, func: *const module_mod.Function) error{OutOfMemory}![]u32 {
+    const total = try allocator.alloc(u32, func.values.items.len);
     @memset(total, 0);
-    @memset(folded, 0);
-
     for (func.block_order.items) |bid| {
         const blk = &func.blocks.items[bid.toIndex().?];
         if (!blk.alive) continue;
         for (blk.insts.items) |iid| {
-            const inst = func.insts.items[iid.toIndex().?];
-            if (!inst.alive) continue;
-            const op = opcodes.fromId(inst.opcode) orelse continue;
+            if (!func.insts.items[iid.toIndex().?].alive) continue;
             var buf: [2]module_mod.Operand = undefined;
             const ops: []const module_mod.Operand = instOps(func, iid, &buf) orelse blk: {
                 // Long plain operand lists: count them directly.
@@ -157,10 +146,35 @@ pub fn computeFolds(allocator: std.mem.Allocator, func: *const module_mod.Functi
                 },
                 else => {},
             }
+        }
+    }
+    return total;
+}
+
+/// Per value: true when it is an address computation whose every use is the address operand of a
+/// `load` or `store` for which `folder.foldable(ptr, access_ty)` holds, so the selector can absorb
+/// it into each access and never materialize it. Any other use (edge argument, stored as data,
+/// call argument, ...) keeps it in a register. Caller owns the slice.
+pub fn computeFolds(allocator: std.mem.Allocator, func: *const module_mod.Function, folder: anytype) ![]bool {
+    const total = try countUses(allocator, func);
+    defer allocator.free(total);
+    const folded = try allocator.alloc(u32, total.len);
+    defer allocator.free(folded);
+    @memset(folded, 0);
+
+    for (func.block_order.items) |bid| {
+        const blk = &func.blocks.items[bid.toIndex().?];
+        if (!blk.alive) continue;
+        for (blk.insts.items) |iid| {
+            const inst = func.insts.items[iid.toIndex().?];
+            if (!inst.alive) continue;
+            const op = opcodes.fromId(inst.opcode) orelse continue;
+            if (op != .load and op != .store) continue;
+            var buf: [2]module_mod.Operand = undefined;
+            const ops = instOps(func, iid, &buf) orelse continue;
             const access_ty: ?ids.TypeId = switch (op) {
                 .load => if (ops.len == 1) inst.ty else null,
-                .store => if (ops.len == 2 and ops[1] == .value) func.values.items[ops[1].value.toIndex().?].ty else null,
-                else => null,
+                else => if (ops.len == 2 and ops[1] == .value) func.values.items[ops[1].value.toIndex().?].ty else null,
             };
             const aty = access_ty orelse continue;
             if (ops[0] != .value) continue;
@@ -168,7 +182,7 @@ pub fn computeFolds(allocator: std.mem.Allocator, func: *const module_mod.Functi
             if (folder.foldable(ops[0].value, aty)) count(folded, ops[0].value);
         }
     }
-    const out = try allocator.alloc(bool, n);
+    const out = try allocator.alloc(bool, total.len);
     for (out, total, folded) |*o, t, f| o.* = t > 0 and t == f;
     return out;
 }

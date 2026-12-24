@@ -8,6 +8,7 @@ const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
 const layout_mod = @import("../../target/layout.zig");
 const addr_fold = @import("../../target/addr_fold.zig");
+const pair_fold = @import("../../target/pair_fold.zig");
 const features_mod = @import("../../target/features.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const mir = @import("../../mir/mir.zig");
@@ -208,6 +209,14 @@ pub const AArch64Op = enum(u16) {
     vsub,
     /// [def dst, use a, use b, imm lane size, imm `VecSat`]
     vqaddsub,
+    /// [def dst, use a, use acc?, imm VecSize of a | signed << 8]: `saddlp`/`uaddlp`, with `acc`
+    /// `sadalp`/`uadalp`.
+    vaddlp,
+    /// [early_clobber_def dst, use a, use b, early_clobber_def t, imm VecSize of a | signed << 8]:
+    /// sums of neighbouring full products (`smull`, `smull2`, `addp`).
+    vmulpair,
+    /// [def dst, use a, use b, use acc, imm signed]: `sdot`/`udot`.
+    vdot,
     vmul,
     vneg,
     vand,
@@ -1236,6 +1245,9 @@ pub fn selectFunction(
     // M05P/P3.2: address computations absorbed into the addressing mode of every load/store using them.
     const fold_addr = try addr_fold.computeFolds(allocator, func, AddrFolder{ .target = target, .mod = mod, .func = func });
     defer allocator.free(fold_addr);
+    // P6.R5: widening pairwise sums and dot products.
+    var pairs = try pair_fold.compute(allocator, func, &mod.types, .{ .aarch64 = .{ .dotprod = features.dotprod } });
+    defer pairs.deinit(allocator);
     const PendingCanon = struct { value: usize, raw: mir.VReg, dst: mir.VReg, op: AArch64Op, class: mir.RegClass };
     var pending_canon: ?PendingCanon = null;
 
@@ -1288,6 +1300,7 @@ pub fn selectFunction(
             const hir_op = opcodes.fromId(inst.opcode).?;
             const results = func.instResults(inst_id) orelse &.{};
             const extra = func.instExtra(inst_id) orelse .none;
+            if (pairs.skip.contains(@intCast(inst_id.toIndex().?))) continue;
 
             if (pending_canon) |pc| {
                 const cv = switch (pc.op) {
@@ -1311,6 +1324,32 @@ pub fn selectFunction(
                 }
                 val_to_vreg[pc.value] = pc.dst;
                 pending_canon = null;
+            }
+            if (pairs.roots.get(@intCast(inst_id.toIndex().?))) |m| {
+                const dst = val_to_vreg[results[0].toIndex().?];
+                const va = val_to_vreg[m.a.toIndex().?];
+                const sz: encoder.VecSize = switch (m.bits) {
+                    8 => .b16,
+                    16 => .h8,
+                    else => .s4,
+                };
+                const flags = immOp(@as(u64, @backingInt(sz)) | (@as(u64, @intFromBool(m.signed)) << 8));
+                switch (m.kind) {
+                    .pair => if (m.acc.isValid()) {
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.vaddlp, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.acc.toIndex().?], .vec128), flags });
+                    } else {
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.vaddlp, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), flags });
+                    },
+                    .mulpair => {
+                        var d = vregDef(dst, .vec128);
+                        d.role = .early_clobber_def;
+                        var t = vregDef(try mfunc.newVReg(.vec128), .vec128);
+                        t.role = .early_clobber_def;
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.vmulpair, false), &.{ d, vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), t, flags });
+                    },
+                    .dot8 => _ = try mfunc.appendInst(cur_mblk, targetInst(.vdot, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), vregUse(val_to_vreg[m.acc.toIndex().?], .vec128), immOp(@intFromBool(m.signed)) }),
+                }
+                continue;
             }
             if (results.len == 1 and nan_plan[results[0].toIndex().?]) {
                 const ri = results[0].toIndex().?;

@@ -1,0 +1,2021 @@
+hir 0.1
+module @wide_sum
+requires [simd]
+
+func @sum_s8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %t = sext.i32 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sum_u8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %t = zext.i32 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_ss8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = sext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_uu8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = zext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_su8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = zext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_us8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = sext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc0_s8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 3
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc0_u8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 3
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc1_s8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, -128
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc2_s8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 127
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc2_u8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 127
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc3_s8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 128
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc3_u8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 128
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc4_s8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 255
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc4_u8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 255
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc5_s8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 256
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc5_u8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 256
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sum_s8_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %t = sext.i64 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sum_u8_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %t = zext.i64 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_ss8_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = sext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_uu8_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = zext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_su8_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = zext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_us8_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = sext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dotv_ss8_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = sext.i32 %v1
+    %m = mul %x0, %x1
+    %t = sext.i64 %m
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dotv_uu8_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = zext.i32 %v1
+    %m = mul %x0, %x1
+    %t = zext.i64 %m
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dotv_su8_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %p1 = ptrindex.i8 %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = zext.i32 %v1
+    %m = mul %x0, %x1
+    %t = sext.i64 %m
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sum_s16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %t = sext.i32 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sum_u16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %t = zext.i32 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_ss16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = sext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_uu16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = zext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_su16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = zext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_us16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = sext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc0_s16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 3
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc0_u16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 3
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc1_s16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, -32768
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc2_s16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 32767
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc2_u16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 32767
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc3_s16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 32768
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc3_u16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 32768
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc4_s16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 65535
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc4_u16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 65535
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc5_s16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %m = mul %x0, 65536
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc5_u16_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %m = mul %x0, 65536
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sum_s16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %t = sext.i64 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sum_u16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %t = zext.i64 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_ss16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = sext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_uu16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = zext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_su16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = zext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_us16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = sext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dotv_ss16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = sext.i32 %v1
+    %m = mul %x0, %x1
+    %t = sext.i64 %m
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dotv_uu16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = zext.i32 %v1
+    %m = mul %x0, %x1
+    %t = zext.i64 %m
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dotv_su16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %p1 = ptrindex.i16 %b, %i
+    %v1 = load.i16 %p1 [align(1)]
+    %x1 = zext.i32 %v1
+    %m = mul %x0, %x1
+    %t = sext.i64 %m
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc0_s16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %m = mul %x0, 3
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc0_u16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %m = mul %x0, 3
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc1_s16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %m = mul %x0, -32768
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc2_s16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %m = mul %x0, 32767
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc2_u16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %m = mul %x0, 32767
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc3_s16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %m = mul %x0, 32768
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc3_u16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %m = mul %x0, 32768
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc4_s16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %m = mul %x0, 65535
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc4_u16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %m = mul %x0, 65535
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc5_s16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %m = mul %x0, 65536
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @mulc5_u16_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i16 %a, %i
+    %v0 = load.i16 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %m = mul %x0, 65536
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sum_s32_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p0 [align(1)]
+    %t = sext.i64 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sum_u32_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p0 [align(1)]
+    %t = zext.i64 %v0
+    %acc1 = add %acc, %t
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_ss32_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %p1 = ptrindex.i32 %b, %i
+    %v1 = load.i32 %p1 [align(1)]
+    %x1 = sext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_uu32_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %p1 = ptrindex.i32 %b, %i
+    %v1 = load.i32 %p1 [align(1)]
+    %x1 = zext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_su32_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p0 [align(1)]
+    %x0 = sext.i64 %v0
+    %p1 = ptrindex.i32 %b, %i
+    %v1 = load.i32 %p1 [align(1)]
+    %x1 = zext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dot_us32_64(%a: ptr, %b: ptr, %n: isize, %init: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p0 [align(1)]
+    %x0 = zext.i64 %v0
+    %p1 = ptrindex.i32 %b, %i
+    %v1 = load.i32 %p1 [align(1)]
+    %x1 = sext.i64 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dotp_ss8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptradd %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = sext.i32 %v0
+    %p1 = ptradd %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = sext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @dotp_uu8_32(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p0 = ptradd %a, %i
+    %v0 = load.i8 %p0 [align(1)]
+    %x0 = zext.i32 %v0
+    %p1 = ptradd %b, %i
+    %v1 = load.i8 %p1 [align(1)]
+    %x1 = zext.i32 %v1
+    %m = mul %x0, %x1
+    %acc1 = add %acc, %m
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1)
+done:
+    ret %acc
+}
+
+func @sq8(%a: ptr, %b: ptr, %n: isize, %init: i32) -> i32 [cc(c), export] {
+entry:
+    jump lp(0, %init, 0)
+lp(%i: isize, %acc: i32, %sum: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptradd %a, %i
+    %v = load.i8 %p [align(1)]
+    %x = sext.i32 %v
+    %m = mul %x, %x
+    %acc1 = add %acc, %m
+    %u = zext.i32 %v
+    %sum1 = add %sum, %u
+    %i1 = add %i, 1
+    jump lp(%i1, %acc1, %sum1)
+done:
+    %k = mul %sum, 65536
+    %r = xor %acc, %k
+    ret %r
+}
+
+func @vp8_ss(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %r = add %ao, %ae
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vp8_su(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = lshr %av, %cs
+    %r = add %ao, %ae
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vp8_us(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %ae = and %ms, %av
+    %ao = ashr %av, %cs
+    %r = add %ao, %ae
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vp8_uu(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %ae = and %ms, %av
+    %ao = lshr %av, %cs
+    %r = add %ao, %ae
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vp16_ss(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %r = add %ao, %ae
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vp16_su(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = lshr %av, %cs
+    %r = add %ao, %ae
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vp16_us(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %ae = and %ms, %av
+    %ao = ashr %av, %cs
+    %r = add %ao, %ae
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vp16_uu(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %ae = and %ms, %av
+    %ao = lshr %av, %cs
+    %r = add %ao, %ae
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vp32_uu(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<4, i32> %a [align(1)]
+    %b0 = load.vec<4, i32> %b [align(1)]
+    %c = const.i64 32
+    %cs = splat.vec<2, i64> %c
+    %mk = const.i64 4294967295
+    %ms = splat.vec<2, i64> %mk
+    %av = bitcast.vec<2, i64> %a0
+    %ae = and %ms, %av
+    %ao = lshr %av, %cs
+    %r = add %ao, %ae
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm16_ss_ss(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<4, i32> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = ashr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm8_ss_ss(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = ashr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm16_uu_uu(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %ae = and %ms, %av
+    %ao = lshr %av, %cs
+    %bv = bitcast.vec<4, i32> %b0
+    %be = and %ms, %bv
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm8_uu_uu(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %ae = and %ms, %av
+    %ao = lshr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %be = and %ms, %bv
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm16_su_su(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<4, i32> %b0
+    %be = and %ms, %bv
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm8_su_su(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %be = and %ms, %bv
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm16_ss_uu(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = lshr %av, %cs
+    %bv = bitcast.vec<4, i32> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm8_ss_uu(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = lshr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm16_us_us(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %ae = and %ms, %av
+    %ao = lshr %av, %cs
+    %bv = bitcast.vec<4, i32> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = ashr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm8_us_us(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %ae = and %ms, %av
+    %ao = lshr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = ashr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm16_ss_su(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<8, i16> %a [align(1)]
+    %b0 = load.vec<8, i16> %b [align(1)]
+    %c = const.i32 16
+    %cs = splat.vec<4, i32> %c
+    %mk = const.i32 65535
+    %ms = splat.vec<4, i32> %mk
+    %av = bitcast.vec<4, i32> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<4, i32> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vm8_ss_su(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %mo = mul %bo, %ao
+    %r = add %me, %mo
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vd_ss_s(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %acc = load.vec<4, i32> %o [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %d = const.i32 16
+    %ds = splat.vec<4, i32> %d
+    %mw = const.i32 65535
+    %mws = splat.vec<4, i32> %mw
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = ashr %bv, %cs
+    %me = mul %ae, %be
+    %we = bitcast.vec<4, i32> %me
+    %le = shl %we, %ds
+    %xe = ashr %le, %ds
+    %ye = ashr %we, %ds
+    %se = add %xe, %ye
+    %mo = mul %ao, %bo
+    %wo = bitcast.vec<4, i32> %mo
+    %lo = shl %wo, %ds
+    %xo = ashr %lo, %ds
+    %yo = ashr %wo, %ds
+    %so = add %xo, %yo
+    %t = add %se, %so
+    %r = add %acc, %t
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vd_ss_u(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %acc = load.vec<4, i32> %o [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %d = const.i32 16
+    %ds = splat.vec<4, i32> %d
+    %mw = const.i32 65535
+    %mws = splat.vec<4, i32> %mw
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %bl = shl %bv, %cs
+    %be = ashr %bl, %cs
+    %bo = ashr %bv, %cs
+    %me = mul %ae, %be
+    %we = bitcast.vec<4, i32> %me
+    %xe = and %we, %mws
+    %ye = lshr %we, %ds
+    %se = add %xe, %ye
+    %mo = mul %ao, %bo
+    %wo = bitcast.vec<4, i32> %mo
+    %xo = and %wo, %mws
+    %yo = lshr %wo, %ds
+    %so = add %xo, %yo
+    %t = add %se, %so
+    %r = add %acc, %t
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vd_uu_s(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %acc = load.vec<4, i32> %o [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %d = const.i32 16
+    %ds = splat.vec<4, i32> %d
+    %mw = const.i32 65535
+    %mws = splat.vec<4, i32> %mw
+    %av = bitcast.vec<8, i16> %a0
+    %ae = and %av, %ms
+    %ao = lshr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %be = and %bv, %ms
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %we = bitcast.vec<4, i32> %me
+    %le = shl %we, %ds
+    %xe = ashr %le, %ds
+    %ye = ashr %we, %ds
+    %se = add %xe, %ye
+    %mo = mul %ao, %bo
+    %wo = bitcast.vec<4, i32> %mo
+    %lo = shl %wo, %ds
+    %xo = ashr %lo, %ds
+    %yo = ashr %wo, %ds
+    %so = add %xo, %yo
+    %t = add %se, %so
+    %r = add %acc, %t
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vd_uu_u(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %acc = load.vec<4, i32> %o [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %d = const.i32 16
+    %ds = splat.vec<4, i32> %d
+    %mw = const.i32 65535
+    %mws = splat.vec<4, i32> %mw
+    %av = bitcast.vec<8, i16> %a0
+    %ae = and %av, %ms
+    %ao = lshr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %be = and %bv, %ms
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %we = bitcast.vec<4, i32> %me
+    %xe = and %we, %mws
+    %ye = lshr %we, %ds
+    %se = add %xe, %ye
+    %mo = mul %ao, %bo
+    %wo = bitcast.vec<4, i32> %mo
+    %xo = and %wo, %mws
+    %yo = lshr %wo, %ds
+    %so = add %xo, %yo
+    %t = add %se, %so
+    %r = add %acc, %t
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vd_su_s(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %acc = load.vec<4, i32> %o [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %d = const.i32 16
+    %ds = splat.vec<4, i32> %d
+    %mw = const.i32 65535
+    %mws = splat.vec<4, i32> %mw
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %be = and %bv, %ms
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %we = bitcast.vec<4, i32> %me
+    %le = shl %we, %ds
+    %xe = ashr %le, %ds
+    %ye = ashr %we, %ds
+    %se = add %xe, %ye
+    %mo = mul %ao, %bo
+    %wo = bitcast.vec<4, i32> %mo
+    %lo = shl %wo, %ds
+    %xo = ashr %lo, %ds
+    %yo = ashr %wo, %ds
+    %so = add %xo, %yo
+    %t = add %se, %so
+    %r = add %acc, %t
+    store %o, %r [align(1)]
+    ret
+}
+
+func @vd_su_u(%a: ptr, %b: ptr, %o: ptr) -> void [cc(c), export] {
+entry:
+    %a0 = load.vec<16, i8> %a [align(1)]
+    %b0 = load.vec<16, i8> %b [align(1)]
+    %acc = load.vec<4, i32> %o [align(1)]
+    %c = const.i16 8
+    %cs = splat.vec<8, i16> %c
+    %mk = const.i16 255
+    %ms = splat.vec<8, i16> %mk
+    %d = const.i32 16
+    %ds = splat.vec<4, i32> %d
+    %mw = const.i32 65535
+    %mws = splat.vec<4, i32> %mw
+    %av = bitcast.vec<8, i16> %a0
+    %al = shl %av, %cs
+    %ae = ashr %al, %cs
+    %ao = ashr %av, %cs
+    %bv = bitcast.vec<8, i16> %b0
+    %be = and %bv, %ms
+    %bo = lshr %bv, %cs
+    %me = mul %ae, %be
+    %we = bitcast.vec<4, i32> %me
+    %xe = and %we, %mws
+    %ye = lshr %we, %ds
+    %se = add %xe, %ye
+    %mo = mul %ao, %bo
+    %wo = bitcast.vec<4, i32> %mo
+    %xo = and %wo, %mws
+    %yo = lshr %wo, %ds
+    %so = add %xo, %yo
+    %t = add %se, %so
+    %r = add %acc, %t
+    store %o, %r [align(1)]
+    ret
+}

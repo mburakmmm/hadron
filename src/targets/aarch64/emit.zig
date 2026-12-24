@@ -1499,6 +1499,44 @@ fn emitTargetOp(
             const kind: selector.VecSat = @fromBackingInt(@intCast(@as(u8, @intCast(ops[4].kind.imm_u64))));
             _ = try cb.emit(try encoder.satAddSubVec(@fromBackingInt(@intCast(@as(u2, @intCast(ops[3].kind.imm_u64)))), kind == .sqadd or kind == .sqsub, kind == .sqsub or kind == .uqsub, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg));
         },
+        .vaddlp => {
+            const flags = ops[ops.len - 1].kind.imm_u64;
+            const sz: encoder.VecSize = @fromBackingInt(@as(u2, @intCast(flags & 3)));
+            const dst = ops[0].kind.reg.preg;
+            const a = ops[1].kind.reg.preg;
+            if (ops.len == 3) {
+                _ = try cb.emit(try encoder.addLongPair(sz, flags >> 8 != 0, false, dst, a));
+            } else {
+                const acc = ops[2].kind.reg.preg;
+                const t = if (abi.PReg.eql(dst, a) and !abi.PReg.eql(dst, acc)) try pickFreeTempFp(ops, &.{ dst, a, acc }) else dst;
+                if (!abi.PReg.eql(t, acc)) _ = try cb.emit(try encoder.movVec16B(t, acc));
+                _ = try cb.emit(try encoder.addLongPair(sz, flags >> 8 != 0, true, t, a));
+                if (!abi.PReg.eql(t, dst)) _ = try cb.emit(try encoder.movVec16B(dst, t));
+            }
+        },
+        .vmulpair => {
+            const flags = ops[4].kind.imm_u64;
+            const sz: encoder.VecSize = @fromBackingInt(@as(u2, @intCast(flags & 3)));
+            const dst = ops[0].kind.reg.preg;
+            const a = ops[1].kind.reg.preg;
+            const b = ops[2].kind.reg.preg;
+            const t = ops[3].kind.reg.preg;
+            _ = try cb.emit(try encoder.mulLongVec(sz, flags >> 8 != 0, false, dst, a, b));
+            _ = try cb.emit(try encoder.mulLongVec(sz, flags >> 8 != 0, true, t, a, b));
+            _ = try cb.emit(try encoder.addpVec(@fromBackingInt(@backingInt(sz) + 1), dst, dst, t));
+        },
+        .vdot => {
+            const signed = ops[4].kind.imm_u64 != 0;
+            const dst = ops[0].kind.reg.preg;
+            const a = ops[1].kind.reg.preg;
+            const b = ops[2].kind.reg.preg;
+            const acc = ops[3].kind.reg.preg;
+            const clash = (abi.PReg.eql(dst, a) or abi.PReg.eql(dst, b)) and !abi.PReg.eql(dst, acc);
+            const t = if (clash) try pickFreeTempFp(ops, &.{ dst, a, b, acc }) else dst;
+            if (!abi.PReg.eql(t, acc)) _ = try cb.emit(try encoder.movVec16B(t, acc));
+            _ = try cb.emit(try encoder.dotVec(signed, t, a, b));
+            if (!abi.PReg.eql(t, dst)) _ = try cb.emit(try encoder.movVec16B(dst, t));
+        },
         .vmul => {
             const sz: encoder.VecSize = @fromBackingInt(@intCast(@as(u2, @intCast(ops[3].kind.imm_u64))));
             const dst = ops[0].kind.reg.preg;

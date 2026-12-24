@@ -19,6 +19,7 @@ pub const target = struct {
     pub const math_helpers = @import("target/math_helpers.zig");
     pub const fp_canon = @import("target/fp_canon.zig");
     pub const addr_fold = @import("target/addr_fold.zig");
+    pub const pair_fold = @import("target/pair_fold.zig");
     pub const code_align = @import("target/code_align.zig");
 };
 

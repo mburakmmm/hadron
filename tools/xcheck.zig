@@ -3,7 +3,7 @@
 //! hosts (x86-64 Linux/Windows, AArch64 Linux) that are not the build machine.
 //!
 //! Outputs: `vec_driver.c` (interpreter-derived expectations), `nan_canon_driver.c`,
-//! `addr_imm_driver.c`, `cmp_branch_driver.c`, `minmax_red_driver.c`, `shift_imm_driver.c`, `rot_mul_imm_driver.c`, `nan_cold_driver.c`, `nan_cold_wide_driver.c`, `tail_rec_driver.c`, `loop_rot_driver.c`, `div_facts_driver.c`, `vec_shift_driver.c`, `vec_sat_driver.c`, `atomics_ops_driver.c`, `vec_perm_driver.c`, `if_conv_driver.c`, `iv_data_driver.c`, `narrow_abi_driver.c`, `atomics_litmus_driver.c` (pthread) and `avx2_vec_driver.c` (copied oracles; AVX2 objects only for `x86-64-v3`), and `<fixture>-<triple>-<cpu>-<level>.{o,obj}` for each combination.
+//! `addr_imm_driver.c`, `cmp_branch_driver.c`, `minmax_red_driver.c`, `shift_imm_driver.c`, `rot_mul_imm_driver.c`, `nan_cold_driver.c`, `nan_cold_wide_driver.c`, `tail_rec_driver.c`, `loop_rot_driver.c`, `div_facts_driver.c`, `vec_shift_driver.c`, `vec_sat_driver.c`, `wide_sum_driver.c`, `atomics_ops_driver.c`, `vec_perm_driver.c`, `if_conv_driver.c`, `iv_data_driver.c`, `narrow_abi_driver.c`, `atomics_litmus_driver.c` (pthread) and `avx2_vec_driver.c` (copied oracles; AVX2 objects only for `x86-64-v3`), and `<fixture>-<triple>-<cpu>-<level>.{o,obj}` for each combination.
 //! `fuzz*` are seeded random modules (`hadron.codegen.fuzz_gen`, H02) whose drivers hold
 //! interpreter results, all with the full operation profile: `fuzz` for AArch64, `fuzz_x86` and
 //! `fuzz_x86_sse2` (no FP rounding, so the SSE2 baseline runs too) for x86-64. The modules are also
@@ -60,6 +60,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "div_facts")) return "div_facts_driver.c";
     if (std.mem.eql(u8, fixture, "vec_shift")) return "vec_shift_driver.c";
     if (std.mem.eql(u8, fixture, "vec_sat")) return "vec_sat_driver.c";
+    if (std.mem.eql(u8, fixture, "wide_sum")) return "wide_sum_driver.c";
     if (std.mem.eql(u8, fixture, "atomics_ops")) return "atomics_ops_driver.c";
     if (std.mem.eql(u8, fixture, "vec_perm")) return "vec_perm_driver.c";
     if (std.mem.eql(u8, fixture, "if_conv")) return "if_conv_driver.c";
@@ -184,6 +185,11 @@ pub fn main(init: std.process.Init) !void {
     const vsat_driver = try cwd.readFileAlloc(io, "tests/fixtures/vec_sat_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(vsat_driver);
     try out.writeFile(io, .{ .sub_path = "vec_sat_driver.c", .data = vsat_driver });
+    const wsum_src = try cwd.readFileAlloc(io, "tests/fixtures/wide_sum.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(wsum_src);
+    const wsum_driver = try cwd.readFileAlloc(io, "tests/fixtures/wide_sum_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(wsum_driver);
+    try out.writeFile(io, .{ .sub_path = "wide_sum_driver.c", .data = wsum_driver });
     const aops_src = try cwd.readFileAlloc(io, "tests/fixtures/atomics_ops.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(aops_src);
     const aops_driver = try cwd.readFileAlloc(io, "tests/fixtures/atomics_ops_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -287,6 +293,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "vec_shift", .src = vsh_src },
                     // P6.R9 vector saturation, permutes, constant products; copysign; atomic values.
                     .{ .name = "vec_sat", .src = vsat_src },
+                    .{ .name = "wide_sum", .src = wsum_src },
                     .{ .name = "atomics_ops", .src = aops_src },
                     .{ .name = "vec_perm", .src = vperm_src },
                     .{ .name = "if_conv", .src = ic_src },

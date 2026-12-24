@@ -1081,6 +1081,29 @@ pub fn satAddSubVec(sz: VecSize, signed: bool, sub: bool, rd: abi.PReg, rn: abi.
     return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
 
+/// `saddlp`/`uaddlp`, or with `acc` `sadalp`/`uadalp`: sums of neighbouring `sz` elements.
+pub fn addLongPair(sz: VecSize, signed: bool, acc: bool, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    if (sz == .d2) return error.InvalidRegister;
+    const base: u32 = 0x4e20_2800 | (if (signed) @as(u32, 0) else 0x2000_0000) | (if (acc) @as(u32, 0x4000) else 0);
+    return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// `smull`/`umull` (`high`: `smull2`/`umull2`): full products of the low or high `sz` elements.
+pub fn mulLongVec(sz: VecSize, signed: bool, high: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    if (sz == .d2) return error.InvalidRegister;
+    const base: u32 = 0x0e20_c000 | (if (signed) @as(u32, 0) else 0x2000_0000) | (if (high) @as(u32, 0x4000_0000) else 0);
+    return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+pub fn addpVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return 0x4e20_bc00 | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// `sdot`/`udot vd.4s, vn.16b, vm.16b` (FEAT_DotProd).
+pub fn dotVec(signed: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return 0x4e80_9400 | (if (signed) @as(u32, 0) else 0x2000_0000) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
 pub fn mulVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     if (sz == .d2) return error.InvalidRegister; // AArch64 NEON has no 64-bit vector MUL.
     return 0x4e20_9c00 | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
@@ -1715,6 +1738,19 @@ test "aarch64 NEON vector encoding goldens verified against clang/objdump" {
     try std.testing.expectEqual(@as(u32, 0x6e620c20), try satAddSubVec(.h8, false, false, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4ea22c20), try satAddSubVec(.s4, true, true, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6ee22c20), try satAddSubVec(.d2, false, true, v0, v1, v2));
+    // Checked against clang -c -march=armv8.4-a.
+    try std.testing.expectEqual(@as(u32, 0x4e202820), try addLongPair(.b16, true, false, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x6e602820), try addLongPair(.h8, false, false, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x4ea06820), try addLongPair(.s4, true, true, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x6e206820), try addLongPair(.b16, false, true, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x0e62c020), try mulLongVec(.h8, true, false, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4ea2c020), try mulLongVec(.s4, true, true, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e22c020), try mulLongVec(.b16, false, true, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x2ea2c020), try mulLongVec(.s4, false, false, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4ea2bc20), try addpVec(.s4, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4ee2bc20), try addpVec(.d2, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4e829420), try dotVec(true, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e829420), try dotVec(false, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4e229c20), try mulVec(.b16, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4e629c20), try mulVec(.h8, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4ea29c20), try mulVec(.s4, v0, v1, v2));

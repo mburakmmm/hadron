@@ -342,6 +342,41 @@ pub const VectorCostModel = struct {
         };
     }
 
+    /// P6.R5: cost of adding one `vec_bits` vector of `narrow`-bit integers (`n` == 2: of their
+    /// products) to a vector of `wide`-bit sums, as `loop_vectorize.emitWideSum` and
+    /// `pair_fold.zig` lower it. `null` when the back end cannot.
+    pub fn wideSumCost(self: VectorCostModel, narrow: u16, wide: u16, n: u8, signed: [2]bool, vec_bits: u16) ?u32 {
+        const s = self.scalar;
+        const mixed = n == 2 and signed[0] != signed[1];
+        const any_signed = signed[0] or (n == 2 and signed[1]);
+        var cost: u32 = s.alu_cost; // into the accumulator
+        var bits = narrow;
+        if (n == 2) {
+            switch (self.target.arch) {
+                .aarch64 => {
+                    if (narrow == 8 and wide == 32 and !mixed and self.features == .aarch64 and self.features.aarch64.dotprod) return s.mul_cost;
+                    // `smull`, `smull2`, `addp`; otherwise shifts and lane products.
+                    if (narrow == 32 and mixed) return null;
+                    cost += if (narrow != 8 and !mixed) 2 * s.mul_cost + s.alu_cost else 2 * s.mul_cost + 6 * s.alu_cost;
+                },
+                .x86_64 => {
+                    if (narrow == 32) return null; // signed: no `psraq`; unsigned: three `pmuludq` per product
+                    const pmaddwd = narrow == 16 and signed[0] and signed[1];
+                    cost += if (pmaddwd) s.mul_cost else 6 * (s.alu_cost + 1) + 2 * (self.vectorCost(.int_mul, 2 * narrow, false, vec_bits / (2 * narrow)) orelse return null);
+                },
+            }
+            bits *= 2;
+        }
+        while (bits < wide) : (bits *= 2) {
+            const step: u32 = switch (self.target.arch) {
+                .aarch64 => s.alu_cost,
+                .x86_64 => if (bits == 32 and any_signed) 6 * s.alu_cost else 4 * s.alu_cost,
+            };
+            cost += step * n;
+        }
+        return cost;
+    }
+
     fn xmmCost(self: VectorCostModel, class: VecOpClass, elem_bits: u16, is_float: bool, lanes: u32) ?u32 {
         const s = self.scalar;
         return switch (class) {

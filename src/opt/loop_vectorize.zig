@@ -23,6 +23,9 @@
 //!   integer min/max is the scalar `%c = icmp.<lt|le|gt|ge>.<s|u> %a, %b` + `select %c, ...` idiom,
 //!   FP min/max is HIR `fmin`/`fmax`, whose result (canonical NaN if any operand is NaN, -0 below
 //!   +0) does not depend on the grouping;
+//! - P6.R5: `acc + ext(x)` and `acc + ext(x) * ext(y)` over 8/16/32-bit elements keep the vector
+//!   factor of the narrow type (`Wide`): sums modulo 2^W do not depend on the grouping, and every
+//!   intermediate lane holds its value exactly;
 //! - other floating-point reductions (`fadd`, `fmul`, ...) are never reassociated (HIR §8 strict
 //!   left fold) and are rejected; `fminnum`/`fmaxnum` have no vector lowering and are rejected;
 //! - trapping operations, calls, atomics, volatile accesses and IV-as-data uses are rejected.
@@ -275,6 +278,23 @@ const Reduction = struct {
     cond_sel: ?ids.InstId = null,
     cond_mask: ids.ValueId = .invalid,
     cond_true: bool = true,
+    wide: ?Wide = null,
+};
+
+/// P6.R5 widening `add` reduction: `other` is the extension of a narrow element, or of the full
+/// product of two. The accumulator vector has fewer lanes than the vector factor; the elements are
+/// summed pairwise, each step doubling the lane width (`target/pair_fold.zig` has the forms).
+const Wide = struct {
+    n: u2,
+    /// Narrow values, or integer literals that fit the narrow type in the given signedness.
+    src: [2]Operand,
+    signed: [2]bool,
+    elem: ids.TypeId,
+    bits: u16,
+
+    fn productSigned(self: Wide) bool {
+        return self.signed[0] or (self.n == 2 and self.signed[1]);
+    }
 };
 
 /// `op(a, b)` for reduction `op`; vectors when `vlanes` is set (lane masks for integer min/max).
@@ -381,6 +401,8 @@ const Plan = struct {
     /// Index offsets of `add/sub %iv, C` or `add %inv, %iv` index instructions.
     index_off: std.AutoHashMapUnmanaged(u32, IndexOff) = .empty,
     /// `ptrindex` address instructions -> access address info.
+    /// Extensions and products that are part of a widening reduction.
+    wide_insts: std.AutoHashMapUnmanaged(u32, void) = .empty,
     addr_info: std.AutoHashMapUnmanaged(u32, struct { base: ids.ValueId, offset: i64, base_off: ?ids.ValueId = null, reverse: bool = false, elem_ty: ids.TypeId }) = .empty,
     /// Set when `plan.iv.param` is used directly as fixed-width lane data.
     iv_direct_ty: ?ids.TypeId = null,
@@ -401,8 +423,19 @@ const Plan = struct {
         self.index_off.deinit(allocator);
         self.addr_info.deinit(allocator);
         self.iv_convs.deinit(allocator);
+        self.wide_insts.deinit(allocator);
+    }
+
+    /// Lanes of the accumulator vector of `r`.
+    fn accLanes(self: *const Plan, r: Reduction) u32 {
+        return if (r.wide) |w| self.vf * w.bits / r.elem.bits else self.vf;
     }
 };
+
+/// `ptrindex`, or `ptradd` (an index of bytes, accepted for one-byte elements only).
+fn isAddrOp(op: ?opcodes.Opcode) bool {
+    return op == .ptrindex or op == .ptradd;
+}
 
 fn edgeArgsTo(func: *const module_mod.Function, term: ids.InstId, target: ids.BlockId) ?[]const Operand {
     const extra = func.instExtra(term) orelse return null;
@@ -448,7 +481,21 @@ const Ctx = struct {
     opts: Options,
     ud: *const use_def_mod.UseDefAnalysis,
     aa: *const alias_mod.AliasAnalysis,
+    /// Splats of integer constants in the vector preheader of the loop being emitted.
+    splats: std.AutoHashMapUnmanaged(SplatKey, ids.ValueId) = .empty,
 };
+
+const SplatKey = struct { ty: u32, val: i64 };
+
+/// A read of a header parameter after the loop: on the exit edge, or directly in a block the header
+/// dominates. The scalar loop stays the last one to run, so its parameters keep the final values.
+fn leavesLoop(func: *const module_mod.Function, site: use_def_mod.UseSite, h_term: ids.InstId) bool {
+    if (ids.InstId.eql(site.inst, h_term)) return site.kind == .branch_else_arg;
+    const h = func.insts.items[h_term.toIndex().?].block;
+    const body = func.instExtra(h_term).?.branch.then_edge.target;
+    const at = func.insts.items[site.inst.toIndex().?].block;
+    return !ids.BlockId.eql(at, h) and !ids.BlockId.eql(at, body);
+}
 
 /// Recognizes the integer min/max reduction idiom on header parameter `p` (index `k`) whose latch
 /// value is `sel = select %c, x, y` (`def`, operands `dops`) with `%c = icmp.<pred> a, b`,
@@ -480,7 +527,7 @@ fn minMaxReduction(ctx: *Ctx, p: ids.ValueId, k: usize, def: ids.InstId, dops: [
     if (ctx.ud.useCount(dops[0].value) != 1 or ctx.ud.useCount(sel) != 1) return null;
     for (ctx.ud.usesOf(p)) |site| {
         if (ids.InstId.eql(site.inst, def) or ids.InstId.eql(site.inst, cmp)) continue;
-        if (ids.InstId.eql(site.inst, h_term) and site.kind == .branch_else_arg) continue;
+        if (leavesLoop(func, site, h_term)) continue;
         return null;
     }
     return .{
@@ -526,7 +573,7 @@ fn condReduction(ctx: *Ctx, p: ids.ValueId, k: usize, sel_inst: ids.InstId, dops
     if (ctx.ud.useCount(r_val) != 1 or ctx.ud.useCount(sel) != 1) return null;
     for (ctx.ud.usesOf(p)) |site| {
         if (ids.InstId.eql(site.inst, rd) or ids.InstId.eql(site.inst, sel_inst)) continue;
-        if (ids.InstId.eql(site.inst, h_term) and site.kind == .branch_else_arg) continue;
+        if (leavesLoop(func, site, h_term)) continue;
         return null;
     }
     return .{
@@ -654,7 +701,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
             var inc_as_index = false;
             for (ctx.ud.usesOf(la.value)) |site| {
                 if (ids.InstId.eql(site.inst, b_term) and site.kind == .jump_edge_arg) continue;
-                if (va.opcodeOf(func, site.inst) == .ptrindex and site.slot == 1) {
+                if (isAddrOp(va.opcodeOf(func, site.inst)) and site.slot == 1) {
                     inc_as_index = true;
                     continue;
                 }
@@ -690,11 +737,13 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         // `p` may only feed the reduction op and exit edges; the reduction result only the latch.
         for (ctx.ud.usesOf(p)) |site| {
             if (ids.InstId.eql(site.inst, def)) continue;
-            if (ids.InstId.eql(site.inst, h_term) and site.kind == .branch_else_arg) continue;
+            if (leavesLoop(func, site, h_term)) continue;
             return .unsupported_carried_value;
         }
         if (ctx.ud.useCount(la.value) != 1) return .unsupported_carried_value;
-        try plan.reductions.append(ctx.allocator, .{ .param_idx = k, .param = p, .op = red_op, .inst = def, .other = if (lhs_is_p) dops[1] else dops[0], .elem = ei });
+        const other = if (lhs_is_p) dops[1] else dops[0];
+        const wide = if (red_op == .add) try wideTerm(ctx, plan, other, ei, iv_param, b) else null;
+        try plan.reductions.append(ctx.allocator, .{ .param_idx = k, .param = p, .op = red_op, .inst = def, .other = other, .elem = ei, .wide = wide });
     }
     if (!iv_found) return .no_induction;
 
@@ -710,9 +759,9 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     // IV uses: compare, increment, exit edge args, affine address indices, and legal data uses.
     for (ctx.ud.usesOf(plan.iv.param)) |site| {
         if (ids.InstId.eql(site.inst, cmp_iid) or ids.InstId.eql(site.inst, plan.iv.inc_inst)) continue;
-        if (ids.InstId.eql(site.inst, h_term) and site.kind == .branch_else_arg) continue;
+        if (leavesLoop(func, site, h_term)) continue;
         const op = va.opcodeOf(func, site.inst) orelse return .iv_used_as_data;
-        if (op == .ptrindex and site.slot == 1) continue;
+        if (isAddrOp(op) and site.slot == 1) continue;
         if (op == .add or op == .sub) {
             var is: [4]Operand = undefined;
             const iops = va.instOps(func, site.inst, &is) orelse return .iv_used_as_data;
@@ -723,7 +772,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 if (iops[0] == .value and definedInLoop(func, iops[0].value, h, b) and va.opcodeOf(func, va.defInst(func, iops[0].value).?) != .const_op) return .iv_used_as_data;
                 var all_load_idx = ctx.ud.useCount(res) > 0;
                 for (ctx.ud.usesOf(res)) |rs| {
-                    if (va.opcodeOf(func, rs.inst) != .ptrindex or rs.slot != 1) {
+                    if (!isAddrOp(va.opcodeOf(func, rs.inst)) or rs.slot != 1) {
                         all_load_idx = false;
                         break;
                     }
@@ -747,7 +796,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
             const res = func.instResults(site.inst).?[0];
             var all_idx = true;
             for (ctx.ud.usesOf(res)) |rs| {
-                if (va.opcodeOf(func, rs.inst) != .ptrindex or rs.slot != 1) {
+                if (!isAddrOp(va.opcodeOf(func, rs.inst)) or rs.slot != 1) {
                     all_idx = false;
                     break;
                 }
@@ -790,8 +839,11 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     defer classes.deinit(ctx.allocator);
     var num_addr: u32 = 0;
     var num_reverse: u32 = 0;
+    // (vector cost, scalar cost) of the widening reductions.
+    var wide_vec_cost: u64 = 0;
+    var wide_scalar_cost: u64 = 0;
 
-    for (b_insts[0 .. b_insts.len - 1], 0..) |iid, pos| {
+    body: for (b_insts[0 .. b_insts.len - 1], 0..) |iid, pos| {
         const ii: u32 = @intCast(iid.toIndex().?);
         if (!func.insts.items[ii].alive) continue;
         if (ids.InstId.eql(iid, plan.iv.inc_inst)) continue;
@@ -800,10 +852,23 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         var os: [4]Operand = undefined;
         const ops = va.instOps(func, iid, &os) orelse return .unsupported_inst;
         const results = func.instResults(iid) orelse return .unsupported_inst;
+        if (plan.wide_insts.contains(ii)) continue;
+        for (plan.reductions.items) |r| {
+            const w = r.wide orelse continue;
+            if (!ids.InstId.eql(r.inst, iid)) continue;
+            if (elem_bits != 0 and elem_bits != w.bits) return .mixed_element_width;
+            elem_bits = w.bits;
+            for (w.src[0..w.n]) |o| {
+                if (o == .value and definedInLoop(func, o.value, h, b) and !varying.contains(@intCast(o.value.toIndex().?))) return .unsupported_carried_value;
+            }
+            wide_vec_cost += ctx.cm.wideSumCost(w.bits, r.elem.bits, w.n, w.signed, ctx.vec_bits) orelse return .no_native_vector_op;
+            wide_scalar_cost += (@as(u64, w.n) + 1) * ctx.cm.scalarCost(.int_alu) + (w.n - 1) * ctx.cm.scalarCost(.int_mul);
+            continue :body;
+        }
 
         switch (op) {
             .const_op => continue,
-            .ptrindex => {
+            .ptrindex, .ptradd => {
                 if (ops.len != 2 or ops[0] != .value or ops[1] != .value) return .non_affine_address;
                 if (definedInLoop(func, ops[0].value, h, b)) return .non_affine_address;
                 const idx = ops[1].value;
@@ -813,11 +878,16 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                     const di = va.defInst(func, idx) orelse return .non_affine_address;
                     break :blk plan.index_off.get(@intCast(di.toIndex().?)) orelse return .non_affine_address;
                 };
+                var elem_ty = func.insts.items[ii].ty;
                 for (ctx.ud.usesOf(results[0])) |site| {
                     const uop = va.opcodeOf(func, site.inst) orelse return .non_affine_address;
                     if ((uop != .load and uop != .store) or site.slot != 0) return .non_affine_address;
+                    if (op == .ptradd) {
+                        elem_ty = accessType(func, site.inst) orelse return .non_affine_address;
+                        if ((va.elemSize(mod, ctx.target, elem_ty) orelse return .non_affine_address) != 1) return .non_affine_address;
+                    }
                 }
-                try plan.addr_info.put(ctx.allocator, ii, .{ .base = ops[0].value, .offset = ioff.offset, .base_off = ioff.base_off, .reverse = ioff.reverse, .elem_ty = func.insts.items[ii].ty });
+                try plan.addr_info.put(ctx.allocator, ii, .{ .base = ops[0].value, .offset = ioff.offset, .base_off = ioff.base_off, .reverse = ioff.reverse, .elem_ty = elem_ty });
                 num_addr += 1;
             },
             .load, .store => {
@@ -1007,6 +1077,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     }
     // Stores must store varying values, body-local constants or invariants.
     for (plan.reductions.items) |r| {
+        if (r.wide != null) continue;
         if (elem_bits != 0 and elem_bits != r.elem.bits) return .mixed_element_width;
         elem_bits = r.elem.bits;
     }
@@ -1019,16 +1090,17 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     plan.vf = vf;
 
     // Target capability + cost.
-    var vec_cost: u64 = 0;
-    var scalar_cost: u64 = 0;
+    var vec_cost: u64 = wide_vec_cost;
+    var scalar_cost: u64 = wide_scalar_cost;
     for (classes.items) |c| {
         vec_cost += ctx.cm.vectorCost(c.class, elem_bits, c.is_float, vf) orelse return .no_native_vector_op;
         scalar_cost += ctx.cm.scalarCost(c.class);
     }
     for (plan.reductions.items) |r| {
         // Reductions run lane-wise inside the loop; the final horizontal fold is one-time.
-        _ = ctx.cm.vectorCost(r.op.costClass(), elem_bits, r.elem.is_float, vf) orelse return .no_native_vector_op;
-        if (r.op == .add) _ = ctx.cm.vectorCost(.reduce_add, elem_bits, false, vf) orelse return .no_native_vector_op;
+        const lanes = plan.accLanes(r);
+        _ = ctx.cm.vectorCost(r.op.costClass(), r.elem.bits, r.elem.is_float, lanes) orelse return .no_native_vector_op;
+        if (r.op == .add) _ = ctx.cm.vectorCost(.reduce_add, r.elem.bits, false, lanes) orelse return .no_native_vector_op;
     }
     const s = ctx.cm.scalar;
     scalar_cost += num_addr * s.alu_cost + 2 * s.alu_cost + s.branch_cost;
@@ -1124,6 +1196,183 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     }
     if (plan.guards.items.len > 0 and !ids.TypeId.eql(plan.iv.ty, types.TypePool.isize_id)) return .alias_unproven;
     return null;
+}
+
+/// Type of the value a `load` or `store` transfers.
+fn accessType(func: *const module_mod.Function, iid: ids.InstId) ?ids.TypeId {
+    if (va.opcodeOf(func, iid) == .load) return func.insts.items[iid.toIndex().?].ty;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, iid, &os) orelse return null;
+    return if (ops.len == 2 and ops[1] == .value) va.valueType(func, ops[1].value) else null;
+}
+
+/// Recognizes the term `v` of a widening `add` reduction with element `acc` (see `Wide`) and
+/// records its instructions in `plan.wide_insts`; null when it has another form.
+fn wideTerm(ctx: *Ctx, plan: *Plan, v: Operand, acc: va.ElemInfo, iv: ids.ValueId, b: ids.BlockId) Error!?Wide {
+    const func = ctx.func;
+    const Ext = struct { inst: ids.InstId, signed: bool, src: ids.ValueId };
+    const H = struct {
+        fn bodyDef(f: *const module_mod.Function, o: Operand, body: ids.BlockId) ?ids.InstId {
+            return if (o == .value and inBlock(f, o.value, body)) va.defInst(f, o.value) else null;
+        }
+        fn ext(f: *const module_mod.Function, o: Operand, body: ids.BlockId) ?Ext {
+            const d = bodyDef(f, o, body) orelse return null;
+            const op = va.opcodeOf(f, d) orelse return null;
+            if (op != .sext and op != .zext) return null;
+            var os: [4]Operand = undefined;
+            const ops = va.instOps(f, d, &os) orelse return null;
+            return if (ops.len == 1 and ops[0] == .value) .{ .inst = d, .signed = op == .sext, .src = ops[0].value } else null;
+        }
+        fn onlyUsedBy(c: *Ctx, o: Operand, user: ids.InstId) bool {
+            for (c.ud.usesOf(o.value)) |site| if (!ids.InstId.eql(site.inst, user)) return false;
+            return true;
+        }
+    };
+    // The caller checks that the reduction is the only user of `v`'s sum; `v` itself must have no
+    // other reader either.
+    if (v != .value or ctx.ud.useCount(v.value) != 1) return null;
+    const outer = H.ext(func, v, b);
+    const mul_op: Operand = if (outer) |e| .{ .value = e.src } else v;
+    var insts: [4]ids.InstId = undefined;
+    var n_insts: usize = 0;
+    if (outer) |e| {
+        insts[0] = e.inst;
+        n_insts = 1;
+    }
+    var w: Wide = .{ .n = 1, .src = undefined, .signed = .{ false, false }, .elem = .invalid, .bits = 0 };
+    const mul = H.bodyDef(func, mul_op, b);
+    if (mul != null and va.opcodeOf(func, mul.?) == .mul and ctx.ud.useCount(mul_op.value) == 1) {
+        const x_bits = (va.elemInfo(&ctx.mod.types, ctx.target, va.valueType(func, mul_op.value)) orelse return null).bits;
+        insts[n_insts] = mul.?;
+        n_insts += 1;
+        var ms: [4]Operand = undefined;
+        const mops = va.instOps(func, mul.?, &ms) orelse return null;
+        w.n = 2;
+        var constant: ?usize = null;
+        for (mops, 0..) |o, i| {
+            if (H.ext(func, o, b)) |e| {
+                if (!H.onlyUsedBy(ctx, o, mul.?)) return null;
+                const ty = va.valueType(func, e.src);
+                if (w.elem.isValid() and !ids.TypeId.eql(w.elem, ty)) return null;
+                w.elem = ty;
+                w.src[i] = .{ .value = e.src };
+                w.signed[i] = e.signed;
+                if (n_insts > 0 and ids.InstId.eql(insts[n_insts - 1], e.inst)) continue; // square
+                insts[n_insts] = e.inst;
+                n_insts += 1;
+            } else if (va.constIntOperand(func, o) != null) {
+                if (constant != null) return null;
+                constant = i;
+            } else return null;
+        }
+        if (!w.elem.isValid()) return null;
+        w.bits = (va.elemInfo(&ctx.mod.types, ctx.target, w.elem) orelse return null).bits;
+        if (constant) |i| {
+            // The constant as the element type can hold it, preferably in the other factor's
+            // signedness.
+            if (x_bits > 64) return null;
+            const u: u64 = @as(u64, @bitCast(va.constIntOperand(func, mops[i]).?)) & (@as(u64, std.math.maxInt(u64)) >> @intCast(64 - x_bits));
+            const c = @as(i64, @bitCast(u << @intCast(64 - x_bits))) >> @intCast(64 - x_bits);
+            const half = @as(i64, 1) << @intCast(w.bits - 1);
+            if (c < -half or c >= 2 * half) return null;
+            w.signed[i] = c < 0 or (c < half and w.signed[1 - i]);
+            w.src[i] = .{ .literal = .{ .int = if (c < half) c else c - 2 * half } };
+        }
+        // The narrow product has 2N bits; the source type must hold it, and an outer extension must
+        // read it back unchanged.
+        if (x_bits < 2 * w.bits) return null;
+        if (outer) |e| {
+            if (e.signed and !w.productSigned() and x_bits == 2 * w.bits) return null;
+            if (!e.signed and w.productSigned()) return null;
+        }
+    } else {
+        const e = outer orelse return null;
+        w.src[0] = .{ .value = e.src };
+        w.signed[0] = e.signed;
+        w.elem = va.valueType(func, e.src);
+        w.bits = (va.elemInfo(&ctx.mod.types, ctx.target, w.elem) orelse return null).bits;
+    }
+    if (acc.is_float or (w.bits != 8 and w.bits != 16 and w.bits != 32) or acc.bits < 2 * w.bits) return null;
+    for (w.src[0..w.n]) |o| if (o == .value and ids.ValueId.eql(o.value, iv)) return null;
+    for (insts[0..n_insts]) |i| try plan.wide_insts.put(ctx.allocator, @intCast(i.toIndex().?), {});
+    return w;
+}
+
+/// Splat of an integer constant, shared within the vector preheader.
+fn constSplat(ctx: *Ctx, vpre: *va.Builder, vec_ty: ids.TypeId, elem_ty: ids.TypeId, val: i64) Error!ids.ValueId {
+    const key: SplatKey = .{ .ty = vec_ty.raw(), .val = val };
+    if (ctx.splats.get(key)) |v| return v;
+    const v = try vpre.splat(vec_ty, try vpre.constant(elem_ty, .{ .int = val }));
+    try ctx.splats.put(ctx.allocator, key, v);
+    return v;
+}
+
+/// Adds the narrow elements `src` (their products when there are two) to the accumulator `acc0` of
+/// the widening reduction `r`, with the operations `target/pair_fold.zig` recognizes.
+fn emitWideSum(ctx: *Ctx, vpre: *va.Builder, vb: *va.Builder, r: Reduction, src: []const ids.ValueId, acc0: ids.ValueId) Error!ids.ValueId {
+    const pool = &ctx.mod.types;
+    const w = r.wide.?;
+    const S = struct {
+        ctx: *Ctx,
+        vpre: *va.Builder,
+        vb: *va.Builder,
+        acc_ty: ids.TypeId,
+        acc_bits: u16,
+
+        /// The vector type with `bits`-bit integer lanes (the accumulator's own type at its width).
+        fn laneTy(self: @This(), bits: u16) ids.TypeId {
+            if (bits == self.acc_bits) return self.acc_ty;
+            return switch (bits) {
+                16 => types.TypePool.i16_id,
+                32 => types.TypePool.i32_id,
+                else => types.TypePool.i64_id,
+            };
+        }
+        /// The even (`k` = 0) or odd elements of `x`, extended to `2 * bits`.
+        fn half(self: @This(), x: ids.ValueId, bits: u16, signed: bool, k: usize) Error!ids.ValueId {
+            const ety = self.laneTy(2 * bits);
+            const ty = try self.ctx.mod.types.internVec(self.ctx.vec_bits / (2 * bits), ety);
+            const v: Operand = .{ .value = if (ids.TypeId.eql(va.valueType(self.vb.func, x), ty)) x else try self.vb.value(.bitcast, ty, &.{.{ .value = x }}, ty, .none) };
+            const amt: Operand = .{ .value = try constSplat(self.ctx, self.vpre, ty, ety, bits) };
+            if (k == 1) return self.vb.binop(if (signed) .ashr else .lshr, v, amt, ty);
+            if (signed) return self.vb.binop(.ashr, .{ .value = try self.vb.binop(.shl, v, amt, ty) }, amt, ty);
+            return self.vb.binop(.bit_and, v, .{ .value = try constSplat(self.ctx, self.vpre, ty, ety, (@as(i64, 1) << @intCast(bits)) - 1) }, ty);
+        }
+        fn add(self: @This(), a: ids.ValueId, b: ids.ValueId) Error!ids.ValueId {
+            return self.vb.binop(.add, .{ .value = a }, .{ .value = b }, va.valueType(self.vb.func, a));
+        }
+    };
+    const s: S = .{ .ctx = ctx, .vpre = vpre, .vb = vb, .acc_ty = r.elem.ty, .acc_bits = r.elem.bits };
+
+    var parts: [2]ids.ValueId = undefined;
+    var n: usize = 1;
+    var bits = w.bits;
+    var signed = w.signed[0];
+    parts[0] = src[0];
+    if (w.n == 2) {
+        for (0..2) |k| {
+            const a = try s.half(src[0], bits, w.signed[0], k);
+            const b = if (ids.ValueId.eql(src[0], src[1]) and w.signed[0] == w.signed[1]) a else try s.half(src[1], bits, w.signed[1], k);
+            parts[k] = try vb.binop(.mul, .{ .value = a }, .{ .value = b }, va.valueType(vb.func, a));
+        }
+        n = 2;
+        bits *= 2;
+        signed = w.productSigned();
+    }
+    while (bits < r.elem.bits) : (bits *= 2) {
+        for (parts[0..n]) |*p| {
+            if (signed and bits == 32 and ctx.target.arch == .x86_64) {
+                // No 64-bit arithmetic shift: sum x + 2^31 as unsigned and take 2 * 2^31 off again.
+                const xt = va.valueType(vb.func, p.*);
+                const biased = try vb.binop(.bit_xor, .{ .value = p.* }, .{ .value = try constSplat(ctx, vpre, xt, pool.get(xt).?.vec.elem, std.math.minInt(i32)) }, xt);
+                const sum = try s.add(try s.half(biased, bits, false, 0), try s.half(biased, bits, false, 1));
+                const ty = va.valueType(vb.func, sum);
+                p.* = try vb.binop(.sub, .{ .value = sum }, .{ .value = try constSplat(ctx, vpre, ty, pool.get(ty).?.vec.elem, 1 << 32) }, ty);
+            } else p.* = try s.add(try s.half(p.*, bits, signed, 0), try s.half(p.*, bits, signed, 1));
+        }
+    }
+    const sum = if (n == 2) try s.add(parts[0], parts[1]) else parts[0];
+    return s.add(acc0, sum);
 }
 
 /// Body-local `const.T` values are not visible in the vector preheader; use their literal instead.
@@ -1256,8 +1505,24 @@ fn emitBodyCopies(
             var ops_buf: [4]Operand = undefined;
             @memcpy(ops_buf[0..ops_src.len], ops_src);
             const ops = ops_buf[0..ops_src.len];
+            if (plan.wide_insts.contains(ii)) continue;
+            const wide_ri: ?usize = for (plan.reductions.items, 0..) |r, ri| {
+                if (r.wide != null and ids.InstId.eql(r.inst, iid)) break ri;
+            } else null;
+            if (wide_ri) |ri| {
+                const r = plan.reductions.items[ri];
+                const w = r.wide.?;
+                const vt = try mod.types.internVec(vf, w.elem);
+                var src: [2]ids.ValueId = undefined;
+                for (w.src[0..w.n], 0..) |o, oi| {
+                    src[oi] = (if (o == .value) vmap.get(@intCast(o.value.toIndex().?)) else null) orelse
+                        try invariantVector(ctx, vpre, inv_cache, o, w.elem, vt);
+                }
+                acc_next.items[ri * n_copies + u] = .{ .value = try emitWideSum(ctx, vpre, vb, r, src[0..w.n], cur_vaccs[ri * n_copies + u]) };
+                continue;
+            }
             switch (op) {
-                .const_op, .ptrindex => {},
+                .const_op, .ptrindex, .ptradd => {},
                 .sext, .zext, .trunc => {
                     const cv = plan.iv_convs.get(ii).?;
                     const key: IvVecKey = .{ .op = cv.op, .dst_ty = cv.dst_ty.raw() };
@@ -1436,6 +1701,14 @@ fn emitHorizontalExit(
     try ex.jump(h, h_args.items);
 }
 
+/// `sat(bound - k)`, computed here for a constant bound that is small and not negative.
+fn tripLimit(func: *const module_mod.Function, vpre: *va.Builder, plan: *const Plan, sat_op: opcodes.Opcode, bound: Operand, k: i64) Error!ids.ValueId {
+    if (va.constIntOperand(func, plan.iv.bound)) |n| if (n >= 0 and n <= std.math.maxInt(i32)) {
+        return vpre.constant(plan.iv.ty, .{ .int = if (plan.iv.signed) n - k else @max(0, n - k) });
+    };
+    return vpre.binop(sat_op, bound, .{ .literal = .{ .int = k } }, plan.iv.ty);
+}
+
 fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     const allocator = ctx.allocator;
     const mod = ctx.mod;
@@ -1455,7 +1728,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     var vaccs: std.ArrayList(ids.ValueId) = .empty;
     defer vaccs.deinit(allocator);
     for (plan.reductions.items) |r| {
-        const vt = try mod.types.internVec(vf, r.elem.ty);
+        const vt = try mod.types.internVec(plan.accLanes(r), r.elem.ty);
         for (0..ic) |_| try vaccs.append(allocator, try func.addBlockParam(allocator, vh_id, vt, &mod.types, limits));
     }
 
@@ -1473,7 +1746,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     var acc_init: std.ArrayList(Operand) = .empty;
     defer acc_init.deinit(allocator);
     for (plan.reductions.items) |r| {
-        const vt = try mod.types.internVec(vf, r.elem.ty);
+        const vt = try mod.types.internVec(plan.accLanes(r), r.elem.ty);
         const idc = try vpre.constant(r.elem.ty, r.op.identity(r.elem.bits));
         const ident = try vpre.splat(vt, idc);
         for (0..ic) |_| try acc_init.append(allocator, .{ .value = ident });
@@ -1490,7 +1763,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     // guard is a single compare (see `loop_unroll.zig` for the same rewrite).
     const sat_op: opcodes.Opcode = if (plan.iv.signed) .sub_saturating_s else .sub_saturating_u;
     const lt_op: opcodes.Opcode = if (plan.iv.signed) .icmp_slt else .icmp_ult;
-    const lim = try vpre.binop(sat_op, bound, .{ .literal = .{ .int = @as(i64, vf) * ic - 1 } }, iv_ty);
+    const lim = try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) * ic - 1);
     const c_run = try vh.binop(lt_op, .{ .value = vi }, .{ .value = lim }, types.TypePool.bool_id);
     try vh.branch(c_run, vb_id, &.{}, vx_id, &.{});
 
@@ -1560,7 +1833,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
         var ep_accs: std.ArrayList(ids.ValueId) = .empty;
         defer ep_accs.deinit(allocator);
         for (plan.reductions.items) |r| {
-            const vt = try mod.types.internVec(vf, r.elem.ty);
+            const vt = try mod.types.internVec(plan.accLanes(r), r.elem.ty);
             try ep_accs.append(allocator, try func.addBlockParam(allocator, eh_id, vt, &mod.types, limits));
         }
 
@@ -1569,7 +1842,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
         var ex: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = ex_id };
 
         // Same single-compare guard with `K = vf`; `vpre` dominates the epilogue as well.
-        const ep_lim = try vpre.binop(sat_op, bound, .{ .literal = .{ .int = @as(i64, vf) - 1 } }, iv_ty);
+        const ep_lim = try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) - 1);
         const ep_run = try eh.binop(lt_op, .{ .value = ei }, .{ .value = ep_lim }, types.TypePool.bool_id);
         try eh.branch(ep_run, eb_id, &.{}, ex_id, &.{});
 
@@ -1736,6 +2009,7 @@ pub fn run(
                 break :outer;
             }
             const first_new_block = func.blocks.items.len;
+            defer ctx.splats.deinit(allocator);
             try emit(&ctx, &plan);
             if (opts.vectorized_headers) |set| try set.put(allocator, unroll_mod.skipKey(f_idx, lp.header), {});
             // New vector loop headers are never re-vectorized.

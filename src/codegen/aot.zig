@@ -58,8 +58,8 @@ const A64SchedPolicy = struct {
             .fmul32, .fmul64 => .{ .latency = cpu.fp_mul_lat },
             .fmadd32, .fmadd64 => .{ .latency = cpu.fp_fma_lat },
             .fdiv32, .fdiv64, .fsqrt32, .fsqrt64 => .{ .latency = cpu.fp_div_lat },
-            .vadd, .vsub, .vqaddsub, .vneg, .vand, .vorr, .veor, .vnot, .vdup_gpr, .vdup_fp, .vins_gpr, .vins_fp, .vins_dyn_gpr, .vins_dyn_fp, .vextract_gpr, .vextract_fp, .vextract_dyn_gpr, .vextract_dyn_fp, .vshuffle128, .vcmp, .vminmax, .vbsl, .vshift_imm => .{ .latency = cpu.vec_alu_lat },
-            .vmul => .{ .latency = cpu.vec_mul_lat },
+            .vadd, .vsub, .vqaddsub, .vaddlp, .vneg, .vand, .vorr, .veor, .vnot, .vdup_gpr, .vdup_fp, .vins_gpr, .vins_fp, .vins_dyn_gpr, .vins_dyn_fp, .vextract_gpr, .vextract_fp, .vextract_dyn_gpr, .vextract_dyn_fp, .vshuffle128, .vcmp, .vminmax, .vbsl, .vshift_imm => .{ .latency = cpu.vec_alu_lat },
+            .vmul, .vmulpair, .vdot => .{ .latency = cpu.vec_mul_lat },
             .vfadd32, .vfadd64, .vfsub32, .vfsub64, .vfmul32, .vfmul64, .vfmin32, .vfmin64, .vfmax32, .vfmax64, .vscvtf32, .vucvtf32, .vscvtf64, .vucvtf64 => .{ .latency = cpu.vec_fp_lat },
             .vfmla32, .vfmla64 => .{ .latency = cpu.fp_fma_lat },
             .vfdiv32, .vfdiv64, .vfsqrt32, .vfsqrt64 => .{ .latency = cpu.fp_div_lat },
@@ -94,11 +94,11 @@ const X64SchedPolicy = struct {
             .vmul8, .vmul32, .vmul64, .vsat => .{ .latency = cpu.vec_mul_lat },
             .ybin => if (ops.len > 3 and ops[3].kind == .imm_u64) switch (@as(x64_isel.YBinKind, @fromBackingInt(@intCast(ops[3].kind.imm_u64)))) {
                 .divps, .divpd => .{ .latency = cpu.fp_div_lat },
-                .mulps, .mulpd, .pmulld => .{ .latency = cpu.vec_mul_lat },
+                .mulps, .mulpd, .pmulld, .pmullw, .pmaddwd => .{ .latency = cpu.vec_mul_lat },
                 .addps, .subps, .addpd, .subpd => .{ .latency = cpu.vec_fp_lat },
                 else => .{ .latency = cpu.vec_alu_lat },
             } else .{ .latency = cpu.vec_alu_lat },
-            .vbin, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsplat, .vextract, .vinsert, .ysplit, .yjoin, .vlanecopy, .vcanon_const => .{ .latency = cpu.vec_alu_lat },
+            .vbin, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsplat, .vextract, .vinsert, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16 => .{ .latency = cpu.vec_alu_lat },
             .mul_wide => .{ .latency = cpu.int_mul_lat },
             .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .ovf, .sat, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
             else => .{ .latency = cpu.int_alu_lat },
@@ -2665,7 +2665,7 @@ test "P6.R9 vector saturation, permutes and constant products, copysign and atom
     defer ctx.deinit() catch unreachable;
     var diags = diag.DiagnosticBag.init(alloc, 32);
     defer diags.deinit();
-    for ([_][]const u8{ "vec_sat", "vec_perm", "atomics_ops" }) |fixture| {
+    for ([_][]const u8{ "vec_sat", "vec_perm", "atomics_ops", "wide_sum" }) |fixture| {
         const hir_path = try std.fmt.allocPrint(alloc, "tests/fixtures/{s}.hir", .{fixture});
         defer alloc.free(hir_path);
         const c_path = try std.fmt.allocPrint(alloc, "tests/fixtures/{s}_driver.c", .{fixture});

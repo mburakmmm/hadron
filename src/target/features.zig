@@ -35,6 +35,7 @@ pub const AArch64Features = struct {
             .fp = true,
             .neon = true,
             .lse = true, // every Apple silicon Mac (ARMv8.4 or later)
+            .dotprod = true, // likewise
             .tune = .apple_m,
         };
     }
@@ -177,9 +178,10 @@ pub fn parseCpuAndFeatures(
                         out.aarch64.neon = true;
                     } else if (std.mem.eql(u8, name, "lse")) {
                         out.aarch64.lse = enable;
+                    } else if (std.mem.eql(u8, name, "dotprod")) {
+                        out.aarch64.dotprod = enable;
                     } else if (std.mem.eql(u8, name, "fp16") or
                         std.mem.eql(u8, name, "bf16") or
-                        std.mem.eql(u8, name, "dotprod") or
                         std.mem.eql(u8, name, "sve") or
                         std.mem.eql(u8, name, "sve2"))
                     {
@@ -271,8 +273,9 @@ pub fn hostSupportsFeatures(target: target_mod.Target, features: TargetFeatures)
     if (!arch_matches or @as(target_mod.Arch, features) != target.arch) return false;
     switch (features) {
         .aarch64 => |af| {
-            // LSE is only known to exist on Apple hosts; elsewhere it would need a HWCAP query.
-            return af.fp and af.neon and (!af.lse or builtin.os.tag == .macos) and !af.fp16 and !af.bf16 and !af.dotprod and !af.sve and !af.sve2;
+            // LSE and the dot products are only known to exist on Apple hosts; elsewhere they would
+            // need a HWCAP query.
+            return af.fp and af.neon and (!(af.lse or af.dotprod) or builtin.os.tag == .macos) and !af.fp16 and !af.bf16 and !af.sve and !af.sve2;
         },
         .x86_64 => |xf| {
             if (comptime builtin.cpu.arch != .x86_64) return false;
@@ -754,7 +757,7 @@ test "canonical feature list round-trips through parseCpuAndFeatures" {
     try std.testing.expectEqualStrings("+sse2,+sse4.1,+popcnt,+bmi1,+lzcnt,+avx,+avx2,+fma", v3_str);
     const again = try parseCpuAndFeatures(x64, null, v3_str);
     try std.testing.expectEqualDeep(v3, again);
-    try std.testing.expectEqualStrings("+fp,+neon,+lse", try writeCanonical(TargetFeatures.baselineFor(target_mod.Target.aarch64_macos), &buf));
+    try std.testing.expectEqualStrings("+fp,+neon,+lse,+dotprod", try writeCanonical(TargetFeatures.baselineFor(target_mod.Target.aarch64_macos), &buf));
     var tiny: [4]u8 = undefined;
     try std.testing.expectError(error.NoSpaceLeft, writeCanonical(v3, &tiny));
 }

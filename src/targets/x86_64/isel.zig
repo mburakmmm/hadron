@@ -18,6 +18,7 @@ const layout_mod = @import("../../target/layout.zig");
 const fp_canon = @import("../../target/fp_canon.zig");
 const div_facts_mod = @import("../../opt/div_facts.zig");
 const addr_fold = @import("../../target/addr_fold.zig");
+const pair_fold = @import("../../target/pair_fold.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const features_mod = @import("../../target/features.zig");
 const mir = @import("../../mir/mir.zig");
@@ -179,6 +180,8 @@ pub const X86Op = enum(u16) {
     bf16_trunc,
     /// [def dst(vec256), use a, use b, imm YBinKind]: VEX.256 lane-wise binary operation
     ybin,
+    /// [def dst, imm is_ymm]: every 16-bit lane 1
+    vones16,
     /// [def dst(vec256), use a, imm PackedShift, imm amount]: AVX2 `vpsll/vpsrl/vpsra ymm, ymm, imm8`
     yshift_imm,
     /// [def dst(vec256), use src, imm is64]: VEX.256 VSQRTPS/PD
@@ -362,7 +365,7 @@ fn halfLiteralBits(pool: *const types.TypePool, lit: module_mod.Literal, ty: ids
     };
 }
 
-pub const YBinKind = enum(u8) { addps, subps, mulps, divps, addpd, subpd, mulpd, divpd, paddd, psubd, pmulld, paddq, psubq, pand, por, pxor };
+pub const YBinKind = enum(u8) { addps, subps, mulps, divps, addpd, subpd, mulpd, divpd, paddd, psubd, pmulld, paddq, psubq, pand, por, pxor, paddb, psubb, paddw, psubw, pmullw, pmaddwd };
 
 /// Values held in two vregs: `i128` as a GPR pair, 256-bit vectors as two xmm halves.
 pub const WideKind = enum { none, int128, vec256 };
@@ -1148,6 +1151,9 @@ pub fn selectFunction(
     const fold_addr = try addr_fold.computeFolds(allocator, func, X86AddrFolder{ .target = target, .mod = mod, .func = func });
     defer allocator.free(fold_addr);
     canon_queue.consts = canon_consts;
+    // P6.R5: widening pairwise sums as `pmaddwd`.
+    var pairs = try pair_fold.compute(allocator, func, &mod.types, .x86_64);
+    defer pairs.deinit(allocator);
 
     var scratch_ops: std.ArrayList(module_mod.Operand) = .empty;
     defer scratch_ops.deinit(allocator);
@@ -1186,12 +1192,14 @@ pub fn selectFunction(
             if (canon_queue.inline_only) try canon_queue.flush(&mf, blk, val_to_vreg, val_hi);
         }
 
+        var ones: WordOnes = .{};
         for (hblk.insts.items) |iid| {
             const inst = func.insts.items[iid.toIndex().?];
             if (!inst.alive) continue;
             const hop = opcodes.fromId(inst.opcode).?;
             const results = func.instResults(iid) orelse &.{};
             const extra = func.instExtra(iid) orelse .none;
+            if (pairs.skip.contains(@intCast(iid.toIndex().?))) continue;
             if (canon_queue.mustFlushBefore(func, iid, hop)) try canon_queue.flush(&mf, blk, val_to_vreg, val_hi);
             if (results.len == 1 and nan_plan[results[0].toIndex().?]) {
                 const ri = results[0].toIndex().?;
@@ -1223,6 +1231,10 @@ pub fn selectFunction(
                 break :blk2 scratch_ops.items;
             };
 
+            if (pairs.roots.get(@intCast(iid.toIndex().?))) |m| {
+                try selectMaddwd(&ctx, blk, m, results[0], &ones);
+                continue;
+            }
             if (try selectWide(&ctx, blk, features, hop, inst.ty, ops, results, extra)) continue;
             if (try selectVectorOrGap(&ctx, blk, features, hop, inst.ty, ops, results, extra)) continue;
 
@@ -3012,6 +3024,36 @@ fn isYmmValue(ctx: *const Ctx, v: ids.ValueId) bool {
     return ctx.ymm and wideKind(&ctx.mod.types, ctx.valTy(v)) == .vec256;
 }
 
+/// Vectors of words with value 1 of the current block, per register width.
+const WordOnes = struct { x: mir.VReg = .invalid, y: mir.VReg = .invalid };
+
+/// `pmaddwd` for a widening pairwise sum (`pair_fold.zig`); each half of a split 256-bit value is
+/// independent.
+fn selectMaddwd(ctx: *Ctx, blk: mir.MBlockId, m: pair_fold.Match, result: ids.ValueId, ones: *WordOnes) SelectError!void {
+    const mf = ctx.mf;
+    const ri = result.toIndex().?;
+    const ai = m.a.toIndex().?;
+    const y = isYmmValue(ctx, result);
+    const rc: mir.RegClass = if (y) .vec256 else .vec128;
+    if (!m.b.isValid()) {
+        const slot = if (y) &ones.y else &ones.x;
+        if (!slot.isValid()) {
+            slot.* = try mf.newVReg(rc);
+            _ = try mf.appendInst(blk, targetInst(.vones16), &.{ def(slot.*, rc), imm(@intFromBool(y)) });
+        }
+    }
+    for ([_][]const mir.VReg{ ctx.val_to_vreg, ctx.val_hi }) |regs| {
+        const dst = regs[ri];
+        if (!dst.isValid()) break;
+        const b = if (m.b.isValid()) regs[m.b.toIndex().?] else if (y) ones.y else ones.x;
+        if (y) {
+            _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(regs[ai], .vec256), use(b, .vec256), imm(@backingInt(YBinKind.pmaddwd)) });
+        } else {
+            _ = try mf.appendInst(blk, targetInst(.vbin), &.{ def(dst, .vec128), use(regs[ai], .vec128), use(b, .vec128), imm(1), imm(0), imm(0xf5), imm(1) });
+        }
+    }
+}
+
 /// 256-bit vectors on AVX2 targets: native VEX.256 forms for loads, stores, moves and the common
 /// lane-wise arithmetic; every other operation splits its ymm operands into xmm halves, reuses the
 /// 128-bit selection and joins a 256-bit result again.
@@ -3082,9 +3124,9 @@ fn selectYmm(
                     .fdiv => if (vi.eb == 8) .divpd else .divps,
                     else => break :native,
                 } else switch (hop) {
-                    .add => if (vi.eb == 4) .paddd else if (vi.eb == 8) .paddq else break :native,
-                    .sub => if (vi.eb == 4) .psubd else if (vi.eb == 8) .psubq else break :native,
-                    .mul => if (vi.eb == 4) .pmulld else break :native,
+                    .add => ([_]YBinKind{ .paddb, .paddw, .paddd, .paddq })[std.math.log2_int(u8, vi.eb)],
+                    .sub => ([_]YBinKind{ .psubb, .psubw, .psubd, .psubq })[std.math.log2_int(u8, vi.eb)],
+                    .mul => if (vi.eb == 4) .pmulld else if (vi.eb == 2) .pmullw else break :native,
                     .bit_and => .pand,
                     .bit_or => .por,
                     .bit_xor => .pxor,
