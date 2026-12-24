@@ -3,7 +3,7 @@
 //! hosts (x86-64 Linux/Windows, AArch64 Linux) that are not the build machine.
 //!
 //! Outputs: `vec_driver.c` (interpreter-derived expectations), `nan_canon_driver.c`,
-//! `addr_imm_driver.c`, `cmp_branch_driver.c`, `minmax_red_driver.c`, `shift_imm_driver.c`, `rot_mul_imm_driver.c`, `nan_cold_driver.c`, `nan_cold_wide_driver.c`, `tail_rec_driver.c`, `loop_rot_driver.c`, `vec_shift_driver.c`, `if_conv_driver.c`, `iv_data_driver.c`, `narrow_abi_driver.c`, `atomics_litmus_driver.c` (pthread) and `avx2_vec_driver.c` (copied oracles; AVX2 objects only for `x86-64-v3`), and `<fixture>-<triple>-<cpu>-<level>.{o,obj}` for each combination.
+//! `addr_imm_driver.c`, `cmp_branch_driver.c`, `minmax_red_driver.c`, `shift_imm_driver.c`, `rot_mul_imm_driver.c`, `nan_cold_driver.c`, `nan_cold_wide_driver.c`, `tail_rec_driver.c`, `loop_rot_driver.c`, `div_facts_driver.c`, `vec_shift_driver.c`, `if_conv_driver.c`, `iv_data_driver.c`, `narrow_abi_driver.c`, `atomics_litmus_driver.c` (pthread) and `avx2_vec_driver.c` (copied oracles; AVX2 objects only for `x86-64-v3`), and `<fixture>-<triple>-<cpu>-<level>.{o,obj}` for each combination.
 //! `fuzz*` are seeded random modules (`hadron.codegen.fuzz_gen`, H02) whose drivers hold
 //! interpreter results, all with the full operation profile: `fuzz` for AArch64, `fuzz_x86` and
 //! `fuzz_x86_sse2` (no FP rounding, so the SSE2 baseline runs too) for x86-64. The modules are also
@@ -55,6 +55,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "nan_cold_wide")) return "nan_cold_wide_driver.c";
     if (std.mem.eql(u8, fixture, "tail_rec")) return "tail_rec_driver.c";
     if (std.mem.eql(u8, fixture, "loop_rot")) return "loop_rot_driver.c";
+    if (std.mem.eql(u8, fixture, "div_facts")) return "div_facts_driver.c";
     if (std.mem.eql(u8, fixture, "vec_shift")) return "vec_shift_driver.c";
     if (std.mem.eql(u8, fixture, "if_conv")) return "if_conv_driver.c";
     if (std.mem.eql(u8, fixture, "iv_data")) return "iv_data_driver.c";
@@ -162,6 +163,11 @@ pub fn main(init: std.process.Init) !void {
     const lr_driver = try cwd.readFileAlloc(io, "tests/fixtures/loop_rot_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(lr_driver);
     try out.writeFile(io, .{ .sub_path = "loop_rot_driver.c", .data = lr_driver });
+    const df_src = try cwd.readFileAlloc(io, "tests/fixtures/div_facts.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(df_src);
+    const df_driver = try cwd.readFileAlloc(io, "tests/fixtures/div_facts_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(df_driver);
+    try out.writeFile(io, .{ .sub_path = "div_facts_driver.c", .data = df_driver });
     const vsh_src = try cwd.readFileAlloc(io, "tests/fixtures/vec_shift.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(vsh_src);
     const vsh_driver = try cwd.readFileAlloc(io, "tests/fixtures/vec_shift_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -266,6 +272,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "tail_rec", .src = tr_src },
                     // M05P/P6.R4 loop tests at the bottom.
                     .{ .name = "loop_rot", .src = lr_src },
+                    // M05P/P6.R6 divisions without checks, paired and narrowed.
+                    .{ .name = "div_facts", .src = df_src },
                     // M05P/P4.4 loop-vectorized constant shifts (SSE2 / AVX2 / NEON immediates).
                     .{ .name = "vec_shift", .src = vsh_src },
                     .{ .name = "if_conv", .src = ic_src },

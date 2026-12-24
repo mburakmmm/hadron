@@ -15,6 +15,7 @@ const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
 const isel = @import("isel.zig");
 const fp_canon = @import("../../target/fp_canon.zig");
+const div_facts = @import("../../opt/div_facts.zig");
 const codegen = @import("codegen.zig");
 const code_align = @import("../../target/code_align.zig");
 
@@ -348,6 +349,52 @@ fn emitColdCanonBlocks(xb: *encoder.X64Buffer, cold: []const ColdCanon) !void {
     }
 }
 
+/// Divides `a` by `b` into rax (quotient) and rdx (remainder), with the HIR traps unless `fact` proves
+/// that they cannot happen. `tmp` is early-clobber and rax/rdx are clobbered: it is none of a, b, rax, rdx.
+fn emitDivide(xb: *encoder.X64Buffer, tmp: abi.Gpr, a: abi.Gpr, b: abi.Gpr, signed: bool, bits: u64, fact: div_facts.Fact) !void {
+    if (tmp == a or tmp == b or tmp == .rax or tmp == .rdx) return error.UnsupportedInstruction;
+    const narrow = bits == 64 and fact.fits_u32;
+    const w = if (narrow) .w32 else width(bits);
+    var d = b;
+    if (signed and bits < 32) {
+        if (bits == 8) try xb.movsx8(.w32, tmp, b) else try xb.movsx16(.w32, tmp, b);
+        d = tmp;
+    } else if (b == .rax or b == .rdx) {
+        try xb.movGpr(.w64, tmp, b);
+        d = tmp;
+    }
+    if (a != .rax) try xb.movGpr(.w64, .rax, a);
+    if (signed and bits == 8) try xb.movsx8(.w32, .rax, .rax);
+    if (signed and bits == 16) try xb.movsx16(.w32, .rax, .rax);
+    if (!fact.nonzero) {
+        try xb.testGpr(w, d, d);
+        try trapUnless(xb, .ne); // division by zero
+    }
+    if (!signed or narrow) {
+        try xb.xorGpr(.w32, .rdx, .rdx);
+        return xb.divGpr(w, d);
+    }
+    if (!fact.no_overflow) {
+        try xb.cmpImm32(w, d, -1);
+        const not_m1 = try xb.jccRel32LocalPlaceholder(.ne);
+        switch (bits) {
+            64 => {
+                try xb.movImm64(.rdx, @bitCast(@as(i64, std.math.minInt(i64))));
+                try xb.cmpGpr(.w64, .rax, .rdx);
+            },
+            32 => try xb.cmpImm32(.w32, .rax, std.math.minInt(i32)),
+            16 => try xb.cmpImm32(.w32, .rax, std.math.minInt(i16)),
+            else => try xb.cmpImm32(.w32, .rax, std.math.minInt(i8)),
+        }
+        const not_min = try xb.jccRel32LocalPlaceholder(.ne);
+        try xb.ud2(); // MIN / -1 overflows
+        xb.patchRel32At(not_m1, xb.currentOffset());
+        xb.patchRel32At(not_min, xb.currentOffset());
+    }
+    if (w == .w64) try xb.cqo() else try xb.cdq();
+    try xb.idivGpr(w, d);
+}
+
 fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperand, ec: *EmitCtx) !void {
     switch (op) {
         .canon_cold => try emitCanonCold(xb, ops, ec),
@@ -506,52 +553,24 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             try xb.movGpr(.w64, hi, .rdx);
         },
         .divrem => {
-            // dst is early-clobber and rax/rdx are clobbered: dst is none of a, b, rax, rdx.
-            const dst = try gpr(ops[0]);
-            const a = try gpr(ops[1]);
-            const b = try gpr(ops[2]);
             const kind: isel.DivKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3])))));
-            const bits = immOf(ops[4]);
-            const w = width(bits);
             const signed = kind == .sdiv or kind == .srem;
-            if (dst == a or dst == b or dst == .rax or dst == .rdx) return error.UnsupportedInstruction;
-            var d = b;
-            if (signed and bits < 32) {
-                if (bits == 8) try xb.movsx8(.w32, dst, b) else try xb.movsx16(.w32, dst, b);
-                d = dst;
-            } else if (b == .rax or b == .rdx) {
-                try xb.movGpr(.w64, dst, b);
-                d = dst;
-            }
-            if (a != .rax) try xb.movGpr(.w64, .rax, a);
-            if (signed and bits == 8) try xb.movsx8(.w32, .rax, .rax);
-            if (signed and bits == 16) try xb.movsx16(.w32, .rax, .rax);
-            try xb.testGpr(w, d, d);
-            try trapUnless(xb, .ne); // division by zero
-            if (signed) {
-                try xb.cmpImm32(w, d, -1);
-                const not_m1 = try xb.jccRel32LocalPlaceholder(.ne);
-                switch (bits) {
-                    64 => {
-                        try xb.movImm64(.rdx, @bitCast(@as(i64, std.math.minInt(i64))));
-                        try xb.cmpGpr(.w64, .rax, .rdx);
-                    },
-                    32 => try xb.cmpImm32(.w32, .rax, std.math.minInt(i32)),
-                    16 => try xb.cmpImm32(.w32, .rax, std.math.minInt(i16)),
-                    else => try xb.cmpImm32(.w32, .rax, std.math.minInt(i8)),
-                }
-                const not_min = try xb.jccRel32LocalPlaceholder(.ne);
-                try xb.ud2(); // MIN / -1 overflows
-                xb.patchRel32At(not_m1, xb.currentOffset());
-                xb.patchRel32At(not_min, xb.currentOffset());
-                if (w == .w64) try xb.cqo() else try xb.cdq();
-                try xb.idivGpr(w, d);
-            } else {
-                try xb.xorGpr(.w32, .rdx, .rdx);
-                try xb.divGpr(w, d);
-            }
+            const dst = try gpr(ops[0]);
+            const bits = immOf(ops[4]);
+            try emitDivide(xb, dst, try gpr(ops[1]), try gpr(ops[2]), signed, bits, @bitCast(@as(u8, @intCast(immOf(ops[5])))));
             try xb.movGpr(.w64, dst, if (kind == .srem or kind == .urem) .rdx else .rax);
             try canon(xb, bits, dst);
+        },
+        .divrem_both => {
+            // The quotient stays in rax; the remainder register is early-clobber like `dst` above.
+            const rem = try gpr(ops[1]);
+            const kind: isel.DivKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[4])))));
+            const bits = immOf(ops[5]);
+            if (try gpr(ops[0]) != .rax) return error.UnsupportedInstruction;
+            try emitDivide(xb, rem, try gpr(ops[2]), try gpr(ops[3]), kind == .sdiv, bits, @bitCast(@as(u8, @intCast(immOf(ops[6])))));
+            try xb.movGpr(.w64, rem, .rdx);
+            try canon(xb, bits, rem);
+            try canon(xb, bits, .rax);
         },
         .unary => {
             const dst = try gpr(ops[0]);

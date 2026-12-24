@@ -100,7 +100,7 @@ const X64SchedPolicy = struct {
             } else .{ .latency = cpu.vec_alu_lat },
             .vbin, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsplat, .vextract, .vinsert, .ysplit, .yjoin, .vlanecopy, .vcanon_const => .{ .latency = cpu.vec_alu_lat },
             .mul_wide => .{ .latency = cpu.int_mul_lat },
-            .load_in_stack, .store_out_stack, .guard, .divrem, .ovf, .sat, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
+            .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .ovf, .sat, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
             else => .{ .latency = cpu.int_alu_lat },
         };
     }
@@ -762,6 +762,10 @@ fn appendCompiledFunction(
     fixups: anytype,
 ) AotError!void {
     const sec = &img.sections.items[sec_idx];
+    // Grow in steps of 1/8, not 1/2: while the text moves, both copies count towards the peak heap,
+    // and this is the largest buffer of a module.
+    const need = sec.bytes.items.len + code.len + text_align;
+    if (sec.bytes.capacity < need) try sec.bytes.ensureTotalCapacityPrecise(allocator, need + need / 8);
     const fn_off = try padArrayList(&sec.bytes, allocator, text_align);
     try sec.bytes.appendSlice(allocator, code);
 

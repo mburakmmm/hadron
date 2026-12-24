@@ -94,6 +94,7 @@ pub const opt = struct {
     pub const dce = @import("opt/dce.zig");
     pub const gvn = @import("opt/gvn.zig");
     pub const known_bits = @import("opt/known_bits.zig");
+    pub const div_facts = @import("opt/div_facts.zig");
     pub const alias = @import("opt/alias.zig");
     pub const memory_ssa = @import("opt/memory_ssa.zig");
     pub const mem_opt = @import("opt/mem_opt.zig");

@@ -1,0 +1,825 @@
+hir 0.1
+module @div_facts
+func @df_u8_any_0(%x: i8 [zeroext], %y: i8 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = udiv %x, %y
+    %b = urem %x, %y
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u8_any_1(%x: i8 [zeroext], %y: i8 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = urem %x, %y
+    %b = udiv %x, %y
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u8_odd_0(%x: i8 [zeroext], %y: i8 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = udiv %x, %d
+    %b = urem %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u8_odd_1(%x: i8 [zeroext], %y: i8 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = urem %x, %d
+    %b = udiv %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u8_small_0(%x: i8 [zeroext], %y: i8 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = udiv %x, %d
+    %b = urem %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u8_small_1(%x: i8 [zeroext], %y: i8 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = urem %x, %d
+    %b = udiv %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s8_any_0(%x: i8 [signext], %y: i8 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = sdiv %x, %y
+    %b = srem %x, %y
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s8_any_1(%x: i8 [signext], %y: i8 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = srem %x, %y
+    %b = sdiv %x, %y
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s8_odd_0(%x: i8 [signext], %y: i8 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = sdiv %x, %d
+    %b = srem %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s8_odd_1(%x: i8 [signext], %y: i8 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = srem %x, %d
+    %b = sdiv %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s8_small_0(%x: i8 [signext], %y: i8 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = sdiv %x, %d
+    %b = srem %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s8_small_1(%x: i8 [signext], %y: i8 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = srem %x, %d
+    %b = sdiv %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u16_any_0(%x: i16 [zeroext], %y: i16 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = udiv %x, %y
+    %b = urem %x, %y
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u16_any_1(%x: i16 [zeroext], %y: i16 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = urem %x, %y
+    %b = udiv %x, %y
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u16_odd_0(%x: i16 [zeroext], %y: i16 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = udiv %x, %d
+    %b = urem %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u16_odd_1(%x: i16 [zeroext], %y: i16 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = urem %x, %d
+    %b = udiv %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u16_small_0(%x: i16 [zeroext], %y: i16 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = udiv %x, %d
+    %b = urem %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u16_small_1(%x: i16 [zeroext], %y: i16 [zeroext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = urem %x, %d
+    %b = udiv %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s16_any_0(%x: i16 [signext], %y: i16 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = sdiv %x, %y
+    %b = srem %x, %y
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s16_any_1(%x: i16 [signext], %y: i16 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = srem %x, %y
+    %b = sdiv %x, %y
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s16_odd_0(%x: i16 [signext], %y: i16 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = sdiv %x, %d
+    %b = srem %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s16_odd_1(%x: i16 [signext], %y: i16 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = srem %x, %d
+    %b = sdiv %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s16_small_0(%x: i16 [signext], %y: i16 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = sdiv %x, %d
+    %b = srem %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s16_small_1(%x: i16 [signext], %y: i16 [signext], %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = srem %x, %d
+    %b = sdiv %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u32_any_0(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = udiv %x, %y
+    %b = urem %x, %y
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u32_any_1(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = urem %x, %y
+    %b = udiv %x, %y
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u32_odd_0(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = udiv %x, %d
+    %b = urem %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u32_odd_1(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = urem %x, %d
+    %b = udiv %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u32_small_0(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = udiv %x, %d
+    %b = urem %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u32_small_1(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = urem %x, %d
+    %b = udiv %x, %d
+    %a1 = zext.i64 %a
+    %b1 = zext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s32_any_0(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = sdiv %x, %y
+    %b = srem %x, %y
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s32_any_1(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = srem %x, %y
+    %b = sdiv %x, %y
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s32_odd_0(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = sdiv %x, %d
+    %b = srem %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s32_odd_1(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = srem %x, %d
+    %b = sdiv %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s32_small_0(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = sdiv %x, %d
+    %b = srem %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s32_small_1(%x: i32, %y: i32, %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = srem %x, %d
+    %b = sdiv %x, %d
+    %a1 = sext.i64 %a
+    %b1 = sext.i64 %b
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u64_any_0(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = udiv %x, %y
+    %b = urem %x, %y
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u64_any_1(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = urem %x, %y
+    %b = udiv %x, %y
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u64_odd_0(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = udiv %x, %d
+    %b = urem %x, %d
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u64_odd_1(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = urem %x, %d
+    %b = udiv %x, %d
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_u64_small_0(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = udiv %x, %d
+    %b = urem %x, %d
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_u64_small_1(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = urem %x, %d
+    %b = udiv %x, %d
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s64_any_0(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = sdiv %x, %y
+    %b = srem %x, %y
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s64_any_1(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %a = srem %x, %y
+    %b = sdiv %x, %y
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s64_odd_0(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = sdiv %x, %d
+    %b = srem %x, %d
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s64_odd_1(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %d = or %y, 1
+    %a = srem %x, %d
+    %b = sdiv %x, %d
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+func @df_s64_small_0(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = sdiv %x, %d
+    %b = srem %x, %d
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    store %p, %a1 [align(8)]
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %b1 [align(8)]
+    ret
+}
+func @df_s64_small_1(%x: i64, %y: i64, %p: ptr) -> void [cc(c), export] {
+entry:
+    %l = and %y, 31
+    %d = add %l, 1
+    %a = srem %x, %d
+    %b = sdiv %x, %d
+    %a1 = add %a, 0
+    %b1 = add %b, 0
+    %pb = ptrindex.i64 %p, 1
+    store %pb, %a1 [align(8)]
+    store %p, %b1 [align(8)]
+    ret
+}
+
+; Euclid over numbers below 2^32, and over any numbers.
+func @df_gcd32(%x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %a0 = and %x, 0xffffffff
+    %b0 = lshr %y, 32
+    jump l(%a0, %b0)
+l(%a: i64, %b: i64):
+    %c = icmp.ne %b, 0
+    branch %c, s, e
+s:
+    %t = urem %a, %b
+    jump l(%b, %t)
+e:
+    ret %a
+}
+func @df_gcd64(%x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    jump l(%x, %y)
+l(%a: i64, %b: i64):
+    %c = icmp.ne %b, 0
+    branch %c, s, e
+s:
+    %t = urem %a, %b
+    jump l(%b, %t)
+e:
+    ret %a
+}
+; 33 bits: a 32-bit divide would be wrong.
+func @df_33(%x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %a = and %x, 0x1ffffffff
+    %b0 = lshr %y, 31
+    %b = or %b0, 1
+    %q = udiv %a, %b
+    %r = urem %a, %b
+    %m = mul %q, 1000003
+    %s = xor %m, %r
+    ret %s
+}
+func @df_pressure(%p: ptr) -> i64 [cc(c), export] {
+entry:
+    %q0 = ptrindex.i64 %p, 0
+    %v0 = load.i64 %q0 [align(8)]
+    %d0 = or %v0, 1
+    %q1 = ptrindex.i64 %p, 1
+    %v1 = load.i64 %q1 [align(8)]
+    %d1 = or %v1, 1
+    %q2 = ptrindex.i64 %p, 2
+    %v2 = load.i64 %q2 [align(8)]
+    %d2 = or %v2, 1
+    %q3 = ptrindex.i64 %p, 3
+    %v3 = load.i64 %q3 [align(8)]
+    %d3 = or %v3, 1
+    %q4 = ptrindex.i64 %p, 4
+    %v4 = load.i64 %q4 [align(8)]
+    %d4 = or %v4, 1
+    %q5 = ptrindex.i64 %p, 5
+    %v5 = load.i64 %q5 [align(8)]
+    %d5 = or %v5, 1
+    %q6 = ptrindex.i64 %p, 6
+    %v6 = load.i64 %q6 [align(8)]
+    %d6 = or %v6, 1
+    %q7 = ptrindex.i64 %p, 7
+    %v7 = load.i64 %q7 [align(8)]
+    %d7 = or %v7, 1
+    %q8 = ptrindex.i64 %p, 8
+    %v8 = load.i64 %q8 [align(8)]
+    %d8 = or %v8, 1
+    %q9 = ptrindex.i64 %p, 9
+    %v9 = load.i64 %q9 [align(8)]
+    %d9 = or %v9, 1
+    %q10 = ptrindex.i64 %p, 10
+    %v10 = load.i64 %q10 [align(8)]
+    %d10 = or %v10, 1
+    %q11 = ptrindex.i64 %p, 11
+    %v11 = load.i64 %q11 [align(8)]
+    %d11 = or %v11, 1
+    %q12 = ptrindex.i64 %p, 12
+    %v12 = load.i64 %q12 [align(8)]
+    %d12 = or %v12, 1
+    %q13 = ptrindex.i64 %p, 13
+    %v13 = load.i64 %q13 [align(8)]
+    %d13 = or %v13, 1
+    %a0 = sdiv %v0, %d5
+    %b0 = srem %v0, %d5
+    %a1 = sdiv %v1, %d6
+    %b1 = srem %v1, %d6
+    %a2 = sdiv %v2, %d7
+    %b2 = srem %v2, %d7
+    %a3 = sdiv %v3, %d8
+    %b3 = srem %v3, %d8
+    %a4 = sdiv %v4, %d9
+    %b4 = srem %v4, %d9
+    %a5 = sdiv %v5, %d10
+    %b5 = srem %v5, %d10
+    %a6 = sdiv %v6, %d11
+    %b6 = srem %v6, %d11
+    %a7 = sdiv %v7, %d12
+    %b7 = srem %v7, %d12
+    %a8 = sdiv %v8, %d13
+    %b8 = srem %v8, %d13
+    %a9 = sdiv %v9, %d0
+    %b9 = srem %v9, %d0
+    %a10 = sdiv %v10, %d1
+    %b10 = srem %v10, %d1
+    %a11 = sdiv %v11, %d2
+    %b11 = srem %v11, %d2
+    %a12 = sdiv %v12, %d3
+    %b12 = srem %v12, %d3
+    %a13 = sdiv %v13, %d4
+    %b13 = srem %v13, %d4
+    %s0 = add %a0, 0
+    %m0 = mul %s0, 31
+    %s1 = add %m0, %b0
+    %m1 = mul %s1, 31
+    %s2 = add %m1, %a1
+    %m2 = mul %s2, 31
+    %s3 = add %m2, %b1
+    %m3 = mul %s3, 31
+    %s4 = add %m3, %a2
+    %m4 = mul %s4, 31
+    %s5 = add %m4, %b2
+    %m5 = mul %s5, 31
+    %s6 = add %m5, %a3
+    %m6 = mul %s6, 31
+    %s7 = add %m6, %b3
+    %m7 = mul %s7, 31
+    %s8 = add %m7, %a4
+    %m8 = mul %s8, 31
+    %s9 = add %m8, %b4
+    %m9 = mul %s9, 31
+    %s10 = add %m9, %a5
+    %m10 = mul %s10, 31
+    %s11 = add %m10, %b5
+    %m11 = mul %s11, 31
+    %s12 = add %m11, %a6
+    %m12 = mul %s12, 31
+    %s13 = add %m12, %b6
+    %m13 = mul %s13, 31
+    %s14 = add %m13, %a7
+    %m14 = mul %s14, 31
+    %s15 = add %m14, %b7
+    %m15 = mul %s15, 31
+    %s16 = add %m15, %a8
+    %m16 = mul %s16, 31
+    %s17 = add %m16, %b8
+    %m17 = mul %s17, 31
+    %s18 = add %m17, %a9
+    %m18 = mul %s18, 31
+    %s19 = add %m18, %b9
+    %m19 = mul %s19, 31
+    %s20 = add %m19, %a10
+    %m20 = mul %s20, 31
+    %s21 = add %m20, %b10
+    %m21 = mul %s21, 31
+    %s22 = add %m21, %a11
+    %m22 = mul %s22, 31
+    %s23 = add %m22, %b11
+    %m23 = mul %s23, 31
+    %s24 = add %m23, %a12
+    %m24 = mul %s24, 31
+    %s25 = add %m24, %b12
+    %m25 = mul %s25, 31
+    %s26 = add %m25, %a13
+    %m26 = mul %s26, 31
+    %s27 = add %m26, %b13
+    %m27 = mul %s27, 31
+    %s28 = xor %m27, %v0
+    %m28 = mul %s28, 31
+    %s29 = xor %m28, %v1
+    %m29 = mul %s29, 31
+    %s30 = xor %m29, %v2
+    %m30 = mul %s30, 31
+    %s31 = xor %m30, %v3
+    %m31 = mul %s31, 31
+    %s32 = xor %m31, %v4
+    %m32 = mul %s32, 31
+    %s33 = xor %m32, %v5
+    %m33 = mul %s33, 31
+    %s34 = xor %m33, %v6
+    %m34 = mul %s34, 31
+    %s35 = xor %m34, %v7
+    %m35 = mul %s35, 31
+    %s36 = xor %m35, %v8
+    %m36 = mul %s36, 31
+    %s37 = xor %m36, %v9
+    %m37 = mul %s37, 31
+    %s38 = xor %m37, %v10
+    %m38 = mul %s38, 31
+    %s39 = xor %m38, %v11
+    %m39 = mul %s39, 31
+    %s40 = xor %m39, %v12
+    %m40 = mul %s40, 31
+    %s41 = xor %m40, %v13
+    ret %s41
+}
+
+; Narrow results compared as they are, without an extension that would hide stale upper bits.
+func @df_cmp_u8(%x: i8 [zeroext], %y: i8 [zeroext], %q0: i8 [zeroext], %r0: i8 [zeroext]) -> i64 [cc(c), export] {
+entry:
+    %q = udiv %x, %y
+    %r = urem %x, %y
+    %a = icmp.eq %q, %q0
+    %b = icmp.eq %r, %r0
+    %a1 = booltoint.i64 %a
+    %b1 = booltoint.i64 %b
+    %b2 = shl %b1, 1
+    %s = or %a1, %b2
+    ret %s
+}
+func @df_cmp_s8(%x: i8 [signext], %y: i8 [signext], %q0: i8 [signext], %r0: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %q = sdiv %x, %y
+    %r = srem %x, %y
+    %a = icmp.eq %q, %q0
+    %b = icmp.eq %r, %r0
+    %a1 = booltoint.i64 %a
+    %b1 = booltoint.i64 %b
+    %b2 = shl %b1, 1
+    %s = or %a1, %b2
+    ret %s
+}
+func @df_cmp_u16(%x: i16 [zeroext], %y: i16 [zeroext], %q0: i16 [zeroext], %r0: i16 [zeroext]) -> i64 [cc(c), export] {
+entry:
+    %q = udiv %x, %y
+    %r = urem %x, %y
+    %a = icmp.eq %q, %q0
+    %b = icmp.eq %r, %r0
+    %a1 = booltoint.i64 %a
+    %b1 = booltoint.i64 %b
+    %b2 = shl %b1, 1
+    %s = or %a1, %b2
+    ret %s
+}
+func @df_cmp_s16(%x: i16 [signext], %y: i16 [signext], %q0: i16 [signext], %r0: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %q = sdiv %x, %y
+    %r = srem %x, %y
+    %a = icmp.eq %q, %q0
+    %b = icmp.eq %r, %r0
+    %a1 = booltoint.i64 %a
+    %b1 = booltoint.i64 %b
+    %b2 = shl %b1, 1
+    %s = or %a1, %b2
+    ret %s
+}

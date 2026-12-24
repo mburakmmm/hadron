@@ -422,7 +422,7 @@ pub const ValueFacts = struct {
         return self.facts[idx];
     }
 
-    fn resolveOperandFact(
+    pub fn resolveOperandFact(
         self: *const ValueFacts,
         mod: *const module_mod.Module,
         target: target_mod.Target,

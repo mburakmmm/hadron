@@ -16,6 +16,7 @@ const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
 const layout_mod = @import("../../target/layout.zig");
 const fp_canon = @import("../../target/fp_canon.zig");
+const div_facts_mod = @import("../../opt/div_facts.zig");
 const addr_fold = @import("../../target/addr_fold.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const features_mod = @import("../../target/features.zig");
@@ -49,8 +50,11 @@ pub const X86Op = enum(u16) {
     select,
     /// [def dst, use src, imm ExtKind]
     ext,
-    /// [early_clobber_def dst, use a, use b, imm DivKind, imm bits]; clobbers rax, rdx.
+    /// [early_clobber_def dst, use a, use b, imm DivKind, imm bits, imm div_facts.Fact]; clobbers rax, rdx.
     divrem,
+    /// P6.R6: quotient and remainder of one divide. [def quotient fixed rax, early_clobber_def
+    /// remainder, use a, use b, imm DivKind (sdiv|udiv), imm bits, imm div_facts.Fact]; clobbers rax, rdx.
+    divrem_both,
     /// [def dst, use a, imm UnaryKind, imm bits]
     unary,
     /// [early_clobber_def dst, use a, early_clobber_def t1, early_clobber_def t2, imm BitKind, imm bits, imm feature bits]
@@ -973,6 +977,9 @@ pub fn selectFunction(
     if (target.arch != .x86_64 or (target.abi != .sysv and target.abi != .win64)) return error.UnsupportedTarget;
     if (func.is_declaration) return error.FunctionIsDeclaration;
 
+    // Before anything of the MIR exists: its tables are the largest of the selector (peak heap).
+    var div_facts = try div_facts_mod.compute(allocator, mod, func, target);
+    defer div_facts.deinit(allocator);
     var mf = mir.MFunction.init(allocator, func.name);
     errdefer mf.deinit();
 
@@ -1538,13 +1545,29 @@ pub fn selectFunction(
                         .urem => .urem,
                         else => unreachable,
                     };
+                    const facts = div_facts.get(iid);
+                    if (facts.second) continue; // computed with the first division of the pair
                     const a = try ctx.operand(blk, ops[0], bits);
                     const b = try ctx.operand(blk, ops[1], bits);
-                    var mi = targetInst(.divrem);
+                    var mi = targetInst(if (facts.partner.isValid()) .divrem_both else .divrem);
                     mi.clobber_gpr_mask = rax_rdx_mask;
                     mi.clobbers_flags = true;
                     mi.has_side_effects = true; // division by zero / MIN / -1 trap
-                    _ = try mf.appendInst(blk, mi, &.{ ecDef(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(b, rc), imm(@backingInt(kind)), imm(bits) });
+                    const mine = val_to_vreg[results[0].toIndex().?];
+                    const fact = imm(@as(u8, @bitCast(facts.fact)));
+                    if (facts.partner.isValid()) {
+                        const other = val_to_vreg[func.instResults(facts.partner).?[0].toIndex().?];
+                        const rem_first = kind == .srem or kind == .urem;
+                        _ = try mf.appendInst(blk, mi, &.{
+                            .{ .kind = .{ .reg = .{ .vreg = if (rem_first) other else mine } }, .role = .def, .constraint = .{ .fixed = gprPreg(.rax).preg } },
+                            ecDef(if (rem_first) mine else other, rc),
+                            use(a, rc),
+                            use(b, rc),
+                            imm(@backingInt(@as(DivKind, if (kind == .sdiv or kind == .srem) .sdiv else .udiv))),
+                            imm(bits),
+                            fact,
+                        });
+                    } else _ = try mf.appendInst(blk, mi, &.{ ecDef(mine, rc), use(a, rc), use(b, rc), imm(@backingInt(kind)), imm(bits), fact });
                 },
                 .neg, .bit_not, .bswap => {
                     const bits = try ctx.valBits(results[0]);

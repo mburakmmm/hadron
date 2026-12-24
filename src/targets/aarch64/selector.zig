@@ -2,6 +2,7 @@ const std = @import("std");
 const ids = @import("../../core/ids.zig");
 const types = @import("../../hir/types.zig");
 const fp_canon = @import("../../target/fp_canon.zig");
+const div_facts_mod = @import("../../opt/div_facts.zig");
 const opcodes = @import("../../hir/opcodes.zig");
 const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
@@ -661,6 +662,11 @@ fn emitZeroMaskIfSubword(mfunc: *mir.MFunction, blk_id: mir.MBlockId, val: mir.V
     return masked;
 }
 
+/// Last operand of `sdiv*`/`udiv*`: operand width, and in bits 8..15 what `div_facts` proved.
+fn divImm(bits: u8, fact: div_facts_mod.Fact) u64 {
+    return @as(u64, bits) | @as(u64, @as(u8, @bitCast(fact))) << 8;
+}
+
 fn emitSignExtendForOp(mfunc: *mir.MFunction, blk_id: mir.MBlockId, val: mir.VReg, bits: u8, dst_class: mir.RegClass) !mir.VReg {
     if (bits != 8 and bits != 16 and !(bits == 32 and dst_class == .gpr64)) return val;
     const ext = try mfunc.newVReg(dst_class);
@@ -1068,6 +1074,9 @@ pub fn selectFunction(
     if (target.arch != .aarch64) return error.UnsupportedTarget;
     if (func.is_declaration) return error.FunctionIsDeclaration;
 
+    // Before anything of the MIR exists: its tables are the largest of the selector (peak heap).
+    var div_facts = try div_facts_mod.compute(allocator, mod, func, target);
+    defer div_facts.deinit(allocator);
     var mfunc = mir.MFunction.init(allocator, func.name);
     errdefer mfunc.deinit();
 
@@ -1642,7 +1651,7 @@ pub fn selectFunction(
                                 .{ .kind = .{ .reg = .{ .vreg = out_v } }, .role = .def, .constraint = .{ .any_in_class = rc } },
                                 .{ .kind = .{ .reg = .{ .vreg = lhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
                                 .{ .kind = .{ .reg = .{ .vreg = rhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
-                                .{ .kind = .{ .imm_u64 = bits }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                                .{ .kind = .{ .imm_u64 = divImm(bits, div_facts.get(inst_id).fact) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
                             });
                             if (bits == 8 or bits == 16) {
                                 const mask_op: AArch64Op = if (bits == 8) .uxtb32 else .uxth32;
@@ -1908,7 +1917,7 @@ pub fn selectFunction(
                         .{ .kind = .{ .reg = .{ .vreg = quot } }, .role = .def, .constraint = .{ .any_in_class = rc } },
                         .{ .kind = .{ .reg = .{ .vreg = lhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
                         .{ .kind = .{ .reg = .{ .vreg = rhs } }, .role = .use, .constraint = .{ .any_in_class = rc } },
-                        .{ .kind = .{ .imm_u64 = bits }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        .{ .kind = .{ .imm_u64 = divImm(bits, div_facts.get(inst_id).fact) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
                     });
                     const rem_v = if (bits == 8 or bits == 16) try mfunc.newVReg(.gpr32) else dst;
                     _ = try mfunc.appendInst(cur_mblk, targetInst(msub_op, false), &.{

@@ -4,6 +4,7 @@ const mir = @import("../../mir/mir.zig");
 const image = @import("../../object/image.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
+const div_facts = @import("../../opt/div_facts.zig");
 const frame = @import("frame.zig");
 const selector = @import("selector.zig");
 const code_align = @import("../../target/code_align.zig");
@@ -638,9 +639,12 @@ fn emitTargetOp(
             const dst = ops[0].kind.reg.preg;
             const lhs = ops[1].kind.reg.preg;
             const rhs = ops[2].kind.reg.preg;
-            const br_ok = try cb.emit(try encoder.cbnz(w, rhs, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalCbnz(cb, br_ok, w, rhs, cb.currentOffset());
+            const fact: div_facts.Fact = if (ops.len > 3) @bitCast(@as(u8, @truncate(ops[3].kind.imm_u64 >> 8))) else .{};
+            if (!fact.nonzero) {
+                const br_ok = try cb.emit(try encoder.cbnz(w, rhs, 0));
+                _ = try cb.emit(encoder.brk(1));
+                try patchLocalCbnz(cb, br_ok, w, rhs, cb.currentOffset());
+            }
             _ = try cb.emit(try encoder.udiv(w, dst, lhs, rhs));
         },
 
@@ -649,23 +653,28 @@ fn emitTargetOp(
             const dst = ops[0].kind.reg.preg;
             const lhs = ops[1].kind.reg.preg;
             const rhs = ops[2].kind.reg.preg;
-            const bits: u8 = if (ops.len > 3) @intCast(ops[3].kind.imm_u64) else (if (w == .x64) 64 else 32);
+            const bits: u8 = if (ops.len > 3) @truncate(ops[3].kind.imm_u64) else (if (w == .x64) 64 else 32);
+            const fact: div_facts.Fact = if (ops.len > 3) @bitCast(@as(u8, @truncate(ops[3].kind.imm_u64 >> 8))) else .{};
 
-            const br_nz = try cb.emit(try encoder.cbnz(w, rhs, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalCbnz(cb, br_nz, w, rhs, cb.currentOffset());
+            if (!fact.nonzero) {
+                const br_nz = try cb.emit(try encoder.cbnz(w, rhs, 0));
+                _ = try cb.emit(encoder.brk(1));
+                try patchLocalCbnz(cb, br_nz, w, rhs, cb.currentOffset());
+            }
 
-            // Check INT_MIN / -1 signed division overflow trap (M05P/A64Q2: `cmn #1`).
-            _ = try cb.emit(try encoder.cmnImm(w, rhs, 1, false));
-            const br_not_neg1 = try cb.emit(try encoder.bCond(.ne, 0));
-            const t_min = (try pickFreeTempGpr(ops, &.{ lhs, rhs }));
-            try emitImm64(cb, w, t_min, signedMinForBits(bits));
-            _ = try cb.emit(try encoder.cmpReg(w, lhs, t_min));
-            const br_not_min = try cb.emit(try encoder.bCond(.ne, 0));
-            _ = try cb.emit(encoder.brk(1));
-            const ok_off = cb.currentOffset();
-            try patchLocalBCond(cb, br_not_neg1, .ne, ok_off);
-            try patchLocalBCond(cb, br_not_min, .ne, ok_off);
+            if (!fact.no_overflow) {
+                // Check INT_MIN / -1 signed division overflow trap (M05P/A64Q2: `cmn #1`).
+                _ = try cb.emit(try encoder.cmnImm(w, rhs, 1, false));
+                const br_not_neg1 = try cb.emit(try encoder.bCond(.ne, 0));
+                const t_min = (try pickFreeTempGpr(ops, &.{ lhs, rhs }));
+                try emitImm64(cb, w, t_min, signedMinForBits(bits));
+                _ = try cb.emit(try encoder.cmpReg(w, lhs, t_min));
+                const br_not_min = try cb.emit(try encoder.bCond(.ne, 0));
+                _ = try cb.emit(encoder.brk(1));
+                const ok_off = cb.currentOffset();
+                try patchLocalBCond(cb, br_not_neg1, .ne, ok_off);
+                try patchLocalBCond(cb, br_not_min, .ne, ok_off);
+            }
 
             _ = try cb.emit(try encoder.sdiv(w, dst, lhs, rhs));
         },
