@@ -86,6 +86,16 @@ fn instProvenNonTrapping(
     }
 }
 
+/// Whether a load or store is left that the pass could remove.
+fn touchesMemory(func: *const module_mod.Function) bool {
+    for (func.insts.items) |inst| {
+        if (!inst.alive) continue;
+        const op = opcodes.fromId(inst.opcode) orelse continue;
+        if (op == .load or op == .store) return true;
+    }
+    return false;
+}
+
 /// Runs MemorySSA-backed store-to-load forwarding, dominated redundant load elimination,
 /// and conservative dead store elimination (DSE) on one function.
 pub fn run(
@@ -99,7 +109,7 @@ pub fn run(
 ) error{ InvalidFunction, OutOfMemory }!bool {
     const f_idx = func_id.toIndex() orelse return error.InvalidFunction;
     const func = &mod.functions.items[f_idx];
-    if (func.is_declaration or budget.exhausted) return false;
+    if (func.is_declaration or budget.exhausted or !touchesMemory(func)) return false;
 
     const cfg = try am.getCfg(mod, func_id);
     const ud = try am.getUseDef(mod, func_id);

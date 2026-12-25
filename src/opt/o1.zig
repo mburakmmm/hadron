@@ -58,7 +58,7 @@ pub fn runO1(
 
     var am = analysis_mod.AnalysisManager.init(allocator);
     defer am.deinit();
-    var budget = budget_mod.WorkBudget.forOptLevel(opts.budget_level);
+    var total = budget_mod.WorkBudget.forOptLevel(opts.budget_level);
     var stats: O1Stats = .{};
 
     const n_funcs = mod.functions.items.len;
@@ -70,9 +70,9 @@ pub fn runO1(
     for (insts_before, mod.functions.items) |*n, *f| n.* = f.insts.items.len;
 
     if (opts.tail_recursion) |cfg| {
-        if (try recursion_mod.run(allocator, mod, cfg, &budget, remarks)) stats.any_changed = true;
+        if (try recursion_mod.run(allocator, mod, cfg, &total, remarks)) stats.any_changed = true;
     }
-    if (opts.enable_inline and try inliner_mod.run(allocator, mod, opts.inline_config, &budget, remarks)) {
+    if (opts.enable_inline and try inliner_mod.run(allocator, mod, opts.inline_config, &total, remarks)) {
         stats.any_changed = true;
     }
 
@@ -93,32 +93,34 @@ pub fn runO1(
                 if (!again[f_idx]) continue; // the passes are deterministic: nothing new to find
                 if (opts.repeat_grown_only and func_insts[f_idx] == insts_before[f_idx]) continue;
             }
+            var own = total.renewed();
             const revision = mod.revision;
 
-            if (try sccp_mod.run(allocator, &am, mod, fid, target, &budget, remarks)) round_changed = true;
-            if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
-            if (try fold_mod.runPeepholes(allocator, mod, fid, target, &budget, remarks)) round_changed = true;
-            if (try known_bits_mod.simplifyKnownComparisons(allocator, &am, mod, fid, target, &budget, remarks)) {
+            if (try sccp_mod.run(allocator, &am, mod, fid, target, &own, remarks)) round_changed = true;
+            if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &own, remarks)) round_changed = true;
+            if (try fold_mod.runPeepholes(allocator, mod, fid, target, &own, remarks)) round_changed = true;
+            if (try known_bits_mod.simplifyKnownComparisons(allocator, &am, mod, fid, target, &own, remarks)) {
                 round_changed = true;
                 // This may be the last round: a `select` of such a comparison goes away now.
-                _ = try fold_mod.runPeepholes(allocator, mod, fid, target, &budget, remarks);
+                _ = try fold_mod.runPeepholes(allocator, mod, fid, target, &own, remarks);
             }
-            if (try mem_opt_mod.run(allocator, &am, mod, fid, target, &budget, remarks)) round_changed = true;
-            if (try loops_mod.runIndVarSimplify(allocator, &am, mod, fid, target, &budget, remarks)) round_changed = true;
-            if (try loops_mod.runLicm(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
-            if (try gvn_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
-            if (try dce_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
+            if (try mem_opt_mod.run(allocator, &am, mod, fid, target, &own, remarks)) round_changed = true;
+            if (try loops_mod.runIndVarSimplify(allocator, &am, mod, fid, target, &own, remarks)) round_changed = true;
+            if (try loops_mod.runLicm(allocator, &am, mod, fid, &own, remarks)) round_changed = true;
+            if (try gvn_mod.run(allocator, &am, mod, fid, &own, remarks)) round_changed = true;
+            if (try dce_mod.run(allocator, &am, mod, fid, &own, remarks)) round_changed = true;
             {
-                // Linear and with a budget of its own: the shared one is for the passes that made the
-                // values, and what this takes from it the last functions of a large module lack.
-                var own = budget_mod.WorkBudget.forOptLevel(opts.budget_level);
-                if (try dce_mod.dropDeadParams(allocator, &am, mod, fid, &own)) {
+                // Linear and with a budget of its own: the other one is for the passes that made the
+                // values.
+                var last = total.renewed();
+                if (try dce_mod.dropDeadParams(allocator, &am, mod, fid, &last)) {
                     round_changed = true;
-                    stats.rewrites += own.rewrites;
+                    stats.rewrites += last.rewrites;
                 }
             }
-            if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
+            if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &own, remarks)) round_changed = true;
 
+            total.record(own);
             again[f_idx] = !std.meta.eql(revision, mod.revision);
 
             // Analyses are keyed by the module revision, so they rarely outlive a visit to another
@@ -128,11 +130,11 @@ pub fn runO1(
         }
 
         if (round_changed) stats.any_changed = true;
-        if (!round_changed or budget.exhausted) break;
+        if (!round_changed) break;
     }
 
-    stats.budget_exhausted = budget.exhausted;
-    stats.rewrites += budget.rewrites;
+    stats.budget_exhausted = total.exhausted;
+    stats.rewrites += total.rewrites;
 
     if (opts.verify_after and !mod.isVerified()) {
         var diags = diag_mod.DiagnosticBag.init(allocator, mod.ctx.limits.max_diagnostics);

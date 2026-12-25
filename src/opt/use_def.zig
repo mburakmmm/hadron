@@ -54,60 +54,9 @@ pub const UseDefAnalysis = struct {
         errdefer allocator.free(use_offsets);
         @memset(use_offsets, 0);
 
-        const counts = try allocator.alloc(u32, num_values);
-        defer allocator.free(counts);
-        @memset(counts, 0);
-
         var total_uses: u32 = 0;
-
-        // Pass 1: count uses in canonical block/instruction order.
-        for (func.block_order.items) |bid| {
-            const blk = &func.blocks.items[bid.toIndex().?];
-            if (!blk.alive) continue;
-            for (blk.insts.items) |iid| {
-                const inst = func.insts.items[iid.toIndex().?];
-                if (!inst.alive) continue;
-
-                if (func.instRichOperands(iid)) |rich| {
-                    for (rich) |op| {
-                        if (op == .value) {
-                            if (op.value.toIndex()) |vi| {
-                                if (vi < num_values) {
-                                    counts[vi] += 1;
-                                    total_uses += 1;
-                                }
-                            }
-                        }
-                    }
-                } else if (func.instOperands(iid)) |ops| {
-                    for (ops) |v| {
-                        if (v.toIndex()) |vi| {
-                            if (vi < num_values) {
-                                counts[vi] += 1;
-                                total_uses += 1;
-                            }
-                        }
-                    }
-                }
-
-                const extra = func.instExtra(iid) orelse .none;
-                switch (extra) {
-                    .jump => |edge| countEdgeArgs(func, edge, counts, &total_uses, num_values),
-                    .branch => |br| {
-                        countEdgeArgs(func, br.then_edge, counts, &total_uses, num_values);
-                        countEdgeArgs(func, br.else_edge, counts, &total_uses, num_values);
-                    },
-                    .switch_data => |sw| {
-                        countEdgeArgs(func, sw.default_edge, counts, &total_uses, num_values);
-                        const cases = sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
-                        for (cases) |c| {
-                            countEdgeArgs(func, c.edge, counts, &total_uses, num_values);
-                        }
-                    },
-                    else => {},
-                }
-            }
-        }
+        const counts = try countUses(allocator, func, &total_uses);
+        defer allocator.free(counts);
 
         const uses = try allocator.alloc(UseSite, total_uses);
         errdefer allocator.free(uses);
@@ -125,8 +74,7 @@ pub const UseDefAnalysis = struct {
             const blk = &func.blocks.items[bid.toIndex().?];
             if (!blk.alive) continue;
             for (blk.insts.items) |iid| {
-                const inst = func.insts.items[iid.toIndex().?];
-                if (!inst.alive) continue;
+                if (!func.insts.items[iid.toIndex().?].alive) continue;
 
                 if (func.instRichOperands(iid)) |rich| {
                     for (rich, 0..) |op, si| {
@@ -140,8 +88,7 @@ pub const UseDefAnalysis = struct {
                     }
                 }
 
-                const extra = func.instExtra(iid) orelse .none;
-                switch (extra) {
+                switch (func.inst_extras.items[iid.toIndex().?]) {
                     .jump => |edge| recordEdgeArgs(func, edge, iid, .jump_edge_arg, 0, counts, uses, num_values),
                     .branch => |br| {
                         recordEdgeArgs(func, br.then_edge, iid, .branch_then_arg, 0, counts, uses, num_values);
@@ -164,6 +111,60 @@ pub const UseDefAnalysis = struct {
             .use_offsets = use_offsets,
             .uses = uses,
         };
+    }
+
+    /// The number of uses of every value, for passes that need no use sites. Owned by the caller.
+    pub fn countUses(allocator: std.mem.Allocator, func: *const module_mod.Function, total_uses: *u32) error{OutOfMemory}![]u32 {
+        const num_values: u32 = @intCast(func.values.items.len);
+        const counts = try allocator.alloc(u32, num_values);
+        @memset(counts, 0);
+
+        for (func.block_order.items) |bid| {
+            const blk = &func.blocks.items[bid.toIndex().?];
+            if (!blk.alive) continue;
+            for (blk.insts.items) |iid| {
+                if (!func.insts.items[iid.toIndex().?].alive) continue;
+
+                if (func.instRichOperands(iid)) |rich| {
+                    for (rich) |op| {
+                        if (op == .value) {
+                            if (op.value.toIndex()) |vi| {
+                                if (vi < num_values) {
+                                    counts[vi] += 1;
+                                    total_uses.* += 1;
+                                }
+                            }
+                        }
+                    }
+                } else if (func.instOperands(iid)) |ops| {
+                    for (ops) |v| {
+                        if (v.toIndex()) |vi| {
+                            if (vi < num_values) {
+                                counts[vi] += 1;
+                                total_uses.* += 1;
+                            }
+                        }
+                    }
+                }
+
+                switch (func.inst_extras.items[iid.toIndex().?]) {
+                    .jump => |edge| countEdgeArgs(func, edge, counts, total_uses, num_values),
+                    .branch => |br| {
+                        countEdgeArgs(func, br.then_edge, counts, total_uses, num_values);
+                        countEdgeArgs(func, br.else_edge, counts, total_uses, num_values);
+                    },
+                    .switch_data => |sw| {
+                        countEdgeArgs(func, sw.default_edge, counts, total_uses, num_values);
+                        const cases = sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
+                        for (cases) |c| {
+                            countEdgeArgs(func, c.edge, counts, total_uses, num_values);
+                        }
+                    },
+                    else => {},
+                }
+            }
+        }
+        return counts;
     }
 
     fn countEdgeArgs(

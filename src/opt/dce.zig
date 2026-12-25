@@ -2,6 +2,7 @@ const std = @import("std");
 const ids = @import("../core/ids.zig");
 const module_mod = @import("../hir/module.zig");
 const analysis_mod = @import("analysis_manager.zig");
+const use_def_mod = @import("use_def.zig");
 const budget_mod = @import("budget.zig");
 const effects_mod = @import("effects.zig");
 
@@ -19,15 +20,11 @@ pub fn run(
     const func = &mod.functions.items[f_idx];
     if (func.is_declaration) return false;
 
-    const ud = try am.getUseDef(mod, func_id);
-    const num_vals = func.values.items.len;
     const num_insts = func.insts.items.len;
 
-    const use_counts = try allocator.alloc(u32, num_vals);
+    var total_uses: u32 = 0;
+    const use_counts = try use_def_mod.UseDefAnalysis.countUses(allocator, func, &total_uses);
     defer allocator.free(use_counts);
-    for (0..num_vals) |vi| {
-        use_counts[vi] = ud.useCount(@fromBackingInt(@intCast(vi)));
-    }
 
     var wl: std.ArrayList(u32) = .empty;
     defer wl.deinit(allocator);
@@ -37,14 +34,12 @@ pub fn run(
 
     const isInstDead = struct {
         fn check(f: *const module_mod.Function, counts: []const u32, iid: ids.InstId) bool {
-            const inst = f.insts.items[iid.toIndex().?];
-            if (!inst.alive) return false;
-            if (!effects_mod.classifyInst(f, iid).isSafeToDeleteIfDead()) return false;
+            if (!f.insts.items[iid.toIndex().?].alive) return false;
             const res = f.instResults(iid) orelse return false;
             for (res) |rv| {
                 if (counts[rv.toIndex().?] != 0) return false;
             }
-            return true;
+            return effects_mod.classifyInst(f, iid).isSafeToDeleteIfDead();
         }
     }.check;
 

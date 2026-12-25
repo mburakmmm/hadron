@@ -13,7 +13,7 @@ pub const InlineConfig = struct {
     max_callee_blocks: u32 = 8,
     single_site_bonus_insts: u32 = 16,
     max_caller_growth_insts: u32 = 128,
-    max_inlines_per_module: u32 = 32,
+    max_inlines_per_caller: u32 = 32,
     /// Os/Oz (H07): size-driven decision. The callee body stays in the module (nothing removes
     /// unreferenced functions), so inlining shrinks code only when the cloned body is no larger
     /// than the call sequence it replaces: one instruction per argument, the call and the result.
@@ -302,16 +302,42 @@ pub fn inlineCallSite(
     }
 }
 
+/// The symbol an indirect call reaches when its pointer is `addr @f` in the same function. Inlining
+/// maps parameters to the caller's values, so a callback passed as `@f` is seen here too.
+fn knownCallee(func: *const module_mod.Function, iid: ids.InstId) ?ids.SymbolId {
+    const ptr: ids.ValueId = if (func.instRichOperands(iid)) |rich|
+        (if (rich.len > 0 and rich[0] == .value) rich[0].value else return null)
+    else if (func.instOperands(iid)) |ops|
+        (if (ops.len > 0) ops[0] else return null)
+    else
+        return null;
+    const def = func.values.items[ptr.toIndex().?].def;
+    if (def != .inst_result) return null;
+    const di = def.inst_result.inst.toIndex().?;
+    if (!func.insts.items[di].alive or opcodes.fromId(func.insts.items[di].opcode) != .addr) return null;
+    const extra = func.instExtra(def.inst_result.inst) orelse return null;
+    return if (extra == .symbol) extra.symbol else null;
+}
+
+/// Turns `call.indirect %p(args)` into `call @sym(args)`. The type of `addr @sym` is the signature of
+/// `@sym`, so arguments and results fit as they are.
+fn makeDirect(func: *module_mod.Function, iid: ids.InstId, sym: ids.SymbolId) void {
+    const inst = &func.insts.items[iid.toIndex().?];
+    inst.opcode = opcodes.info(.call).id;
+    inst.operands = .{ .start = inst.operands.start + 1, .len = inst.operands.len - 1 };
+    func.inst_extras.items[iid.toIndex().?] = .{ .symbol = sym };
+}
+
 /// Performs bottom-up, cost-bounded direct call inlining over `mod`, skipping recursive,
 /// external, `stackalloc`-bearing, and oversized callees cleanly.
 pub fn run(
     allocator: std.mem.Allocator,
     mod: *module_mod.Module,
     cfg_opts: InlineConfig,
-    budget: *budget_mod.WorkBudget,
+    total: *budget_mod.WorkBudget,
     remarks: ?*budget_mod.RemarkLog,
 ) module_mod.ModuleError!bool {
-    if (budget.exhausted or mod.functions.items.len <= 1) return false;
+    if (total.max_visits == 0 or mod.functions.items.len <= 1) return false;
 
     var cg = try call_graph_mod.CallGraph.compute(allocator, mod);
     defer cg.deinit(allocator);
@@ -323,22 +349,24 @@ pub fn run(
     }
 
     var any_changed = false;
-    var total_inlines: u32 = 0;
 
     for (cg.scc_order) |caller_u32| {
-        if (budget.exhausted or total_inlines >= cfg_opts.max_inlines_per_module) break;
         const caller_idx: usize = caller_u32;
         if (mod.functions.items[caller_idx].is_declaration) continue;
         const caller_fid: ids.FuncId = @fromBackingInt(caller_u32);
 
+        var own = total.renewed();
+        defer total.record(own);
+        const budget = &own;
         var caller_growth: u32 = 0;
-        var scan_again = true;
-        while (scan_again and !budget.exhausted and total_inlines < cfg_opts.max_inlines_per_module) {
-            scan_again = false;
+        var inlines: u32 = 0;
+        {
             const caller = &mod.functions.items[caller_idx];
 
+            // One walk: the cloned blocks and the rest of a split block go to the end of the order, and
+            // a call refused once stays refused, because growth only rises.
             var bi: usize = 0;
-            outer_blk: while (bi < caller.block_order.items.len) : (bi += 1) {
+            outer_blk: while (bi < caller.block_order.items.len and inlines < cfg_opts.max_inlines_per_caller) : (bi += 1) {
                 const bid = caller.block_order.items[bi];
                 const b_idx = bid.toIndex().?;
                 const blk = &caller.blocks.items[b_idx];
@@ -350,7 +378,17 @@ pub fn run(
                     const iid = blk.insts.items[pi];
                     const inst = caller.insts.items[iid.toIndex().?];
                     if (!inst.alive) continue;
-                    if (opcodes.fromId(inst.opcode) != .call) continue;
+                    if (opcodes.fromId(inst.opcode) == .call_indirect) {
+                        const known = knownCallee(caller, iid) orelse continue;
+                        const target_idx = sym_to_func.get(known.raw()) orelse continue;
+                        if (!budget.consumeRewrite(1)) break :outer_blk;
+                        makeDirect(caller, iid, known);
+                        cg.summaries[target_idx].direct_call_sites += 1;
+                        if (target_idx == caller_idx) cg.summaries[caller_idx].is_recursive = true;
+                        any_changed = true;
+                        _ = mod.bumpRevision();
+                        if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .applied, .reason = "indirect call of a known function made direct" });
+                    } else if (opcodes.fromId(inst.opcode) != .call) continue;
 
                     const extra = caller.instExtra(iid) orelse .none;
                     if (extra != .symbol) continue;
@@ -401,12 +439,11 @@ pub fn run(
                     // module grows at most linearly. `block_count` (the `max_callee_blocks` shape
                     // limit) deliberately stays the callee's own pre-pass CFG size.
                     cg.summaries[caller_idx].inst_count += callee_sum.inst_count;
-                    total_inlines += 1;
+                    inlines += 1;
                     any_changed = true;
                     _ = mod.bumpRevision();
                     if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .applied, .reason = "inlined direct call" });
-                    scan_again = true;
-                    break :outer_blk;
+                    continue :outer_blk;
                 }
             }
         }
@@ -603,7 +640,7 @@ test "P6.0b inliner: a call chain sees callee sizes after earlier inlines (no ex
     try verifier.verify(&mod_opt, &diags, .{});
 
     // O3 configuration and budget.
-    const cfg: InlineConfig = .{ .max_callee_insts = 64, .max_callee_blocks = 16, .single_site_bonus_insts = 32, .max_caller_growth_insts = 512, .max_inlines_per_module = 128 };
+    const cfg: InlineConfig = .{ .max_callee_insts = 64, .max_callee_blocks = 16, .single_site_bonus_insts = 32, .max_caller_growth_insts = 512, .max_inlines_per_caller = 128 };
     var budget = budget_mod.WorkBudget.forOptLevel(3);
     _ = try run(std.testing.allocator, &mod_opt, cfg, &budget, null);
     try verifier.verify(&mod_opt, &diags, .{});
@@ -652,7 +689,7 @@ test "P6.0b inliner: per-caller growth stays within max_caller_growth_insts" {
     var mod = try parser.parse(&ctx, buf.written(), &diags);
     defer mod.deinit();
     try verifier.verify(&mod, &diags, .{});
-    const cfg: InlineConfig = .{ .max_callee_insts = 64, .max_callee_blocks = 16, .single_site_bonus_insts = 32, .max_caller_growth_insts = 512, .max_inlines_per_module = 128 };
+    const cfg: InlineConfig = .{ .max_callee_insts = 64, .max_callee_blocks = 16, .single_site_bonus_insts = 32, .max_caller_growth_insts = 512, .max_inlines_per_caller = 128 };
     var budget = budget_mod.WorkBudget.forOptLevel(3);
     try std.testing.expect(try run(std.testing.allocator, &mod, cfg, &budget, null));
     try verifier.verify(&mod, &diags, .{});
@@ -670,4 +707,63 @@ test "P6.0b inliner: per-caller growth stays within max_caller_growth_insts" {
     }
     try std.testing.expect(n <= 41 + cfg.max_caller_growth_insts);
     try std.testing.expect(calls > 0 and calls < 40);
+}
+
+test "P6.R13 a call through a known function pointer becomes direct and is inlined" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+
+    const src =
+        \\hir 0.1
+        \\module @known_pointer
+        \\func @twice(%x: i64) -> i64 [cc(c)] {
+        \\entry:
+        \\    %r = add %x, %x
+        \\    ret %r
+        \\}
+        \\func @apply(%f: fnptr<(i64)->i64, c>, %x: i64) -> i64 {
+        \\entry:
+        \\    %r = call.indirect %f(%x)
+        \\    ret %r
+        \\}
+        \\func @known(%x: i64) -> i64 [cc(c)] {
+        \\entry:
+        \\    %p = addr @twice
+        \\    %r = call @apply(%p, %x)
+        \\    ret %r
+        \\}
+        \\func @itself(%x: i64) -> i64 [cc(c)] {
+        \\entry:
+        \\    %p = addr @itself
+        \\    %c = icmp.sle %x, 0
+        \\    branch %c, z, nz
+        \\z:
+        \\    ret 0
+        \\nz:
+        \\    %m = sub %x, 1
+        \\    %r = call.indirect %p(%m)
+        \\    ret %r
+        \\}
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    var budget = budget_mod.WorkBudget.forOptLevel(2);
+    try std.testing.expect(try run(std.testing.allocator, &mod, .{}, &budget, null));
+    try verifier.verify(&mod, &diags, .{});
+
+    var counts: [4][2]u32 = @splat(@splat(0));
+    for (mod.functions.items, &counts) |*f, *n| for (f.insts.items) |inst| {
+        if (!inst.alive) continue;
+        if (opcodes.fromId(inst.opcode) == .call) n.*[0] += 1;
+        if (opcodes.fromId(inst.opcode) == .call_indirect) n.*[1] += 1;
+    };
+    // An unknown pointer stays indirect; a known one is inlined; a function reaching itself calls itself.
+    try std.testing.expectEqual([4][2]u32{ .{ 0, 0 }, .{ 0, 1 }, .{ 0, 0 }, .{ 1, 0 } }, counts);
 }

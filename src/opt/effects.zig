@@ -44,16 +44,14 @@ pub const EffectFlags = struct {
 pub fn classifyInst(func: *const module_mod.Function, inst_id: ids.InstId) EffectFlags {
     const idx = inst_id.toIndex() orelse return .{};
     if (idx >= func.insts.items.len) return .{};
-    const inst = func.insts.items[idx];
-    const op = opcodes.fromId(inst.opcode) orelse return .{
+    const op = opcodes.fromId(func.insts.items[idx].opcode) orelse return .{
         .reads_memory = true,
         .writes_memory = true,
         .may_trap = true,
         .may_not_terminate = true,
     };
     const meta = opcodes.info(op);
-    const extra = func.instExtra(inst_id) orelse .none;
-    const mem_volatile = switch (extra) {
+    const mem_volatile = idx < func.inst_extras.items.len and switch (func.inst_extras.items[idx]) {
         .mem_attrs => |ma| ma.is_volatile,
         else => false,
     };

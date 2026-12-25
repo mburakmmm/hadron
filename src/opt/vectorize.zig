@@ -49,8 +49,10 @@ pub fn run(
     for (0..mod.functions.items.len) |f_idx| {
         if (mod.functions.items[f_idx].is_declaration) continue;
         const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
-        if (opts.enable_loop) stats.loops_vectorized += try loop_vec.run(allocator, mod, fid, target, cm, opts.loop, budget, remarks);
-        if (opts.enable_slp) stats.slp_groups += try slp_vec.run(allocator, mod, fid, target, cm, opts.slp, budget, remarks);
+        var own = budget.renewed();
+        if (opts.enable_loop) stats.loops_vectorized += try loop_vec.run(allocator, mod, fid, target, cm, opts.loop, &own, remarks);
+        if (opts.enable_slp) stats.slp_groups += try slp_vec.run(allocator, mod, fid, target, cm, opts.slp, &own, remarks);
+        budget.record(own);
         try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
     }
     stats.budget_exhausted = budget.exhausted;

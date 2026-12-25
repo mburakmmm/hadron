@@ -191,7 +191,7 @@ pub fn run(
     allocator: std.mem.Allocator,
     mod: *module_mod.Module,
     cfg: Config,
-    budget: *budget_mod.WorkBudget,
+    total: *budget_mod.WorkBudget,
     remarks: ?*budget_mod.RemarkLog,
 ) module_mod.ModuleError!bool {
     var sym_to_func: std.AutoHashMapUnmanaged(u32, usize) = .empty;
@@ -202,15 +202,16 @@ pub fn run(
 
     if (cfg.mutual) for (mod.functions.items, 0..) |f, fi| try sym_to_func.put(allocator, f.name.raw(), fi);
     for (0..mod.functions.items.len) |fi| {
-        if (budget.exhausted) break;
         if (mod.functions.items[fi].is_declaration) continue;
+        var own = total.renewed();
+        defer total.record(own);
         var touched = false;
-        if (cfg.mutual and try inlinePartners(allocator, mod, fi, &sym_to_func, cfg, budget, &sites, remarks)) touched = true;
+        if (cfg.mutual and try inlinePartners(allocator, mod, fi, &sym_to_func, cfg, &own, &sites, remarks)) touched = true;
 
         const func = &mod.functions.items[fi];
         sites.clearRetainingCapacity();
         try collectSites(allocator, mod, func, func.name, &sites);
-        if (sites.items.len > 0 and !shapeOf(func).stackalloc and budget.consumeRewrite(sites.items.len)) {
+        if (sites.items.len > 0 and !shapeOf(func).stackalloc and own.consumeRewrite(sites.items.len)) {
             try makeLoop(allocator, mod, fi, &sites);
             touched = true;
             if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = @fromBackingInt(@intCast(fi)), .kind = .applied, .reason = "tail recursion became a loop" });

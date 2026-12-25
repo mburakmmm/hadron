@@ -158,7 +158,7 @@ pub const LevelPolicy = struct {
                     .max_callee_blocks = 16,
                     .single_site_bonus_insts = 32,
                     .max_caller_growth_insts = 512,
-                    .max_inlines_per_module = 128,
+                    .max_inlines_per_caller = 128,
                 },
                 .egraph = true,
                 .egraph_limits = .{ .max_enodes = 4096, .max_eclasses = 2048, .max_iterations = 8 },
@@ -184,7 +184,7 @@ pub const LevelPolicy = struct {
                     .max_callee_blocks = 2,
                     .single_site_bonus_insts = 8,
                     .max_caller_growth_insts = 16,
-                    .max_inlines_per_module = 16,
+                    .max_inlines_per_caller = 16,
                     .size_mode = true,
                 },
                 .egraph = true,
@@ -204,7 +204,7 @@ pub const LevelPolicy = struct {
                     .max_callee_blocks = 1,
                     .single_site_bonus_insts = 0,
                     .max_caller_growth_insts = 4,
-                    .max_inlines_per_module = 8,
+                    .max_inlines_per_caller = 8,
                     .size_mode = true,
                 },
                 .egraph = true,
@@ -306,9 +306,11 @@ pub fn runProfiled(
         var eg_budget = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
         var eg_changed = false;
         for (mod.functions.items, 0..) |*func, f_idx| {
-            if (func.is_declaration or eg_budget.exhausted) continue;
+            if (func.is_declaration) continue;
+            var own = eg_budget.renewed();
+            defer eg_budget.record(own);
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
-            if (try egraph_mod.run(allocator, mod, fid, target, policy.egraph_limits, &eg_budget, remarks)) {
+            if (try egraph_mod.run(allocator, mod, fid, target, policy.egraph_limits, &own, remarks)) {
                 eg_changed = true;
                 try func.trimSlack(mod.ctx.allocator);
                 metrics.egraph_applied += 1;
@@ -367,7 +369,6 @@ pub fn runProfiled(
             // Remove scalar address/arith leftovers of vectorized trees (effects-preserving DCE).
             var am = analysis_mod.AnalysisManager.init(allocator);
             defer am.deinit();
-            var db = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
             const has_vec_loop = try allocator.alloc(bool, mod.functions.items.len);
             defer allocator.free(has_vec_loop);
             @memset(has_vec_loop, false);
@@ -376,6 +377,7 @@ pub fn runProfiled(
             for (mod.functions.items, 0..) |*func, f_idx| {
                 if (func.is_declaration) continue;
                 const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
+                var db = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
                 _ = try dce_mod.run(allocator, &am, mod, fid, &db, remarks);
                 // Every copy of an interleaved body brings its own splats of the same constants.
                 if (has_vec_loop[f_idx] and try gvn_mod.run(allocator, &am, mod, fid, &db, remarks)) {
@@ -415,8 +417,10 @@ pub fn runProfiled(
         defer allocator.free(only);
         for (only, 0..) |*o, f_idx| {
             o.* = false;
-            if (mod.functions.items[f_idx].is_declaration or ub.exhausted) continue;
-            const n = try unroll_mod.run(allocator, mod, f_idx, .{ .full_trip = 16, .max_unrolled_insts = policy.full_unroll_insts }, &vec_headers, &ub, remarks);
+            if (mod.functions.items[f_idx].is_declaration) continue;
+            var own = ub.renewed();
+            defer ub.record(own);
+            const n = try unroll_mod.run(allocator, mod, f_idx, .{ .full_trip = 16, .max_unrolled_insts = policy.full_unroll_insts }, &vec_headers, &own, remarks);
             o.* = n > 0;
             n_full += n;
         }
@@ -443,8 +447,10 @@ pub fn runProfiled(
         @memset(only, false);
         var n_unrolled: u32 = 0;
         for (mod.functions.items, 0..) |func, f_idx| {
-            if (func.is_declaration or ub.exhausted) continue;
-            const unrolled = try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = @min(policy.unroll_max_insts, cpu.unroll_max_insts) }, &vec_headers, &ub, remarks);
+            if (func.is_declaration) continue;
+            var own = ub.renewed();
+            defer ub.record(own);
+            const unrolled = try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = @min(policy.unroll_max_insts, cpu.unroll_max_insts) }, &vec_headers, &own, remarks);
             n_unrolled += unrolled;
             only[f_idx] = unrolled > 0;
             if (unrolled > 0) try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
@@ -478,14 +484,16 @@ pub fn runProfiled(
         var lb = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
         var lsr_changed = false;
         for (mod.functions.items, 0..) |func, f_idx| {
-            if (func.is_declaration or lb.exhausted) continue;
+            if (func.is_declaration) continue;
+            var own = lb.renewed();
+            defer lb.record(own);
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
-            if (try lsr_mod.run(allocator, &am, mod, fid, target, &lb, remarks)) {
+            if (try lsr_mod.run(allocator, &am, mod, fid, target, &own, remarks)) {
                 lsr_changed = true;
                 changed[f_idx] = true;
                 metrics.loops_strength_reduced += 1;
                 // The replaced index arithmetic is dead now.
-                _ = try dce_mod.run(allocator, &am, mod, fid, &lb, remarks);
+                _ = try dce_mod.run(allocator, &am, mod, fid, &own, remarks);
                 try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
             }
             am.invalidateFunc(fid, .{});
@@ -849,5 +857,56 @@ test "P6.S1 a loop that is if-converted but not vectorized keeps no growth slack
         const pm = try runWithFeatures(std.testing.allocator, &m, tgt, features_mod.TargetFeatures.baselineFor(tgt), lvl, null);
         try std.testing.expectEqual(@as(u32, 0), pm.loops_vectorized);
         for (m.functions.items) |*f| try std.testing.expect(!f.hasSlack());
+    }
+}
+
+test "P6.C3 what a function becomes does not depend on how many functions come before it" {
+    const parser = @import("../hir/parser.zig");
+    const context = @import("../core/context.zig");
+    const opcodes = @import("../hir/opcodes.zig");
+    const gpa = std.testing.allocator;
+    const body =
+        \\(%a: ptr<host>, %n: isize) -> i32 [export] {
+        \\entry:
+        \\    jump head(0, 0)
+        \\head(%i: isize, %s: i32):
+        \\    %c = icmp.slt %i, %n
+        \\    branch %c, body, done
+        \\body:
+        \\    %p = ptrindex.i32 %a, %i
+        \\    %x = load.i32 %p [align(4)]
+        \\    %y = call @mix(%x)
+        \\    %s1 = add %s, %y
+        \\    %i1 = add %i, 1
+        \\    jump head(%i1, %s1)
+        \\done:
+        \\    ret %s
+        \\}
+        \\
+    ;
+    const n = 300;
+    var text: std.Io.Writer.Allocating = .init(gpa);
+    defer text.deinit();
+    try text.writer.writeAll("hir 0.1\nmodule @many\nfunc @mix(%x: i32) -> i32 {\nentry:\n    %y = mul %x, 3\n    %z = add %y, 0\n    ret %z\n}\n");
+    for (0..n) |i| try text.writer.print("func @f{d}{s}", .{ i, body });
+
+    const target = target_mod.Target.aarch64_macos;
+    for ([_]OptLevel{ .o1, .o2, .o3, .os }) |level| {
+        var ctx = context.Context.init(gpa, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag_mod.DiagnosticBag.init(gpa, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, text.written(), &diags);
+        defer mod.deinit();
+        try verifier_mod.verify(&mod, &diags, .{});
+        _ = try run(gpa, &mod, target, level, null);
+        const first = &mod.functions.items[1];
+        const last = &mod.functions.items[n];
+        try std.testing.expectEqual(first.blocks.items.len, last.blocks.items.len);
+        try std.testing.expectEqual(first.insts.items.len, last.insts.items.len);
+        for (first.insts.items, last.insts.items) |a, b| {
+            try std.testing.expectEqual(a.opcode, b.opcode);
+            if (level != .os) try std.testing.expect(opcodes.fromId(b.opcode) != .call);
+        }
     }
 }

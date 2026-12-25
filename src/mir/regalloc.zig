@@ -1363,7 +1363,9 @@ pub fn allocateWithRegs(
                 iv.clobber_mask |= if (bank == .gpr) c.clobber_gpr_mask else c.clobber_fp_mask;
                 continue;
             }
-            if (iv.start < c.pos and iv.end > c.pos) {
+            // A range that starts at the call holds a value the block enters with (a result starts one
+            // point later): the call is the first instruction of a block placed before its predecessors.
+            if (iv.start <= c.pos and iv.end > c.pos) {
                 iv.crosses_call = true;
                 // Only lower 64 bits (d8..d15) are callee-saved in AAPCS64; 128-bit vec128 is fully
                 // call-clobbered there, and Win64 preserves only the low 128 bits of xmm6-15 (vec256).
@@ -2870,6 +2872,39 @@ test "M05P/P2.4 bitmask pickFreeReg respects clobber_mask, fixed_hint, aff, and 
     };
     const r_unclob = pickFreeReg(&ri, .gpr, &iv_clob, 0, &aff, &locs).?;
     try std.testing.expect(r_unclob != 7);
+}
+
+test "P6.R13 regalloc: a call that starts a block placed before its predecessor keeps the values the block enters with" {
+    const alloc = std.testing.allocator;
+    const reg = struct {
+        fn op(v: mir.VReg, role: mir.OperandRole) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = role, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    }.op;
+    const to = struct {
+        fn op(b: mir.MBlockId) mir.MOperand {
+            return .{ .kind = .{ .block = b }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    }.op;
+    // Order b0, b1, b2; b0 -> b2 -> b1. b2 defines v, b1 calls and then uses it.
+    for ([_]AllocStrategy{ .linear_scan, .priority_backtracking }) |strategy| {
+        var mf = mir.MFunction.init(alloc, .invalid);
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const b1 = try mf.createBlock();
+        const b2 = try mf.createBlock();
+        const v = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .jump, .is_terminator = true }, &.{to(b2)});
+        try mf.addEdge(b0, b2, &.{});
+        _ = try mf.appendInst(b1, .{ .op = .call, .is_call = true, .clobber_gpr_mask = 0x0fff }, &.{});
+        _ = try mf.appendInst(b1, .{ .op = .target_op, .target_opcode = 1 }, &.{reg(v, .use)});
+        _ = try mf.appendInst(b1, .{ .op = .ret, .is_terminator = true }, &.{});
+        _ = try mf.appendInst(b2, .{ .op = .target_op, .target_opcode = 1 }, &.{reg(v, .def)});
+        _ = try mf.appendInst(b2, .{ .op = .jump, .is_terminator = true }, &.{to(b1)});
+        try mf.addEdge(b2, b1, &.{});
+        const res = try allocateWithStrategy(alloc, target_mod.Target.x86_64_linux, &mf, strategy);
+        try std.testing.expect(res.used_callee_saved_gpr_mask != 0 or res.spill_slot_count > 0);
+    }
 }
 
 test "P6.R3 regalloc: a call in a hole of the live range does not count, one at the start of a segment does" {

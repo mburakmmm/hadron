@@ -1,0 +1,3463 @@
+; P6.R13: calls through function pointers, known and selected by data, and a call that starts a block placed before its predecessors (generated file).
+hir 0.1
+module @wide_carry
+
+type @S12 = struct<i32, i32, i32>
+type @S16 = struct<i64, i64>
+type @S24 = struct<i64, i64, i32, i32>
+type @S40 = struct<i64, i32, i64, i16, i64>
+
+func @cb0_f0(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i16 %l0
+    ret %l1
+hi:
+    %v0 = xor %x, 3
+    %v1 = mul %y, 3
+    %v2 = add %v1, %y
+    %v3 = add %v2, %x
+    %v4 = and %x, %v0
+    %v5 = add %v2, %v2
+    %v6 = add %v0, 5
+    %v7 = and %y, %v1
+    %v8 = mul %v6, %v5
+    %v9 = xor %v5, %v1
+    %v10 = sub %v9, 3
+    %v11 = xor %v5, %v2
+    %v12 = add %y, %v0
+    %v13 = mul %v0, %x
+    %rt = trunc.i16 %v13
+    ret %rt
+}
+func @cb0_f1(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %v0 = or %y, %y
+    %v1 = add %y, %y
+    %v2 = add %x, 255
+    %rt = trunc.i16 %v2
+    ret %rt
+}
+func @cb0_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [signext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p [align(4)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %q = ptrindex.i16 %d, %i
+    store %q, %r [align(2)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb0_two(%f: fnptr<(i64, i64)->i16 [signext], c>, %g: fnptr<(i64, i64)->i16 [signext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_0(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb0_f1
+    %s0 = call @cb0_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb0_f0
+    %s1 = call @cb0_each(%a, %d, %n, %p1, %s0)
+    %p2 = addr @cb0_f0
+    %r2 = call.indirect %p2(%x0, %s1)
+    %s2 = sext.i64 %r2
+    %p3 = addr @cb0_f1
+    %s3 = call @cb0_each(%a, %d, %n, %p3, %s2)
+    %p4a = addr @cb0_f1
+    %p4b = addr @cb0_f1
+    %p4t = and %x0, 8
+    %p4c = icmp.eq %p4t, 0
+    %p4 = select %p4c, %p4a, %p4b
+    %s4 = call @cb0_each(%a, %d, %n, %p4, %s3)
+    ret %s4
+}
+func @cb1_f0(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %me = addr @cb1_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i32 %l0
+    ret %l1
+hi:
+    %v0 = add %x, 5
+    %v1 = add %x, 1000003
+    %rt = trunc.i32 %v1
+    ret %rt
+}
+func @cb1_f1(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = and %y, %x
+    %v1 = and %v0, %y
+    %v2 = mul %v1, 1000003
+    %v3 = add %v1, %x
+    %v4 = sub %v1, %v0
+    %v5 = add %x, 5
+    %v6 = and %v3, %y
+    %v7 = sub %v4, %v3
+    %v8 = add %v5, %v5
+    %v9 = mul %v5, 1000003
+    %v10 = or %y, 255
+    %v11 = sub %v9, %v1
+    %v12 = xor %v6, %v9
+    %v13 = and %x, %v8
+    %rt = trunc.i32 %v13
+    ret %rt
+}
+func @cb1_f2(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = sub %y, %x
+    %v1 = xor %v0, %v0
+    %v2 = sub %y, 1000003
+    %rt = trunc.i32 %v2
+    ret %rt
+}
+func @cb1_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i32, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb1_two(%f: fnptr<(i64, i64)->i32, c>, %g: fnptr<(i64, i64)->i32, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_1(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb1_f1
+    %g0 = addr @cb1_f1
+    %s0 = call @cb1_two(%p0, %g0, %x0, 1)
+    %p1a = addr @cb1_f2
+    %p1b = addr @cb1_f1
+    %p1t = and %x0, 1
+    %p1c = icmp.eq %p1t, 0
+    %p1 = select %p1c, %p1a, %p1b
+    %s1 = call @cb1_each(%a, %d, %n, %p1, %s0)
+    %p2 = addr @cb1_f0
+    %s2 = call @cb1_each(%a, %d, %n, %p2, %s1)
+    ret %s2
+}
+func @cb2_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = or %y, %x
+    %v1 = sub %v0, %x
+    %v2 = add %v0, %v1
+    %v3 = or %x, %y
+    %v4 = sub %x, 1000003
+    %v5 = and %v4, %v3
+    ret %v5
+}
+func @cb2_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = or %x, %x
+    ret %v0
+}
+func @cb2_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb2_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_2(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb2_f0
+    %s0 = call @cb2_each(%a, %d, %n, %p0, 1)
+    %p1a = addr @cb2_f0
+    %p1b = addr @cb2_f1
+    %p1t = and %x0, 2
+    %p1c = icmp.eq %p1t, 0
+    %p1 = select %p1c, %p1a, %p1b
+    %s1 = call @cb2_each(%a, %d, %n, %p1, %s0)
+    ret %s1
+}
+func @cb3_f0(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %me = addr @cb3_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = and %y, %x
+    %v1 = mul %x, 5
+    %v2 = sub %y, %v1
+    %v3 = and %x, %v0
+    %v4 = and %v2, %x
+    %v5 = sub %x, 5
+    %v6 = and %y, %x
+    %v7 = mul %y, %v6
+    %v8 = or %v1, %v5
+    %v9 = and %v5, %v6
+    %v10 = and %v2, 5
+    %v11 = mul %y, 1000003
+    %v12 = mul %v1, %v1
+    %v13 = add %v10, %v9
+    %rt = trunc.i8 %v13
+    ret %rt
+}
+func @cb3_f1(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %v0 = sub %y, %y
+    %v1 = or %x, %x
+    %rt = trunc.i8 %v1
+    ret %rt
+}
+func @cb3_f2(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %v0 = mul %y, 5
+    %v1 = xor %v0, %y
+    %v2 = or %v1, 3
+    %v3 = xor %v2, %x
+    %v4 = add %y, 3
+    %v5 = sub %v4, 255
+    %rt = trunc.i8 %v5
+    ret %rt
+}
+func @cb3_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i8 [zeroext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %q = ptrindex.i8 %d, %i
+    store %q, %r [align(1)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb3_two(%f: fnptr<(i64, i64)->i8 [zeroext], c>, %g: fnptr<(i64, i64)->i8 [zeroext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_3(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb3_f2
+    %s0 = call @cb3_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb3_f2
+    %r1 = call.indirect %p1(%x0, %s0)
+    %s1 = sext.i64 %r1
+    %p2a = addr @cb3_f1
+    %p2b = addr @cb3_f2
+    %p2t = and %x0, 1
+    %p2c = icmp.eq %p2t, 0
+    %p2 = select %p2c, %p2a, %p2b
+    %r2 = call.indirect %p2(%x0, %s1)
+    %s2 = sext.i64 %r2
+    %p3 = addr @cb3_f0
+    %s3 = call @cb3_each(%a, %d, %n, %p3, %s2)
+    %p4a = addr @cb3_f1
+    %p4b = addr @cb3_f1
+    %p4t = and %x0, 1
+    %p4c = icmp.eq %p4t, 0
+    %p4 = select %p4c, %p4a, %p4b
+    %s4 = call @cb3_each(%a, %d, %n, %p4, %s3)
+    ret %s4
+}
+func @cb4_f0(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %me = addr @cb4_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i32 %l0
+    ret %l1
+hi:
+    %v0 = add %x, 5
+    %rt = trunc.i32 %v0
+    ret %rt
+}
+func @cb4_f1(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i32 %l0
+    ret %l1
+hi:
+    %v0 = xor %x, 1000003
+    %v1 = xor %x, 3
+    %v2 = and %y, %y
+    %rt = trunc.i32 %v2
+    ret %rt
+}
+func @cb4_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i32, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb4_two(%f: fnptr<(i64, i64)->i32, c>, %g: fnptr<(i64, i64)->i32, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_4(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb4_f1
+    %r0 = call.indirect %p0(%x0, 1)
+    %s0 = sext.i64 %r0
+    %p1 = addr @cb4_f1
+    %r1 = call.indirect %p1(%x0, %s0)
+    %s1 = sext.i64 %r1
+    %p2 = addr @cb4_f0
+    %s2 = call @cb4_each(%a, %d, %n, %p2, %s1)
+    %p3a = addr @cb4_f0
+    %p3b = addr @cb4_f0
+    %p3t = and %x0, 1
+    %p3c = icmp.eq %p3t, 0
+    %p3 = select %p3c, %p3a, %p3b
+    %g3 = addr @cb4_f1
+    %s3 = call @cb4_two(%p3, %g3, %x0, %s2)
+    %p4 = addr @cb4_f0
+    %r4 = call.indirect %p4(%x0, %s3)
+    %s4 = sext.i64 %r4
+    ret %s4
+}
+func @cb5_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %me = addr @cb5_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = mul %x, 5
+    %v1 = xor %x, %y
+    %v2 = sub %v0, 3
+    ret %v2
+}
+func @cb5_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = xor %y, %x
+    ret %v0
+}
+func @cb5_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = sub %x, 1000003
+    %v1 = xor %y, %x
+    %v2 = or %y, %v0
+    ret %v2
+}
+func @cb5_f3(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = add %x, %x
+    %v1 = and %v0, %v0
+    %v2 = add %y, 3
+    ret %v2
+}
+func @cb5_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %q = ptrindex.i64 %d, %i
+    store %q, %r [align(8)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb5_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_5(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb5_f0
+    %g0 = addr @cb5_f1
+    %s0 = call @cb5_two(%p0, %g0, %x0, 1)
+    %p1 = addr @cb5_f0
+    %s1 = call @cb5_each(%a, %d, %n, %p1, %s0)
+    %p2 = addr @cb5_f0
+    %s2 = call @cb5_each(%a, %d, %n, %p2, %s1)
+    %p3 = addr @cb5_f3
+    %s3 = call @cb5_each(%a, %d, %n, %p3, %s2)
+    %p4 = addr @cb5_f2
+    %g4a = addr @cb5_f1
+    %g4b = addr @cb5_f3
+    %g4t = and %x0, 2
+    %g4c = icmp.eq %g4t, 0
+    %g4 = select %g4c, %g4a, %g4b
+    %s4 = call @cb5_two(%p4, %g4, %x0, %s3)
+    ret %s4
+}
+func @cb6_f0(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %me = addr @cb6_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = add %x, 5
+    %v1 = or %v0, %v0
+    %v2 = mul %x, 3
+    %v3 = or %x, 5
+    %v4 = xor %v2, %v1
+    %v5 = and %x, %v0
+    %v6 = add %v5, 255
+    %v7 = mul %v6, 255
+    %v8 = add %v1, %v0
+    %v9 = xor %v2, %v7
+    %v10 = xor %v6, 3
+    %v11 = mul %v5, 1000003
+    %v12 = or %v5, 1000003
+    %v13 = mul %v0, 255
+    %rt = trunc.i8 %v13
+    ret %rt
+}
+func @cb6_f1(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i8 %l0
+    ret %l1
+hi:
+    %v0 = add %y, %x
+    %v1 = xor %y, 255
+    %v2 = xor %x, %v0
+    %rt = trunc.i8 %v2
+    ret %rt
+}
+func @cb6_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i8 [zeroext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p [align(4)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb6_two(%f: fnptr<(i64, i64)->i8 [zeroext], c>, %g: fnptr<(i64, i64)->i8 [zeroext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_6(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb6_f0
+    %s0 = call @cb6_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb6_f1
+    %s1 = call @cb6_each(%a, %d, %n, %p1, %s0)
+    %p2a = addr @cb6_f1
+    %p2b = addr @cb6_f1
+    %p2t = and %x0, 8
+    %p2c = icmp.eq %p2t, 0
+    %p2 = select %p2c, %p2a, %p2b
+    %s2 = call @cb6_each(%a, %d, %n, %p2, %s1)
+    ret %s2
+}
+func @cb7_f0(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %v0 = or %x, 255
+    %v1 = sub %v0, %y
+    %v2 = xor %v0, %v0
+    %v3 = xor %y, %v2
+    %v4 = sub %x, 5
+    %v5 = mul %v4, %v1
+    %v6 = mul %v5, 5
+    %v7 = xor %v0, 3
+    %v8 = and %v2, %x
+    %v9 = mul %v4, 1000003
+    %v10 = xor %v2, 3
+    %v11 = sub %v3, 5
+    %v12 = mul %v1, %v8
+    %v13 = add %v2, %x
+    %rt = trunc.i8 %v13
+    ret %rt
+}
+func @cb7_f1(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %v0 = add %y, %y
+    %v1 = mul %v0, %x
+    %v2 = sub %y, %x
+    %v3 = add %v1, %x
+    %v4 = and %y, %v3
+    %v5 = or %y, %v2
+    %v6 = add %y, %v2
+    %v7 = mul %v1, %v1
+    %v8 = add %x, 255
+    %v9 = or %v3, %v5
+    %v10 = sub %v6, %v4
+    %v11 = add %v2, %v1
+    %v12 = or %v8, 1000003
+    %v13 = mul %v8, %v1
+    %rt = trunc.i8 %v13
+    ret %rt
+}
+func @cb7_f2(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i8 %l0
+    ret %l1
+hi:
+    %v0 = or %y, 1000003
+    %v1 = or %y, %x
+    %v2 = xor %y, %y
+    %v3 = xor %v0, %v2
+    %v4 = sub %y, %v1
+    %v5 = and %x, 5
+    %rt = trunc.i8 %v5
+    ret %rt
+}
+func @cb7_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i8 [zeroext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %q = ptrindex.i8 %d, %i
+    store %q, %r [align(1)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb7_two(%f: fnptr<(i64, i64)->i8 [zeroext], c>, %g: fnptr<(i64, i64)->i8 [zeroext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_7(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb7_f0
+    %r0 = call.indirect %p0(%x0, 1)
+    %s0 = zext.i64 %r0
+    ret %s0
+}
+func @cb8_f0(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %me = addr @cb8_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i8 %l0
+    ret %l1
+hi:
+    %v0 = or %x, 1000003
+    %v1 = mul %v0, %y
+    %rt = trunc.i8 %v1
+    ret %rt
+}
+func @cb8_f1(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %v0 = mul %y, 3
+    %rt = trunc.i8 %v0
+    ret %rt
+}
+func @cb8_f2(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %v0 = add %y, 3
+    %v1 = mul %v0, 5
+    %v2 = add %v1, %y
+    %rt = trunc.i8 %v2
+    ret %rt
+}
+func @cb8_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i8 [signext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %q = ptrindex.i8 %d, %i
+    store %q, %r [align(1)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb8_two(%f: fnptr<(i64, i64)->i8 [signext], c>, %g: fnptr<(i64, i64)->i8 [signext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_8(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0a = addr @cb8_f0
+    %p0b = addr @cb8_f0
+    %p0t = and %x0, 2
+    %p0c = icmp.eq %p0t, 0
+    %p0 = select %p0c, %p0a, %p0b
+    %s0 = call @cb8_each(%a, %d, %n, %p0, 1)
+    %p1a = addr @cb8_f0
+    %p1b = addr @cb8_f1
+    %p1t = and %x0, 2
+    %p1c = icmp.eq %p1t, 0
+    %p1 = select %p1c, %p1a, %p1b
+    %s1 = call @cb8_each(%a, %d, %n, %p1, %s0)
+    %p2 = addr @cb8_f2
+    %g2 = addr @cb8_f2
+    %s2 = call @cb8_two(%p2, %g2, %x0, %s1)
+    %p3 = addr @cb8_f1
+    %g3a = addr @cb8_f2
+    %g3b = addr @cb8_f2
+    %g3t = and %x0, 1
+    %g3c = icmp.eq %g3t, 0
+    %g3 = select %g3c, %g3a, %g3b
+    %s3 = call @cb8_two(%p3, %g3, %x0, %s2)
+    %p4a = addr @cb8_f0
+    %p4b = addr @cb8_f0
+    %p4t = and %x0, 2
+    %p4c = icmp.eq %p4t, 0
+    %p4 = select %p4c, %p4a, %p4b
+    %g4a = addr @cb8_f1
+    %g4b = addr @cb8_f1
+    %g4t = and %x0, 2
+    %g4c = icmp.eq %g4t, 0
+    %g4 = select %g4c, %g4a, %g4b
+    %s4 = call @cb8_two(%p4, %g4, %x0, %s3)
+    ret %s4
+}
+func @cb9_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = or %x, %x
+    %v1 = xor %y, %y
+    ret %v1
+}
+func @cb9_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = sub %x, %x
+    %v1 = and %y, %x
+    %v2 = add %x, 255
+    %v3 = mul %v1, 1000003
+    %v4 = mul %v1, %v3
+    %v5 = or %v4, %v4
+    ret %v5
+}
+func @cb9_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = xor %y, 255
+    %v1 = sub %x, 5
+    %v2 = xor %y, 3
+    %v3 = and %y, %x
+    %v4 = add %x, %v1
+    %v5 = mul %y, %x
+    %v6 = add %v1, %v1
+    %v7 = add %v1, %v6
+    %v8 = and %v5, 255
+    %v9 = or %v7, 255
+    %v10 = sub %v3, %v1
+    %v11 = and %x, %x
+    %v12 = or %v4, %v0
+    %v13 = sub %y, %v10
+    ret %v13
+}
+func @cb9_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %q = ptrindex.i64 %d, %i
+    store %q, %r [align(8)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb9_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_9(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb9_f2
+    %g0 = addr @cb9_f0
+    %s0 = call @cb9_two(%p0, %g0, %x0, 1)
+    %p1 = addr @cb9_f1
+    %s1 = call @cb9_each(%a, %d, %n, %p1, %s0)
+    %p2 = addr @cb9_f1
+    %s2 = call @cb9_each(%a, %d, %n, %p2, %s1)
+    %p3 = addr @cb9_f0
+    %g3 = addr @cb9_f1
+    %s3 = call @cb9_two(%p3, %g3, %x0, %s2)
+    %p4a = addr @cb9_f0
+    %p4b = addr @cb9_f1
+    %p4t = and %x0, 8
+    %p4c = icmp.eq %p4t, 0
+    %p4 = select %p4c, %p4a, %p4b
+    %s4 = call @cb9_each(%a, %d, %n, %p4, %s3)
+    ret %s4
+}
+func @cb10_f0(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %me = addr @cb10_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = add %x, %y
+    %v1 = sub %x, %x
+    %v2 = add %v1, 255
+    %v3 = sub %v0, 5
+    %v4 = sub %v1, %y
+    %v5 = mul %x, %x
+    %rt = trunc.i16 %v5
+    ret %rt
+}
+func @cb10_f1(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i16 %l0
+    ret %l1
+hi:
+    %v0 = or %x, %y
+    %v1 = mul %x, 5
+    %v2 = and %v1, 5
+    %v3 = sub %y, %x
+    %v4 = add %v3, 255
+    %v5 = and %v1, %v3
+    %v6 = mul %v1, %v3
+    %v7 = sub %v5, %x
+    %v8 = mul %v5, %v5
+    %v9 = sub %v5, 1000003
+    %v10 = xor %v0, 1000003
+    %v11 = and %v5, %x
+    %v12 = or %y, %v10
+    %v13 = add %y, %v8
+    %rt = trunc.i16 %v13
+    ret %rt
+}
+func @cb10_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [zeroext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb10_two(%f: fnptr<(i64, i64)->i16 [zeroext], c>, %g: fnptr<(i64, i64)->i16 [zeroext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_10(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb10_f0
+    %r0 = call.indirect %p0(%x0, 1)
+    %s0 = zext.i64 %r0
+    ret %s0
+}
+func @cb11_f0(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %me = addr @cb11_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i16 %l0
+    ret %l1
+hi:
+    %v0 = sub %y, %y
+    %v1 = sub %y, %v0
+    %v2 = sub %v1, 255
+    %rt = trunc.i16 %v2
+    ret %rt
+}
+func @cb11_f1(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %v0 = or %y, 255
+    %v1 = add %y, %v0
+    %rt = trunc.i16 %v1
+    ret %rt
+}
+func @cb11_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [signext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %q = ptrindex.i16 %d, %i
+    store %q, %r [align(2)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb11_two(%f: fnptr<(i64, i64)->i16 [signext], c>, %g: fnptr<(i64, i64)->i16 [signext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_11(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0a = addr @cb11_f1
+    %p0b = addr @cb11_f1
+    %p0t = and %x0, 8
+    %p0c = icmp.eq %p0t, 0
+    %p0 = select %p0c, %p0a, %p0b
+    %g0 = addr @cb11_f1
+    %s0 = call @cb11_two(%p0, %g0, %x0, 1)
+    ret %s0
+}
+func @cb12_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = mul %x, %x
+    %v1 = xor %x, %y
+    %v2 = or %v0, 3
+    ret %v2
+}
+func @cb12_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = add %y, 5
+    %v1 = add %v0, 3
+    %v2 = xor %v0, %v0
+    %v3 = and %v1, 255
+    %v4 = and %v0, 1000003
+    %v5 = sub %v4, 5
+    ret %v5
+}
+func @cb12_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = xor %y, %x
+    %v1 = xor %v0, %v0
+    %v2 = sub %v1, 5
+    ret %v2
+}
+func @cb12_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %q = ptrindex.i64 %d, %i
+    store %q, %r [align(8)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb12_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_12(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb12_f0
+    %g0 = addr @cb12_f0
+    %s0 = call @cb12_two(%p0, %g0, %x0, 1)
+    %p1a = addr @cb12_f2
+    %p1b = addr @cb12_f0
+    %p1t = and %x0, 2
+    %p1c = icmp.eq %p1t, 0
+    %p1 = select %p1c, %p1a, %p1b
+    %s1 = call @cb12_each(%a, %d, %n, %p1, %s0)
+    ret %s1
+}
+func @cb13_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %me = addr @cb13_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = xor %x, %y
+    %v1 = mul %x, %v0
+    %v2 = or %x, 1000003
+    ret %v2
+}
+func @cb13_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = xor %x, 255
+    ret %v0
+}
+func @cb13_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = xor %y, %x
+    %v1 = sub %x, %x
+    %v2 = sub %y, %y
+    %v3 = and %v0, %v1
+    %v4 = or %v3, %v1
+    %v5 = add %v3, %v1
+    ret %v5
+}
+func @cb13_f3(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = mul %x, 3
+    %v1 = add %x, %v0
+    %v2 = sub %v0, 3
+    ret %v2
+}
+func @cb13_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb13_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_13(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb13_f0
+    %g0 = addr @cb13_f2
+    %s0 = call @cb13_two(%p0, %g0, %x0, 1)
+    ret %s0
+}
+func @cb14_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = add %x, %x
+    %v1 = add %v0, 255
+    ret %v1
+}
+func @cb14_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = xor %y, 255
+    %v1 = xor %y, %x
+    ret %v1
+}
+func @cb14_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %q = ptrindex.i64 %d, %i
+    store %q, %r [align(8)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb14_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_14(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb14_f1
+    %s0 = call @cb14_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb14_f1
+    %s1 = call @cb14_each(%a, %d, %n, %p1, %s0)
+    %p2 = addr @cb14_f0
+    %g2a = addr @cb14_f0
+    %g2b = addr @cb14_f0
+    %g2t = and %x0, 8
+    %g2c = icmp.eq %g2t, 0
+    %g2 = select %g2c, %g2a, %g2b
+    %s2 = call @cb14_two(%p2, %g2, %x0, %s1)
+    %p3 = addr @cb14_f1
+    %s3 = call @cb14_each(%a, %d, %n, %p3, %s2)
+    %p4 = addr @cb14_f0
+    %g4 = addr @cb14_f0
+    %s4 = call @cb14_two(%p4, %g4, %x0, %s3)
+    ret %s4
+}
+func @cb15_f0(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %v0 = and %y, 255
+    %v1 = or %x, 5
+    %v2 = mul %x, 3
+    %v3 = mul %v1, %v1
+    %v4 = xor %x, 5
+    %v5 = and %v2, %v1
+    %v6 = mul %v1, 5
+    %v7 = and %v3, %v5
+    %v8 = sub %v3, %v5
+    %v9 = and %v2, 5
+    %v10 = or %v8, 5
+    %v11 = or %v2, 5
+    %v12 = or %v1, %v7
+    %v13 = sub %v0, 255
+    %rt = trunc.i8 %v13
+    ret %rt
+}
+func @cb15_f1(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i8 %l0
+    ret %l1
+hi:
+    %v0 = sub %x, %x
+    %v1 = or %y, 255
+    %rt = trunc.i8 %v1
+    ret %rt
+}
+func @cb15_f2(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %v0 = sub %y, 1000003
+    %rt = trunc.i8 %v0
+    ret %rt
+}
+func @cb15_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i8 [signext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p [align(4)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb15_two(%f: fnptr<(i64, i64)->i8 [signext], c>, %g: fnptr<(i64, i64)->i8 [signext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_15(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb15_f1
+    %s0 = call @cb15_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb15_f2
+    %g1a = addr @cb15_f1
+    %g1b = addr @cb15_f2
+    %g1t = and %x0, 8
+    %g1c = icmp.eq %g1t, 0
+    %g1 = select %g1c, %g1a, %g1b
+    %s1 = call @cb15_two(%p1, %g1, %x0, %s0)
+    %p2 = addr @cb15_f2
+    %s2 = call @cb15_each(%a, %d, %n, %p2, %s1)
+    ret %s2
+}
+func @cb16_f0(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %me = addr @cb16_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = xor %y, 3
+    %v1 = or %y, %y
+    %v2 = mul %v1, %v1
+    %v3 = or %y, 255
+    %v4 = add %v1, %v0
+    %v5 = or %y, 5
+    %rt = trunc.i16 %v5
+    ret %rt
+}
+func @cb16_f1(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i16 %l0
+    ret %l1
+hi:
+    %v0 = and %y, %y
+    %v1 = or %y, %x
+    %rt = trunc.i16 %v1
+    ret %rt
+}
+func @cb16_f2(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %v0 = or %x, 255
+    %v1 = mul %y, 3
+    %v2 = or %v1, 255
+    %v3 = or %v0, %v2
+    %v4 = mul %v1, 5
+    %v5 = add %v4, %v1
+    %v6 = sub %v1, %v4
+    %v7 = and %v2, 5
+    %v8 = xor %v1, %v2
+    %v9 = sub %v8, %x
+    %v10 = xor %v2, 5
+    %v11 = mul %v5, %v7
+    %v12 = xor %v8, %v2
+    %v13 = add %x, %v10
+    %rt = trunc.i16 %v13
+    ret %rt
+}
+func @cb16_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [signext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb16_two(%f: fnptr<(i64, i64)->i16 [signext], c>, %g: fnptr<(i64, i64)->i16 [signext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_16(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb16_f2
+    %r0 = call.indirect %p0(%x0, 1)
+    %s0 = sext.i64 %r0
+    ret %s0
+}
+func @cb17_f0(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i32 %l0
+    ret %l1
+hi:
+    %v0 = sub %x, 5
+    %v1 = sub %x, 1000003
+    %v2 = or %x, %y
+    %v3 = and %y, %v1
+    %v4 = and %x, %v0
+    %v5 = sub %v4, %v1
+    %v6 = mul %v5, 5
+    %v7 = and %v0, %v0
+    %v8 = or %v5, %v2
+    %v9 = mul %v3, 1000003
+    %v10 = xor %v8, %x
+    %v11 = or %v8, %v10
+    %v12 = mul %v6, %v10
+    %v13 = sub %x, 1000003
+    %rt = trunc.i32 %v13
+    ret %rt
+}
+func @cb17_f1(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = and %y, %y
+    %v1 = xor %y, 3
+    %v2 = mul %v1, %v0
+    %rt = trunc.i32 %v2
+    ret %rt
+}
+func @cb17_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i32, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb17_two(%f: fnptr<(i64, i64)->i32, c>, %g: fnptr<(i64, i64)->i32, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_17(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb17_f1
+    %g0 = addr @cb17_f0
+    %s0 = call @cb17_two(%p0, %g0, %x0, 1)
+    ret %s0
+}
+func @cb18_f0(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %me = addr @cb18_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = mul %x, 255
+    %v1 = mul %x, %v0
+    %v2 = and %v1, 5
+    %v3 = or %v1, %x
+    %v4 = mul %x, 3
+    %v5 = sub %v4, %v2
+    %v6 = sub %v2, 1000003
+    %v7 = and %v4, %v5
+    %v8 = add %x, %v7
+    %v9 = mul %v4, %x
+    %v10 = and %v7, %v5
+    %v11 = add %v6, %v8
+    %v12 = or %v0, 3
+    %v13 = or %v8, 3
+    %rt = trunc.i8 %v13
+    ret %rt
+}
+func @cb18_f1(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i8 %l0
+    ret %l1
+hi:
+    %v0 = or %y, %y
+    %rt = trunc.i8 %v0
+    ret %rt
+}
+func @cb18_f2(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %v0 = or %y, 5
+    %rt = trunc.i8 %v0
+    ret %rt
+}
+func @cb18_f3(%x: i64, %y: i64) -> i8 [zeroext] [cc(c)] {
+entry:
+    %v0 = or %y, %x
+    %v1 = add %x, %v0
+    %v2 = mul %x, %v0
+    %v3 = mul %y, 3
+    %v4 = or %v2, %v1
+    %v5 = add %y, 255
+    %rt = trunc.i8 %v5
+    ret %rt
+}
+func @cb18_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i8 [zeroext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p [align(4)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %q = ptrindex.i8 %d, %i
+    store %q, %r [align(1)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb18_two(%f: fnptr<(i64, i64)->i8 [zeroext], c>, %g: fnptr<(i64, i64)->i8 [zeroext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_18(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0a = addr @cb18_f2
+    %p0b = addr @cb18_f2
+    %p0t = and %x0, 2
+    %p0c = icmp.eq %p0t, 0
+    %p0 = select %p0c, %p0a, %p0b
+    %s0 = call @cb18_each(%a, %d, %n, %p0, 1)
+    %p1a = addr @cb18_f2
+    %p1b = addr @cb18_f0
+    %p1t = and %x0, 1
+    %p1c = icmp.eq %p1t, 0
+    %p1 = select %p1c, %p1a, %p1b
+    %g1 = addr @cb18_f2
+    %s1 = call @cb18_two(%p1, %g1, %x0, %s0)
+    %p2 = addr @cb18_f1
+    %g2a = addr @cb18_f1
+    %g2b = addr @cb18_f2
+    %g2t = and %x0, 8
+    %g2c = icmp.eq %g2t, 0
+    %g2 = select %g2c, %g2a, %g2b
+    %s2 = call @cb18_two(%p2, %g2, %x0, %s1)
+    %p3 = addr @cb18_f0
+    %s3 = call @cb18_each(%a, %d, %n, %p3, %s2)
+    %p4 = addr @cb18_f1
+    %r4 = call.indirect %p4(%x0, %s3)
+    %s4 = sext.i64 %r4
+    ret %s4
+}
+func @cb19_f0(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = and %y, %y
+    %v1 = and %v0, 1000003
+    %rt = trunc.i32 %v1
+    ret %rt
+}
+func @cb19_f1(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i32 %l0
+    ret %l1
+hi:
+    %v0 = and %y, %y
+    %v1 = xor %x, %y
+    %rt = trunc.i32 %v1
+    ret %rt
+}
+func @cb19_f2(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = sub %x, %y
+    %v1 = xor %v0, %v0
+    %v2 = sub %y, 5
+    %rt = trunc.i32 %v2
+    ret %rt
+}
+func @cb19_f3(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = mul %y, 5
+    %v1 = xor %y, %y
+    %v2 = sub %x, 255
+    %rt = trunc.i32 %v2
+    ret %rt
+}
+func @cb19_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i32, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %q = ptrindex.i32 %d, %i
+    store %q, %r [align(4)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb19_two(%f: fnptr<(i64, i64)->i32, c>, %g: fnptr<(i64, i64)->i32, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_19(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb19_f3
+    %s0 = call @cb19_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb19_f2
+    %r1 = call.indirect %p1(%x0, %s0)
+    %s1 = zext.i64 %r1
+    ret %s1
+}
+func @cb20_f0(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %me = addr @cb20_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = mul %x, 3
+    %v1 = xor %v0, %y
+    %rt = trunc.i32 %v1
+    ret %rt
+}
+func @cb20_f1(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = add %y, 3
+    %v1 = or %x, %v0
+    %v2 = mul %y, %v0
+    %v3 = sub %y, %v0
+    %v4 = and %x, 3
+    %v5 = or %v2, 1000003
+    %v6 = add %v3, %v2
+    %v7 = or %v5, 3
+    %v8 = mul %v2, %v3
+    %v9 = mul %v0, %v0
+    %v10 = mul %x, 5
+    %v11 = add %v1, 255
+    %v12 = add %v5, 1000003
+    %v13 = mul %y, %v3
+    %rt = trunc.i32 %v13
+    ret %rt
+}
+func @cb20_f2(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i32 %l0
+    ret %l1
+hi:
+    %v0 = xor %x, 5
+    %v1 = and %y, %y
+    %v2 = mul %v0, 1000003
+    %rt = trunc.i32 %v2
+    ret %rt
+}
+func @cb20_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i32, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %q = ptrindex.i32 %d, %i
+    store %q, %r [align(4)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb20_two(%f: fnptr<(i64, i64)->i32, c>, %g: fnptr<(i64, i64)->i32, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_20(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb20_f1
+    %s0 = call @cb20_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb20_f1
+    %r1 = call.indirect %p1(%x0, %s0)
+    %s1 = sext.i64 %r1
+    ret %s1
+}
+func @cb21_f0(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %v0 = sub %y, %y
+    %rt = trunc.i16 %v0
+    ret %rt
+}
+func @cb21_f1(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %v0 = xor %y, 1000003
+    %rt = trunc.i16 %v0
+    ret %rt
+}
+func @cb21_f2(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %v0 = or %x, %y
+    %v1 = and %y, 5
+    %v2 = sub %v0, 255
+    %rt = trunc.i16 %v2
+    ret %rt
+}
+func @cb21_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [zeroext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %q = ptrindex.i16 %d, %i
+    store %q, %r [align(2)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb21_two(%f: fnptr<(i64, i64)->i16 [zeroext], c>, %g: fnptr<(i64, i64)->i16 [zeroext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_21(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb21_f0
+    %s0 = call @cb21_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb21_f0
+    %s1 = call @cb21_each(%a, %d, %n, %p1, %s0)
+    ret %s1
+}
+func @cb22_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = sub %x, %x
+    %v1 = add %x, %v0
+    %v2 = or %v1, 3
+    ret %v2
+}
+func @cb22_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = add %x, 1000003
+    %v1 = xor %v0, %x
+    %v2 = add %v0, %v0
+    %v3 = xor %x, 1000003
+    %v4 = or %v0, %v0
+    %v5 = mul %v4, %v0
+    ret %v5
+}
+func @cb22_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = and %y, 3
+    %v1 = sub %x, 5
+    %v2 = and %v0, 3
+    %v3 = xor %y, %v2
+    %v4 = and %v1, %v3
+    %v5 = add %v0, 5
+    ret %v5
+}
+func @cb22_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %q = ptrindex.i64 %d, %i
+    store %q, %r [align(8)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb22_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_22(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb22_f0
+    %s0 = call @cb22_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb22_f0
+    %s1 = call @cb22_each(%a, %d, %n, %p1, %s0)
+    %p2 = addr @cb22_f0
+    %g2 = addr @cb22_f2
+    %s2 = call @cb22_two(%p2, %g2, %x0, %s1)
+    ret %s2
+}
+func @cb23_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = mul %x, 3
+    %v1 = xor %x, %v0
+    %v2 = mul %v0, %v0
+    %v3 = sub %v0, 1000003
+    %v4 = sub %v2, %v0
+    %v5 = or %v2, 3
+    %v6 = mul %v4, 3
+    %v7 = or %v2, %v6
+    %v8 = and %x, 3
+    %v9 = mul %x, 5
+    %v10 = xor %v2, 5
+    %v11 = xor %v6, %v5
+    %v12 = mul %v0, 3
+    %v13 = mul %v2, 255
+    ret %v13
+}
+func @cb23_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = or %x, %x
+    %v1 = mul %y, %v0
+    %v2 = add %v0, 5
+    %v3 = and %v2, 1000003
+    %v4 = sub %v0, %v0
+    %v5 = xor %v1, 255
+    ret %v5
+}
+func @cb23_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = and %x, %y
+    %v1 = mul %v0, %y
+    ret %v1
+}
+func @cb23_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %q = ptrindex.i64 %d, %i
+    store %q, %r [align(8)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb23_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_23(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb23_f1
+    %s0 = call @cb23_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb23_f2
+    %g1a = addr @cb23_f1
+    %g1b = addr @cb23_f2
+    %g1t = and %x0, 1
+    %g1c = icmp.eq %g1t, 0
+    %g1 = select %g1c, %g1a, %g1b
+    %s1 = call @cb23_two(%p1, %g1, %x0, %s0)
+    ret %s1
+}
+func @cb24_f0(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %me = addr @cb24_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = add %y, %y
+    %v1 = add %v0, %y
+    %rt = trunc.i32 %v1
+    ret %rt
+}
+func @cb24_f1(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = mul %x, 1000003
+    %v1 = xor %y, %y
+    %v2 = or %v1, %x
+    %rt = trunc.i32 %v2
+    ret %rt
+}
+func @cb24_f2(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i32 %l0
+    ret %l1
+hi:
+    %v0 = mul %y, %x
+    %v1 = mul %x, 1000003
+    %v2 = xor %v0, 5
+    %v3 = add %v1, 3
+    %v4 = xor %v1, %v2
+    %v5 = and %v1, %v1
+    %rt = trunc.i32 %v5
+    ret %rt
+}
+func @cb24_f3(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = add %y, 3
+    %v1 = and %y, %v0
+    %v2 = sub %y, %v1
+    %rt = trunc.i32 %v2
+    ret %rt
+}
+func @cb24_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i32, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb24_two(%f: fnptr<(i64, i64)->i32, c>, %g: fnptr<(i64, i64)->i32, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_24(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb24_f1
+    %s0 = call @cb24_each(%a, %d, %n, %p0, 1)
+    ret %s0
+}
+func @cb25_f0(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = or %y, %y
+    %rt = trunc.i32 %v0
+    ret %rt
+}
+func @cb25_f1(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = mul %x, %x
+    %v1 = add %v0, %v0
+    %rt = trunc.i32 %v1
+    ret %rt
+}
+func @cb25_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i32, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb25_two(%f: fnptr<(i64, i64)->i32, c>, %g: fnptr<(i64, i64)->i32, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_25(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb25_f0
+    %g0a = addr @cb25_f0
+    %g0b = addr @cb25_f1
+    %g0t = and %x0, 1
+    %g0c = icmp.eq %g0t, 0
+    %g0 = select %g0c, %g0a, %g0b
+    %s0 = call @cb25_two(%p0, %g0, %x0, 1)
+    ret %s0
+}
+func @cb26_f0(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %me = addr @cb26_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = or %y, %x
+    %v1 = sub %x, %v0
+    %v2 = add %x, 3
+    %v3 = mul %v2, %v2
+    %v4 = or %x, %v3
+    %v5 = sub %v0, 5
+    %v6 = xor %x, 3
+    %v7 = and %v5, 1000003
+    %v8 = and %v4, 3
+    %v9 = sub %v1, 5
+    %v10 = sub %v7, %x
+    %v11 = xor %v5, 1000003
+    %v12 = add %v5, 5
+    %v13 = and %v9, 5
+    %rt = trunc.i8 %v13
+    ret %rt
+}
+func @cb26_f1(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %v0 = sub %x, 5
+    %v1 = xor %x, 1000003
+    %rt = trunc.i8 %v1
+    ret %rt
+}
+func @cb26_f2(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %v0 = mul %y, %x
+    %v1 = and %y, 5
+    %v2 = xor %v0, 5
+    %v3 = xor %x, %y
+    %v4 = sub %x, %v2
+    %v5 = and %y, %v1
+    %rt = trunc.i8 %v5
+    ret %rt
+}
+func @cb26_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i8 [signext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %q = ptrindex.i8 %d, %i
+    store %q, %r [align(1)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb26_two(%f: fnptr<(i64, i64)->i8 [signext], c>, %g: fnptr<(i64, i64)->i8 [signext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_26(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb26_f2
+    %g0 = addr @cb26_f2
+    %s0 = call @cb26_two(%p0, %g0, %x0, 1)
+    %p1 = addr @cb26_f1
+    %s1 = call @cb26_each(%a, %d, %n, %p1, %s0)
+    ret %s1
+}
+func @cb27_f0(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %v0 = and %y, %y
+    %v1 = sub %x, %v0
+    %v2 = or %v0, %x
+    %v3 = sub %v2, 255
+    %v4 = or %x, 5
+    %v5 = add %v3, %v2
+    %rt = trunc.i16 %v5
+    ret %rt
+}
+func @cb27_f1(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %v0 = or %x, 255
+    %v1 = or %x, 1000003
+    %rt = trunc.i16 %v1
+    ret %rt
+}
+func @cb27_f2(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %v0 = xor %x, 5
+    %v1 = or %v0, 255
+    %v2 = sub %v1, %v0
+    %v3 = sub %x, 255
+    %v4 = or %v2, %v3
+    %v5 = add %v1, 5
+    %rt = trunc.i16 %v5
+    ret %rt
+}
+func @cb27_f3(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i16 %l0
+    ret %l1
+hi:
+    %v0 = and %x, %x
+    %v1 = and %x, %v0
+    %v2 = or %v1, 255
+    %v3 = add %v0, %y
+    %v4 = xor %x, %v0
+    %v5 = mul %x, %v3
+    %rt = trunc.i16 %v5
+    ret %rt
+}
+func @cb27_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [zeroext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %q = ptrindex.i16 %d, %i
+    store %q, %r [align(2)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb27_two(%f: fnptr<(i64, i64)->i16 [zeroext], c>, %g: fnptr<(i64, i64)->i16 [zeroext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_27(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0a = addr @cb27_f3
+    %p0b = addr @cb27_f3
+    %p0t = and %x0, 8
+    %p0c = icmp.eq %p0t, 0
+    %p0 = select %p0c, %p0a, %p0b
+    %s0 = call @cb27_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb27_f1
+    %s1 = call @cb27_each(%a, %d, %n, %p1, %s0)
+    %p2 = addr @cb27_f1
+    %s2 = call @cb27_each(%a, %d, %n, %p2, %s1)
+    %p3 = addr @cb27_f2
+    %s3 = call @cb27_each(%a, %d, %n, %p3, %s2)
+    %p4 = addr @cb27_f1
+    %s4 = call @cb27_each(%a, %d, %n, %p4, %s3)
+    ret %s4
+}
+func @cb28_f0(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %v0 = or %x, 255
+    %rt = trunc.i16 %v0
+    ret %rt
+}
+func @cb28_f1(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i16 %l0
+    ret %l1
+hi:
+    %v0 = add %x, %x
+    %v1 = or %y, %x
+    %rt = trunc.i16 %v1
+    ret %rt
+}
+func @cb28_f2(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %v0 = xor %x, %y
+    %v1 = or %x, %v0
+    %v2 = sub %v1, 3
+    %v3 = sub %v1, %x
+    %v4 = sub %v0, 3
+    %v5 = sub %x, %v1
+    %v6 = xor %v3, 5
+    %v7 = mul %v5, %v3
+    %v8 = xor %v7, %v5
+    %v9 = sub %v5, 255
+    %v10 = or %y, %v8
+    %v11 = or %v9, 255
+    %v12 = or %v0, %x
+    %v13 = sub %v11, 255
+    %rt = trunc.i16 %v13
+    ret %rt
+}
+func @cb28_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [zeroext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p [align(4)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %q = ptrindex.i16 %d, %i
+    store %q, %r [align(2)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb28_two(%f: fnptr<(i64, i64)->i16 [zeroext], c>, %g: fnptr<(i64, i64)->i16 [zeroext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_28(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb28_f2
+    %s0 = call @cb28_each(%a, %d, %n, %p0, 1)
+    %p1a = addr @cb28_f2
+    %p1b = addr @cb28_f1
+    %p1t = and %x0, 1
+    %p1c = icmp.eq %p1t, 0
+    %p1 = select %p1c, %p1a, %p1b
+    %s1 = call @cb28_each(%a, %d, %n, %p1, %s0)
+    %p2a = addr @cb28_f2
+    %p2b = addr @cb28_f1
+    %p2t = and %x0, 1
+    %p2c = icmp.eq %p2t, 0
+    %p2 = select %p2c, %p2a, %p2b
+    %s2 = call @cb28_each(%a, %d, %n, %p2, %s1)
+    ret %s2
+}
+func @cb29_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = sub %x, %y
+    %v1 = xor %x, %x
+    %v2 = sub %y, 1000003
+    %v3 = mul %x, 1000003
+    %v4 = add %v0, %v2
+    %v5 = and %v4, 1000003
+    ret %v5
+}
+func @cb29_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = add %y, %x
+    %v1 = or %x, 5
+    %v2 = and %v1, %y
+    %v3 = xor %v2, %v1
+    %v4 = sub %v3, %v2
+    %v5 = add %v4, %v2
+    ret %v5
+}
+func @cb29_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = mul %y, %y
+    %v1 = or %v0, 3
+    %v2 = or %v1, %y
+    %v3 = and %v0, %v0
+    %v4 = mul %v2, 1000003
+    %v5 = sub %y, %y
+    ret %v5
+}
+func @cb29_f3(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = and %x, 255
+    ret %v0
+}
+func @cb29_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %q = ptrindex.i64 %d, %i
+    store %q, %r [align(8)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb29_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_29(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0a = addr @cb29_f0
+    %p0b = addr @cb29_f0
+    %p0t = and %x0, 2
+    %p0c = icmp.eq %p0t, 0
+    %p0 = select %p0c, %p0a, %p0b
+    %s0 = call @cb29_each(%a, %d, %n, %p0, 1)
+    ret %s0
+}
+func @cb30_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = sub %x, 1000003
+    %v1 = add %v0, 1000003
+    %v2 = add %x, 5
+    %v3 = mul %y, %v2
+    %v4 = and %y, %v3
+    %v5 = xor %y, %v4
+    ret %v5
+}
+func @cb30_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = xor %x, 255
+    ret %v0
+}
+func @cb30_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = and %y, 255
+    ret %v0
+}
+func @cb30_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %q = ptrindex.i64 %d, %i
+    store %q, %r [align(8)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb30_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_30(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb30_f0
+    %s0 = call @cb30_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb30_f2
+    %g1 = addr @cb30_f1
+    %s1 = call @cb30_two(%p1, %g1, %x0, %s0)
+    %p2 = addr @cb30_f1
+    %g2a = addr @cb30_f1
+    %g2b = addr @cb30_f2
+    %g2t = and %x0, 2
+    %g2c = icmp.eq %g2t, 0
+    %g2 = select %g2c, %g2a, %g2b
+    %s2 = call @cb30_two(%p2, %g2, %x0, %s1)
+    ret %s2
+}
+func @cb31_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = add %y, %y
+    %v1 = and %y, %x
+    %v2 = add %x, %v1
+    ret %v2
+}
+func @cb31_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = sub %y, 3
+    %v1 = xor %x, %v0
+    %v2 = sub %y, 255
+    %v3 = mul %v1, 255
+    %v4 = mul %v2, 255
+    %v5 = and %v1, 3
+    ret %v5
+}
+func @cb31_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = xor %y, 3
+    %v1 = and %v0, 5
+    %v2 = sub %x, 1000003
+    ret %v2
+}
+func @cb31_f3(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = or %x, %y
+    %v1 = or %y, %v0
+    ret %v1
+}
+func @cb31_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p [align(4)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb31_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_31(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb31_f2
+    %s0 = call @cb31_each(%a, %d, %n, %p0, 1)
+    %p1a = addr @cb31_f2
+    %p1b = addr @cb31_f3
+    %p1t = and %x0, 8
+    %p1c = icmp.eq %p1t, 0
+    %p1 = select %p1c, %p1a, %p1b
+    %s1 = call @cb31_each(%a, %d, %n, %p1, %s0)
+    %p2a = addr @cb31_f1
+    %p2b = addr @cb31_f2
+    %p2t = and %x0, 1
+    %p2c = icmp.eq %p2t, 0
+    %p2 = select %p2c, %p2a, %p2b
+    %s2 = call @cb31_each(%a, %d, %n, %p2, %s1)
+    %p3a = addr @cb31_f0
+    %p3b = addr @cb31_f3
+    %p3t = and %x0, 2
+    %p3c = icmp.eq %p3t, 0
+    %p3 = select %p3c, %p3a, %p3b
+    %s3 = call @cb31_each(%a, %d, %n, %p3, %s2)
+    %p4a = addr @cb31_f2
+    %p4b = addr @cb31_f0
+    %p4t = and %x0, 1
+    %p4c = icmp.eq %p4t, 0
+    %p4 = select %p4c, %p4a, %p4b
+    %s4 = call @cb31_each(%a, %d, %n, %p4, %s3)
+    ret %s4
+}
+func @cb32_f0(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = add %y, %x
+    %v1 = and %y, 255
+    %v2 = or %v1, 3
+    %v3 = xor %y, 255
+    %v4 = or %y, %y
+    %v5 = add %y, 1000003
+    %v6 = and %v2, 3
+    %v7 = sub %x, 3
+    %v8 = xor %v7, 5
+    %v9 = or %v6, 3
+    %v10 = sub %x, %v3
+    %v11 = or %x, %v4
+    %v12 = xor %v10, %x
+    %v13 = add %v10, %v8
+    %rt = trunc.i32 %v13
+    ret %rt
+}
+func @cb32_f1(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = mul %y, %x
+    %v1 = or %v0, %x
+    %v2 = sub %v0, 3
+    %v3 = and %y, %v0
+    %v4 = xor %v1, %v3
+    %v5 = xor %v2, %v3
+    %rt = trunc.i32 %v5
+    ret %rt
+}
+func @cb32_f2(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i32 %l0
+    ret %l1
+hi:
+    %v0 = or %x, %y
+    %v1 = and %y, 255
+    %v2 = add %v1, %y
+    %v3 = mul %y, %x
+    %v4 = add %x, %v2
+    %v5 = and %v0, 255
+    %rt = trunc.i32 %v5
+    ret %rt
+}
+func @cb32_f3(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = xor %x, %y
+    %v1 = sub %y, %y
+    %rt = trunc.i32 %v1
+    ret %rt
+}
+func @cb32_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i32, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %q = ptrindex.i32 %d, %i
+    store %q, %r [align(4)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb32_two(%f: fnptr<(i64, i64)->i32, c>, %g: fnptr<(i64, i64)->i32, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_32(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0a = addr @cb32_f0
+    %p0b = addr @cb32_f3
+    %p0t = and %x0, 8
+    %p0c = icmp.eq %p0t, 0
+    %p0 = select %p0c, %p0a, %p0b
+    %r0 = call.indirect %p0(%x0, 1)
+    %s0 = zext.i64 %r0
+    ret %s0
+}
+func @cb33_f0(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %v0 = add %x, 255
+    %v1 = sub %y, 5
+    %v2 = or %v1, %v0
+    %v3 = sub %v1, %v1
+    %v4 = sub %v0, 255
+    %v5 = mul %x, 5
+    %rt = trunc.i16 %v5
+    ret %rt
+}
+func @cb33_f1(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i16 %l0
+    ret %l1
+hi:
+    %v0 = sub %x, %x
+    %v1 = sub %y, %x
+    %rt = trunc.i16 %v1
+    ret %rt
+}
+func @cb33_f2(%x: i64, %y: i64) -> i16 [zeroext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i16 %l0
+    ret %l1
+hi:
+    %v0 = sub %x, %x
+    %rt = trunc.i16 %v0
+    ret %rt
+}
+func @cb33_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [zeroext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %q = ptrindex.i16 %d, %i
+    store %q, %r [align(2)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb33_two(%f: fnptr<(i64, i64)->i16 [zeroext], c>, %g: fnptr<(i64, i64)->i16 [zeroext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_33(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb33_f1
+    %s0 = call @cb33_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb33_f1
+    %g1a = addr @cb33_f1
+    %g1b = addr @cb33_f0
+    %g1t = and %x0, 8
+    %g1c = icmp.eq %g1t, 0
+    %g1 = select %g1c, %g1a, %g1b
+    %s1 = call @cb33_two(%p1, %g1, %x0, %s0)
+    ret %s1
+}
+func @cb34_f0(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %me = addr @cb34_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = and %x, %x
+    %v1 = xor %x, 3
+    %rt = trunc.i16 %v1
+    ret %rt
+}
+func @cb34_f1(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %v0 = sub %x, %x
+    %v1 = and %v0, 3
+    %v2 = add %v1, %y
+    %v3 = or %y, %v0
+    %v4 = xor %x, %x
+    %v5 = and %y, %v1
+    %rt = trunc.i16 %v5
+    ret %rt
+}
+func @cb34_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [signext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %q = ptrindex.i16 %d, %i
+    store %q, %r [align(2)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb34_two(%f: fnptr<(i64, i64)->i16 [signext], c>, %g: fnptr<(i64, i64)->i16 [signext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_34(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb34_f1
+    %s0 = call @cb34_each(%a, %d, %n, %p0, 1)
+    ret %s0
+}
+func @cb35_f0(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %me = addr @cb35_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = mul %y, %y
+    %v1 = sub %y, %x
+    %v2 = or %v0, %y
+    %rt = trunc.i32 %v2
+    ret %rt
+}
+func @cb35_f1(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = or %x, %y
+    %v1 = or %y, %v0
+    %v2 = and %v1, %v1
+    %v3 = and %v1, %v2
+    %v4 = sub %v1, %v0
+    %v5 = and %v1, %v2
+    %v6 = add %v3, 5
+    %v7 = or %v5, %v6
+    %v8 = sub %v7, %y
+    %v9 = xor %v6, 5
+    %v10 = sub %v3, %v0
+    %v11 = sub %v5, 3
+    %v12 = mul %v11, 3
+    %v13 = mul %v2, 3
+    %rt = trunc.i32 %v13
+    ret %rt
+}
+func @cb35_f2(%x: i64, %y: i64) -> i32 [cc(c)] {
+entry:
+    %v0 = mul %y, 3
+    %v1 = or %y, %y
+    %v2 = and %y, %x
+    %v3 = mul %v0, 5
+    %v4 = mul %v0, %x
+    %v5 = and %x, %x
+    %v6 = or %v2, 255
+    %v7 = mul %v2, %v6
+    %v8 = sub %y, %v4
+    %v9 = and %v2, %x
+    %v10 = xor %v4, %v9
+    %v11 = mul %v4, 255
+    %v12 = and %v11, 5
+    %v13 = or %v11, %y
+    %rt = trunc.i32 %v13
+    ret %rt
+}
+func @cb35_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i32, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p [align(4)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %q = ptrindex.i32 %d, %i
+    store %q, %r [align(4)]
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb35_two(%f: fnptr<(i64, i64)->i32, c>, %g: fnptr<(i64, i64)->i32, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_35(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb35_f1
+    %s0 = call @cb35_each(%a, %d, %n, %p0, 1)
+    %p1a = addr @cb35_f2
+    %p1b = addr @cb35_f0
+    %p1t = and %x0, 1
+    %p1c = icmp.eq %p1t, 0
+    %p1 = select %p1c, %p1a, %p1b
+    %g1a = addr @cb35_f1
+    %g1b = addr @cb35_f2
+    %g1t = and %x0, 2
+    %g1c = icmp.eq %g1t, 0
+    %g1 = select %g1c, %g1a, %g1b
+    %s1 = call @cb35_two(%p1, %g1, %x0, %s0)
+    %p2a = addr @cb35_f1
+    %p2b = addr @cb35_f0
+    %p2t = and %x0, 1
+    %p2c = icmp.eq %p2t, 0
+    %p2 = select %p2c, %p2a, %p2b
+    %s2 = call @cb35_each(%a, %d, %n, %p2, %s1)
+    %p3 = addr @cb35_f1
+    %g3 = addr @cb35_f0
+    %s3 = call @cb35_two(%p3, %g3, %x0, %s2)
+    %p4 = addr @cb35_f2
+    %s4 = call @cb35_each(%a, %d, %n, %p4, %s3)
+    ret %s4
+}
+func @cb36_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %me = addr @cb36_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = add %x, %x
+    %v1 = add %x, %x
+    %v2 = and %y, %x
+    %v3 = or %y, %v1
+    %v4 = or %v2, 1000003
+    %v5 = add %v1, 5
+    ret %v5
+}
+func @cb36_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = and %y, 255
+    %v1 = or %y, 255
+    %v2 = or %v1, 3
+    %v3 = mul %v1, 255
+    %v4 = sub %x, %v1
+    %v5 = and %v3, %v0
+    %v6 = sub %v3, %x
+    %v7 = and %x, %v4
+    %v8 = add %v3, %v1
+    %v9 = sub %v2, %v7
+    %v10 = or %v4, %v1
+    %v11 = sub %x, 1000003
+    %v12 = add %v0, 1000003
+    %v13 = and %v9, 5
+    ret %v13
+}
+func @cb36_f2(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    ret %l0
+hi:
+    %v0 = and %x, %x
+    %v1 = sub %v0, 3
+    %v2 = add %x, %y
+    ret %v2
+}
+func @cb36_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p [align(4)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb36_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_36(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0a = addr @cb36_f0
+    %p0b = addr @cb36_f2
+    %p0t = and %x0, 1
+    %p0c = icmp.eq %p0t, 0
+    %p0 = select %p0c, %p0a, %p0b
+    %s0 = call @cb36_each(%a, %d, %n, %p0, 1)
+    %p1 = addr @cb36_f1
+    %s1 = call @cb36_each(%a, %d, %n, %p1, %s0)
+    %p2a = addr @cb36_f2
+    %p2b = addr @cb36_f2
+    %p2t = and %x0, 8
+    %p2c = icmp.eq %p2t, 0
+    %p2 = select %p2c, %p2a, %p2b
+    %g2a = addr @cb36_f1
+    %g2b = addr @cb36_f1
+    %g2t = and %x0, 8
+    %g2c = icmp.eq %g2t, 0
+    %g2 = select %g2c, %g2a, %g2b
+    %s2 = call @cb36_two(%p2, %g2, %x0, %s1)
+    %p3 = addr @cb36_f0
+    %g3 = addr @cb36_f0
+    %s3 = call @cb36_two(%p3, %g3, %x0, %s2)
+    %p4 = addr @cb36_f0
+    %s4 = call @cb36_each(%a, %d, %n, %p4, %s3)
+    ret %s4
+}
+func @cb37_f0(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %me = addr @cb37_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i16 %l0
+    ret %l1
+hi:
+    %v0 = or %x, 5
+    %v1 = add %y, 3
+    %v2 = or %y, %v0
+    %v3 = mul %x, %y
+    %v4 = and %v0, 3
+    %v5 = sub %v0, %x
+    %rt = trunc.i16 %v5
+    ret %rt
+}
+func @cb37_f1(%x: i64, %y: i64) -> i16 [signext] [cc(c)] {
+entry:
+    %v0 = or %x, 255
+    %v1 = mul %y, 1000003
+    %rt = trunc.i16 %v1
+    ret %rt
+}
+func @cb37_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i16 [signext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i64 %a, %i
+    %v0 = load.i64 %p [align(8)]
+    %v = add %v0, 0
+    %r = call.indirect %f(%v, %s)
+    %w = zext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb37_two(%f: fnptr<(i64, i64)->i16 [signext], c>, %g: fnptr<(i64, i64)->i16 [signext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = zext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = zext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_37(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0a = addr @cb37_f0
+    %p0b = addr @cb37_f1
+    %p0t = and %x0, 1
+    %p0c = icmp.eq %p0t, 0
+    %p0 = select %p0c, %p0a, %p0b
+    %g0a = addr @cb37_f0
+    %g0b = addr @cb37_f1
+    %g0t = and %x0, 2
+    %g0c = icmp.eq %g0t, 0
+    %g0 = select %g0c, %g0a, %g0b
+    %s0 = call @cb37_two(%p0, %g0, %x0, 1)
+    %p1 = addr @cb37_f0
+    %s1 = call @cb37_each(%a, %d, %n, %p1, %s0)
+    %p2 = addr @cb37_f0
+    %g2 = addr @cb37_f1
+    %s2 = call @cb37_two(%p2, %g2, %x0, %s1)
+    ret %s2
+}
+func @cb38_f0(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %v0 = xor %x, 3
+    %v1 = add %y, 3
+    %rt = trunc.i8 %v1
+    ret %rt
+}
+func @cb38_f1(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i8 %l0
+    ret %l1
+hi:
+    %v0 = mul %y, %x
+    %rt = trunc.i8 %v0
+    ret %rt
+}
+func @cb38_f2(%x: i64, %y: i64) -> i8 [signext] [cc(c)] {
+entry:
+    %q = icmp.slt %x, %y
+    branch %q, lo, hi
+lo:
+    %l0 = sub %y, %x
+    %l1 = trunc.i8 %l0
+    ret %l1
+hi:
+    %v0 = sub %y, %y
+    %v1 = sub %x, 5
+    %v2 = mul %x, 5
+    %rt = trunc.i8 %v2
+    ret %rt
+}
+func @cb38_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i8 [signext], c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i32 %a, %i
+    %v0 = load.i32 %p [align(4)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = sext.i64 %r
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb38_two(%f: fnptr<(i64, i64)->i8 [signext], c>, %g: fnptr<(i64, i64)->i8 [signext], c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = sext.i64 %r
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = sext.i64 %r2
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_38(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0 = addr @cb38_f1
+    %s0 = call @cb38_each(%a, %d, %n, %p0, 1)
+    %p1a = addr @cb38_f2
+    %p1b = addr @cb38_f0
+    %p1t = and %x0, 8
+    %p1c = icmp.eq %p1t, 0
+    %p1 = select %p1c, %p1a, %p1b
+    %g1 = addr @cb38_f0
+    %s1 = call @cb38_two(%p1, %g1, %x0, %s0)
+    %p2a = addr @cb38_f2
+    %p2b = addr @cb38_f0
+    %p2t = and %x0, 1
+    %p2c = icmp.eq %p2t, 0
+    %p2 = select %p2c, %p2a, %p2b
+    %s2 = call @cb38_each(%a, %d, %n, %p2, %s1)
+    %p3a = addr @cb38_f1
+    %p3b = addr @cb38_f0
+    %p3t = and %x0, 1
+    %p3c = icmp.eq %p3t, 0
+    %p3 = select %p3c, %p3a, %p3b
+    %g3 = addr @cb38_f2
+    %s3 = call @cb38_two(%p3, %g3, %x0, %s2)
+    %p4 = addr @cb38_f1
+    %r4 = call.indirect %p4(%x0, %s3)
+    %s4 = sext.i64 %r4
+    ret %s4
+}
+func @cb39_f0(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %me = addr @cb39_f0
+    %sm = icmp.ule %x, 40
+    %od = and %x, 1
+    %oz = icmp.ne %od, 0
+    %go = and %sm, %oz
+    branch %go, again, rest
+again:
+    %xh = sub %x, 1
+    %xi = lshr %xh, 1
+    %yi = add %y, %x
+    %rr = call.indirect %me(%xi, %yi)
+    ret %rr
+rest:
+    %v0 = mul %y, %x
+    %v1 = or %x, %x
+    %v2 = sub %y, %y
+    ret %v2
+}
+func @cb39_f1(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = add %y, %y
+    ret %v0
+}
+func @cb39_each(%a: ptr, %d: ptr, %n: isize, %f: fnptr<(i64, i64)->i64, c>, %s0: i64) -> i64 {
+entry:
+    jump h(0, %s0)
+h(%i: isize, %s: i64):
+    %c = icmp.slt %i, %n
+    branch %c, b, o
+b:
+    %p = ptrindex.i8 %a, %i
+    %v0 = load.i8 %p [align(1)]
+    %v = zext.i64 %v0
+    %r = call.indirect %f(%v, %s)
+    %w = add %r, 0
+    %t = add %s, %w
+    %j = add %i, 1
+    jump h(%j, %t)
+o:
+    ret %s
+}
+func @cb39_two(%f: fnptr<(i64, i64)->i64, c>, %g: fnptr<(i64, i64)->i64, c>, %x: i64, %y: i64) -> i64 {
+entry:
+    %r = call.indirect %f(%x, %y)
+    %w = add %r, 0
+    %r2 = call.indirect %g(%w, %x)
+    %w2 = add %r2, 0
+    %z = xor %w, %w2
+    ret %z
+}
+func @cb_39(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    %p0a = addr @cb39_f0
+    %p0b = addr @cb39_f1
+    %p0t = and %x0, 1
+    %p0c = icmp.eq %p0t, 0
+    %p0 = select %p0c, %p0a, %p0b
+    %g0 = addr @cb39_f1
+    %s0 = call @cb39_two(%p0, %g0, %x0, 1)
+    %p1 = addr @cb39_f1
+    %g1 = addr @cb39_f0
+    %s1 = call @cb39_two(%p1, %g1, %x0, %s0)
+    ret %s1
+}
+func @cb_order_f(%x: i64, %y: i64) -> i64 [cc(c)] {
+entry:
+    %v0 = add %y, 3
+    ret %v0
+}
+func @cb_order(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = load.i64 %a [align(8)]
+    jump b(%x0)
+m(%w: i64):
+    %r2 = call.indirect %g(%w, %x0)
+    %z = xor %w, %r2
+    ret %z
+c:
+    %h = add %u, %u
+    jump m(%h)
+e:
+    %l = sub %u, 9
+    jump m(%l)
+b(%u: i64):
+    %g = addr @cb_order_f
+    %q = icmp.slt %x0, 77
+    branch %q, e, c
+}

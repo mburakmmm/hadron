@@ -57,18 +57,61 @@ const ExprKey = struct {
     extra_val: u32,
     op_count: u8,
     ops: [3]OpKey,
-};
 
-const ExprContext = struct {
-    pub fn hash(_: ExprContext, k: ExprKey) u64 {
+    fn hash(k: *const ExprKey) u64 {
         var h = core_hash.mix(@as(u64, k.opcode) | @as(u64, k.extra_tag) << 16 | @as(u64, k.op_count) << 24 | @as(u64, k.ty) << 32, k.extra_val);
         for (k.ops[0..k.op_count]) |o| h = core_hash.mix(core_hash.mix(h, @as(u64, o.kind) | @as(u64, o.b) << 32), o.a);
         return h;
     }
-    pub fn eql(_: ExprContext, x: ExprKey, y: ExprKey) bool {
+
+    fn eql(x: *const ExprKey, y: *const ExprKey) bool {
         if (x.opcode != y.opcode or x.ty != y.ty or x.extra_tag != y.extra_tag or x.extra_val != y.extra_val or x.op_count != y.op_count) return false;
         for (x.ops[0..x.op_count], y.ops[0..y.op_count]) |a, b| if (a.kind != b.kind or a.a != b.a or a.b != b.b) return false;
         return true;
+    }
+};
+
+/// The expressions available on the way down the dominator tree. Entries of a hash form a chain with
+/// the newest first, and entries leave in the reverse order they came in, so leaving a subtree only
+/// moves chain heads back: nothing is searched or hashed again.
+const Available = struct {
+    heads: []u32,
+    entries: std.ArrayList(Entry) = .empty,
+
+    const none = std.math.maxInt(u32);
+    const Entry = struct { hash: u32, prev: u32, val: ids.ValueId, key: ExprKey };
+
+    fn init(allocator: std.mem.Allocator, n_insts: usize) error{OutOfMemory}!Available {
+        const heads = try allocator.alloc(u32, std.math.ceilPowerOfTwo(usize, @max(16, n_insts)) catch return error.OutOfMemory);
+        @memset(heads, none);
+        return .{ .heads = heads };
+    }
+
+    fn deinit(self: *Available, allocator: std.mem.Allocator) void {
+        allocator.free(self.heads);
+        self.entries.deinit(allocator);
+    }
+
+    /// The value of an equal expression, or null after adding `val` for `key`.
+    fn findOrAdd(self: *Available, allocator: std.mem.Allocator, key: *const ExprKey, val: ids.ValueId) error{OutOfMemory}!?ids.ValueId {
+        const h: u32 = @truncate(key.hash());
+        const head = &self.heads[h & (self.heads.len - 1)];
+        var at = head.*;
+        while (at != none) {
+            const e = &self.entries.items[at];
+            if (e.hash == h and e.key.eql(key)) return e.val;
+            at = e.prev;
+        }
+        try self.entries.append(allocator, .{ .hash = h, .prev = head.*, .val = val, .key = key.* });
+        head.* = @intCast(self.entries.items.len - 1);
+        return null;
+    }
+
+    fn leave(self: *Available, mark: usize) void {
+        while (self.entries.items.len > mark) {
+            const e = self.entries.pop().?;
+            self.heads[e.hash & (self.heads.len - 1)] = e.prev;
+        }
     }
 };
 
@@ -106,28 +149,25 @@ pub fn run(
         try dom_children[cfg.idom[b_idx]].append(allocator, b_idx);
     }
 
-    var table = std.HashMap(ExprKey, ids.ValueId, ExprContext, std.hash_map.default_max_load_percentage).init(allocator);
-    defer table.deinit();
-
-    var trail: std.ArrayList(ExprKey) = .empty;
-    defer trail.deinit(allocator);
+    var table = try Available.init(allocator, func.insts.items.len);
+    defer table.deinit(allocator);
 
     const Frame = struct {
         block: u32,
         child_idx: u32,
-        trail_mark: usize,
+        mark: usize,
         entered: bool,
     };
     var stack: std.ArrayList(Frame) = .empty;
     defer stack.deinit(allocator);
-    try stack.append(allocator, .{ .block = cfg.entry_block, .child_idx = 0, .trail_mark = 0, .entered = false });
+    try stack.append(allocator, .{ .block = cfg.entry_block, .child_idx = 0, .mark = 0, .entered = false });
 
     var changed = false;
     while (stack.items.len > 0) {
         const top = &stack.items[stack.items.len - 1];
         if (!top.entered) {
             top.entered = true;
-            top.trail_mark = trail.items.len;
+            top.mark = table.entries.items.len;
 
             const blk = &func.blocks.items[top.block];
             for (blk.insts.items) |iid| {
@@ -199,16 +239,13 @@ pub fn run(
                     .ops = raw_ops,
                 };
 
-                if (table.get(key)) |leader_val| {
+                if (try table.findOrAdd(allocator, &key, res_val)) |leader_val| {
                     if (budget.consumeRewrite(1)) {
                         _ = use_def_mod.replaceAllUses(func, res_val, leader_val);
                         func.insts.items[i_idx].alive = false;
                         changed = true;
                         if (remarks) |rl| try rl.record(.{ .pass_id = "O1-GVN", .func = func_id, .kind = .applied, .reason = "eliminated dominated duplicate" });
                     }
-                } else {
-                    try table.put(key, res_val);
-                    try trail.append(allocator, key);
                 }
             }
         }
@@ -217,12 +254,9 @@ pub fn run(
         if (top.child_idx < children.len) {
             const ch = children[top.child_idx];
             top.child_idx += 1;
-            try stack.append(allocator, .{ .block = ch, .child_idx = 0, .trail_mark = 0, .entered = false });
+            try stack.append(allocator, .{ .block = ch, .child_idx = 0, .mark = 0, .entered = false });
         } else {
-            while (trail.items.len > top.trail_mark) {
-                const k = trail.pop().?;
-                _ = table.remove(k);
-            }
+            table.leave(top.mark);
             _ = stack.pop();
         }
     }

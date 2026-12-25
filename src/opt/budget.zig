@@ -23,6 +23,21 @@ pub const WorkBudget = struct {
         };
     }
 
+    /// The same limits with nothing used: work is bounded per function (P6.C3), so what one function
+    /// costs never takes optimizations from the functions after it.
+    pub fn renewed(self: WorkBudget) WorkBudget {
+        return .{ .max_visits = self.max_visits, .max_rewrites = self.max_rewrites, .max_analysis_steps = self.max_analysis_steps, .max_ir_growth = self.max_ir_growth };
+    }
+
+    /// Adds what a function's own budget used to a total.
+    pub fn record(self: *WorkBudget, own: WorkBudget) void {
+        self.visits += own.visits;
+        self.rewrites += own.rewrites;
+        self.analysis_steps += own.analysis_steps;
+        self.ir_growth += own.ir_growth;
+        self.exhausted = self.exhausted or own.exhausted;
+    }
+
     pub fn consumeVisit(self: *WorkBudget, count: u64) bool {
         if (self.exhausted or self.visits + count > self.max_visits) {
             self.exhausted = true;
