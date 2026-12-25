@@ -63,6 +63,7 @@ pub const OptLevel = enum(u8) {
 /// work budgets; they never relax semantics (no fast-math, no UB assumptions).
 pub const LevelPolicy = struct {
     o1_rounds: u32,
+    repeat_grown_only: bool = false,
     budget_level: u32,
     enable_inline: bool,
     inline_config: inliner_mod.InlineConfig,
@@ -114,15 +115,20 @@ pub const LevelPolicy = struct {
             },
             .o1 => .{
                 .o1_rounds = 2,
+                .repeat_grown_only = true,
                 .budget_level = 1,
                 .enable_inline = true,
                 .inline_config = .{},
                 .egraph = false,
                 .egraph_limits = .{},
-                .loop_vectorize = false,
+                // P6.R12: of the passes O2 adds, the one that pays at O1 (+21 to +55 % speed for
+                // +3 % compile time); SLP, unrolling, strength reduction and e-graphs gave nothing.
+                .loop_vectorize = true,
                 .slp_vectorize = false,
-                .max_guard_pairs = 0,
-                .max_loop_body_insts = 0,
+                .max_guard_pairs = 8,
+                .max_loop_body_insts = 256,
+                .interleave = 4,
+                .wide_interleave_max_ops = 4,
             },
             .o2 => .{
                 .o1_rounds = 2,
@@ -282,6 +288,7 @@ pub fn runProfiled(
     const m_scalar = profile_mod.begin(profile);
     const s1 = try o1_mod.runO1(allocator, mod, target, .{
         .max_rounds = policy.o1_rounds,
+        .repeat_grown_only = policy.repeat_grown_only,
         .budget_level = policy.budget_level,
         .enable_inline = policy.enable_inline,
         .inline_config = policy.inline_config,

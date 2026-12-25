@@ -21,6 +21,9 @@ pub const O1Options = struct {
     /// Functions to visit and verify, by index; the others are unchanged since the last gate (null = all).
     only: ?[]const bool = null,
     max_rounds: u32 = 2,
+    /// P6.R12: rounds after the first only visit functions that tail recursion or inlining changed.
+    /// The second round of the others costs compile time and hardly ever finds anything.
+    repeat_grown_only: bool = false,
     verify_after: bool = true,
     /// `WorkBudget.forOptLevel` tier for this run (O1 = 1; O2 policies may raise it).
     budget_level: u32 = 1,
@@ -58,12 +61,24 @@ pub fn runO1(
     var budget = budget_mod.WorkBudget.forOptLevel(opts.budget_level);
     var stats: O1Stats = .{};
 
+    const n_funcs = mod.functions.items.len;
+    // Whether a function deserves a further round, and whether a pass before the rounds changed it.
+    const again = try allocator.alloc(bool, n_funcs);
+    defer allocator.free(again);
+    const insts_before = try allocator.alloc(usize, n_funcs);
+    defer allocator.free(insts_before);
+    for (insts_before, mod.functions.items) |*n, *f| n.* = f.insts.items.len;
+
     if (opts.tail_recursion) |cfg| {
         if (try recursion_mod.run(allocator, mod, cfg, &budget, remarks)) stats.any_changed = true;
     }
     if (opts.enable_inline and try inliner_mod.run(allocator, mod, opts.inline_config, &budget, remarks)) {
         stats.any_changed = true;
     }
+
+    const func_insts = try allocator.alloc(usize, n_funcs);
+    defer allocator.free(func_insts);
+    for (func_insts, mod.functions.items) |*n, *f| n.* = f.insts.items.len;
 
     var round: u32 = 0;
     while (round < opts.max_rounds) : (round += 1) {
@@ -74,6 +89,11 @@ pub fn runO1(
             if (func.is_declaration) continue;
             if (opts.only) |only| if (!only[f_idx]) continue;
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
+            if (round > 0) {
+                if (!again[f_idx]) continue; // the passes are deterministic: nothing new to find
+                if (opts.repeat_grown_only and func_insts[f_idx] == insts_before[f_idx]) continue;
+            }
+            const revision = mod.revision;
 
             if (try sccp_mod.run(allocator, &am, mod, fid, target, &budget, remarks)) round_changed = true;
             if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
@@ -98,6 +118,8 @@ pub fn runO1(
                 }
             }
             if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &budget, remarks)) round_changed = true;
+
+            again[f_idx] = !std.meta.eql(revision, mod.revision);
 
             // Analyses are keyed by the module revision, so they rarely outlive a visit to another
             // function: dropping them keeps the peak at one function instead of the whole module.
@@ -356,6 +378,61 @@ test "O1 known-bits branch elimination and MemorySSA forwarding/DSE match interp
     // volatile store sets 5, store %alias_ptr sets 17 -> volatile load reads 17, %r_alias reads 17 -> 17+17+4 = 38
     try std.testing.expectEqual(@as(u64, 38), r0_v.status.returned[0].i64_val);
     try std.testing.expectEqual(r0_v.status.returned[0].i64_val, r1_v.status.returned[0].i64_val);
+}
+
+test "P6.R12 O1: later rounds visit only functions that inlining changed" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const interp = @import("../interp/interp.zig");
+    const alloc = std.testing.allocator;
+    // Both functions do the same work after inlining. The equal products are found by GVN, behind the
+    // pass that folds `k ^ k`, so only a second round removes them.
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @id(%x: i64) -> i64 {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\func @plain(%n: i64) -> i64 [export] {
+        \\entry:
+        \\    %k = mul %n, %n
+        \\    %k2 = mul %n, %n
+        \\    %d = xor %k, %k2
+        \\    %r = add %d, %n
+        \\    ret %r
+        \\}
+        \\func @grown(%n: i64) -> i64 [export] {
+        \\entry:
+        \\    %m = call @id(%n)
+        \\    %k = mul %n, %n
+        \\    %k2 = mul %n, %n
+        \\    %d = xor %k, %k2
+        \\    %r = add %d, %m
+        \\    ret %r
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag_mod.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var live: [2][2]usize = undefined;
+    for ([_]bool{ false, true }, &live) |grown_only, *counts| {
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier_mod.verify(&mod, &diags, .{});
+        _ = try runO1(alloc, &mod, .x86_64_linux, .{ .repeat_grown_only = grown_only }, null);
+        for (counts, mod.functions.items[1..3], [_][]const u8{ "plain", "grown" }) |*n, *f, name| {
+            n.* = 0;
+            for (f.insts.items) |inst| n.* += @intFromBool(inst.alive);
+            var out = try interp.runFunction(alloc, &mod, name, &.{.{ .i64_val = 41 }}, .{});
+            defer out.deinit();
+            try std.testing.expectEqual(@as(u64, 41), out.status.returned[0].i64_val);
+        }
+    }
+    try std.testing.expectEqual([2]usize{ 1, 1 }, live[0]);
+    try std.testing.expectEqual(@as(usize, 1), live[1][1]);
+    try std.testing.expect(live[1][0] > 1);
 }
 
 test "O1 inliner, LICM, duplicate IV collapse, and irreducible CFG fallback match interpreter" {

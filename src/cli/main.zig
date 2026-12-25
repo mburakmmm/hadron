@@ -288,7 +288,7 @@ fn writeHelp(writer: *std.Io.Writer) !void {
         \\      --target=<triple>                          Target triple (default: native)
         \\      --cpu=<name>                               Target CPU profile (e.g. generic, apple-m4, x86-64-v3, znver4)
         \\      --features=<+f,-f,...>                     Target ISA feature toggles
-        \\      -O0, -O1, -O2, -O3, -Os, -Oz               Optimization level (O2/O3 add loop+SLP vectorization; Os/Oz SLP only)
+        \\      -O0, -O1, -O2, -O3, -Os, -Oz               Optimization level (O1 vectorizes loops; O2/O3 loops+SLP; Os/Oz SLP only)
         \\      --linker=<path>                            Explicit platform linker executable
         \\      --sysroot=<path>                           Explicit SDK/sysroot for linking
         \\      --link-input=<path>                        Additional object/archive/C input for link
@@ -1460,7 +1460,7 @@ test "cli explain and builds across O1/O2/O3/Os/Oz with vectorizer policies" {
         .{ .opt = "--opt=O3", .label = "\"opt_level\":\"o3\"", .loops = "\"loops_vectorized\":1", .slp_or_egraph = "\"egraph_applied\":1" },
         .{ .opt = "--opt=Os", .label = "\"opt_level\":\"os\"", .loops = "\"loops_vectorized\":0", .slp_or_egraph = "\"egraph_applied\":1" },
         .{ .opt = "--opt=Oz", .label = "\"opt_level\":\"oz\"", .loops = "\"loops_vectorized\":0", .slp_or_egraph = "\"egraph_applied\":1" },
-        .{ .opt = "--opt=O1", .label = "\"opt_level\":\"o1\"", .loops = "\"loops_vectorized\":0", .slp_or_egraph = "\"egraph_applied\":0" },
+        .{ .opt = "--opt=O1", .label = "\"opt_level\":\"o1\"", .loops = "\"loops_vectorized\":1", .slp_or_egraph = "\"egraph_applied\":0" },
     };
     for (cases) |c| {
         var p_exp = try parseCliArgs(std.testing.allocator, &.{ "hadron", "explain", c.opt, "--target=aarch64-apple-darwin", "--json", hir_path });

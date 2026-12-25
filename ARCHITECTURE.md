@@ -127,7 +127,7 @@ Alias analysis returns `NoAlias`, `MayAlias`, `MustAlias` only with a sound exte
 | Level | Policy |
 |---|---|
 | O0 | Required verification, legalization, codegen and ABI correctness only; cheap non-observable housekeeping |
-| O1 | Bounded fast scalar simplification, SCCP, CFG simplify, local CSE/GVN, DCE, lightweight forwarding and backend combines |
+| O1 | Bounded fast scalar simplification, SCCP, CFG simplify, local CSE/GVN, DCE, lightweight forwarding, loop vectorization (P6.R12) and backend combines |
 | O2 (production target) | O1 + costed inlining, range/alias analysis, memory optimization, LICM, induction and loop simplification, SLP/loop vectorization and improved allocation |
 | O3 | O2 + higher budgets for inlining, unrolling, specialization, vectorization and optional module-wide analyses |
 | Os / Oz | Size-oriented cost model, restrict duplication/inlining/unrolling; Oz may accept more compile work to reduce bytes |

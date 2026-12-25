@@ -2139,7 +2139,7 @@ test "V05/V06 vectorizer and O1/O2/O3/Os/Oz pipelines: native Apple Silicon exec
     try std.testing.expectEqual(@as(u32, 1), stats_a.slp_groups);
 
     // Full pipelines: O2/O3 vectorize loops (incl. copies inlined into the stack-allocating
-    // drivers) and SLP; Os/Oz keep SLP but never duplicate loops; O1 never vectorizes.
+    // drivers) and SLP; Os/Oz keep SLP but never duplicate loops; O1 vectorizes loops without SLP (P6.R12).
     const levels = [_]pipeline.OptLevel{ .o1, .o2, .o3, .os, .oz };
     var level_mods: [levels.len]module_mod.Module = undefined;
     var n_level_mods: usize = 0;
@@ -2160,8 +2160,9 @@ test "V05/V06 vectorizer and O1/O2/O3/Os/Oz pipelines: native Apple Silicon exec
                 try std.testing.expect(pm.slp_groups >= 1);
             },
             else => {
-                try std.testing.expectEqual(@as(u32, 0), pm.loops_vectorized + pm.slp_groups);
-                try std.testing.expect(!m.requires_simd);
+                try std.testing.expect(pm.loops_vectorized >= 6);
+                try std.testing.expectEqual(@as(u32, 0), pm.slp_groups);
+                try std.testing.expect(m.requires_simd);
             },
         }
     }
@@ -2207,7 +2208,7 @@ test "V05/V06 vectorizer and O1/O2/O3/Os/Oz pipelines: native Apple Silicon exec
     const Variant = struct { mod: *module_mod.Module, opt: u8, obj: []const u8, exe: []const u8, vector_loops: bool };
     const variants = [_]Variant{
         .{ .mod = &mod_a, .opt = 2, .obj = "v05_a.o", .exe = "v05_a", .vector_loops = true },
-        .{ .mod = &level_mods[0], .opt = 1, .obj = "v06_o1.o", .exe = "v06_o1", .vector_loops = false },
+        .{ .mod = &level_mods[0], .opt = 1, .obj = "v06_o1.o", .exe = "v06_o1", .vector_loops = true },
         .{ .mod = &level_mods[1], .opt = 2, .obj = "v06_o2.o", .exe = "v06_o2", .vector_loops = true },
         .{ .mod = &level_mods[2], .opt = 3, .obj = "v06_o3.o", .exe = "v06_o3", .vector_loops = true },
         .{ .mod = &level_mods[3], .opt = 4, .obj = "v06_os.o", .exe = "v06_os", .vector_loops = false },
@@ -2231,8 +2232,6 @@ test "V05/V06 vectorizer and O1/O2/O3/Os/Oz pipelines: native Apple Silicon exec
             try std.testing.expect(std.mem.indexOf(u8, od.stdout, "addv") != null);
             try std.testing.expect(std.mem.indexOf(u8, od.stdout, ".16b") != null);
             try std.testing.expect(std.mem.indexOf(u8, od.stdout, ".2d") != null);
-        } else if (v.opt <= 1) {
-            try std.testing.expect(std.mem.indexOf(u8, od.stdout, "addv") == null);
         }
 
         const cc_res = try std.process.run(alloc, std.testing.io, .{
@@ -2899,7 +2898,7 @@ test "P6.R9 vector saturation, permutes and constant products, copysign and atom
     }
 }
 
-test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O2/O3 only; native results match the C oracle at O0-Oz; out-of-range loops still trap" {
+test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O1-O3 only; native results match the C oracle at O0-Oz; out-of-range loops still trap" {
     const context = @import("../core/context.zig");
     const diag = @import("../core/diag.zig");
     const parser = @import("../hir/parser.zig");
@@ -2940,7 +2939,7 @@ test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O2/O3 
             }
             // 15 hand-written vector shifts at every level; only the loop vectorizer adds more (SLP
             // does not group shifts), at least one per vectorized kernel (56).
-            if (lvl == .o2 or lvl == .o3) try std.testing.expect(vsh >= 15 + 56) else try std.testing.expectEqual(@as(usize, 15), vsh);
+            if (lvl == .o1 or lvl == .o2 or lvl == .o3) try std.testing.expect(vsh >= 15 + 56) else try std.testing.expectEqual(@as(usize, 15), vsh);
             if (!native or t.os != .macos) continue;
 
             try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
@@ -2995,7 +2994,7 @@ test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O2/O3 
     }
 }
 
-test "M05P/P4.4 if-conversion: hammock loop bodies become NEON BSL selects at O2/O3 only; native results match the C oracle at O0-Oz" {
+test "M05P/P4.4 if-conversion: hammock loop bodies become NEON BSL selects at O1-O3 only; native results match the C oracle at O0-Oz" {
     const context = @import("../core/context.zig");
     const diag = @import("../core/diag.zig");
     const parser = @import("../hir/parser.zig");
@@ -3034,7 +3033,7 @@ test "M05P/P4.4 if-conversion: hammock loop bodies become NEON BSL selects at O2
                 const form = w & 0xffe0_fc00;
                 if (form == 0x6e60_1c00 or form == 0x6ea0_1c00 or form == 0x6ee0_1c00) bsl += 1;
             }
-            if (lvl == .o2 or lvl == .o3) try std.testing.expect(bsl >= 20) else try std.testing.expectEqual(@as(usize, 0), bsl);
+            if (lvl == .o1 or lvl == .o2 or lvl == .o3) try std.testing.expect(bsl >= 20) else try std.testing.expectEqual(@as(usize, 0), bsl);
             if (!native or t.os != .macos) continue;
 
             try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
