@@ -1466,7 +1466,7 @@ pub fn allocateWithRegs(
             const ops = saved_ops.items;
 
             switch (inst.op) {
-                .copy => {
+                .copy => copy: {
                     if (ops[1].kind == .reg and ops[1].kind.reg == .vreg) {
                         const sv_idx: u32 = @intCast(ops[1].kind.reg.vreg.toIndex().?);
                         if (locs[sv_idx] != null and locs[sv_idx].? == .remat) {
@@ -1481,7 +1481,7 @@ pub fn allocateWithRegs(
                                 },
                                 .imm => return error.ImpossibleConstraint,
                             }
-                            continue;
+                            break :copy; // the stores of a split segment follow below
                         }
                     }
                     const dst_info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, ops[0].kind.reg, locs, mfunc);
@@ -1883,6 +1883,7 @@ pub fn allocateWithRegs(
         try mfunc.blocks.items[b_idx].insts.appendSlice(allocator, new_insts.items);
     }
 
+    if (std.debug.runtime_safety and !try reloadsAreStored(allocator, mfunc)) return error.MirVerifyFailed;
     mir.verifyMir(mfunc, .{
         .require_no_block_params = true,
         .require_allocated = true,
@@ -1890,6 +1891,132 @@ pub fn allocateWithRegs(
     }) catch return error.MirVerifyFailed;
 
     return res;
+}
+
+/// Checked builds only: whether every spill slot is written on all paths before it is reloaded.
+fn reloadsAreStored(allocator: std.mem.Allocator, mfunc: *const mir.MFunction) error{OutOfMemory}!bool {
+    const n = mfunc.blocks.items.len;
+    const words = mfunc.frame_slots.items.len / 64 + 1;
+    // One row of slots per block: written on every path to its end. Starts as "all", shrinks.
+    const out = try allocator.alloc(u64, n * words);
+    defer allocator.free(out);
+    const in = try allocator.alloc(u64, n * words);
+    defer allocator.free(in);
+    @memset(out, std.math.maxInt(u64));
+    const cur = try allocator.alloc(u64, words);
+    defer allocator.free(cur);
+    var last = false;
+    while (true) {
+        @memset(in, std.math.maxInt(u64));
+        for (mfunc.block_order.items) |bid| {
+            const b = bid.toIndex().?;
+            for (mfunc.blocks.items[b].succ_edges.items) |e| {
+                for (in[e.target.toIndex().? * words ..][0..words], out[b * words ..][0..words]) |*i, o| i.* &= o;
+            }
+        }
+        var changed = false;
+        for (mfunc.block_order.items, 0..) |bid, k| {
+            const b = bid.toIndex().?;
+            if (k == 0) @memset(cur, 0) else @memcpy(cur, in[b * words ..][0..words]);
+            for (mfunc.blocks.items[b].insts.items) |iid| {
+                const op = mfunc.insts.items[iid.toIndex().?].op;
+                if (op != .spill_store and op != .spill_reload) continue;
+                for (mfunc.instOperands(iid)) |o| {
+                    if (o.kind != .frame_slot) continue;
+                    const bit = @as(u64, 1) << @intCast(o.kind.frame_slot % 64);
+                    const w = &cur[o.kind.frame_slot / 64];
+                    if (op == .spill_store) w.* |= bit else if (last and w.* & bit == 0) return false;
+                }
+            }
+            if (std.mem.eql(u64, cur, out[b * words ..][0..words])) continue;
+            @memcpy(out[b * words ..][0..words], cur);
+            changed = true;
+        }
+        if (last) return true;
+        last = !changed;
+    }
+}
+
+test "a copy of a rematerialized constant into a split segment keeps the store of its slot" {
+    // Found by a random test (seed 422): the third store read a slot nothing had written.
+    const aot = @import("../codegen/aot.zig");
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @lost_store
+        \\func @wd_3(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %o0 = add %n, 0
+        \\    %p0 = ptrindex.i64 %a, %o0
+        \\    %v1 = load.i64 %p0 [align(8)]
+        \\    %o1 = add %n, 1
+        \\    %p1 = ptrindex.i64 %a, %o1
+        \\    %v2 = load.i64 %p1 [align(8)]
+        \\    %o2 = add %n, 2
+        \\    %p2 = ptrindex.i64 %a, %o2
+        \\    %v3 = load.i64 %p2 [align(8)]
+        \\    %o3 = add %n, 3
+        \\    %p3 = ptrindex.i64 %a, %o3
+        \\    %v4 = load.i64 %p3 [align(8)]
+        \\    %v5 = zext.i128 %v1
+        \\    %v6 = sext.i128 %v4
+        \\    %v7 = shl %v6, 64
+        \\    %v8 = sext.i128 %v4
+        \\    %v9 = udiv %v7, 9223372036854775783
+        \\    %v10 = xor %v5, %v5
+        \\    %v11 = xor %v7, %v8
+        \\    %v12 = zext.i128 %v4
+        \\    %v13 = shl %v12, 64
+        \\    %v14 = zext.i128 %v4
+        \\    %v15 = or %v13, %v14
+        \\    %v16 = icmp.ult %v11, %v10
+        \\    %v17 = booltoint.i64 %v16
+        \\    %v18 = mul %v14, %v14
+        \\    %v19 = shl %v13, 64
+        \\    %v20 = udiv %v18, 641
+        \\    %v21 = lshr %v14, 64
+        \\    %v22 = trunc.i64 %v21
+        \\    %v23 = zext.i128 %v22
+        \\    %v24 = lshr %v18, 64
+        \\    %v25 = trunc.i64 %v24
+        \\    %v26 = zext.i128 %v25
+        \\    %v27 = mul %v26, %v9
+        \\    %v28 = mul %v23, %v5
+        \\    %v29 = mul %v28, %v24
+        \\    %v30 = icmp.eq %v24, %v10
+        \\    %v31 = select %v30, %v13, %v24
+        \\    %q0 = ptrindex.i128 %d, 0
+        \\    store %q0, %v28 [align(8)]
+        \\    %q1 = ptrindex.i128 %d, 1
+        \\    store %q1, %v29 [align(8)]
+        \\    %q2 = ptrindex.i128 %d, 2
+        \\    store %q2, %v31 [align(8)]
+        \\    %v32 = xor %v1, %v2
+        \\    %v33 = xor %v32, %v3
+        \\    %v34 = xor %v33, %v4
+        \\    %v35 = xor %v34, %v17
+        \\    %v36 = xor %v35, %v22
+        \\    %v37 = xor %v36, %v25
+        \\    ret %v37
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const target = target_mod.Target.x86_64_linux;
+    _ = try pipeline.run(alloc, &mod, target, .o3, null);
+    // `reloadsAreStored` fails the compilation when the store is missing.
+    var img = try aot.compileModuleToImageWithOptions(alloc, target, .baselineFor(target), &mod, .{ .opt_level = 3 });
+    defer img.deinit();
 }
 
 test "linear scan high gpr pressure (>30 live), fp pressure (>32 live), and x18 protection" {
