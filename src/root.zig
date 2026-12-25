@@ -5,6 +5,7 @@ pub const version = @import("core/version.zig");
 pub const ids = @import("core/ids.zig");
 pub const limits = @import("core/limits.zig");
 pub const arena = @import("core/arena.zig");
+pub const pool = @import("core/pool.zig");
 pub const context = @import("core/context.zig");
 pub const diag = @import("core/diag.zig");
 pub const profile = @import("core/profile.zig");

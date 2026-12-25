@@ -5,6 +5,7 @@ const version = hadron.version;
 const ids = hadron.ids;
 const limits_mod = hadron.limits;
 const context_mod = hadron.context;
+const pool_mod = hadron.pool;
 const diag_mod = hadron.diag;
 const types_mod = hadron.hir.types;
 const opcodes_mod = hadron.hir.opcodes;
@@ -995,23 +996,27 @@ export fn hc_emit_object(
     // Honor the CPU/feature selection made with `hc_target_set_cpu` (baseline by default).
     const tf = th.features;
 
-    const obj_bytes: []u8 = blk_emit: {
+    var pool = pool_mod.Pool.init(c_alloc);
+    defer pool.deinit();
+    const scratch = pool.allocator();
+
+    const pool_bytes: []u8 = blk_emit: {
         if (level != .o0 or hadron.opt.expand.isNeeded(&mh.mod, th.target, tf)) {
             // Optimize on a private module copy so caller's `const hc_module_t *` remains immutable.
-            var printed: std.Io.Writer.Allocating = .init(c_alloc);
+            var printed: std.Io.Writer.Allocating = .init(scratch);
             defer printed.deinit();
             printer_mod.printModule(&mh.mod, &printed.writer) catch return statusCode(.out_of_memory);
 
-            var tmp_ctx = context_mod.Context.init(c_alloc, mh.ctx_handle.ctx.limits);
+            var tmp_ctx = context_mod.Context.init(scratch, mh.ctx_handle.ctx.limits);
             defer tmp_ctx.deinit() catch {};
-            var tmp_diags = diag_mod.DiagnosticBag.init(c_alloc, max_diags);
+            var tmp_diags = diag_mod.DiagnosticBag.init(scratch, max_diags);
             defer tmp_diags.deinit();
 
             var opt_mod = parser_mod.parse(&tmp_ctx, printed.written(), &tmp_diags) catch return statusCode(.internal_error);
             defer opt_mod.deinit();
             verifier_mod.verify(&opt_mod, &tmp_diags, .{}) catch return statusCode(.verification_failed);
 
-            _ = opt_pipeline_mod.runWithFeatures(c_alloc, &opt_mod, th.target, tf, level, null) catch |err| {
+            _ = opt_pipeline_mod.runWithFeatures(scratch, &opt_mod, th.target, tf, level, null) catch |err| {
                 const st: Status = switch (err) {
                     error.OutOfMemory => .out_of_memory,
                     error.ResourceLimitExceeded, error.IdOverflow => .resource_limit,
@@ -1020,9 +1025,9 @@ export fn hc_emit_object(
                 emitSingleDiag(diag_out, max_diags, "OPT-E001", @errorName(err));
                 return statusCode(st);
             };
-            break :blk_emit aot_mod.compileModuleToObjectWithOptions(c_alloc, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level) });
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level) });
         } else {
-            break :blk_emit aot_mod.compileModuleToObjectWithOptions(c_alloc, th.target, tf, &mh.mod, .{ .opt_level = 0 });
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &mh.mod, .{ .opt_level = 0 });
         }
     } catch |err| {
         const st: Status = switch (err) {
@@ -1035,6 +1040,8 @@ export fn hc_emit_object(
         emitSingleDiag(diag_out, max_diags, "AOT-E003", @errorName(err));
         return statusCode(st);
     };
+    defer scratch.free(pool_bytes);
+    const obj_bytes = c_alloc.dupe(u8, pool_bytes) catch return statusCode(.out_of_memory);
     errdefer c_alloc.free(obj_bytes);
 
     const bh = c_alloc.create(BufferHandle) catch return statusCode(.out_of_memory);

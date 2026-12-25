@@ -712,7 +712,7 @@ fn handleSchema(parsed: *const ParsedArgs, stdout: *std.Io.Writer, stderr: *std.
 }
 
 fn handleBuild(
-    allocator: std.mem.Allocator,
+    gpa: std.mem.Allocator,
     io: std.Io,
     parsed: *const ParsedArgs,
     stdout: *std.Io.Writer,
@@ -760,6 +760,10 @@ fn handleBuild(
         }
         return EXIT_UNSUPPORTED;
     };
+
+    var pool = hadron.pool.Pool.init(gpa);
+    defer pool.deinit();
+    const allocator = pool.allocator();
 
     const limits: hadron.limits.ResourceLimits = .{};
     const in_path = parsed.file_path.?;
