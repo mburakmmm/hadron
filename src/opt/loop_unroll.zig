@@ -1,4 +1,4 @@
-//! O3 bounded unrolling of canonical counted scalar loops (H06).
+//! Bounded unrolling of canonical counted scalar loops (H06): O3, and small bodies at O2 (P6.R8).
 //!
 //! Shape (the same canonical form the loop vectorizer accepts): a preheader `P`, a header `H` that
 //! holds exactly `%c = icmp.slt|ult %iv, %n` and `branch %c, B, X(...)`, one body block `B` that
@@ -16,7 +16,8 @@
 //! `%iv < %lim` is that condition; when `%n - (U-1)` saturates to the type's minimum, `%iv <= %n - U`
 //! is unsatisfiable and `%iv < min` is false as well. The bound is loop-invariant, so `%lim` is
 //! computed once in the preheader and the per-trip guard is one compare. Copies execute the body's
-//! instructions in their original order, so memory effects, traps, atomics and FP semantics are
+//! instructions in their original order (the induction step of copy k becomes `%iv + k`, the same
+//! value modulo 2^N), so memory effects, traps, atomics and FP semantics are
 //! untouched: this only removes `U - 1` compare/branch pairs per `U` iterations.
 //!
 //! P6.R11 full unrolling (`Options.full_trip`): a loop whose first value and bound are constants and
@@ -163,6 +164,12 @@ fn analyze(func: *const module_mod.Function, pool: *const types.TypePool, ud: *c
         if (opcodes.info(op).is_terminator) return null;
         switch (op) {
             .call, .call_indirect, .stackalloc => return null,
+            // A block copy of a length that is not constant becomes a call as well.
+            .memcpy, .memmove, .memset => {
+                var ms: [4]Operand = undefined;
+                const mops = va.instOps(func, iid, &ms) orelse return null;
+                if (mops.len < 3 or va.constIntOperand(func, mops[2]) == null) return null;
+            },
             else => {},
         }
         switch (func.instExtra(iid) orelse .none) {
@@ -275,6 +282,7 @@ fn copies(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_m
     const h = c.header;
     const b = c.body;
     const n_params = first.len;
+    const iv_step = va.defInst(func, jumpArgs(func, terminator(func, b).?, h).?[c.iv_idx].value).?;
     var map: std.AutoHashMapUnmanaged(u32, Operand) = .empty;
     defer map.deinit(allocator);
     var cur: std.ArrayList(Operand) = .empty;
@@ -297,7 +305,11 @@ fn copies(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_m
             const iid = func.blocks.items[b.toIndex().?].insts.items[k];
             const inst = func.insts.items[iid.toIndex().?];
             ops_buf.clearRetainingCapacity();
-            if (func.instRichOperands(iid)) |rich| {
+            if (iid == iv_step and !c.full) {
+                // `%iv + k` instead of a chain of k additions: addresses of the copies differ from the
+                // first one's by a constant and do not wait for each other.
+                try ops_buf.appendSlice(allocator, &.{ first[c.iv_idx], .{ .literal = .{ .int = u + 1 } } });
+            } else if (func.instRichOperands(iid)) |rich| {
                 for (rich) |o| try ops_buf.append(allocator, mapOperand(&map, o));
             } else if (func.instOperands(iid)) |vals| {
                 for (vals) |v| try ops_buf.append(allocator, mapOperand(&map, .{ .value = v }));
@@ -352,6 +364,10 @@ pub fn run(
     var li = try loops_mod.LoopInfo.compute(allocator, func, &cfg);
     defer li.deinit(allocator);
     if (li.skipped_irreducible) return 0;
+    // `analyze` accepts only a header and one body block.
+    for (li.loops) |lp| {
+        if (lp.latches.len == 1 and lp.body_blocks.len == 2 and lp.preheader != null) break;
+    } else return 0;
     var ud = try use_def_mod.UseDefAnalysis.compute(allocator, func);
     defer ud.deinit(allocator);
 
@@ -693,4 +709,18 @@ test "H06 unroll: size bound halves the factor and rejects large bodies; budget 
     defer rl2.deinit();
     try testing.expectEqual(@as(u32, 0), try run(testing.allocator, &m2, 0, .{}, null, &empty, &rl2));
     try testing.expectEqual(budget_mod.RemarkKind.budget_exhausted, rl2.items.items[0].kind);
+}
+
+test "P6.R8 unroll: a copy of variable length stays in its loop, one of constant length does not hinder" {
+    const context = @import("../core/context.zig");
+    var ctx = context.Context.init(testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    inline for (.{ .{ "%n", 0 }, .{ "8", 1 } }) |c| {
+        var m = try parseVerified(&ctx, "hir 0.1\nmodule @t\nfunc @f(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {\nentry:\n    jump lp(0)\n" ++
+            "lp(%i: isize):\n    %go = icmp.slt %i, %n\n    branch %go, body, done\nbody:\n    %p = ptradd %a, %i\n    memcpy %b, %p, " ++ c[0] ++
+            "\n    %i1 = add %i, 1\n    jump lp(%i1)\ndone:\n    ret\n}\n");
+        defer m.deinit();
+        var budget = budget_mod.WorkBudget.forOptLevel(2);
+        try testing.expectEqual(@as(u32, c[1]), try run(testing.allocator, &m, 0, .{ .max_unrolled_insts = 32 }, null, &budget, null));
+    }
 }

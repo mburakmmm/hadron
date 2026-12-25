@@ -18,6 +18,7 @@ const jump_thread = @import("../mir/jump_thread.zig");
 const a64_abi = @import("../targets/aarch64/abi.zig");
 const tail_call = @import("../mir/tail_call.zig");
 const shrink_wrap = @import("../mir/shrink_wrap.zig");
+const const_hoist = @import("../mir/const_hoist.zig");
 const mir_sched = @import("../mir/sched.zig");
 const cost_mod = @import("../target/cost.zig");
 const RegInfo = @import("../mir/reginfo.zig").RegInfo;
@@ -95,7 +96,7 @@ const X64SchedPolicy = struct {
         const x: x64_isel.X86Op = @fromBackingInt(@intCast(inst.target_opcode));
         return switch (x) {
             .load => .{ .latency = cpu.load_lat, .mem = .load },
-            .store => .{ .latency = cpu.store_lat, .mem = .store },
+            .store, .store_imm => .{ .latency = cpu.store_lat, .mem = .store },
             .mul_imm => .{ .latency = cpu.int_mul_lat },
             .alu => if (ops.len > 3 and ops[3].kind == .imm_u64 and ops[3].kind.imm_u64 == @backingInt(x64_isel.AluKind.mul))
                 .{ .latency = cpu.int_mul_lat }
@@ -649,6 +650,7 @@ fn selectA64(
     if (opts.opt_level >= 1) {
         const m_comb = profile_mod.begin(opts.profile);
         _ = try aarch64_combines.run(allocator, &mf);
+        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf);
         m_comb.end(.mir_combine);
     }
     {
@@ -687,6 +689,7 @@ fn compileX86Mir(
         const m_comb = profile_mod.begin(opts.profile);
         _ = try x64_vec_combines.run(allocator, &mf, features);
         _ = try mir_dce.removeDeadConstDefs(allocator, &mf, null);
+        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf);
         m_comb.end(.mir_combine);
     }
     {
@@ -710,7 +713,7 @@ fn compileX86Mir(
     if (opts.opt_level == 2 or opts.opt_level == 3) {
         const m_sched = profile_mod.begin(opts.profile);
         const cpu = cost_mod.CpuModel.forTune(target.arch, features.tune);
-        _ = mir_sched.run(&mf, &ri, cpu, X64SchedPolicy{});
+        _ = mir_sched.run(&mf, &res.regs, cpu, X64SchedPolicy{});
         m_sched.end(.mir_combine);
     }
     if (opts.profile) |p| {
@@ -2380,7 +2383,7 @@ test "M05P/P3.2 immediates and addressing modes: native Apple Silicon oracle at 
         defer alloc.free(od.stdout);
         defer alloc.free(od.stderr);
         try std.testing.expect(od.term == .exited and od.term.exited == 0);
-        for ([_][]const u8{ "qword ptr [rdi + 8*rsi]", "word ptr [rdi + 2*rsi]", "dword ptr [rdi + 4*rsi]", "qword ptr [rdi + rsi]", "qword ptr [rdi - 0x8]", "lea\trax, [rdi + 8*rsi]", "add\trax, 0x1000", "cmp\trdi, -0x1001" }) |needle| {
+        for ([_][]const u8{ "qword ptr [rdi + 8*rsi]", "word ptr [rdi + 2*rsi]", "dword ptr [rdi + 4*rsi]", "qword ptr [rdi + rsi]", "qword ptr [rdi - 0x8]", "lea\trax, [rdi + 8*rsi]", "lea\trax, [rdi + 0x1000]", "cmp\trdi, -0x1001" }) |needle| {
             if (std.mem.indexOf(u8, od.stdout, needle) == null) {
                 std.debug.print("missing x86-64 form: {s}\n", .{needle});
                 return error.TestUnexpectedResult;
@@ -2477,7 +2480,7 @@ test "M05P/P3.1 compare/branch and compare/select fusion: native Apple Silicon o
         defer alloc.free(od.stdout);
         defer alloc.free(od.stderr);
         try std.testing.expect(od.term == .exited and od.term.exited == 0);
-        for ([_][]const u8{ "cmp\tal, cl", "test\tedi, edi", "cmovg\trax, rsi", "cmp\trdi, -0x1" }) |needle| {
+        for ([_][]const u8{ "cmp\tdil, sil", "test\tedi, edi", "cmovg\trax, rsi", "cmp\trdi, -0x1" }) |needle| {
             if (std.mem.indexOf(u8, od.stdout, needle) == null) {
                 std.debug.print("missing x86-64 form: {s}\n", .{needle});
                 return error.TestUnexpectedResult;
@@ -3343,9 +3346,9 @@ test "M05P/P3.6 x86-64 bitrev is straight-line: mask-and-shift swaps plus bswap,
             const insn = std.mem.trim(u8, line[colon + 1 ..], " \t");
             try std.testing.expect(insn.len == 0 or insn[0] != 'j');
             if (std.mem.startsWith(u8, insn, "bswap")) counts[i][0] += 1;
-            if (std.mem.startsWith(u8, insn, "shl")) counts[i][1] += 1;
+            if (std.mem.startsWith(u8, insn, "shl") or std.mem.startsWith(u8, insn, "lea")) counts[i][1] += 1;
         }
-        // Three swap steps each; bswap except for i8 (its low byte is already reversed).
+        // Three swap steps each (in 64 bits two of them shift and add in one `lea`); bswap except for i8 (its low byte is already reversed).
         try std.testing.expectEqual([2]u32{ 0, 3 }, counts[0]);
         for (counts[1..]) |c| try std.testing.expectEqual([2]u32{ 1, 3 }, c);
     }
@@ -3492,11 +3495,11 @@ test "x86-64 MIR backend: register-allocated selection, no silent fallback, gold
     var stats: X86MirStats = .{};
     var madd = try compileX86Function(std.testing.allocator, target_mod.Target.x86_64_linux, feats, &mod, &mod.functions.items[0], .{}, &stats);
     defer madd.deinit();
-    // push rbp; mov rbp, rsp; imul rdi, rsi; mov rax, rdi; add rax, rdx; pop rbp; ret
+    // imul rdi, rsi; lea rax, [rdi + rdx]; ret
     // (clang/objdump-verified; P2.3 ties the product to its first source, so `imul` needs no copy;
-    // no stack slot is touched, unlike the stack-slot backend).
+    // no stack slot is touched, unlike the stack-slot backend, so P6.R8 sets up no frame).
     try std.testing.expectEqualSlices(u8, &.{
-        0x55, 0x48, 0x89, 0xe5, 0x48, 0x0f, 0xaf, 0xfe, 0x48, 0x89, 0xf8, 0x48, 0x01, 0xd0, 0x5d, 0xc3,
+        0x48, 0x0f, 0xaf, 0xfe, 0x48, 0x8d, 0x04, 0x17, 0xc3,
     }, madd.code);
     try std.testing.expectEqual(@as(u32, 1), stats.mir_functions);
 
@@ -4307,4 +4310,55 @@ test "P6.R3 early returns: the prologue moves behind them unless they need the f
             try std.testing.expect(e[mf.block_order.items[0].toIndex().?] and !e[mf.prologue_at.?.toIndex().?]);
         }
     };
+}
+
+test "P6.R8 parameters stay in their argument registers in front of an early return" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    for ([_]target_mod.Target{ .x86_64_linux, .x86_64_windows }) |t| {
+        var m = try parser.parse(&ctx,
+            \\hir 0.1
+            \\module @t
+            \\extern func @ext(%x: i64) -> i64 [cc(c)]
+            \\func @f(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+            \\entry:
+            \\    %lt = icmp.slt %y, %x
+            \\    branch %lt, rec, base
+            \\base:
+            \\    ret %z
+            \\rec:
+            \\    %y1 = sub %y, 1
+            \\    %a = call @f(%y1, %z, %x)
+            \\    %b = call @ext(%a)
+            \\    %r = add %b, %x
+            \\    ret %r
+            \\}
+        , &diags);
+        defer m.deinit();
+        try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+        const f = for (m.functions.items) |*f| {
+            if (!f.is_declaration) break f;
+        } else unreachable;
+        const regs = RegInfo.forTarget(t);
+        var mf = try x64_isel.selectFunction(alloc, t, features_mod.TargetFeatures.baselineFor(t).x86_64, &m, f, false);
+        defer mf.deinit();
+        _ = try branch_fuse.run(alloc, &mf, X64FusePolicy{ .fp_selects = true });
+        try shrink_wrap.split(alloc, &mf);
+        _ = try regalloc.allocateWithRegs(alloc, t, regs, &mf, .priority_backtracking);
+        _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
+        for (mf.blocks.items[mf.block_order.items[0].toIndex().?].insts.items) |iid| {
+            const inst = mf.insts.items[iid.toIndex().?];
+            if (inst.op != .copy) continue;
+            const o = mf.instOperands(iid);
+            try std.testing.expect(std.meta.eql(o[0].kind, o[1].kind));
+        }
+    }
 }

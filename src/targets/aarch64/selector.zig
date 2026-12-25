@@ -1395,6 +1395,13 @@ pub fn selectFunction(
     // M05P/P3.2: address computations absorbed into the addressing mode of every load/store using them.
     const fold_addr = try addr_fold.computeFolds(allocator, func, AddrFolder{ .target = target, .mod = mod, .func = func });
     defer allocator.free(fold_addr);
+    var narrow: struct {
+        vregs: []mir.VReg,
+        pub fn drop(self: *@This(), t: ids.ValueId, src: ids.ValueId) void {
+            self.vregs[t.toIndex().?] = self.vregs[src.toIndex().?];
+        }
+    } = .{ .vregs = val_to_vreg };
+    try addr_fold.storeTruncs(allocator, &mod.types, func, &narrow);
     const PendingCanon = struct { value: usize, raw: mir.VReg, dst: mir.VReg, op: AArch64Op, class: mir.RegClass };
     var pending_canon: ?PendingCanon = null;
 
@@ -2897,6 +2904,7 @@ pub fn selectFunction(
                     const src = val_to_vreg[src_idx];
                     const src_bits = intBitWidth(&mod.types, src_ty, target);
                     const src_rc = mfunc.vregs.items[src.toIndex().?];
+                    if (hir_op == .trunc and dst.toIndex().? == src.toIndex().?) continue; // `addr_fold.storeTruncs`
 
                     switch (hir_op) {
                         .trunc, .ptrtoint, .inttoptr, .addrspacecast, .booltoint => {

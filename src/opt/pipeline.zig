@@ -81,8 +81,9 @@ pub const LevelPolicy = struct {
     interleave: u32 = 1,
     /// More than 2 of them only for bodies of at most this many vector operations.
     wide_interleave_max_ops: u32 = 0,
-    /// O3 only (H06): bounded unrolling of counted scalar loops (factor 2-4, scalar remainder).
-    unroll: bool = false,
+    /// H06, P6.R8: counted scalar loops are unrolled by 2 or 4 (scalar remainder) up to this many
+    /// instructions, or fewer if the CPU model says so (0 = none).
+    unroll_max_insts: u32 = 0,
     /// P6.R11: loops that run at most 16 times and make at most this many instructions become
     /// straight code (0 = none).
     full_unroll_insts: u32 = 0,
@@ -137,6 +138,7 @@ pub const LevelPolicy = struct {
                 .interleave = 4,
                 .wide_interleave_max_ops = 4,
                 .rotate_max_insts = 24,
+                .unroll_max_insts = 24,
                 .full_unroll_insts = 160,
             },
             .o3 => .{
@@ -158,7 +160,7 @@ pub const LevelPolicy = struct {
                 .max_loop_body_insts = 512,
                 .interleave = 4,
                 .wide_interleave_max_ops = 8,
-                .unroll = true,
+                .unroll_max_insts = 128,
                 .lsr = true,
                 .mutual_recursion = true,
                 .rotate_max_insts = 24,
@@ -421,22 +423,30 @@ pub fn runProfiled(
         }
     }
 
-    if (policy.unroll) {
+    if (policy.unroll_max_insts > 0) {
         if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
         const m_unroll = profile_mod.begin(profile);
         var ub = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+        const only = try allocator.alloc(bool, mod.functions.items.len);
+        defer allocator.free(only);
+        @memset(only, false);
+        var n_unrolled: u32 = 0;
         for (mod.functions.items, 0..) |func, f_idx| {
             if (func.is_declaration or ub.exhausted) continue;
-            const unrolled = try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = cpu.unroll_max_insts }, &vec_headers, &ub, remarks);
-            metrics.loops_unrolled += unrolled;
+            const unrolled = try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = @min(policy.unroll_max_insts, cpu.unroll_max_insts) }, &vec_headers, &ub, remarks);
+            n_unrolled += unrolled;
+            only[f_idx] = unrolled > 0;
             if (unrolled > 0) try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
         }
         metrics.total_rewrites += ub.rewrites;
         if (ub.exhausted) metrics.budget_exhausted = true;
         m_unroll.end(.opt_unroll);
-        if (metrics.loops_unrolled > 0) {
+        metrics.loops_unrolled += n_unrolled;
+        if (n_unrolled > 0) {
             metrics.any_changed = true;
-            try verifyTimed(allocator, mod, profile);
+            const m_ver = profile_mod.begin(profile);
+            defer m_ver.end(.opt_verify);
+            try verifyOnly(allocator, mod, only);
         }
     }
 

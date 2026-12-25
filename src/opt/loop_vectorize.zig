@@ -2176,7 +2176,65 @@ fn tripLimit(func: *const module_mod.Function, vpre: *va.Builder, plan: *const P
     return vpre.binop(sat_op, bound, .{ .literal = .{ .int = k } }, plan.iv.ty);
 }
 
-fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
+/// Whether the trip count is known and the vector trips cover all of it, so that they leave with the
+/// induction variable equal to its bound.
+fn coversTrips(func: *const module_mod.Function, plan: *const Plan) bool {
+    const max = std.math.maxInt(i32);
+    const init = va.constIntOperand(func, plan.pre_args[plan.iv.param_idx]) orelse return false;
+    const n = va.constIntOperand(func, plan.iv.bound) orelse return false;
+    return init >= 0 and n >= init and n <= max and @rem(n - init, @as(i64, plan.vf)) == 0;
+}
+
+/// A vector loop that covers every trip: `from` jumps to the header of the scalar loop, whose test fails.
+const FullExit = struct { from: ids.BlockId, header: ids.BlockId, body: ids.BlockId, guarded: bool };
+
+/// Lets the vector loops of `exits` continue behind their scalar loops, and removes scalar loops that
+/// nothing enters any more. Runs after all loops are vectorized: until then a scalar loop's exit edge
+/// is the only entry of the next loop's preheader.
+fn skipScalarLoops(allocator: std.mem.Allocator, func: *module_mod.Function, exits: []const FullExit) Error!void {
+    var args: std.ArrayList(Operand) = .empty;
+    defer args.deinit(allocator);
+    for (exits) |x| {
+        const h_term = terminator(func, x.header) orelse continue;
+        const jump = terminator(func, x.from) orelse continue;
+        const leave = func.instExtra(h_term).?.branch.else_edge;
+        const vals = func.instExtra(jump).?.jump.args;
+        const params = func.blocks.items[x.header.toIndex().?].params.items;
+        // A scalar loop that stays reaches the exit as well: its values may be used only by its edge.
+        if (x.guarded and try usedOutside(allocator, func, params, x)) continue;
+        args.clearRetainingCapacity();
+        for (leave.args.slice(Operand, func.edge_arg_pool.items)) |a| {
+            const k = for (params, 0..) |p, k| {
+                if (a == .value and ids.ValueId.eql(a.value, p)) break k;
+            } else null;
+            try args.append(allocator, if (k) |i| func.edge_arg_pool.items[vals.start + i] else a);
+        }
+        const span = try func.appendEdgeArgs(allocator, args.items);
+        func.inst_extras.items[jump.toIndex().?] = .{ .jump = .{ .target = leave.target, .args = span } };
+        if (x.guarded) continue;
+        for ([_]ids.BlockId{ x.header, x.body }) |b| {
+            const blk = &func.blocks.items[b.toIndex().?];
+            for (blk.insts.items) |iid| func.insts.items[iid.toIndex().?].alive = false;
+            blk.insts.clearRetainingCapacity();
+            blk.alive = false;
+        }
+        for (params, 0..) |p, k| _ = use_def_mod.replaceAllUses(func, p, func.edge_arg_pool.items[vals.start + k].value);
+        func.blocks.items[x.header.toIndex().?].params.clearRetainingCapacity();
+    }
+}
+
+fn usedOutside(allocator: std.mem.Allocator, func: *const module_mod.Function, params: []const ids.ValueId, x: FullExit) Error!bool {
+    var ud = try use_def_mod.UseDefAnalysis.compute(allocator, func);
+    defer ud.deinit(allocator);
+    for (params) |p| for (ud.usesOf(p)) |u| {
+        const b = func.insts.items[u.inst.toIndex().?].block;
+        if (!ids.BlockId.eql(b, x.header) and !ids.BlockId.eql(b, x.body)) return true;
+    };
+    return false;
+}
+
+/// Emits the vector loop; returns the block that enters the scalar loop behind it.
+fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     const allocator = ctx.allocator;
     const mod = ctx.mod;
     const func = ctx.func;
@@ -2273,6 +2331,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
     }
 
     var need_vec_epilogue = ic > 1;
+    var last = vx_id;
     if (need_vec_epilogue) {
         if (va.constIntOperand(func, pre_args[plan.iv.param_idx])) |init_c| {
             if (va.constIntOperand(func, plan.iv.bound)) |bound_c| {
@@ -2294,6 +2353,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
         const eh_id = try func.createBlock(allocator, limits);
         const eb_id = try func.createBlock(allocator, limits);
         const ex_id = try func.createBlock(allocator, limits);
+        last = ex_id;
         try vx.jump(eh_id, eh_args.items);
 
         const ei = try func.addBlockParam(allocator, eh_id, iv_ty, &mod.types, limits);
@@ -2381,8 +2441,8 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
                     lo_i = try vpre.binop(.add, .{ .value = lo_i }, .{ .value = o }, isz);
                     hi_i = try vpre.binop(.add, .{ .value = hi_i }, .{ .value = o }, isz);
                 }
-                const lo_b = try vpre.binop(.mul, .{ .value = lo_i }, .{ .literal = .{ .int = @intCast(acc.size) } }, isz);
-                const hi_b = try vpre.binop(.mul, .{ .value = hi_i }, .{ .literal = .{ .int = @intCast(acc.size) } }, isz);
+                const lo_b = if (acc.size == 1) lo_i else try vpre.binop(.mul, .{ .value = lo_i }, .{ .literal = .{ .int = @intCast(acc.size) } }, isz);
+                const hi_b = if (acc.size == 1) hi_i else try vpre.binop(.mul, .{ .value = hi_i }, .{ .literal = .{ .int = @intCast(acc.size) } }, isz);
                 starts[pi] = try vpre.binop(.add, .{ .value = addr }, .{ .value = lo_b }, isz);
                 ends[pi] = try vpre.binop(.add, .{ .value = addr }, .{ .value = hi_b }, isz);
                 try range_cache.put(allocator, key, .{ starts[pi], ends[pi] });
@@ -2399,6 +2459,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
 
     // Redirect the preheader to the vector preheader.
     func.inst_extras.items[plan.pre_term.toIndex().?] = .{ .jump = .{ .target = vpre_id } };
+    return last;
 }
 
 /// Vectorizes eligible loops of `func_id`. Returns the number of loops transformed. On any
@@ -2418,6 +2479,8 @@ pub fn run(
     defer done_headers.deinit(allocator);
     var transformed: u32 = 0;
     var simplified = false;
+    var full_exits: std.ArrayList(FullExit) = .empty;
+    defer full_exits.deinit(allocator);
 
     outer: while (!budget.exhausted) {
         const func = &mod.functions.items[f_idx];
@@ -2500,7 +2563,9 @@ pub fn run(
             }
             const first_new_block = func.blocks.items.len;
             defer ctx.splats.deinit(allocator);
-            try emit(&ctx, &plan);
+            const full = coversTrips(func, &plan);
+            const from = try emit(&ctx, &plan);
+            if (full) try full_exits.append(allocator, .{ .from = from, .header = plan.header, .body = plan.body, .guarded = plan.guards.items.len > 0 });
             if (opts.vectorized_headers) |set| try set.put(allocator, unroll_mod.skipKey(f_idx, lp.header), {});
             // New vector loop headers are never re-vectorized.
             var nb = first_new_block;
@@ -2518,7 +2583,53 @@ pub fn run(
         }
         break;
     }
+    try skipScalarLoops(allocator, &mod.functions.items[f_idx], full_exits.items);
+    if (full_exits.items.len > 0) _ = mod.bumpRevision();
     return transformed;
+}
+
+test "P6.R8 a vector loop that covers a known trip count leaves no scalar loop" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    for ([_]struct { n: []const u8, blocks: u32 }{ .{ .n = "64", .blocks = 6 }, .{ .n = "65", .blocks = 8 } }) |c| {
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        const src = try std.fmt.allocPrint(alloc,
+            \\hir 0.1
+            \\module @t
+            \\func @f(%a: ptr) -> i32 [cc(c), export] {{
+            \\entry:
+            \\    jump lp(0, 0)
+            \\lp(%i: isize, %s: i32):
+            \\    %go = icmp.slt %i, {s}
+            \\    branch %go, body, done
+            \\body:
+            \\    %p = ptrindex.i32 %a, %i
+            \\    %x = load.i32 %p [align(4)]
+            \\    %s1 = add %s, %x
+            \\    %i1 = add %i, 1
+            \\    jump lp(%i1, %s1)
+            \\done:
+            \\    ret %s
+            \\}}
+        , .{c.n});
+        defer alloc.free(src);
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var b = budget_mod.WorkBudget.forOptLevel(2);
+        const t = target_mod.Target.aarch64_macos;
+        try std.testing.expectEqual(1, try run(alloc, &mod, @fromBackingInt(0), t, cost_mod.VectorCostModel.init(t, .baselineFor(t)), .{}, &b, null));
+        try verifier.verify(&mod, &diags, .{});
+        var live: u32 = 0;
+        for (mod.functions.items[0].blocks.items) |blk| live += @intFromBool(blk.alive);
+        try std.testing.expectEqual(c.blocks, live);
+    }
 }
 
 test "P6.R7 stencils: rows above and below, guarded loads between two others; loads beyond them stay branches" {

@@ -96,14 +96,31 @@ fn emitCompare(xb: *encoder.X64Buffer, x_op: isel.X86Op, ops: []const mir.MOpera
         },
         .cmp_set_imm => {
             const a = try gpr(ops[0]);
-            const w = width(immOf(ops[2]));
+            const bits = immOf(ops[2]);
+            const w = width(bits);
             const v: i32 = @intCast(@as(i64, @bitCast(immOf(ops[3]))));
+            const cond: encoder.Cond = @fromBackingInt(@intCast(@as(u4, @intCast(immOf(ops[1])))));
             // `test a, a` sets ZF/SF like `cmp a, 0` and clears CF/OF as it does.
-            if (v == 0) try xb.testGpr(w, a, a) else try xb.cmpImm32(w, a, v);
-            return @fromBackingInt(@intCast(@as(u4, @intCast(immOf(ops[1])))));
+            if (bits == 8 or bits == 16) {
+                try xb.cmpImm8Narrow(if (bits == 8) .b8 else .b16, a, @intCast(v));
+            } else if (v == 0) try xb.testFor(w, a, cond) else try xb.cmpImm32(w, a, v);
+            return cond;
         },
         else => return error.UnsupportedInstruction,
     }
+}
+
+/// `emitCompare` for a `cmov`. `cmp r, 0` in front of one runs faster on Golden Cove than the shorter
+/// `test r, r` (measured: 2 against 3 cycles per trip of a loop with two of them).
+fn emitSelectCompare(xb: *encoder.X64Buffer, x_op: isel.X86Op, ops: []const mir.MOperand) !encoder.Cond {
+    if (x_op == .cmp_set_imm and !xb.size and immOf(ops[2]) >= 32 and immOf(ops[3]) == 0) {
+        const a = try gpr(ops[0]);
+        const w = width(immOf(ops[2]));
+        const cond: encoder.Cond = @fromBackingInt(@intCast(@as(u4, @intCast(immOf(ops[1])))));
+        if (!xb.flagsHold(w, a, cond)) try xb.cmpImm32(w, a, 0);
+        return cond;
+    }
+    return emitCompare(xb, x_op, ops);
 }
 
 /// Compares the operands `[a, b, kind, is64]` of `fcmp_eq`. Returns whether the predicate is `oeq`
@@ -141,6 +158,11 @@ fn canon(xb: *encoder.X64Buffer, bits: u64, r: abi.Gpr) !void {
     if (bits == 8) try xb.movzx8(r, r) else if (bits == 16) try xb.movzx16(r, r);
 }
 
+/// Of zero-extended operands these need no `canon`.
+fn isBitwise(kind: isel.AluKind) bool {
+    return kind == .@"and" or kind == .@"or" or kind == .xor;
+}
+
 const Frame = struct {
     saved_gprs: [16]abi.Gpr = undefined,
     n_saved_gprs: u32 = 0,
@@ -149,6 +171,8 @@ const Frame = struct {
     xmm_save_off: i32 = 0,
     slot_off: []i32,
     sub_bytes: u32 = 0,
+    /// `rbp` holds the frame base.
+    base: bool = true,
 };
 
 fn emitAlu(xb: *encoder.X64Buffer, kind: isel.AluKind, w: encoder.Width, dst: abi.Gpr, src: abi.Gpr) !void {
@@ -636,11 +660,15 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 } else {
                     try emitAlu(xb, kind, w, dst, a);
                 }
+            } else if (kind == .add) {
+                try xb.leaMemW(w, dst, a, .{ .reg = b, .scale = 0 }, 0);
+                return canon(xb, bits, dst);
             } else {
                 try xb.movGpr(.w64, dst, a);
                 try emitAlu(xb, kind, w, dst, b);
             }
-            try canon(xb, bits, dst);
+            if (!isBitwise(kind)) try canon(xb, bits, dst);
+            if (kind != .mul and (isBitwise(kind) or bits >= 32)) xb.noteFlags(w, dst, isBitwise(kind));
         },
         .shift => {
             // dst is an early-clobber def and rcx is clobbered, so dst != a, dst != count, dst != rcx;
@@ -699,7 +727,8 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const f = try gpr(ops[2]);
             const w = width(immOf(ops[3]));
             // The compare reads its inputs before `dst` is written (dst may share their registers).
-            const cond = try emitCompare(xb, @fromBackingInt(@intCast(immOf(ops[4]))), ops[5..]);
+            const cmp_op: isel.X86Op = @fromBackingInt(@intCast(immOf(ops[4])));
+            const cond = try emitSelectCompare(xb, cmp_op, ops[5..]);
             if (dst == t and dst == f) {
                 // both arms already in dst
             } else if (dst == t) {
@@ -847,10 +876,9 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const dst = try gpr(ops[0]);
             const a = try gpr(ops[1]);
             const t1 = try gpr(ops[2]);
-            const t2 = try gpr(ops[3]);
-            const kind: isel.BitKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[4])))));
-            const bits = immOf(ops[5]);
-            const feats = immOf(ops[6]);
+            const kind: isel.BitKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3])))));
+            const bits = immOf(ops[4]);
+            const feats = immOf(ops[5]);
             const w = width(bits);
             const b32: u32 = @intCast(bits);
             switch (kind) {
@@ -883,27 +911,24 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 .popcnt => if (feats & isel.feat_popcnt != 0) {
                     try xb.popcnt(w, dst, a);
                 } else {
-                    // 64-bit SWAR popcount of the zero-extended value.
-                    try xb.movGpr(w, dst, a);
-                    try xb.movGpr(.w64, t1, dst);
-                    try xb.shrImm(.w64, t1, 1);
-                    try xb.movImm64(t2, 0x5555_5555_5555_5555);
-                    try xb.andGpr(.w64, t1, t2);
-                    try xb.subGpr(.w64, dst, t1);
-                    try xb.movGpr(.w64, t1, dst);
-                    try xb.movImm64(t2, 0x3333_3333_3333_3333);
-                    try xb.andGpr(.w64, dst, t2);
-                    try xb.shrImm(.w64, t1, 2);
-                    try xb.andGpr(.w64, t1, t2);
-                    try xb.addGpr(.w64, dst, t1);
-                    try xb.movGpr(.w64, t1, dst);
-                    try xb.shrImm(.w64, t1, 4);
-                    try xb.addGpr(.w64, dst, t1);
-                    try xb.movImm64(t2, 0x0f0f_0f0f_0f0f_0f0f);
-                    try xb.andGpr(.w64, dst, t2);
-                    try xb.movImm64(t2, 0x0101_0101_0101_0101);
-                    try xb.imulGpr(.w64, dst, t2);
-                    try xb.shrImm(.w64, dst, 56);
+                    // SWAR popcount of the zero-extended value (64 bits: `isel.selectMasked64`).
+                    if (bits > 32) return error.UnsupportedInstruction;
+                    try xb.movGpr(.w32, dst, a);
+                    try xb.movGpr(.w32, t1, dst);
+                    try xb.shrImm(.w32, t1, 1);
+                    try xb.andImm32(.w32, t1, 0x5555_5555);
+                    try xb.subGpr(.w32, dst, t1);
+                    try xb.movGpr(.w32, t1, dst);
+                    try xb.andImm32(.w32, dst, 0x3333_3333);
+                    try xb.shrImm(.w32, t1, 2);
+                    try xb.andImm32(.w32, t1, 0x3333_3333);
+                    try xb.addGpr(.w32, dst, t1);
+                    try xb.movGpr(.w32, t1, dst);
+                    try xb.shrImm(.w32, t1, 4);
+                    try xb.addGpr(.w32, dst, t1);
+                    try xb.andImm32(.w32, dst, 0x0f0f_0f0f);
+                    try xb.imulImm(.w32, dst, dst, 0x0101_0101);
+                    try xb.shrImm(.w32, dst, 24);
                 },
                 .bitrev => {
                     // M05P/P3.6: straight-line reversal. Swap adjacent bits, bit pairs and nibbles
@@ -911,36 +936,28 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                     // reverses the byte order. Narrower values are reversed in 32 bits and shifted
                     // down, so bits above `bits` (zero under the narrow-integer invariant) never
                     // reach the result and it comes out zero-extended. 8-bit values need no byte
-                    // swap: the low byte is already reversed.
-                    const rw: encoder.Width = if (bits > 32) .w64 else .w32;
-                    try xb.movGpr(rw, dst, a);
-                    const steps = [_]struct { k: u6, m: u64 }{
-                        .{ .k = 1, .m = 0x5555_5555_5555_5555 },
-                        .{ .k = 2, .m = 0x3333_3333_3333_3333 },
-                        .{ .k = 4, .m = 0x0f0f_0f0f_0f0f_0f0f },
+                    // swap: the low byte is already reversed. 64 bits: `isel.selectMasked64`.
+                    if (bits > 32) return error.UnsupportedInstruction;
+                    try xb.movGpr(.w32, dst, a);
+                    const steps = [_]struct { k: u6, m: i32 }{
+                        .{ .k = 1, .m = 0x5555_5555 },
+                        .{ .k = 2, .m = 0x3333_3333 },
+                        .{ .k = 4, .m = 0x0f0f_0f0f },
                     };
                     for (steps) |st| {
-                        try xb.movGpr(rw, t1, dst);
-                        try xb.shrImm(rw, t1, st.k);
-                        if (rw == .w64) {
-                            try xb.movImm64(t2, st.m);
-                            try xb.andGpr(.w64, t1, t2);
-                            try xb.andGpr(.w64, dst, t2);
-                        } else {
-                            const m32: i32 = @bitCast(@as(u32, @truncate(st.m)));
-                            try xb.andImm32(.w32, t1, m32);
-                            try xb.andImm32(.w32, dst, m32);
-                        }
-                        try xb.shlImm(rw, dst, st.k);
-                        try xb.orGpr(rw, dst, t1);
+                        try xb.movGpr(.w32, t1, dst);
+                        try xb.shrImm(.w32, t1, st.k);
+                        try xb.andImm32(.w32, t1, st.m);
+                        try xb.andImm32(.w32, dst, st.m);
+                        try xb.shlImm(.w32, dst, st.k);
+                        try xb.orGpr(.w32, dst, t1);
                     }
                     if (bits <= 8) {
                         try xb.andImm32(.w32, dst, @intCast((@as(u32, 1) << @intCast(bits)) - 1 << @intCast(8 - bits)));
                         if (bits < 8) try xb.shrImm(.w32, dst, @intCast(8 - bits));
                     } else {
-                        try xb.bswap(rw, dst);
-                        const full: u64 = if (rw == .w64) 64 else 32;
-                        if (bits < full) try xb.shrImm(rw, dst, @intCast(full - bits));
+                        try xb.bswap(.w32, dst);
+                        if (bits < 32) try xb.shrImm(.w32, dst, @intCast(32 - bits));
                     }
                 },
             }
@@ -1048,6 +1065,11 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             else
                 try xb.storeGprMem(memSize(immOf(ops[2])), base, index, disp, try gpr(ops[1]));
         },
+        .store_imm => {
+            const base, const disp = try memBase(ops[0], if (ops.len > 3) @intCast(@as(i64, @bitCast(immOf(ops[3])))) else 0, ec);
+            const index: ?encoder.MemIndex = if (ops.len > 5) .{ .reg = try gpr(ops[4]), .scale = @intCast(immOf(ops[5])) } else null;
+            try xb.storeImmMem(memSize(immOf(ops[2])), base, index, disp, @intCast(@as(i64, @bitCast(immOf(ops[1])))));
+        },
         .lea_mem => {
             const disp: i32 = @intCast(@as(i64, @bitCast(immOf(ops[4]))));
             try xb.leaMem(try gpr(ops[0]), try gpr(ops[1]), .{ .reg = try gpr(ops[2]), .scale = @intCast(immOf(ops[3])) }, disp);
@@ -1059,16 +1081,24 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const bits = immOf(ops[3]);
             const v: i32 = @intCast(@as(i64, @bitCast(immOf(ops[4]))));
             const w = width(bits);
+            if (dst != a and (kind == .add or (kind == .sub and v != std.math.minInt(i32)))) {
+                try xb.leaMemW(w, dst, a, null, if (kind == .add) v else -v);
+                return canon(xb, bits, dst);
+            }
             if (dst != a) try xb.movGpr(.w64, dst, a);
             switch (kind) {
                 .add => try xb.addImm32(w, dst, v),
                 .sub => try xb.subImm32(w, dst, v),
-                .@"and" => try xb.andImm32(w, dst, v),
+                // A mask without its sign bit clears the upper half in either width.
+                .@"and" => try xb.andImm32(if (v >= 0) .w32 else w, dst, v),
                 .@"or" => try xb.orImm32(w, dst, v),
                 .xor => try xb.xorImm32(w, dst, v),
                 .mul => return error.UnsupportedInstruction,
             }
-            try canon(xb, bits, dst);
+            if (!isBitwise(kind)) try canon(xb, bits, dst);
+            // Golden Cove adds small constants while renaming registers, at no latency, unless the
+            // flags are read (measured: 0.5 against 1 cycle per step of a countdown).
+            if (isBitwise(kind) or (bits >= 32 and xb.size)) xb.noteFlags(w, dst, isBitwise(kind));
         },
         .mul_imm => {
             const dst = try gpr(ops[0]);
@@ -1077,6 +1107,10 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const v: i32 = @intCast(@as(i64, @bitCast(immOf(ops[3]))));
             if (bits == 64 and (v == 3 or v == 5 or v == 9)) {
                 try xb.leaMem(dst, a, .{ .reg = a, .scale = @intCast(@ctz(v - 1)) }, 0);
+            } else if (bits >= 32 and v > 1 and std.math.isPowerOfTwo(v)) {
+                // One cycle instead of three.
+                if (dst != a) try xb.movGpr(.w64, dst, a);
+                try xb.shlImm(width(bits), dst, @intCast(@ctz(v)));
             } else {
                 try xb.imulImm(width(bits), dst, a, v);
                 try canon(xb, bits, dst);
@@ -1112,12 +1146,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
         },
         .cmp_set_imm => {
             const dst = try gpr(ops[0]);
-            const a = try gpr(ops[1]);
-            const cond: encoder.Cond = @fromBackingInt(@intCast(@as(u4, @intCast(immOf(ops[2])))));
-            const bits = immOf(ops[3]);
-            const v: i32 = @intCast(@as(i64, @bitCast(immOf(ops[4]))));
-            try xb.cmpImm32(width(bits), a, v);
-            try xb.setcc(cond, dst);
+            try xb.setcc(try emitCompare(xb, .cmp_set_imm, ops[1..]), dst);
             try xb.movzx8(dst, dst);
         },
         .lea_frame => try xb.leaDisp(try gpr(ops[0]), .rbp, ec.slot_off[ops[1].kind.frame_slot]),
@@ -1168,7 +1197,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 if (kind != .add and kind != .mul) return error.UnsupportedInstruction;
                 src = a;
             } else if (dst != a) {
-                try xb.movdqaReg(dst, a);
+                try xb.copyForOp(dst, a);
             }
             switch (kind) {
                 .add => try xb.addFp(fw, dst, src),
@@ -1366,7 +1395,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 if (immOf(ops[6]) == 0) return error.UnsupportedInstruction;
                 src = a;
             } else if (dst != a) {
-                try xb.movdqaReg(dst, a);
+                try xb.copyForOp(dst, a);
             }
             try sseOp(xb, immOf(ops[3]) != 0, immOf(ops[4]) != 0, @intCast(immOf(ops[5])), dst, src);
         },
@@ -1505,7 +1534,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
         .vshift_imm => {
             const dst = try xmm(ops[0]);
             const a = try xmm(ops[1]);
-            if (dst != a) try xb.movdqaReg(dst, a);
+            if (dst != a) try xb.copyForOp(dst, a);
             try xb.psImm(@fromBackingInt(@as(u4, @intCast(immOf(ops[2])))), dst, @intCast(immOf(ops[3])));
         },
         .vneg => {
@@ -1733,6 +1762,14 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const dst = try xmm(ops[0]);
             const g = try gpr(ops[3]);
             const eb = immOf(ops[6]);
+            if (eb == 8) {
+                // The value goes into the low half, then the other lane of the vector beside it.
+                const vec = try xmm(ops[1]);
+                if (immOf(ops[7]) != 0) try xb.movdqaReg(dst, try xmm(ops[2])) else try xb.movGprToXmm(.w64, dst, try gpr(ops[2]));
+                if (immOf(ops[5]) == 0) return xb.shufpd(dst, vec, 0b10);
+                try xb.punpcklqdq(dst, vec);
+                return xb.pshufd(dst, dst, 0x4e);
+            }
             try xb.movdqaReg(dst, try xmm(ops[1]));
             if (immOf(ops[7]) != 0) try xb.movXmmToGpr(width(eb * 8), g, try xmm(ops[2])) else try xb.movGpr(.w64, g, try gpr(ops[2]));
             try insertLaneGpr(xb, dst, g, try gpr(ops[4]), @intCast(immOf(ops[5])), eb);
@@ -2257,8 +2294,10 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
 
 /// Saves the caller's registers and makes the frame.
 fn emitPrologue(xb: *encoder.X64Buffer, fr: Frame, win: bool) !void {
-    try xb.pushGpr(.rbp);
-    try xb.movGpr(.w64, .rbp, .rsp);
+    if (fr.base) {
+        try xb.pushGpr(.rbp);
+        try xb.movGpr(.w64, .rbp, .rsp);
+    }
     for (fr.saved_gprs[0..fr.n_saved_gprs]) |r| try xb.pushGpr(r);
     if (fr.sub_bytes > 0) {
         if (win and fr.sub_bytes >= 4096) {
@@ -2294,7 +2333,19 @@ fn emitEpilogue(xb: *encoder.X64Buffer, fr: Frame, uses_ymm: bool) !void {
     if (fr.sub_bytes > 0) try xb.addImm32(.w64, .rsp, @intCast(fr.sub_bytes));
     var k: u32 = fr.n_saved_gprs;
     while (k > 0) : (k -= 1) try xb.popGpr(fr.saved_gprs[k - 1]);
-    try xb.popGpr(.rbp);
+    if (fr.base) try xb.popGpr(.rbp);
+}
+
+/// Whether an instruction addresses the caller's frame or a stack object, or calls (`rsp` must then
+/// be aligned). Sibling calls leave the frame first.
+fn needsFrameBase(mf: *const mir.MFunction) bool {
+    if (mf.frame_slots.items.len > 0) return true;
+    for (mf.block_order.items) |bid| for (mf.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const inst = mf.insts.items[iid.toIndex().?];
+        if (inst.op == .call and !inst.is_terminator) return true;
+        if (inst.op == .target_op and inst.target_opcode == @backingInt(isel.X86Op.load_in_stack)) return true;
+    };
+    return false;
 }
 
 pub fn emitFunction(
@@ -2347,14 +2398,19 @@ pub fn emitFunction(
     // Outgoing stack arguments (and Win64 home space) sit at [rsp + 0 ..].
     cursor = alignUp(std.math.add(u32, cursor, mf.outgoing_arg_bytes) catch return error.LayoutOverflow, 16);
     if (cursor > std.math.maxInt(i32)) return error.LayoutOverflow;
-    fr.sub_bytes = cursor - 8 * fr.n_saved_gprs;
+    // P6.R8: a leaf that keeps nothing on the stack only pushes the registers it saves.
+    fr.base = cursor > alignUp(8 * fr.n_saved_gprs, 16) or needsFrameBase(mf);
+    fr.sub_bytes = if (fr.base) cursor - 8 * fr.n_saved_gprs else 0;
 
     var xb = encoder.X64Buffer.init(allocator);
     xb.track_local = calign.short_branches;
+    xb.size = calign.short_branches;
     errdefer xb.deinit();
     xb.vex128 = vex128;
 
-    const early = try shrink_wrap.check(allocator, mf, ri.callee_gpr, ri.callee_fp, @intCast(@backingInt(isel.X86Op.load_in_stack)));
+    // Touching the guard pages takes r10, which may hold a value in front of a delayed prologue.
+    const probes = win and fr.sub_bytes >= 4096;
+    const early = if (probes) null else try shrink_wrap.check(allocator, mf, ri.callee_gpr, ri.callee_fp, @intCast(@backingInt(isel.X86Op.load_in_stack)));
     defer if (early) |e| allocator.free(e);
     if (early == null) try emitPrologue(&xb, fr, win);
 
@@ -2378,6 +2434,7 @@ pub fn emitFunction(
         // M05P/P3.7: loop headers start on `loop_align` (the function starts on a multiple).
         if (loop_heads.len > 0 and loop_heads[b_idx]) try xb.nopPad(calign.loopPadding(xb.currentOffset()));
         block_offsets[b_idx] = xb.currentOffset();
+        xb.flags = null; // other blocks may jump here
         const framed = early == null or !early.?[b_idx];
         if (early != null and mir.MBlockId.eql(bid, mf.prologue_at.?)) try emitPrologue(&xb, fr, win);
         const next: ?u32 = if (pos + 1 < order.len) @intCast(order[pos + 1].toIndex().?) else null;
@@ -2434,7 +2491,7 @@ pub fn emitFunction(
                     const c = try gpr(ops[0]);
                     const t: u32 = @intCast(ops[1].kind.block.toIndex().?);
                     const e: u32 = @intCast(ops[2].kind.block.toIndex().?);
-                    try xb.testGpr(.w32, c, c);
+                    try xb.testFor(.w32, c, .ne);
                     if (next != null and next.? == t) {
                         try xb.jccRel32(.e, e);
                     } else {

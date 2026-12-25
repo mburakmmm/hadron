@@ -26,7 +26,8 @@
 //!
 //! Profitability: a group is rewritten only when the per-iteration index instructions that become
 //! dead (`mul` counted as 2, `add`/`sub`/`shl` as 1; on AArch64 also each address that does not fold
-//! into its access) outweigh the one `ptradd` added to the latch.
+//! into its access; an address with an element size other than 1, 2, 4 or 8 as 2 more) outweigh the
+//! one `ptradd` added to the latch.
 
 const std = @import("std");
 const ids = @import("../core/ids.zig");
@@ -245,12 +246,18 @@ pub fn extendEdge(allocator: std.mem.Allocator, func: *module_mod.Function, pred
     }
 }
 
-/// True when `v` is dereferenced (address of a load or store) in a block dominating `latch`.
+/// True when `v`, or a field of the struct at `v`, is dereferenced (address of a load or store) in a
+/// block dominating `latch`. A field lies in the allocation of its struct, so this places `v` there too.
 fn accessedEveryIteration(func: *const module_mod.Function, ud: *const use_def_mod.UseDefAnalysis, cfg: *const cfg_mod.CfgAnalysis, v: ids.ValueId, latch: ids.BlockId) bool {
     for (ud.usesOf(v)) |site| {
         if (site.kind != .inst_operand and site.kind != .rich_operand) continue;
         if (site.slot != 0) continue;
         const op = va.opcodeOf(func, site.inst) orelse continue;
+        if (op == .fieldaddr) {
+            const field = (func.instResults(site.inst) orelse continue)[0];
+            if (accessedEveryIteration(func, ud, cfg, field, latch)) return true;
+            continue;
+        }
         if (op != .load and op != .store) continue;
         if (cfg.dominates(func.insts.items[site.inst.toIndex().?].block, latch)) return true;
     }
@@ -434,6 +441,11 @@ fn analyzeLoop(
             for (plan.cands.items[g.first..][0..g.count]) |c| {
                 if (needsOwnAdd(mod, func, ud, target, c.result, g.size)) w += 1;
             }
+        }
+        // No addressing mode scales by other sizes: each address costs a multiplication.
+        switch (g.size) {
+            1, 2, 4, 8 => {},
+            else => w += 2 * @as(u32, @intCast(g.count)),
         }
         if (w < 2) continue;
         plan.groups.items[keep] = g;
@@ -676,9 +688,12 @@ test "P4.1 LSR: pointer IVs for strided, grouped and downward accesses; interpre
     // Negatives: `cond` (access not executed in every iteration), `condload` (address computed in
     // every iteration but dereferenced only in some), `varstep` (non-constant step),
     // `simple` (index is the IV itself: nothing to save).
+    // P6.R8: `structs` reads both fields of 24-byte elements, a size no addressing mode scales by, so
+    // the index alone pays for a pointer; `condfield` reads the field only in some iterations.
     const src =
         \\hir 0.1
         \\module @lsr_test
+        \\type @T = struct<i64, i32, i64>
         \\func @strided(%n: isize) -> isize {
         \\entry:
         \\    %buf = stackalloc.isize 257 [align(8)]
@@ -857,6 +872,65 @@ test "P4.1 LSR: pointer IVs for strided, grouped and downward accesses; interpre
         \\done:
         \\    ret %a
         \\}
+        \\func @structs(%n: isize) -> isize {
+        \\entry:
+        \\    %buf = stackalloc.@T 32 [align(8)]
+        \\    jump fill(0)
+        \\fill(%i: isize):
+        \\    %fc = icmp.slt %i, 96
+        \\    branch %fc, fb, lk(0, 0)
+        \\fb:
+        \\    %fp = ptrindex.isize %buf, %i
+        \\    store %fp, %i [align(8)]
+        \\    %i1 = add %i, 1
+        \\    jump fill(%i1)
+        \\lk(%k: isize, %a: isize):
+        \\    %kc = icmp.slt %k, %n
+        \\    branch %kc, kb, done
+        \\kb:
+        \\    %p = ptrindex.@T %buf, %k
+        \\    %f0 = fieldaddr.@T %p, 0
+        \\    %f2 = fieldaddr.@T %p, 2
+        \\    %v0 = load.isize %f0 [align(8)]
+        \\    %v2 = load.isize %f2 [align(8)]
+        \\    %t = mul %v0, %v2
+        \\    %a2 = add %a, %t
+        \\    %k1 = add %k, 1
+        \\    jump lk(%k1, %a2)
+        \\done:
+        \\    ret %a
+        \\}
+        \\func @condfield(%n: isize) -> isize {
+        \\entry:
+        \\    %buf = stackalloc.@T 32 [align(8)]
+        \\    jump fill(0)
+        \\fill(%i: isize):
+        \\    %fc = icmp.slt %i, 96
+        \\    branch %fc, fb, lk(0, 0)
+        \\fb:
+        \\    %fp = ptrindex.isize %buf, %i
+        \\    store %fp, %i [align(8)]
+        \\    %i1 = add %i, 1
+        \\    jump fill(%i1)
+        \\lk(%k: isize, %a: isize):
+        \\    %kc = icmp.slt %k, %n
+        \\    branch %kc, kb, done
+        \\kb:
+        \\    %p = ptrindex.@T %buf, %k
+        \\    %f0 = fieldaddr.@T %p, 0
+        \\    %bit = and %k, 1
+        \\    %even = icmp.eq %bit, 0
+        \\    branch %even, ld, join(%a)
+        \\ld:
+        \\    %v = load.isize %f0 [align(8)]
+        \\    %a2 = add %a, %v
+        \\    jump join(%a2)
+        \\join(%a3: isize):
+        \\    %k1 = add %k, 1
+        \\    jump lk(%k1, %a3)
+        \\done:
+        \\    ret %a
+        \\}
     ;
     var ctx = context.Context.init(alloc, .{});
     defer ctx.deinit() catch unreachable;
@@ -878,8 +952,8 @@ test "P4.1 LSR: pointer IVs for strided, grouped and downward accesses; interpre
     var rl = budget_mod.RemarkLog.init(alloc, 64);
     defer rl.deinit();
     const dce = @import("dce.zig");
-    const names = [_][]const u8{ "strided", "down", "cond", "varstep", "condload", "simple" };
-    const want_ptradd = [_]u32{ 2, 1, 0, 0, 0, 0 };
+    const names = [_][]const u8{ "strided", "down", "cond", "varstep", "condload", "simple", "structs", "condfield" };
+    const want_ptradd = [_]u32{ 2, 1, 0, 0, 0, 0, 1, 0 };
     for (opt.functions.items, 0..) |_, fi| {
         const fid: ids.FuncId = @fromBackingInt(@intCast(fi));
         const changed = try run(alloc, &am, &opt, fid, tgt, &budget, &rl);
@@ -903,7 +977,8 @@ test "P4.1 LSR: pointer IVs for strided, grouped and downward accesses; interpre
         .{ .f = 1, .args = &.{iz(-1)} },          .{ .f = 1, .args = &.{iz(0)} },           .{ .f = 1, .args = &.{iz(7)} },
         .{ .f = 1, .args = &.{iz(15)} },          .{ .f = 2, .args = &.{iz(0)} },           .{ .f = 2, .args = &.{iz(15)} },
         .{ .f = 3, .args = &.{ iz(16), iz(1) } }, .{ .f = 3, .args = &.{ iz(16), iz(5) } }, .{ .f = 4, .args = &.{iz(15)} },
-        .{ .f = 5, .args = &.{iz(64)} },
+        .{ .f = 5, .args = &.{iz(64)} },          .{ .f = 6, .args = &.{iz(0)} },           .{ .f = 6, .args = &.{iz(32)} },
+        .{ .f = 7, .args = &.{iz(32)} },
     };
     for (cases) |c| {
         var r0 = try interp.runFunction(alloc, &base, names[c.f], c.args, .{ .target = tgt });

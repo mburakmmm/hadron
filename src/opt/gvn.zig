@@ -1,4 +1,5 @@
 const std = @import("std");
+const core_hash = @import("../core/hash.zig");
 const ids = @import("../core/ids.zig");
 const opcodes = @import("../hir/opcodes.zig");
 const module_mod = @import("../hir/module.zig");
@@ -58,6 +59,19 @@ const ExprKey = struct {
     ops: [3]OpKey,
 };
 
+const ExprContext = struct {
+    pub fn hash(_: ExprContext, k: ExprKey) u64 {
+        var h = core_hash.mix(@as(u64, k.opcode) | @as(u64, k.extra_tag) << 16 | @as(u64, k.op_count) << 24 | @as(u64, k.ty) << 32, k.extra_val);
+        for (k.ops[0..k.op_count]) |o| h = core_hash.mix(core_hash.mix(h, @as(u64, o.kind) | @as(u64, o.b) << 32), o.a);
+        return h;
+    }
+    pub fn eql(_: ExprContext, x: ExprKey, y: ExprKey) bool {
+        if (x.opcode != y.opcode or x.ty != y.ty or x.extra_tag != y.extra_tag or x.extra_val != y.extra_val or x.op_count != y.op_count) return false;
+        for (x.ops[0..x.op_count], y.ops[0..y.op_count]) |a, b| if (a.kind != b.kind or a.a != b.a or a.b != b.b) return false;
+        return true;
+    }
+};
+
 fn isCommutativeIntOp(op: opcodes.Opcode) bool {
     return switch (op) {
         .add, .mul, .bit_and, .bit_or, .bit_xor, .icmp_eq, .icmp_ne, .ptrcmp_eq, .ptrcmp_ne => true,
@@ -92,7 +106,7 @@ pub fn run(
         try dom_children[cfg.idom[b_idx]].append(allocator, b_idx);
     }
 
-    var table = std.AutoHashMap(ExprKey, ids.ValueId).init(allocator);
+    var table = std.HashMap(ExprKey, ids.ValueId, ExprContext, std.hash_map.default_max_load_percentage).init(allocator);
     defer table.deinit();
 
     var trail: std.ArrayList(ExprKey) = .empty;

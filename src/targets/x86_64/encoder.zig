@@ -73,6 +73,13 @@ pub const X64Buffer = struct {
     /// have the same low-128-bit results and zero bits 255:128 of the destination, which no
     /// 128-bit value depends on.
     vex128: bool = false,
+    /// P6.R8: first source of the next two-operand operation in place of its destination
+    /// (`copyForOp`): VEX forms need no copy.
+    first: ?abi.Xmm = null,
+    /// P6.R8: prefer the shorter of two equivalent forms (`Os`, `Oz`) to the faster one.
+    size: bool = false,
+    /// See `noteFlags`.
+    flags: ?struct { at: u32, w: Width, r: abi.Gpr, bitwise: bool } = null,
     bytes: std.ArrayList(u8) = .empty,
     branch_fixups: std.ArrayList(BranchFixup) = .empty,
     sym_fixups: std.ArrayList(SymFixup) = .empty,
@@ -260,9 +267,14 @@ pub const X64Buffer = struct {
 
     /// `lea dst, [base + index * scale + disp]` (64-bit).
     pub fn leaMem(self: *X64Buffer, dst: abi.Gpr, base: abi.Gpr, index: ?MemIndex, disp: i32) !void {
+        return self.leaMemW(.w64, dst, base, index, disp);
+    }
+
+    /// `.w32` keeps the low half of the sum, zero-extended.
+    pub fn leaMemW(self: *X64Buffer, w: Width, dst: abi.Gpr, base: abi.Gpr, index: ?MemIndex, disp: i32) !void {
         const d = @backingInt(dst);
         const b = @backingInt(base);
-        try self.emitRex(true, d, idxRaw(index), b, false);
+        try self.emitRex(w == .w64, d, idxRaw(index), b, false);
         try self.emitByte(0x8d);
         try self.emitModRmMem(d, base, index, disp);
     }
@@ -409,6 +421,23 @@ pub const X64Buffer = struct {
     pub fn cmpGpr(self: *X64Buffer, w: Width, lhs: abi.Gpr, rhs: abi.Gpr) !void {
         try self.emitAluReg(w, 0x39, lhs, rhs);
     }
+    /// Notes that the instruction just emitted left the flags of `r`: ZF, for bitwise ones all that
+    /// `test r, r` sets.
+    pub fn noteFlags(self: *X64Buffer, w: Width, r: abi.Gpr, bitwise: bool) void {
+        self.flags = .{ .at = self.currentOffset(), .w = w, .r = r, .bitwise = bitwise };
+    }
+
+    /// `test r, r` for `cond`, unless the flags are there already.
+    pub fn testFor(self: *X64Buffer, w: Width, r: abi.Gpr, cond: Cond) !void {
+        if (!self.flagsHold(w, r, cond)) try self.testGpr(w, r, r);
+    }
+
+    /// Whether the flags noted last still answer `cond` for `r` against zero.
+    pub fn flagsHold(self: *const X64Buffer, w: Width, r: abi.Gpr, cond: Cond) bool {
+        const f = self.flags orelse return false;
+        return f.at == self.currentOffset() and f.w == w and f.r == r and (f.bitwise or cond == .e or cond == .ne);
+    }
+
     pub fn testGpr(self: *X64Buffer, w: Width, lhs: abi.Gpr, rhs: abi.Gpr) !void {
         try self.emitAluReg(w, 0x85, lhs, rhs);
     }
@@ -585,6 +614,29 @@ pub const X64Buffer = struct {
     }
 
     /// `cmp r/m8, r8` / `cmp r/m16, r16`: operand-sized compare for 8/16-bit values.
+    /// `cmp r8/r16, imm8`.
+    pub fn cmpImm8Narrow(self: *X64Buffer, nw: NarrowWidth, lhs: abi.Gpr, v: i8) !void {
+        const l = @backingInt(lhs);
+        if (nw == .b16) try self.emitByte(0x66);
+        try self.emitRex(false, 0, 0, l, nw == .b8 and l >= 4);
+        try self.emitByte(if (nw == .b8) 0x80 else 0x83);
+        try self.emitModRmReg(7, l);
+        try self.emitByte(@bitCast(v));
+    }
+
+    /// Stores a constant; 64-bit stores sign-extend it.
+    pub fn storeImmMem(self: *X64Buffer, sz: MemSize, base: abi.Gpr, index: ?MemIndex, disp: i32, v: i32) !void {
+        if (sz == .b16) try self.emitByte(0x66);
+        try self.emitRex(sz == .b64, 0, idxRaw(index), @backingInt(base), false);
+        try self.emitByte(if (sz == .b8) 0xc6 else 0xc7);
+        try self.emitModRmMem(0, base, index, disp);
+        switch (sz) {
+            .b8 => try self.emitByte(@truncate(@as(u32, @bitCast(v)))),
+            .b16 => for ([_]u5{ 0, 8 }) |sh| try self.emitByte(@truncate(@as(u32, @bitCast(v)) >> sh)),
+            .b32, .b64 => _ = try self.emitI32(v),
+        }
+    }
+
     pub fn cmpGprNarrow(self: *X64Buffer, nw: NarrowWidth, lhs: abi.Gpr, rhs: abi.Gpr) !void {
         const l = @backingInt(lhs);
         const r = @backingInt(rhs);
@@ -747,7 +799,9 @@ pub const X64Buffer = struct {
                 else => unreachable,
             } else 0;
             const map_sel: u5 = if (map2) |m| (if (m == 0x38) 2 else 3) else 1;
-            const vvvv: u4 = if (sseVexNds(pp, map2, opcode, rm == .mem)) reg else 0;
+            const first: u4 = if (self.first) |f| @backingInt(f) else reg;
+            self.first = null;
+            const vvvv: u4 = if (sseVexNds(pp, map2, opcode, rm == .mem)) first else 0;
             try self.emitVexX(w, false, vpp, map_sel, reg, x, vvvv, rm_base);
         } else {
             if (pp) |p| try self.emitByte(p);
@@ -1055,6 +1109,12 @@ pub const X64Buffer = struct {
         try self.emitSseRegRm(0x66, null, 0xd7, @backingInt(dst), @backingInt(src));
     }
     pub const PackedShift = enum { srlw, sraw, sllw, srld, srad, slld, srlq, sllq, srldq, slldq };
+    /// `dst = src` for the single `dst = op(dst, ..)` instruction emitted next. That instruction reads
+    /// `src` itself in its VEX form, so its other operand must not be `dst`.
+    pub fn copyForOp(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {
+        if (self.vex128) self.first = src else try self.movdqaReg(dst, src);
+    }
+
     /// Packed shift by immediate (SSE2 66 0F 71/72/73 /n ib).
     pub fn psImm(self: *X64Buffer, kind: PackedShift, dst: abi.Xmm, amount: u8) !void {
         const op: u8, const sub: u4 = switch (kind) {
@@ -1071,9 +1131,11 @@ pub const X64Buffer = struct {
         };
         if (self.vex128) {
             // VEX.128.66.0F 71/72/73 /n ib: destination in vvvv, source in r/m.
-            try self.emitVex(false, false, 1, 1, sub, @backingInt(dst), @backingInt(dst));
+            const src = self.first orelse dst;
+            self.first = null;
+            try self.emitVex(false, false, 1, 1, sub, @backingInt(dst), @backingInt(src));
             try self.emitByte(op);
-            try self.emitModRmReg(sub, @backingInt(dst));
+            try self.emitModRmReg(sub, @backingInt(src));
         } else {
             try self.emitSseRegRm(0x66, null, op, sub, @backingInt(dst));
         }
@@ -2123,4 +2185,57 @@ test "scalar min/max and lane packing match clang" {
         0xf3, 0x41, 0x0f, 0x5d, 0xc9, 0xf3, 0x44, 0x0f, 0x5f, 0xc2, 0xf2, 0x0f, 0x5d, 0xca, 0xf2, 0x45, 0x0f, 0x5f, 0xca,
         0x66, 0x41, 0x0f, 0x67, 0xc9, 0x66, 0x44, 0x0f, 0x6b, 0xc2, 0xc4, 0xc1, 0x71, 0x67, 0xc9, 0xc5, 0xf3, 0x5f, 0xca,
     }, xb.bytes.items);
+}
+
+test "P6.R8 narrow compares, constant stores and 32-bit lea match clang; flags are reused only where they hold" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.cmpImm8Narrow(.b8, .rcx, -5);
+    try xb.cmpImm8Narrow(.b8, .rsi, -5);
+    try xb.cmpImm8Narrow(.b8, .r9, -5);
+    try xb.cmpImm8Narrow(.b16, .rcx, -5);
+    try xb.cmpImm8Narrow(.b16, .r9, -5);
+    try xb.storeImmMem(.b8, .rdi, null, 3, -2);
+    try xb.storeImmMem(.b16, .r9, .{ .reg = .r10, .scale = 2 }, 300, 0x1234);
+    try xb.storeImmMem(.b32, .r12, null, 0, 7);
+    try xb.storeImmMem(.b64, .r13, .{ .reg = .rax, .scale = 3 }, 0, -9);
+    try xb.leaMemW(.w32, .rax, .rdi, .{ .reg = .rsi, .scale = 0 }, 0);
+    try xb.leaMemW(.w32, .r9, .r10, null, -48);
+    try std.testing.expectEqualSlices(u8, &.{
+        0x80, 0xf9, 0xfb, 0x40, 0x80, 0xfe, 0xfb, 0x41, 0x80, 0xf9, 0xfb, 0x66, 0x83, 0xf9, 0xfb, 0x66, 0x41, 0x83, 0xf9, 0xfb, //
+        0xc6, 0x47, 0x03, 0xfe, 0x66, 0x43, 0xc7, 0x84, 0x91, 0x2c, 0x01, 0,    0,    0x34, 0x12, 0x41, 0xc7, 0x04, 0x24, 7, 0, 0, 0, //
+        0x49, 0xc7, 0x44, 0xc5, 0,    0xf7, 0xff, 0xff, 0xff, 0x8d, 0x04, 0x37, 0x45, 0x8d, 0x4a, 0xd0,
+    }, xb.bytes.items);
+
+    const Case = struct { w: Width, r: abi.Gpr, cond: Cond, bitwise: bool, reused: bool };
+    for ([_]Case{
+        .{ .w = .w32, .r = .rcx, .cond = .ne, .bitwise = false, .reused = true },
+        // An addition may overflow, so its sign flag alone does not order the result against zero.
+        .{ .w = .w32, .r = .rcx, .cond = .l, .bitwise = false, .reused = false },
+        .{ .w = .w32, .r = .rcx, .cond = .l, .bitwise = true, .reused = true },
+        .{ .w = .w64, .r = .rcx, .cond = .e, .bitwise = true, .reused = false },
+        .{ .w = .w32, .r = .rdx, .cond = .e, .bitwise = true, .reused = false },
+    }) |c| {
+        const start = xb.currentOffset();
+        xb.noteFlags(.w32, .rcx, c.bitwise);
+        try xb.testFor(c.w, c.r, c.cond);
+        try std.testing.expectEqual(c.reused, xb.currentOffset() == start);
+    }
+    xb.noteFlags(.w32, .rcx, true);
+    try xb.movGpr(.w64, .rax, .rdx); // anything emitted in between ends the reuse
+    const start = xb.currentOffset();
+    try xb.testFor(.w32, .rcx, .e);
+    try std.testing.expect(xb.currentOffset() != start);
+}
+
+test "P6.R8 VEX operations read the first source without a copy" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    xb.vex128 = true;
+    try xb.copyForOp(.xmm3, .xmm2);
+    try xb.mulFp(.f64, .xmm3, .xmm1); // vmulsd xmm3, xmm2, xmm1
+    try xb.copyForOp(.xmm3, .xmm9);
+    try xb.psImm(.slld, .xmm3, 4); // vpslld xmm3, xmm9, 4
+    try xb.sse66(null, 0xfe, .xmm3, .xmm1); // vpaddd xmm3, xmm3, xmm1
+    try std.testing.expectEqualSlices(u8, &.{ 0xc5, 0xeb, 0x59, 0xd9, 0xc4, 0xc1, 0x61, 0x72, 0xf1, 0x04, 0xc5, 0xe1, 0xfe, 0xd9 }, xb.bytes.items);
 }

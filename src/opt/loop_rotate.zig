@@ -45,6 +45,8 @@ pub const Options = struct {
     /// Loops with more instructions keep their form: a jump per trip is a small part of the trip, and
     /// the second copy of the test and its block parameters cost code and registers.
     max_loop_insts: u32 = 24,
+    /// The same limit for a loop with one latch and a known first test: the test only moves.
+    max_moved_insts: u32 = 256,
     /// Largest number of header values passed on to the body and the exit.
     max_live: u32 = 6,
 };
@@ -233,7 +235,7 @@ fn rotate(st: *State, lp: loops_mod.NaturalLoop, in_loop: []const bool, opts: Op
     for (lp.body_blocks) |b| for (func.blocks.items[b.toIndex().?].insts.items) |iid| {
         if (!func.insts.items[iid.toIndex().?].alive) continue;
         loop_insts += 1;
-        if (loop_insts > opts.max_loop_insts) return false;
+        if (loop_insts > if (lp.latches.len == 1) @max(opts.max_moved_insts, opts.max_loop_insts) else opts.max_loop_insts) return false;
         switch (opOf(func, iid) orelse return false) {
             .call_indirect => return false,
             .call => {
@@ -259,6 +261,7 @@ fn rotate(st: *State, lp: loops_mod.NaturalLoop, in_loop: []const bool, opts: Op
     }
     const cond: Operand = if (func.instRichOperands(term)) |rich| rich[0] else .{ .value = func.instOperands(term).?[0] };
     const no_guard = try entersBody(st, lp, in_loop, copied.items, cond, then_in);
+    if (loop_insts > opts.max_loop_insts and !no_guard) return false;
 
     if (st.ud == null) {
         st.ud = try use_def_mod.UseDefAnalysis.compute(allocator, func);

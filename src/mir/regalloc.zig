@@ -33,6 +33,8 @@ pub const RegAllocResult = struct {
     moves_coalesced: u32 = 0,
     moves_left: u32 = 0,
     strategy_used: AllocStrategy = .linear_scan,
+    /// The register set of the result: scratch registers may have been lent (P6.R8).
+    regs: RegInfo = undefined,
 };
 
 /// Counts copies/ties whose def and (some) partner share a register after allocation.
@@ -401,6 +403,11 @@ fn priorityAscLessThan(_: void, a: *const LiveInterval, b: *const LiveInterval) 
     return a.vreg_idx > b.vreg_idx;
 }
 
+fn priorityOrder(a: *const LiveInterval, b: *const LiveInterval) std.math.Order {
+    if (priorityAscLessThan({}, a, b)) return .lt;
+    return if (a.vreg_idx == b.vreg_idx) .eq else .gt;
+}
+
 /// Move-related vreg pairs (edge argument <-> target block parameter, vreg -> vreg copy) in CSR
 /// form, both directions, in deterministic MIR order.
 const Affinity = struct {
@@ -536,6 +543,8 @@ fn scanBankBacktracking(
     res: *RegAllocResult,
     aff: *const Affinity,
     remat_table: ?*const remat.RematTable,
+    /// Gives up, with nothing assigned, as soon as a value finds no free register.
+    all_in_regs: bool,
 ) !bool {
     const saved_spill_slots = mfunc.frame_slots.items.len;
     const saved_spill_count = res.spill_slot_count;
@@ -599,6 +608,21 @@ fn scanBankBacktracking(
             }
         }
 
+        // 1c. The register a move-related vreg without one is hinted to: a parameter reaches its value
+        // through two copies, and only the first one reads the argument register.
+        if (chosen_reg == null) {
+            for (aff.of(iv.vreg_idx)) |other| {
+                if (locs[other] != null) continue;
+                const hint = intervals[other].fixed_hint orelse continue;
+                if (hint.bank != expected_bank or hint.index >= 32 or !isLegalRegForInterval(ri, bank, hint.index, iv)) continue;
+                if (reservedByHint(hinted[hint.index].items, iv, locs)) continue;
+                if (memo.free(&reg_assigned, @intCast(hint.index), iv)) {
+                    chosen_reg = hint.index;
+                    break;
+                }
+            }
+        }
+
         // 2. Try any free legal register (caller-saved first if not crossing call, else callee-saved first).
         // Pass order: preferred save-class without, then with, registers that are the fixed hint
         // of another still-unassigned overlapping interval (an ABI parameter/result register:
@@ -629,6 +653,13 @@ fn scanBankBacktracking(
             locs[iv.vreg_idx] = .{ .reg = preg };
             try reg_assigned[r_idx].append(allocator, iv);
             continue;
+        }
+
+        if (all_in_regs) {
+            for (intervals) |*o| {
+                if (o.has_range and bankOf(o.class) == bank) locs[o.vreg_idx] = null;
+            }
+            return false;
         }
 
         // 3. No free register: try bounded eviction of strictly lower spill_cost intervals.
@@ -677,14 +708,14 @@ fn scanBankBacktracking(
             for (reg_assigned[er].items) |prev| {
                 if (intervalsOverlap(prev, iv)) {
                     locs[prev.vreg_idx] = null;
-                    try pending.append(allocator, prev);
+                    // `pending` stays sorted: its order is total, so this is what sorting it again gives.
+                    try pending.insert(allocator, std.sort.lowerBound(*const LiveInterval, pending.items, prev, priorityOrder), prev);
                 } else {
                     reg_assigned[er].items[keep] = prev;
                     keep += 1;
                 }
             }
             reg_assigned[er].items.len = keep;
-            std.mem.sort(*const LiveInterval, pending.items, {}, priorityAscLessThan);
 
             const preg = if (bank == .gpr) abi.PReg.gpr(er) else abi.PReg.fp(er);
             locs[iv.vreg_idx] = .{ .reg = preg };
@@ -742,6 +773,21 @@ fn effectiveLoc(split_plan: ?*const split.SplitPlan, b_idx: usize, pos: u32, v_i
         if (sp.lookup(b_idx, pos, v_idx)) |pr| return .{ .reg = pr };
     }
     return locs[v_idx];
+}
+
+/// The register that breaks cycles among the moves in front of a call or return: the reserved one,
+/// else one that the call may change and no move names (nothing can live in it there).
+fn moveTemp(ri: *const RegInfo, bank: abi.RegBank, moves: []const parallel_copy.ParallelMove) !abi.PReg {
+    if (bank == .gpr and ri.n_gpr_scratch > 0) return ri.gpr_scratch[0];
+    if (bank == .fp and ri.n_fp_scratch > 0) return ri.fp_scratch[0];
+    var free = if (bank == .gpr) ri.caller_saved_gpr & ri.alloc_gpr else ri.caller_saved_fp & ri.alloc_fp;
+    for (moves) |m| {
+        for ([_]parallel_copy.MoveLoc{ m.dst, m.src }) |l| {
+            if (l == .reg and l.reg == .preg) free &= ~(@as(u32, 1) << @intCast(l.reg.preg.index));
+        }
+    }
+    if (free == 0) return if (moves.len < 2) (if (bank == .gpr) ri.gpr_scratch[0] else ri.fp_scratch[0]) else error.ScratchExhausted;
+    return .{ .bank = bank, .index = @intCast(31 - @clz(free)) };
 }
 
 fn emitSeqMoves(
@@ -848,10 +894,11 @@ pub fn allocateWithStrategy(
 pub fn allocateWithRegs(
     allocator: std.mem.Allocator,
     target: target_mod.Target,
-    ri: RegInfo,
+    regs: RegInfo,
     mfunc: *mir.MFunction,
     strategy: AllocStrategy,
 ) RegAllocError!RegAllocResult {
+    var ri = regs;
     const cost_model = cost_mod.TargetCostModel.forTarget(target);
 
     mir.verifyMir(mfunc, .{}) catch return error.MirVerifyFailed;
@@ -1352,8 +1399,30 @@ pub fn allocateWithRegs(
             try scanBank(allocator, &ri, mfunc, intervals, .fp, locs, &res, &aff);
         },
         .priority_backtracking => {
-            const gpr_ok = try scanBankBacktracking(allocator, &ri, mfunc, intervals, .gpr, locs, &res, &aff, rt_ptr);
-            const fp_ok = try scanBankBacktracking(allocator, &ri, mfunc, intervals, .fp, locs, &res, &aff, rt_ptr);
+            const reserved = ri;
+            const lend = ri.lendsScratch();
+            var gpr_ok = true;
+            var fp_ok = true;
+            // P6.R8: registers are kept for spills only in functions that spill.
+            const gpr_lent = lend and try scanBankBacktracking(allocator, &reserved.withoutScratch(.gpr), mfunc, intervals, .gpr, locs, &res, &aff, rt_ptr, true);
+            if (!gpr_lent) gpr_ok = try scanBankBacktracking(allocator, &reserved, mfunc, intervals, .gpr, locs, &res, &aff, rt_ptr, false);
+            const fp_lent = lend and try scanBankBacktracking(allocator, &reserved.withoutScratch(.fp), mfunc, intervals, .fp, locs, &res, &aff, rt_ptr, true);
+            if (!fp_lent) {
+                const remats = res.remat_count;
+                fp_ok = try scanBankBacktracking(allocator, &reserved, mfunc, intervals, .fp, locs, &res, &aff, rt_ptr, false);
+                if (gpr_lent) {
+                    if (res.remat_count > remats) {
+                        // Making an FP constant again goes through a general-purpose scratch.
+                        for (intervals) |*iv| {
+                            if (iv.has_range and bankOf(iv.class) == .gpr) locs[iv.vreg_idx] = null;
+                        }
+                        gpr_ok = try scanBankBacktracking(allocator, &reserved, mfunc, intervals, .gpr, locs, &res, &aff, rt_ptr, false);
+                    } else ri = reserved.withoutScratch(.gpr);
+                }
+            } else {
+                if (gpr_lent) ri = ri.withoutScratch(.gpr);
+                ri = ri.withoutScratch(.fp);
+            }
             if (!gpr_ok or !fp_ok) res.strategy_used = .linear_scan;
         },
     }
@@ -1572,11 +1641,11 @@ pub fn allocateWithRegs(
                         }
                     }
 
-                    const gpr_seq = try parallel_copy.resolveParallelMoves(allocator, gpr_moves.items, .{ .reg = .{ .preg = ri.gpr_scratch[0] } });
+                    const gpr_seq = try parallel_copy.resolveParallelMoves(allocator, gpr_moves.items, .{ .reg = .{ .preg = try moveTemp(&ri, .gpr, gpr_moves.items) } });
                     defer allocator.free(gpr_seq);
                     try emitSeqMoves(&ri, mfunc, &new_insts, gpr_seq, &res);
 
-                    const fp_seq = try parallel_copy.resolveParallelMoves(allocator, fp_moves.items, .{ .reg = .{ .preg = ri.fp_scratch[0] } });
+                    const fp_seq = try parallel_copy.resolveParallelMoves(allocator, fp_moves.items, .{ .reg = .{ .preg = try moveTemp(&ri, .fp, fp_moves.items) } });
                     defer allocator.free(fp_seq);
                     try emitSeqMoves(&ri, mfunc, &new_insts, fp_seq, &res);
 
@@ -1626,11 +1695,11 @@ pub fn allocateWithRegs(
                         op.kind = .{ .reg = .{ .preg = fp_reg } };
                     }
 
-                    const gpr_seq = try parallel_copy.resolveParallelMoves(allocator, gpr_moves.items, .{ .reg = .{ .preg = ri.gpr_scratch[0] } });
+                    const gpr_seq = try parallel_copy.resolveParallelMoves(allocator, gpr_moves.items, .{ .reg = .{ .preg = try moveTemp(&ri, .gpr, gpr_moves.items) } });
                     defer allocator.free(gpr_seq);
                     try emitSeqMoves(&ri, mfunc, &new_insts, gpr_seq, &res);
 
-                    const fp_seq = try parallel_copy.resolveParallelMoves(allocator, fp_moves.items, .{ .reg = .{ .preg = ri.fp_scratch[0] } });
+                    const fp_seq = try parallel_copy.resolveParallelMoves(allocator, fp_moves.items, .{ .reg = .{ .preg = try moveTemp(&ri, .fp, fp_moves.items) } });
                     defer allocator.free(fp_seq);
                     try emitSeqMoves(&ri, mfunc, &new_insts, fp_seq, &res);
 
@@ -1678,7 +1747,7 @@ pub fn allocateWithRegs(
                                 }
                             }
                             const scratch = existing orelse blk: {
-                                if (next_fp_scratch >= ri.fp_scratch.len) return error.ScratchExhausted;
+                                if (next_fp_scratch >= ri.n_fp_scratch) return error.ScratchExhausted;
                                 const r = ri.fp_scratch[next_fp_scratch];
                                 next_fp_scratch += 1;
                                 try remat.emitRemat(&ri, mfunc, target, &new_insts, entry, r);
@@ -1736,7 +1805,7 @@ pub fn allocateWithRegs(
                                         next_gpr_scratch += 1;
                                         break :blk2 r;
                                     } else blk2: {
-                                        if (next_fp_scratch >= ri.fp_scratch.len) return error.ScratchExhausted;
+                                        if (next_fp_scratch >= ri.n_fp_scratch) return error.ScratchExhausted;
                                         const r = ri.fp_scratch[next_fp_scratch];
                                         next_fp_scratch += 1;
                                         break :blk2 r;
@@ -1766,7 +1835,7 @@ pub fn allocateWithRegs(
                                         next_gpr_scratch += 1;
                                         break :blk2 r;
                                     } else blk2: {
-                                        if (next_fp_scratch >= ri.fp_scratch.len) return error.ScratchExhausted;
+                                        if (next_fp_scratch >= ri.n_fp_scratch) return error.ScratchExhausted;
                                         const r = ri.fp_scratch[next_fp_scratch];
                                         next_fp_scratch += 1;
                                         break :blk2 r;
@@ -1839,7 +1908,7 @@ pub fn allocateWithRegs(
                                             normal_def_gpr_idx += 1;
                                             break :blk r;
                                         } else {
-                                            if (normal_def_fp_idx >= ri.fp_scratch.len) return error.ScratchExhausted;
+                                            if (normal_def_fp_idx >= ri.n_fp_scratch) return error.ScratchExhausted;
                                             const r = ri.fp_scratch[normal_def_fp_idx];
                                             normal_def_fp_idx += 1;
                                             break :blk r;
@@ -1852,7 +1921,7 @@ pub fn allocateWithRegs(
                                             def_gpr_scratch += 1;
                                             break :blk r;
                                         } else {
-                                            if (def_fp_scratch >= ri.fp_scratch.len) return error.ScratchExhausted;
+                                            if (def_fp_scratch >= ri.n_fp_scratch) return error.ScratchExhausted;
                                             const r = ri.fp_scratch[def_fp_scratch];
                                             def_fp_scratch += 1;
                                             break :blk r;
@@ -1889,6 +1958,7 @@ pub fn allocateWithRegs(
         try mfunc.blocks.items[b_idx].insts.appendSlice(allocator, new_insts.items);
     }
 
+    res.regs = ri;
     if (std.debug.runtime_safety and !try reloadsAreStored(allocator, mfunc)) return error.MirVerifyFailed;
     mir.verifyMir(mfunc, .{
         .require_no_block_params = true,

@@ -1,4 +1,5 @@
 const std = @import("std");
+const core_hash = @import("../core/hash.zig");
 const ids = @import("../core/ids.zig");
 const types = @import("../hir/types.zig");
 const opcodes = @import("../hir/opcodes.zig");
@@ -95,6 +96,20 @@ pub const ENodeKind = enum(u8) {
     }
 };
 
+/// The generic hash feeds a node field by field; three multiplications mix one just as well.
+const ENodeContext = struct {
+    pub fn hash(_: ENodeContext, n: ENode) u64 {
+        const head = @as(u64, @backingInt(n.kind)) | @as(u64, n.width) << 8 | @as(u64, n.ty_raw) << 16;
+        const edges = @as(u64, n.a) | @as(u64, n.b) << 32;
+        return core_hash.mix(core_hash.mix(core_hash.mix(0, head), edges), n.payload);
+    }
+    pub fn eql(_: ENodeContext, x: ENode, y: ENode) bool {
+        return x.payload == y.payload and x.a == y.a and x.b == y.b and x.kind == y.kind and x.width == y.width and x.ty_raw == y.ty_raw;
+    }
+};
+
+const ENodeMap = std.HashMap(ENode, EClassId, ENodeContext, std.hash_map.default_max_load_percentage);
+
 pub const ENode = struct {
     kind: ENodeKind,
     width: u8,
@@ -166,13 +181,13 @@ pub const EGraph = struct {
     allocator: std.mem.Allocator,
     parents: std.ArrayList(EClassId) = .empty,
     classes: std.ArrayList(std.ArrayList(ENode)) = .empty,
-    hashcons: std.AutoHashMap(ENode, EClassId),
+    hashcons: ENodeMap,
     total_enodes: u32 = 0,
 
     pub fn init(allocator: std.mem.Allocator) EGraph {
         return .{
             .allocator = allocator,
-            .hashcons = std.AutoHashMap(ENode, EClassId).init(allocator),
+            .hashcons = ENodeMap.init(allocator),
         };
     }
 

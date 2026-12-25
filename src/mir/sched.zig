@@ -469,7 +469,7 @@ pub fn run(
 ) SchedStats {
     var stats: SchedStats = .{};
     const scratch_gpr_mask = buildScratchMask(reg_info.gprScratch(), .gpr);
-    const scratch_fp_mask = buildScratchMask(&reg_info.fp_scratch, .fp);
+    const scratch_fp_mask = buildScratchMask(reg_info.fpScratch(), .fp);
 
     var meta_buf: [max_window]NodeMeta = undefined;
     var scratch: SchedScratch = .{};

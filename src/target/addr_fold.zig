@@ -6,6 +6,7 @@ const std = @import("std");
 const ids = @import("../core/ids.zig");
 const module_mod = @import("../hir/module.zig");
 const opcodes = @import("../hir/opcodes.zig");
+const types = @import("../hir/types.zig");
 
 /// Operands of an instruction in either storage form; plain value lists are copied into `buf`
 /// (null when they do not fit).
@@ -71,12 +72,25 @@ fn definedClear(func: *const module_mod.Function, v: ids.ValueId) bool {
     const op = opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) orelse return false;
     switch (op) {
         .load => return true,
-        .add, .sub, .bit_and, .bit_or, .bit_xor, .shl, .lshr => {},
+        .add, .sub, .mul, .bit_and, .bit_or, .bit_xor, .shl, .lshr => {},
+        // The flag of a compare is a whole register holding 0 or 1; one from elsewhere may not be.
+        .booltoint => {
+            var fb: [2]module_mod.Operand = undefined;
+            const f = (instOps(func, iid, &fb) orelse return false)[0];
+            if (f != .value) return false;
+            const fd = func.values.items[f.value.toIndex().?].def;
+            if (fd != .inst_result) return false;
+            return switch (opcodes.fromId(func.insts.items[fd.inst_result.inst.toIndex().?].opcode) orelse return false) {
+                .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => true,
+                else => false,
+            };
+        },
         else => return false,
     }
     var buf: [2]module_mod.Operand = undefined;
     const ops = instOps(func, iid, &buf) orelse return false;
     for (ops) |o| if (intConstOf(func, o)) |c| {
+        if (op == .mul and c == 1) return false;
         if (c == 0 or @as(u32, @truncate(@as(u128, @bitCast(c)))) == 0xffff_ffff) return false;
     };
     return true;
@@ -223,6 +237,42 @@ pub fn addrDef(func: *const module_mod.Function, ptr: ids.ValueId, buf: *[2]modu
 }
 
 /// Number of operand and edge-argument uses of every value in live blocks. Caller owns the slice.
+/// P6.R8: calls `ctx.drop(result, source)` for every `trunc` to 8 or 16 bits that only stores read: a
+/// narrow store takes the low bits of its register by itself.
+pub fn storeTruncs(allocator: std.mem.Allocator, pool: *const types.TypePool, func: *const module_mod.Function, ctx: anytype) error{OutOfMemory}!void {
+    var total: []u32 = &.{};
+    defer allocator.free(total);
+    for (func.block_order.items) |bid| {
+        const blk = &func.blocks.items[bid.toIndex().?];
+        if (!blk.alive) continue;
+        for (blk.insts.items) |iid| {
+            const inst = &func.insts.items[iid.toIndex().?];
+            if (!inst.alive or opcodes.fromId(inst.opcode) != .store) continue;
+            var buf: [2]module_mod.Operand = undefined;
+            const ops = instOps(func, iid, &buf) orelse continue;
+            if (ops.len != 2 or ops[1] != .value) continue;
+            const t = ops[1].value;
+            const d = func.values.items[t.toIndex().?].def;
+            if (d != .inst_result or opcodes.fromId(func.insts.items[d.inst_result.inst.toIndex().?].opcode) != .trunc) continue;
+            switch (pool.get(func.values.items[t.toIndex().?].ty) orelse continue) {
+                .i8, .i16 => {},
+                else => continue,
+            }
+            var tb: [2]module_mod.Operand = undefined;
+            const src = (instOps(func, d.inst_result.inst, &tb) orelse continue)[0];
+            if (src != .value) continue;
+            switch (pool.get(func.values.items[src.value.toIndex().?].ty) orelse continue) {
+                .i16, .i32, .i64, .isize => {},
+                else => continue,
+            }
+            if (total.len == 0) total = try countUses(allocator, func);
+            // Each store takes its use away, so that the last one finds none left.
+            total[t.toIndex().?] -= 1;
+            if (total[t.toIndex().?] == 0 and ops[0].value != t) ctx.drop(t, src.value);
+        }
+    }
+}
+
 pub fn countUses(allocator: std.mem.Allocator, func: *const module_mod.Function) error{OutOfMemory}![]u32 {
     const total = try allocator.alloc(u32, func.values.items.len);
     @memset(total, 0);

@@ -1647,10 +1647,10 @@ test "streaming parser: peak heap is a small multiple of the source and the modu
     defer diags.deinit();
     var mod = try parse(&ctx, src.written(), &diags);
     defer mod.deinit();
-    try std.testing.expectEqual(@as(usize, 32), @sizeOf(module_mod.Operand));
-    // 8.3x here: this input is denser (fewer bytes per instruction) than the `bench-scale` modules,
-    // whose limit is 8x. Keeping every token and the growth slack cost 27x.
-    try std.testing.expect(counting.peak <= 9 * src.written().len);
+    try std.testing.expectEqual(@as(usize, 24), @sizeOf(module_mod.Operand));
+    // This input is denser (fewer bytes per instruction) than the `bench-scale` modules. Keeping every
+    // token and the growth slack cost 27x.
+    try std.testing.expect(counting.peak <= 8 * src.written().len);
     // Memory needed only while parsing (mostly the growing function list) is a small part of it.
     try std.testing.expect(counting.peak - counting.live <= counting.live / 10);
     for (mod.functions.items) |*func| try std.testing.expect(!func.hasSlack());

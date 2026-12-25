@@ -1484,7 +1484,7 @@ fn funcIndex(mod: *const module_mod.Module, name: []const u8) ?usize {
     return null;
 }
 
-test "H06 O3 pipeline: interleaving + unrolling keep interpreter parity; O2 does not unroll; vector epilogues stay rolled" {
+test "H06 O3 pipeline: interleaving + unrolling keep interpreter parity; O2 unrolls small bodies; vector epilogues stay rolled" {
     const context = @import("../core/context.zig");
     const pipeline = @import("pipeline.zig");
     var ctx = context.Context.init(testing.allocator, .{});
@@ -1500,10 +1500,10 @@ test "H06 O3 pipeline: interleaving + unrolling keep interpreter parity; O2 does
         defer o3.deinit();
         const m2 = try pipeline.runWithFeatures(testing.allocator, &o2, tgt, feats, .o2, null);
         const m3 = try pipeline.runWithFeatures(testing.allocator, &o3, tgt, feats, .o3, null);
-        try testing.expectEqual(@as(u32, 0), m2.loops_unrolled);
+        try testing.expectEqual(@as(u32, 6), m2.loops_unrolled);
+        try testing.expectEqual(@as(u32, 9), m3.loops_unrolled);
         try testing.expect(m3.loops_vectorized > 0);
-        // Only the fixture's scalar init loops (not vectorized epilogues) are unrolled at O3.
-        try testing.expect(m3.loops_unrolled > 0);
+        // Only the fixture's scalar init loops (not vectorized epilogues) are unrolled (P6.R8: at O2 too).
         try checkDifferential(&base, &o2, tgt);
         try checkDifferential(&base, &o3, tgt);
     }

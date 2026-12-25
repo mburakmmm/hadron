@@ -31,13 +31,13 @@ pub const Value = struct {
 };
 
 pub const Literal = union(enum) {
-    /// 8-byte alignment keeps `Operand`, the largest pool of a module, at 32 instead of 48 bytes.
-    int: i128 align(8),
+    /// 4-byte alignment keeps `Operand`, the largest pool of a module, at 24 instead of 48 bytes.
+    int: i128 align(4),
     boolean: bool,
-    float_f64: f64,
+    float_f64: f64 align(4),
     float_bits: struct {
         ty: ids.TypeId,
-        bits: u64,
+        bits: u64 align(4),
     },
     null_ptr,
 };
@@ -45,6 +45,10 @@ pub const Literal = union(enum) {
 pub const Operand = union(enum) {
     value: ids.ValueId,
     literal: Literal,
+
+    comptime {
+        std.debug.assert(@sizeOf(Operand) == 24);
+    }
 };
 
 pub const Edge = struct {

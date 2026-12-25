@@ -25,6 +25,7 @@ pub const RegInfo = struct {
     /// How many of `gpr_scratch` are reserved; the rest may be allocated.
     n_gpr_scratch: u8 = 3,
     fp_scratch: [3]PReg,
+    n_fp_scratch: u8 = 3,
 
     pub fn forTarget(target: target_mod.Target) RegInfo {
         return switch (target.arch) {
@@ -54,6 +55,29 @@ pub const RegInfo = struct {
         ri.n_gpr_scratch = 5;
         for (ri.gpr_scratch[3..]) |r| ri.alloc_gpr &= ~(@as(u32, 1) << @intCast(r.index));
         return ri;
+    }
+
+    /// P6.R8: the set in which `bank` keeps no spill scratch. Good for functions whose values of the
+    /// bank all get a register; the allocator tries it first where `lendsScratch` holds.
+    pub fn withoutScratch(self: RegInfo, bank: a64.RegBank) RegInfo {
+        var ri = self;
+        if (bank == .gpr) {
+            for (self.gprScratch()) |r| ri.alloc_gpr |= @as(u32, 1) << @intCast(r.index);
+            ri.n_gpr_scratch = 0;
+        } else {
+            for (self.fpScratch()) |r| ri.alloc_fp |= @as(u32, 1) << @intCast(r.index);
+            ri.n_fp_scratch = 0;
+        }
+        return ri;
+    }
+
+    /// The scratch registers have no other fixed use: not on AArch64 (linker veneers, the emitter).
+    pub fn lendsScratch(self: *const RegInfo) bool {
+        return self.gpr_scratch[0].index == 11 and self.n_gpr_scratch == 2;
+    }
+
+    pub fn fpScratch(self: *const RegInfo) []const PReg {
+        return self.fp_scratch[0..self.n_fp_scratch];
     }
 
     pub fn gprScratch(self: *const RegInfo) []const PReg {
@@ -150,6 +174,11 @@ test "register info keeps AArch64 sets and describes SysV/Win64 x86-64" {
     const two = RegInfo.forTargetTwoScratch(target_mod.Target.x86_64_linux);
     try std.testing.expect(two.isAllocatable(.gpr, 3) and two.isCalleeSaved(.gpr, 3) and two.gprScratch().len == 2);
     for ([_]u8{ 4, 5, 10, 11 }) |r| try std.testing.expect(!two.isAllocatable(.gpr, r));
+    try std.testing.expect(two.lendsScratch() and !sysv.lendsScratch() and !RegInfo.forTargetTwoScratch(target_mod.Target.aarch64_macos).lendsScratch());
+    const lent = two.withoutScratch(.gpr).withoutScratch(.fp);
+    for ([_]u8{ 3, 10, 11 }) |r| try std.testing.expect(lent.isAllocatable(.gpr, r));
+    try std.testing.expect(lent.isAllocatable(.fp, 15) and lent.gprScratch().len == 0 and lent.fpScratch().len == 0);
+    for ([_]u8{ 4, 5 }) |r| try std.testing.expect(!lent.isAllocatable(.gpr, r));
     const many = RegInfo.forTargetManyScratch(target_mod.Target.x86_64_linux);
     for (many.gprScratch()) |r| try std.testing.expect(!many.isAllocatable(.gpr, r.index));
     try std.testing.expectEqual(5, many.gprScratch().len);

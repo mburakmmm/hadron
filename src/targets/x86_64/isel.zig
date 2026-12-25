@@ -66,7 +66,7 @@ pub const X86Op = enum(u16) {
     /// [def dst(gpr32), use a_lo, use a_hi, use b_lo, use b_hi, imm Cond (b|ae|l|ge), early_clobber_def t]:
     /// i128 order compare.
     cmp128,
-    /// [early_clobber_def dst, use a, early_clobber_def t1, early_clobber_def t2, imm BitKind, imm bits, imm feature bits]
+    /// [early_clobber_def dst, use a, early_clobber_def t1, imm BitKind, imm bits, imm feature bits]
     bitcount,
     /// [use cond]: trap unless cond.
     guard,
@@ -82,6 +82,8 @@ pub const X86Op = enum(u16) {
     load,
     /// [use ptr, use value, imm MemSize]
     store,
+    /// P6.R8: `store` of a constant that fits a sign-extended imm32: [use ptr, imm v, imm MemSize].
+    store_imm,
     /// [def dst, frame_slot]: address of a frame object.
     lea_frame,
     /// [def dst, symbol]: RIP-relative symbol address.
@@ -722,6 +724,15 @@ fn x86AddrFor(target: target_mod.Target, mod: *const module_mod.Module, func: *c
     }
 }
 
+/// `addr_fold.storeTruncs`: the truncated value is its source, and no instruction.
+pub const StoredTruncs = struct {
+    vregs: []mir.VReg,
+
+    pub fn drop(self: *StoredTruncs, t: ids.ValueId, src: ids.ValueId) void {
+        self.vregs[t.toIndex().?] = self.vregs[src.toIndex().?];
+    }
+};
+
 /// `idx + c` as the index of a memory operand: `idx` and `c`.
 fn offsetIndex(func: *const module_mod.Function, v: ids.ValueId) ?struct { idx: ids.ValueId, c: i64 } {
     const d = func.values.items[v.toIndex().?].def;
@@ -1349,6 +1360,8 @@ pub fn selectFunction(
     defer allocator.free(fold_idx);
     ctx.fold_addr = fold_addr;
     ctx.fold_idx = fold_idx;
+    var narrow: StoredTruncs = .{ .vregs = val_to_vreg };
+    try addr_fold.storeTruncs(allocator, &mod.types, func, &narrow);
     canon_queue.consts = canon_consts;
 
     var scratch_ops: std.ArrayList(module_mod.Operand) = .empty;
@@ -1494,7 +1507,7 @@ pub fn selectFunction(
                     if (bits == 1 and (kind == .add or kind == .sub or kind == .mul)) return error.MirUnsupported;
                     const rc = classForBits(bits);
                     // P3.2: a constant operand that fits a sign-extended imm32 stays an immediate.
-                    if (kind != .mul and (bits == 32 or bits == 64)) imm_blk: {
+                    if (kind != .mul) imm_blk: {
                         var x_op = ops[0];
                         var cv = addr_fold.intConstOf(func, ops[1]);
                         if (cv == null and kind != .sub) {
@@ -1503,7 +1516,8 @@ pub fn selectFunction(
                         }
                         const c = cv orelse break :imm_blk;
                         if (x_op != .value) break :imm_blk;
-                        const v = std.math.cast(i32, addr_fold.signedAt(c, bits)) orelse break :imm_blk;
+                        // P6.R8: narrow bitwise operations keep the upper bits clear with an unsigned constant.
+                        const v = if (bits < 32 and kind != .add and kind != .sub) @as(i32, @intCast(maskedConst(c, bits))) else std.math.cast(i32, addr_fold.signedAt(c, bits)) orelse break :imm_blk;
                         _ = try mf.appendInst(blk, targetInst(.alu_imm), &.{
                             def(val_to_vreg[results[0].toIndex().?], rc), use(val_to_vreg[x_op.value.toIndex().?], rc), imm(@backingInt(kind)), imm(bits), imm(@bitCast(@as(i64, v))),
                         });
@@ -1578,11 +1592,15 @@ pub fn selectFunction(
                     const bits = try ctx.valBits(cmp_val);
                     if (bits == 1 and cc.signed) return error.MirUnsupported;
                     const rc = classForBits(bits);
-                    if ((bits == 32 or bits == 64) and ops[0] == .value) imm_blk: {
+                    if (ops[0] == .value) imm_blk: {
                         const c = addr_fold.intConstOf(func, ops[1]) orelse break :imm_blk;
-                        const v = std.math.cast(i32, addr_fold.signedAt(c, bits)) orelse break :imm_blk;
+                        // P6.R8: narrow values are zero-extended, so only signed orders need a narrow
+                        // compare, whose constant is one byte (a 16-bit one stalls the decoder).
+                        const v = if (bits < 32 and !cc.signed) @as(i32, @intCast(maskedConst(c, bits))) else std.math.cast(i32, addr_fold.signedAt(c, bits)) orelse break :imm_blk;
+                        if (bits == 16 and cc.signed and std.math.cast(i8, v) == null) break :imm_blk;
+                        const cmp_bits: u8 = if (bits < 32 and !cc.signed) 32 else bits;
                         _ = try mf.appendInst(blk, targetInst(.cmp_set_imm), &.{
-                            def(val_to_vreg[results[0].toIndex().?], .gpr32), use(val_to_vreg[ops[0].value.toIndex().?], rc), imm(@backingInt(cc.cond)), imm(bits), imm(@bitCast(@as(i64, v))),
+                            def(val_to_vreg[results[0].toIndex().?], .gpr32), use(val_to_vreg[ops[0].value.toIndex().?], rc), imm(@backingInt(cc.cond)), imm(cmp_bits), imm(@bitCast(@as(i64, v))),
                         });
                         continue;
                     }
@@ -1800,7 +1818,13 @@ pub fn selectFunction(
                         else
                             .mov32,
                     };
-                    const k = if (kind == .mov32 and db == 64 and try ctx.clear.has(allocator, ctx.func, ops[0].value)) ExtKind.clear32 else kind;
+                    if (hop == .trunc and val_to_vreg[results[0].toIndex().?].toIndex() == val_to_vreg[ops[0].value.toIndex().?].toIndex()) continue; // `StoredTruncs`
+                    if (kind == .mov32 and db == 32) {
+                        // Narrow values are zero-extended; the upper half of an i32 register means nothing.
+                        _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(val_to_vreg[results[0].toIndex().?], .gpr32), use(val_to_vreg[ops[0].value.toIndex().?], .gpr32) });
+                        continue;
+                    }
+                    const k = if (kind == .mov32 and db == 64 and (sb < 32 or try ctx.clear.has(allocator, ctx.func, ops[0].value))) ExtKind.clear32 else kind;
                     _ = try mf.appendInst(blk, targetInst(.ext), &.{
                         def(val_to_vreg[results[0].toIndex().?], classForBits(db)), use(val_to_vreg[ops[0].value.toIndex().?], classForBits(sb)), imm(@backingInt(k)),
                     });
@@ -1870,12 +1894,15 @@ pub fn selectFunction(
                     if (features.bmi1) feats |= feat_bmi1;
                     if (features.popcnt) feats |= feat_popcnt;
                     const a = try ctx.operand(blk, ops[0], bits);
+                    if (bits == 64 and (kind == .bitrev or (kind == .popcnt and !features.popcnt))) {
+                        try selectMasked64(&ctx, blk, kind, val_to_vreg[results[0].toIndex().?], a);
+                        continue;
+                    }
                     const t1 = try mf.newVReg(.gpr64);
-                    const t2 = try mf.newVReg(.gpr64);
                     var mi = targetInst(.bitcount);
                     mi.clobbers_flags = true;
                     _ = try mf.appendInst(blk, mi, &.{
-                        ecDef(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), ecDef(t1, .gpr64), ecDef(t2, .gpr64), imm(@backingInt(kind)), imm(bits), imm(feats),
+                        ecDef(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), ecDef(t1, .gpr64), imm(@backingInt(kind)), imm(bits), imm(feats),
                     });
                 },
                 .guard => {
@@ -1942,8 +1969,16 @@ pub fn selectFunction(
                         so[0..3].* = .{ p, use(v, src), imm(xmmMemSize(src)) };
                     } else {
                         const bits = try ctx.tyBits(v_ty);
+                        if (addr_fold.intConstOf(func, ops[1])) |c| if (std.math.cast(i32, addr_fold.signedAt(c, bits))) |v| {
+                            so[0..3].* = .{ p, imm(@bitCast(@as(i64, v))), imm(memSizeForBits(bits)) };
+                            @memcpy(so[3 .. 3 + aext.len], aext);
+                            var mi = targetInst(.store_imm);
+                            mi.has_side_effects = true;
+                            _ = try mf.appendInst(blk, mi, so[0 .. 3 + aext.len]);
+                            continue;
+                        };
                         const v = try ctx.anyOperand(blk, ops[1], v_ty);
-                        so[0..3].* = .{ p, use(v, classForBits(bits)), imm(memSizeForBits(bits)) };
+                        so[0..3].* = .{ p, use(v, mf.vregs.items[v.toIndex().?]), imm(memSizeForBits(bits)) };
                     }
                     @memcpy(so[3 .. 3 + aext.len], aext);
                     var mi = targetInst(.store);
@@ -1995,8 +2030,12 @@ pub fn selectFunction(
                         .ptrindex => blk_i: {
                             const tl = layout_mod.layoutOf(target, &mod.types, inst.ty) catch return error.LayoutOverflow;
                             const idx = try ctx.operand(blk, ops[1], 64);
-                            const size_v = try ctx.operand(blk, .{ .literal = .{ .int = tl.size } }, 64);
                             const scaled = try mf.newVReg(.gpr64);
+                            if (std.math.cast(i32, tl.size)) |sz| {
+                                _ = try mf.appendInst(blk, targetInst(.mul_imm), &.{ def(scaled, .gpr64), use(idx, .gpr64), imm(64), imm(@intCast(sz)) });
+                                break :blk_i scaled;
+                            }
+                            const size_v = try ctx.operand(blk, .{ .literal = .{ .int = tl.size } }, 64);
                             _ = try mf.appendInst(blk, targetInst(.alu), &.{ def(scaled, .gpr64), use(idx, .gpr64), use(size_v, .gpr64), imm(@backingInt(AluKind.mul)), imm(64) });
                             break :blk_i scaled;
                         },
@@ -2211,7 +2250,7 @@ pub fn annotateTwoAddress(mf: *mir.MFunction) void {
         const xop: X86Op = @fromBackingInt(@intCast(inst.target_opcode));
         const tie: struct { u8, bool } = switch (xop) {
             .alu => .{ 1, ops.len > 3 and ops[3].kind == .imm_u64 and ops[3].kind.imm_u64 != @backingInt(AluKind.sub) },
-            .alu_imm, .shift_imm, .unary => .{ 1, false },
+            .alu_imm, .shift_imm, .mul_imm, .unary => .{ 1, false },
             .carry => .{ 1, ops.len > 5 and ops[2].kind == .reg and immOf0(ops[5]) },
             .ext => .{ 1, false },
             .fbin => .{ 1, ops.len > 3 and ops[3].kind == .imm_u64 and (ops[3].kind.imm_u64 == @backingInt(FBinKind.add) or ops[3].kind.imm_u64 == @backingInt(FBinKind.mul)) },
@@ -3172,6 +3211,63 @@ fn selectInt128(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const 
         else => return error.MirUnsupported,
     }
     return true;
+}
+
+/// 64-bit `bitrev`, and `popcnt` without the instruction, from ordinary operations: their wide masks
+/// are then constants like any other, which `const_hoist.zig` keeps out of loops.
+fn selectMasked64(ctx: *Ctx, blk: mir.MBlockId, kind: BitKind, dst: mir.VReg, a: mir.VReg) SelectError!void {
+    const H = struct {
+        c: *Ctx,
+        b: mir.MBlockId,
+        fn shr(h: @This(), d: mir.VReg, x: mir.VReg, amount: u64) SelectError!void {
+            _ = try h.c.mf.appendInst(h.b, targetInst(.shift_imm), &.{ def(d, .gpr64), use(x, .gpr64), imm(@backingInt(ShiftKind.lshr)), imm(64), imm(amount) });
+        }
+        fn alu(h: @This(), k: AluKind, x: mir.VReg, y: mir.VReg) SelectError!mir.VReg {
+            const d = try h.c.mf.newVReg(.gpr64);
+            _ = try h.c.mf.appendInst(h.b, targetInst(.alu), &.{ def(d, .gpr64), use(x, .gpr64), use(y, .gpr64), imm(@backingInt(k)), imm(64) });
+            return d;
+        }
+        /// `(x >> k) & m` and `x & m`.
+        fn halves(h: @This(), x: mir.VReg, k: u64, m: u64) SelectError![2]mir.VReg {
+            const mask = try h.c.constInt(h.b, .gpr64, m);
+            const t = try h.c.mf.newVReg(.gpr64);
+            try h.shr(t, x, k);
+            return .{ try h.alu(.@"and", t, mask), try h.alu(.@"and", x, mask) };
+        }
+        /// `base + (index << k)`.
+        fn scaled(h: @This(), d: mir.VReg, base: mir.VReg, index: mir.VReg, k: u64) SelectError!void {
+            _ = try h.c.mf.appendInst(h.b, targetInst(.lea_mem), &.{ def(d, .gpr64), use(base, .gpr64), use(index, .gpr64), imm(k), imm(0) });
+        }
+    };
+    const h: H = .{ .c = ctx, .b = blk };
+    switch (kind) {
+        .bitrev => {
+            // Reverse the bytes, then swap the nibbles, bit pairs and bits inside each.
+            const x = try ctx.mf.newVReg(.gpr64);
+            _ = try ctx.mf.appendInst(blk, targetInst(.unary), &.{ def(x, .gpr64), use(a, .gpr64), imm(@backingInt(UnaryKind.bswap)), imm(64) });
+            const n = try h.halves(x, 4, 0x0f0f_0f0f_0f0f_0f0f);
+            const up = try ctx.mf.newVReg(.gpr64);
+            _ = try ctx.mf.appendInst(blk, targetInst(.shift_imm), &.{ def(up, .gpr64), use(n[1], .gpr64), imm(@backingInt(ShiftKind.shl)), imm(64), imm(4) });
+            const p = try h.halves(try h.alu(.@"or", up, n[0]), 2, 0x3333_3333_3333_3333);
+            const y = try ctx.mf.newVReg(.gpr64);
+            try h.scaled(y, p[0], p[1], 2);
+            const q = try h.halves(y, 1, 0x5555_5555_5555_5555);
+            try h.scaled(dst, q[0], q[1], 1);
+        },
+        .popcnt => {
+            // Counts per bit pair, nibble and byte, then the sum of the bytes in the top one.
+            const t = try ctx.mf.newVReg(.gpr64);
+            try h.shr(t, a, 1);
+            const pairs = try h.alu(.sub, a, try h.alu(.@"and", t, try ctx.constInt(blk, .gpr64, 0x5555_5555_5555_5555)));
+            const n = try h.halves(pairs, 2, 0x3333_3333_3333_3333);
+            const nibbles = try h.alu(.add, n[1], n[0]);
+            const u = try ctx.mf.newVReg(.gpr64);
+            try h.shr(u, nibbles, 4);
+            const bytes = try h.alu(.@"and", try h.alu(.add, u, nibbles), try ctx.constInt(blk, .gpr64, 0x0f0f_0f0f_0f0f_0f0f));
+            try h.shr(dst, try h.alu(.mul, bytes, try ctx.constInt(blk, .gpr64, 0x0101_0101_0101_0101)), 56);
+        },
+        else => unreachable,
+    }
 }
 
 /// i128 `shl` / `lshr` / `ashr` from 64-bit halves. HIR: the amount is an unsigned i128 and an
