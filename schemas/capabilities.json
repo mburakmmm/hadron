@@ -18,7 +18,7 @@
         "sve": "unsupported"
       },
       "vectorizer": {
-        "loop": "o2_o3",
+        "loop": "o1_o2_o3",
         "slp": "o2_o3_os_oz",
         "max_vector_bits": 128,
         "runtime_alias_guards": "supported",
@@ -66,7 +66,7 @@
         "sve": "unsupported"
       },
       "vectorizer": {
-        "loop": "o2_o3",
+        "loop": "o1_o2_o3",
         "slp": "o2_o3_os_oz",
         "max_vector_bits": 128,
         "runtime_alias_guards": "supported",
@@ -117,7 +117,7 @@
         "avx512": "unsupported"
       },
       "vectorizer": {
-        "loop": "o2_o3",
+        "loop": "o1_o2_o3",
         "slp": "o2_o3_os_oz",
         "max_vector_bits": 128,
         "runtime_alias_guards": "supported",
@@ -169,7 +169,7 @@
         "avx512": "unsupported"
       },
       "vectorizer": {
-        "loop": "o2_o3",
+        "loop": "o1_o2_o3",
         "slp": "o2_o3_os_oz",
         "max_vector_bits": 128,
         "runtime_alias_guards": "supported",

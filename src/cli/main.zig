@@ -1522,6 +1522,18 @@ test "schemas/capabilities.json agrees with implemented optimization levels and 
         try std.testing.expect(hadron.opt.pipeline.OptLevel.fromU32(6) == null);
         // The advertised vectorizer width is exactly what the cost model selects for the baseline.
         const vec = t.object.get("vectorizer").?.object;
+        // The levels with each vectorizer are exactly those of the level policy.
+        for ([_][]const u8{ "loop", "slp" }) |kind| {
+            var levels: std.ArrayList(u8) = .empty;
+            defer levels.deinit(std.testing.allocator);
+            for ([_]hadron.opt.pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os, .oz }) |l| {
+                const policy = hadron.opt.pipeline.LevelPolicy.forLevel(l);
+                if (!(if (std.mem.eql(u8, kind, "loop")) policy.loop_vectorize else policy.slp_vectorize)) continue;
+                if (levels.items.len > 0) try levels.append(std.testing.allocator, '_');
+                try levels.appendSlice(std.testing.allocator, @tagName(l));
+            }
+            try std.testing.expectEqualStrings(levels.items, vec.get(kind).?.string);
+        }
         try std.testing.expectEqual(max_bits_expected, vec.get("max_vector_bits").?.integer);
         const cm = hadron.target.cost.VectorCostModel.init(tgt, hadron.target.features.TargetFeatures.baselineFor(tgt));
         try std.testing.expectEqual(@as(u16, @intCast(max_bits_expected)), cm.max_vector_bits);
