@@ -47,8 +47,9 @@ pub const OperandConstraint = union(enum) {
 
 pub const MOperandKind = union(enum) {
     reg: Reg,
-    imm_i64: i64,
-    imm_u64: u64,
+    /// 4-byte alignment keeps `MOperand`, the largest pool of a function, at 16 instead of 24 bytes.
+    imm_i64: i64 align(4),
+    imm_u64: u64 align(4),
     block: MBlockId,
     symbol: ids.SymbolId,
     frame_slot: u32,
@@ -58,6 +59,10 @@ pub const MOperand = struct {
     kind: MOperandKind,
     role: OperandRole,
     constraint: OperandConstraint,
+
+    comptime {
+        std.debug.assert(@sizeOf(MOperand) == 16);
+    }
 };
 
 pub const MOp = enum(u16) {

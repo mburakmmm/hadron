@@ -1233,6 +1233,8 @@ pub fn selectFunction(
     defer div_facts.deinit(allocator);
     var mfunc = mir.MFunction.init(allocator, func.name);
     errdefer mfunc.deinit();
+    // P6.S1: growing the largest list by copies held it twice.
+    try mfunc.operand_pool.ensureTotalCapacity(allocator, func.insts.items.len * 6);
 
     // P6.R5: widening pairwise sums, dot products and FP conversions in halves.
     var pairs = try pair_fold.compute(allocator, func, &mod.types, .{ .aarch64 = .{ .dotprod = features.dotprod } });

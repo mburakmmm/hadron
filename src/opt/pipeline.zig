@@ -459,6 +459,10 @@ pub fn runProfiled(
     const changed = try allocator.alloc(bool, mod.functions.items.len);
     defer allocator.free(changed);
     @memset(changed, false);
+    // P6.S1: the vectorizers and the unroller leave the loops they replaced behind.
+    if (policy.loop_vectorize) for (mod.functions.items) |*func| {
+        if (!func.is_declaration) try func.compact(mod.ctx.allocator);
+    };
 
     if (policy.lsr) {
         const m_lsr = profile_mod.begin(profile);
@@ -591,9 +595,9 @@ pub fn runProfiled(
         m_sink.end(.opt_scalar);
     }
 
-    if (policy.egraph) {
+    {
         const m_pack = profile_mod.begin(profile);
-        for (mod.functions.items) |*func| if (!func.is_declaration) try func.compactPools(mod.ctx.allocator);
+        for (mod.functions.items) |*func| if (!func.is_declaration) try func.compact(mod.ctx.allocator);
         m_pack.end(.opt_scalar);
     }
 

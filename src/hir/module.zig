@@ -331,6 +331,106 @@ pub const Function = struct {
         self.edge_arg_pool = args;
     }
 
+    /// P6.S1: also drops the dead instructions and the values nothing defines any more. Both are
+    /// renumbered in their old order, so ids from before the call are invalid afterwards.
+    pub fn compact(self: *Function, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+        try self.compactPools(allocator);
+        var live: usize = 0;
+        for (self.insts.items) |inst| live += @intFromBool(inst.alive);
+        // Not worth the walk for a few.
+        if ((self.insts.items.len - live) * 16 <= self.insts.items.len) return;
+
+        const none = std.math.maxInt(u32);
+        const maps = try allocator.alloc(u32, self.insts.items.len + self.values.items.len);
+        defer allocator.free(maps);
+        @memset(maps, none);
+        const inst_map = maps[0..self.insts.items.len];
+        const value_map = maps[self.insts.items.len..];
+        for (self.params.items) |v| value_map[v.toIndex().?] = 0;
+        for (self.blocks.items) |blk| for (blk.params.items) |v| {
+            value_map[v.toIndex().?] = 0;
+        };
+        var n_results: usize = 0;
+        for (self.insts.items) |inst| if (inst.alive) {
+            for (inst.results.slice(ids.ValueId, self.result_pool.items)) |v| value_map[v.toIndex().?] = 0;
+            n_results += inst.results.len;
+        };
+        var next: u32 = 0;
+        for (value_map) |*m| if (m.* != none) {
+            m.* = next;
+            next += 1;
+        };
+        const n_values = next;
+        next = 0;
+        for (self.insts.items, inst_map) |inst, *m| if (inst.alive) {
+            m.* = next;
+            next += 1;
+        };
+
+        // Nothing changes when something kept still names something dropped.
+        for (self.insts.items, self.inst_extras.items) |inst, extra| if (inst.alive) {
+            const known = if (inst.uses_rich_operands) knownOperands(value_map, inst.operands.slice(Operand, self.rich_operand_pool.items)) else for (inst.operands.slice(ids.ValueId, self.operand_pool.items)) |v| {
+                if (value_map[v.toIndex().?] == none) break false;
+            } else true;
+            if (!known) return;
+            switch (extra) {
+                .jump => |e| if (!knownOperands(value_map, e.args.slice(Operand, self.edge_arg_pool.items))) return,
+                .branch => |br| for ([_]Edge{ br.then_edge, br.else_edge }) |e| {
+                    if (!knownOperands(value_map, e.args.slice(Operand, self.edge_arg_pool.items))) return;
+                },
+                .switch_data => return, // see `compactPools`
+                else => {},
+            }
+        };
+        var results: std.ArrayList(ids.ValueId) = .empty;
+        errdefer results.deinit(allocator);
+        try results.ensureTotalCapacityPrecise(allocator, n_results);
+
+        // From here on nothing fails. Every element moves to the front or stays.
+        for (self.insts.items, 0..) |inst, i| if (inst.alive) {
+            const to = inst_map[i];
+            const start: u32 = @intCast(results.items.len);
+            for (inst.results.slice(ids.ValueId, self.result_pool.items)) |v| results.appendAssumeCapacity(@fromBackingInt(value_map[v.toIndex().?]));
+            self.insts.items[to] = inst;
+            self.insts.items[to].results.start = start;
+            self.inst_extras.items[to] = self.inst_extras.items[i];
+            self.inst_spans.items[to] = self.inst_spans.items[i];
+        };
+        self.result_pool.deinit(allocator);
+        self.result_pool = results;
+        for (value_map, 0..) |to, i| if (to != none) {
+            var v = self.values.items[i];
+            if (v.def == .inst_result) v.def.inst_result.inst = @fromBackingInt(inst_map[v.def.inst_result.inst.toIndex().?]);
+            self.values.items[to] = v;
+            self.value_names.items[to] = self.value_names.items[i];
+        };
+        self.insts.shrinkRetainingCapacity(live);
+        self.inst_extras.shrinkRetainingCapacity(live);
+        self.inst_spans.shrinkRetainingCapacity(live);
+        self.values.shrinkRetainingCapacity(n_values);
+        self.value_names.shrinkRetainingCapacity(n_values);
+        for (self.operand_pool.items) |*v| v.* = @fromBackingInt(value_map[v.toIndex().?]);
+        for ([_][]Operand{ self.rich_operand_pool.items, self.edge_arg_pool.items }) |pool| for (pool) |*o| {
+            if (o.* == .value) o.value = @fromBackingInt(value_map[o.value.toIndex().?]);
+        };
+        for (self.params.items) |*v| v.* = @fromBackingInt(value_map[v.toIndex().?]);
+        for (self.blocks.items) |*blk| {
+            for (blk.params.items) |*v| v.* = @fromBackingInt(value_map[v.toIndex().?]);
+            var n: usize = 0;
+            for (blk.insts.items) |iid| if (inst_map[iid.toIndex().?] != none) {
+                blk.insts.items[n] = @fromBackingInt(inst_map[iid.toIndex().?]);
+                n += 1;
+            };
+            blk.insts.shrinkRetainingCapacity(n);
+        }
+        try self.trimSlack(allocator);
+    }
+
+    fn knownOperands(value_map: []const u32, ops: []const Operand) bool {
+        for (ops) |o| if (o == .value and value_map[o.value.toIndex().?] == std.math.maxInt(u32)) return false;
+        return true;
+    }
+
     fn moveArgs(self: *const Function, edge: *Edge, to: *std.ArrayList(Operand)) void {
         const old = edge.args;
         edge.args.start = @intCast(to.items.len);

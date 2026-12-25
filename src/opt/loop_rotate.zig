@@ -687,6 +687,68 @@ test "P6.R4 compactPools: drops the lists of dead instructions, keeps the live o
     try std.testing.expectEqual(want + 5, r.status.returned[0].i64_val);
 }
 
+test "P6.S1 compact: dead instructions and their values go, the rest keeps its order, names and meaning" {
+    const T = TestSetup;
+    const alloc = std.testing.allocator;
+    var ctx = T.context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = T.diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%n: i64, %k: i64) -> i64 {
+        \\entry:
+        \\    %unused1 = add %n, 1
+        \\    %unused2 = mul %unused1, 3
+        \\    jump head(0, 1)
+        \\head(%i: i64, %s: i64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done(%s)
+        \\body:
+        \\    %unused3 = xor %s, %k
+        \\    %t = mul %s, %k
+        \\    %u = add %t, %i
+        \\    %i1 = add %i, 1
+        \\    jump head(%i1, %u)
+        \\done(%r: i64):
+        \\    ret %r
+        \\}
+    ;
+    var mod = try T.parse(&ctx, &diags, src);
+    defer mod.deinit();
+    const f = &mod.functions.items[0];
+    const n = f.insts.items.len;
+    const v = f.values.items.len;
+    try f.compact(alloc); // nothing is dead yet
+    try std.testing.expectEqual(n, f.insts.items.len);
+    for (f.insts.items) |*inst| for (inst.results.slice(ids.ValueId, f.result_pool.items)) |r| {
+        const name = mod.symbols.resolve(f.value_names.items[r.toIndex().?]).?;
+        if (std.mem.startsWith(u8, name, "unused")) inst.alive = false;
+    };
+    try f.compact(alloc);
+    try std.testing.expectEqual(n - 3, f.insts.items.len);
+    try std.testing.expectEqual(v - 3, f.values.items.len);
+    try std.testing.expect(!f.hasSlack());
+    for ([_][]const u8{ "n", "k", "i", "s", "r", "go", "t", "u", "i1" }) |want| {
+        const found = for (f.value_names.items) |name| {
+            if (std.mem.eql(u8, mod.symbols.resolve(name).?, want)) break true;
+        } else false;
+        try std.testing.expect(found);
+    }
+    _ = mod.bumpRevision();
+    try T.verifier.verify(&mod, &diags, .{});
+    var out = try T.interp.runFunction(alloc, &mod, "f", &.{ .{ .i64_val = 4 }, .{ .i64_val = 5 } }, .{});
+    defer out.deinit();
+    try std.testing.expectEqual(@as(u64, ((((1 * 5 + 0) * 5 + 1) * 5) + 2) * 5 + 3), out.status.returned[0].i64_val);
+
+    // A live user of a dropped value: nothing is renumbered.
+    f.insts.items[f.blocks.items[2].insts.items[0].toIndex().?].alive = false; // %t, used by %u
+    const before = f.insts.items.len;
+    try f.compact(alloc);
+    try std.testing.expectEqual(before, f.insts.items.len);
+}
+
 test "P6.R4 pipeline: O2/O3 rotate small loops, O1 and the size levels do not" {
     const T = TestSetup;
     const pipeline = @import("pipeline.zig");

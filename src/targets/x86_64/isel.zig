@@ -1226,6 +1226,8 @@ pub fn selectFunction(
     defer div_facts.deinit(allocator);
     var mf = mir.MFunction.init(allocator, func.name);
     errdefer mf.deinit();
+    // P6.S1: growing the largest list by copies held it twice.
+    try mf.operand_pool.ensureTotalCapacity(allocator, func.insts.items.len * 6);
 
     const val_to_vreg = try allocator.alloc(mir.VReg, func.values.items.len);
     defer allocator.free(val_to_vreg);
