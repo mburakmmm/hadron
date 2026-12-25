@@ -6,6 +6,7 @@ const module_mod = @import("../hir/module.zig");
 const use_def_mod = @import("use_def.zig");
 const analysis_mod = @import("analysis_manager.zig");
 const budget_mod = @import("budget.zig");
+const cfg_mod = @import("cfg.zig");
 
 fn edgesIdentical(f: *const module_mod.Function, a: module_mod.Edge, b: module_mod.Edge) bool {
     if (!ids.BlockId.eql(a.target, b.target)) return false;
@@ -31,6 +32,22 @@ fn edgesIdentical(f: *const module_mod.Function, a: module_mod.Edge, b: module_m
     return true;
 }
 
+/// Deletes the blocks no path from the entry reaches. The caller bumps the module revision.
+pub fn removeUnreachable(func: *module_mod.Function, cfg: *const cfg_mod.CfgAnalysis) bool {
+    var changed = false;
+    for (func.block_order.items) |bid| {
+        const bi = bid.toIndex().?;
+        const blk = &func.blocks.items[bi];
+        if (!blk.alive or cfg.reachable[bi]) continue;
+        for (blk.insts.items) |iid| func.insts.items[iid.toIndex().?].alive = false;
+        blk.insts.clearRetainingCapacity();
+        blk.params.clearRetainingCapacity();
+        blk.alive = false;
+        changed = true;
+    }
+    return changed;
+}
+
 /// Simplifies trivial branches, removes unreachable blocks, and merges single-predecessor `jump` chains.
 pub fn run(
     allocator: std.mem.Allocator,
@@ -49,7 +66,15 @@ pub fn run(
 
     while (iter_changed) {
         iter_changed = false;
-        if (!budget.consumeVisit(1)) break;
+        if (!budget.consumeVisit(1)) {
+            // Not optional: an earlier pass (tail recursion, inlining) may have taken the last edge to a
+            // block, and the verifier refuses blocks nothing reaches.
+            if (removeUnreachable(func, try am.getCfg(mod, func_id))) {
+                any_changed = true;
+                _ = mod.bumpRevision();
+            }
+            break;
+        }
 
         // 1. Fold `branch cond, B(args), B(args)` with identical target & args -> `jump B(args)`.
         for (func.block_order.items) |bid| {
@@ -75,14 +100,7 @@ pub fn run(
         const cfg = try am.getCfg(mod, func_id);
 
         // 2. Delete unreachable blocks cleanly.
-        for (func.block_order.items) |bid| {
-            const bi = bid.toIndex().?;
-            const blk = &func.blocks.items[bi];
-            if (!blk.alive or cfg.reachable[bi]) continue;
-            for (blk.insts.items) |iid| func.insts.items[iid.toIndex().?].alive = false;
-            blk.insts.clearRetainingCapacity();
-            blk.params.clearRetainingCapacity();
-            blk.alive = false;
+        if (removeUnreachable(func, cfg)) {
             iter_changed = true;
             any_changed = true;
         }
@@ -208,4 +226,54 @@ test "CFG simplification removes unreachable blocks and merges single-predecesso
     try std.testing.expect(f.blocks.items[0].alive);
     try std.testing.expect(!f.blocks.items[1].alive);
     try std.testing.expect(!f.blocks.items[2].alive);
+}
+
+test "CFG simplification deletes unreachable blocks also without a budget" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const o1 = @import("o1.zig");
+    const alloc = std.testing.allocator;
+
+    // Enough functions to use up the visits of O1: tail recursion takes the last edge to every
+    // `back`, and each function needs this pass to drop it.
+    var src: std.ArrayList(u8) = .empty;
+    defer src.deinit(alloc);
+    try src.appendSlice(alloc, "hir 0.1\nmodule @many\n");
+    for (0..64) |i| {
+        const f = try std.fmt.allocPrint(alloc,
+            \\func @f{d}(%n: i64, %s: i64) -> i64 [export] {{
+            \\entry:
+            \\    %c = icmp.sgt %n, 0
+            \\    branch %c, go, out
+            \\go:
+            \\    %t = xor %s, %n
+            \\    %n1 = sub %n, 1
+            \\    %r = call @f{d}(%n1, %t)
+            \\    jump back(%r)
+            \\back(%rr: i64):
+            \\    ret %rr
+            \\out:
+            \\    ret %s
+            \\}}
+            \\
+        , .{ i, i });
+        defer alloc.free(f);
+        try src.appendSlice(alloc, f);
+    }
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src.items, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    // `runO1` verifies its result.
+    _ = try o1.runO1(alloc, &mod, @import("../target/target.zig").Target.x86_64_linux, .{ .budget_level = 0 }, null);
+
+    var am = analysis_mod.AnalysisManager.init(alloc);
+    defer am.deinit();
+    var none = budget_mod.WorkBudget.forOptLevel(0);
+    try std.testing.expect(!try run(alloc, &am, &mod, @fromBackingInt(0), &none, null)); // nothing left
 }

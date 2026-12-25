@@ -73,7 +73,7 @@ fn isValue(op: Operand, v: ids.ValueId) bool {
 }
 
 /// Whether `term` returns exactly `vals`: a `ret`, or a jump to a block that only returns its parameters.
-fn returnsValues(func: *const module_mod.Function, term: ids.InstId, vals: []const ids.ValueId) bool {
+pub fn returnsValues(func: *const module_mod.Function, term: ids.InstId, vals: []const ids.ValueId) bool {
     const op = instOp(func, term) orelse return false;
     if (op == .ret) {
         if (operandCount(func, term) != vals.len) return false;

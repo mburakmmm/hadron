@@ -1,0 +1,4472 @@
+; P6.R3: cycles of three to five functions that call each other in tail position (generated file).
+hir 0.1
+module @call_cycle
+
+type @S12 = struct<i32, i32, i32>
+type @S16 = struct<i64, i64>
+type @S24 = struct<i64, i64, i32, i32>
+type @S40 = struct<i64, i32, i64, i16, i64>
+
+func @cy0_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b3 = and %v, 7
+    %g4 = icmp.eq %b3, 0
+    branch %g4, y1, z2
+y1:
+    %b7 = and %s, 128
+    %g8 = icmp.eq %b7, 0
+    branch %g8, y5, z6
+y5:
+    %v9 = and %s, %s
+    %v10 = xor %e0, 31
+    %n11 = sub %n, 1
+    %r12 = call @cy0_1(%a, %d, %n11, %s, %e0, %x)
+    jump back(%r12)
+z6:
+    %v13 = or %s, %s
+    %v14 = add %v, %s
+    %n15 = sub %n, 2
+    %kf17 = const.f64 1.5
+    %f17 = fsub %x, %kf17
+    %r16 = call @cy0_1(%a, %d, %n15, %s, %s, %f17)
+    ret %r16
+z2:
+    %v18 = and %v, 31
+    %b21 = and %e0, 128
+    %g22 = icmp.eq %b21, 0
+    branch %g22, y19, z20
+y19:
+    %v23 = add %s, %s
+    %n24 = sub %n, 2
+    %r25 = call @cy0_3(%a, %d, %n24, %v18, %e0, %x)
+    jump back(%r25)
+z20:
+    %v26 = mul %s, %s
+    %v27 = add %v18, 5
+    ret %s
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %zb = bitcast.i64 %x
+    %zz = xor %z0, %zb
+    ret %zz
+}
+func @cy0_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v28 = sub %s, 1000003
+    %b31 = and %e0, 2
+    %g32 = icmp.eq %b31, 0
+    branch %g32, y29, z30
+y29:
+    %n33 = sub %n, 3
+    %kf35 = const.f64 0.5
+    %f35 = fmul %x, %kf35
+    %r34 = call @cy0_2(%a, %d, %n33, %s, %v28, %f35)
+    jump back(%r34)
+z30:
+    %v36 = add %s, %s
+    %p37 = ptrindex.i64 %d, %ix
+    store %p37, %s [align(8)]
+    %n38 = sub %n, 3
+    %r39 = call @cy0_2(%a, %d, %n38, %s, %v28, %x)
+    jump back(%r39)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %zb = bitcast.i64 %x
+    %zz = xor %z0, %zb
+    ret %zz
+}
+func @cy0_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v40 = and %e0, 2
+    %b43 = and %v, 128
+    %g44 = icmp.eq %b43, 0
+    branch %g44, y41, z42
+y41:
+    %v45 = and %v40, %v40
+    %v46 = or %v, %v40
+    %b49 = and %v46, 3
+    %g50 = icmp.eq %b49, 0
+    branch %g50, y47, z48
+y47:
+    %b53 = and %s, 2
+    %g54 = icmp.eq %b53, 0
+    branch %g54, y51, z52
+y51:
+    %v55 = sub %v46, %s
+    %n56 = sub %n, 1
+    %kf58 = const.f64 1.5
+    %f58 = fsub %x, %kf58
+    %r57 = call @cy0_3(%a, %d, %n56, %s, %e0, %f58)
+    ret %r57
+z52:
+    %v59 = xor %e0, 31
+    %v60 = mul %v45, 100
+    %v61 = xor %v45, %e0
+    ret %v
+z48:
+    %v62 = add %v40, %v45
+    %v63 = add %v62, %e0
+    %n64 = sub %n, 2
+    %r65 = call @cy0_1(%a, %d, %n64, %e0, %v62, %x)
+    ret %r65
+z42:
+    %v66 = xor %e0, %v
+    %p67 = ptrindex.i64 %d, %ix
+    store %p67, %v66 [align(8)]
+    %n68 = sub %n, 1
+    %r69 = call @cy0_3(%a, %d, %n68, %v66, %e0, %x)
+    ret %r69
+out:
+    %z0 = add %s, %e0
+    %zb = bitcast.i64 %x
+    %zz = xor %z0, %zb
+    ret %zz
+}
+func @cy0_3(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b72 = and %e0, 128
+    %g73 = icmp.eq %b72, 0
+    branch %g73, y70, z71
+y70:
+    %v74 = xor %s, %e0
+    %v75 = or %e0, 3
+    %b78 = and %v74, 3
+    %g79 = icmp.eq %b78, 0
+    branch %g79, y76, z77
+y76:
+    %v80 = or %v74, %e0
+    %b83 = and %v80, 1
+    %g84 = icmp.eq %b83, 0
+    branch %g84, y81, z82
+y81:
+    %v85 = add %v, %e0
+    %v86 = and %v74, %v74
+    %v87 = add %v85, %v85
+    %n88 = sub %n, 3
+    %kf90 = const.f64 0.5
+    %f90 = fsub %x, %kf90
+    %r89 = call @cy0_3(%a, %d, %n88, %v87, %v75, %f90)
+    ret %r89
+z82:
+    %v91 = mul %v74, %v75
+    %n92 = sub %n, 2
+    %r93 = call @cy0_0(%a, %d, %n92, %e0, %v80, %x)
+    ret %r93
+z77:
+    %v94 = xor %v, %v
+    %v95 = sub %v94, 5
+    %n96 = sub %n, 3
+    %kf98 = const.f64 1.5
+    %f98 = fmul %x, %kf98
+    %r97 = call @cy0_0(%a, %d, %n96, %s, %v74, %f98)
+    ret %r97
+z71:
+    %v99 = mul %e0, 31
+    %v100 = and %s, 2
+    ret %v100
+out:
+    %z0 = add %s, %e0
+    %zb = bitcast.i64 %x
+    %zz = xor %z0, %zb
+    ret %zz
+}
+func @cy_0(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = const.f64 1.0
+    %r = call @cy0_0(%a, %d, %n, 1, 2, %x0)
+    ret %r
+}
+func @cy1_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %e2: i64, %e3: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = or %e0, %e1
+    %v2 = sub %v, 5
+    %b5 = and %v1, 64
+    %g6 = icmp.eq %b5, 0
+    branch %g6, y3, z4
+y3:
+    %v7 = xor %v2, 100
+    %v8 = and %e2, %e3
+    %n9 = sub %n, 2
+    %r10 = call @cy1_1(%a, %d, %n9, %s, %v7, %v8, %e2, %e0)
+    ret %r10
+z4:
+    %v11 = and %v1, %e2
+    %v12 = xor %e2, 1000003
+    %n13 = sub %n, 1
+    %r14 = call @cy1_1(%a, %d, %n13, %s, %s, %e1, %s, %e3)
+    ret %r14
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %z2 = add %z1, %e2
+    %z3 = xor %z2, %e3
+    ret %z3
+}
+func @cy1_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %e2: i64, %e3: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v15 = and %e3, %s
+    %b18 = and %e0, 3
+    %g19 = icmp.eq %b18, 0
+    branch %g19, y16, z17
+y16:
+    %v20 = add %v15, %e0
+    %b23 = and %e3, 128
+    %g24 = icmp.eq %b23, 0
+    branch %g24, y21, z22
+y21:
+    %v25 = and %e0, 2
+    %v26 = sub %e3, %v20
+    %n27 = ashr %n, 2
+    %v28 = call @cy1_0(%a, %d, %n27, %v20, %e0, %s, %e2, %v15)
+    %v29 = sub %v28, %v15
+    %n30 = sub %n, 2
+    %r31 = call @cy1_1(%a, %d, %n30, %s, %v26, %e2, %v28, %e1)
+    jump back(%r31)
+z22:
+    %n32 = ashr %n, 2
+    %v33 = call @cy1_1(%a, %d, %n32, %v20, %e1, %e1, %e2, %e3)
+    %v34 = sub %v, %v33
+    %n35 = sub %n, 3
+    %r36 = call @cy1_0(%a, %d, %n35, %s, %e0, %v15, %v33, %v34)
+    ret %r36
+z17:
+    %v37 = and %e3, %e3
+    %b40 = and %e1, 3
+    %g41 = icmp.eq %b40, 0
+    branch %g41, y38, z39
+y38:
+    %v42 = and %e1, 1
+    %v43 = xor %e3, 31
+    %p44 = ptrindex.i64 %d, %ix
+    store %p44, %v37 [align(8)]
+    %n45 = sub %n, 3
+    %r46 = call @cy1_2(%a, %d, %n45, %s, %e0, %e3, %v43, %e3)
+    ret %r46
+z39:
+    %v47 = mul %e0, 5
+    %v48 = xor %e0, %s
+    ret %e3
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %z2 = add %z1, %e2
+    %z3 = xor %z2, %e3
+    ret %z3
+}
+func @cy1_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %e2: i64, %e3: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v49 = add %e3, %e2
+    %b52 = and %e2, 128
+    %g53 = icmp.eq %b52, 0
+    branch %g53, y50, z51
+y50:
+    %v54 = and %s, %v
+    %v55 = sub %v49, %e3
+    %v56 = add %e1, 5
+    %v57 = or %s, %v49
+    %n58 = sub %n, 1
+    %r59 = call @cy1_2(%a, %d, %n58, %s, %v55, %e1, %e2, %v)
+    ret %r59
+z51:
+    %v60 = and %v, 100
+    %v61 = or %s, %v49
+    ret %s
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %z2 = add %z1, %e2
+    %z3 = xor %z2, %e3
+    ret %z3
+}
+func @cy_1(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy1_0(%a, %d, %n, 1, 2, 5, 8, 11)
+    ret %r
+}
+func @cy2_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = xor %e0, %e1
+    %b4 = and %e0, 4
+    %g5 = icmp.eq %b4, 0
+    branch %g5, y2, z3
+y2:
+    %b8 = and %v, 2
+    %g9 = icmp.eq %b8, 0
+    branch %g9, y6, z7
+y6:
+    %v10 = and %v1, %s
+    %v11 = or %v, 31
+    %n12 = ashr %n, 2
+    %v13 = call @cy2_1(%a, %d, %n12, %e0, %v10, %v10, %x)
+    %v14 = or %v11, 1000003
+    %n15 = sub %n, 3
+    %kf17 = const.f64 1.5
+    %f17 = fadd %x, %kf17
+    %r16 = call @cy2_2(%a, %d, %n15, %s, %s, %e1, %f17)
+    jump back(%r16)
+z7:
+    %v18 = add %e0, 1
+    %v19 = add %v18, %v
+    %p20 = ptrindex.i64 %d, %ix
+    store %p20, %s [align(8)]
+    %n21 = sub %n, 2
+    %r22 = call @cy2_1(%a, %d, %n21, %s, %v18, %v18, %x)
+    jump back(%r22)
+z3:
+    %v23 = add %s, 1
+    %v24 = and %v, %s
+    %n25 = sub %n, 3
+    %r26 = call @cy2_1(%a, %d, %n25, %s, %e0, %e0, %x)
+    jump back(%r26)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy2_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v27 = xor %e0, %e0
+    %b30 = and %v, 1
+    %g31 = icmp.eq %b30, 0
+    branch %g31, y28, z29
+y28:
+    %v32 = sub %e1, 1000003
+    %b35 = and %v27, 2
+    %g36 = icmp.eq %b35, 0
+    branch %g36, y33, z34
+y33:
+    %v37 = xor %s, %v32
+    %v38 = xor %e0, 3
+    %v39 = and %s, %s
+    %v40 = sub %s, %s
+    %n41 = ashr %n, 2
+    %v42 = call @cy2_1(%a, %d, %n41, %v37, %e0, %e1, %x)
+    %v43 = xor %e1, %e0
+    ret %v27
+z34:
+    %v44 = sub %v32, %v27
+    %v45 = or %v, %v27
+    %n46 = sub %n, 3
+    %kf48 = const.f64 0.5
+    %f48 = fsub %x, %kf48
+    %r47 = call @cy2_2(%a, %d, %n46, %v32, %v32, %v45, %f48)
+    jump back(%r47)
+z29:
+    %v49 = sub %v27, %v27
+    %v50 = or %v27, %e1
+    %b53 = and %e1, 2
+    %g54 = icmp.eq %b53, 0
+    branch %g54, y51, z52
+y51:
+    %v55 = mul %v, %e0
+    %v56 = or %s, 5
+    %p57 = ptrindex.i64 %d, %ix
+    store %p57, %v [align(8)]
+    %n58 = sub %n, 1
+    %r59 = call @cy2_2(%a, %d, %n58, %e1, %v49, %v55, %x)
+    jump back(%r59)
+z52:
+    %v60 = xor %e0, %v27
+    %n61 = sub %n, 2
+    %r62 = call @cy2_2(%a, %d, %n61, %s, %e0, %v27, %x)
+    jump back(%r62)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy2_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b65 = and %v, 128
+    %g66 = icmp.eq %b65, 0
+    branch %g66, y63, z64
+y63:
+    %v67 = add %s, %v
+    %v68 = xor %e0, %s
+    %p69 = ptrindex.i64 %d, %ix
+    store %p69, %v67 [align(8)]
+    %n70 = ashr %n, 2
+    %kf72 = const.f64 0.5
+    %f72 = fmul %x, %kf72
+    %v71 = call @cy2_0(%a, %d, %n70, %v67, %e0, %e1, %f72)
+    %v73 = and %v67, %e0
+    %n74 = sub %n, 2
+    %r75 = call @cy2_1(%a, %d, %n74, %v73, %v71, %v67, %x)
+    ret %r75
+z64:
+    %v76 = add %s, %e1
+    ret %v
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy_2(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = const.f64 1.0
+    %r = call @cy2_0(%a, %d, %n, 1, 2, 5, %x0)
+    ret %r
+}
+func @cy3_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = sub %e0, %e1
+    %v2 = xor %v, 100
+    %v3 = and %v, %e0
+    %n4 = sub %n, 2
+    %r5 = call @cy3_1(%a, %d, %n4, %v1, %e1, %s)
+    jump back(%r5)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy3_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b8 = and %e1, 3
+    %g9 = icmp.eq %b8, 0
+    branch %g9, y6, z7
+y6:
+    %v10 = sub %e1, %e1
+    %n11 = sub %n, 1
+    %r12 = call @cy3_0(%a, %d, %n11, %s, %v10, %e0)
+    jump back(%r12)
+z7:
+    %v13 = xor %e0, %e1
+    %v14 = xor %s, %v
+    %b17 = and %s, 3
+    %g18 = icmp.eq %b17, 0
+    branch %g18, y15, z16
+y15:
+    %v19 = sub %s, %e1
+    %v20 = mul %v19, %e1
+    %n21 = sub %n, 1
+    %r22 = call @cy3_0(%a, %d, %n21, %s, %e0, %s)
+    jump back(%r22)
+z16:
+    ret %e0
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy3_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v23 = and %v, %v
+    %b26 = and %s, 128
+    %g27 = icmp.eq %b26, 0
+    branch %g27, y24, z25
+y24:
+    %v28 = xor %e0, %s
+    %v29 = and %v28, %s
+    %b32 = and %v28, 1
+    %g33 = icmp.eq %b32, 0
+    branch %g33, y30, z31
+y30:
+    %n34 = ashr %n, 2
+    %v35 = call @cy3_2(%a, %d, %n34, %e1, %e0, %e1)
+    %v36 = add %e0, 1000003
+    %n37 = sub %n, 1
+    %r38 = call @cy3_3(%a, %d, %n37, %s, %e0, %e1)
+    jump back(%r38)
+z31:
+    %v39 = mul %v, 5
+    %v40 = mul %s, %v23
+    %n41 = sub %n, 1
+    %r42 = call @cy3_3(%a, %d, %n41, %s, %v23, %e1)
+    jump back(%r42)
+z25:
+    %b45 = and %v23, 1
+    %g46 = icmp.eq %b45, 0
+    branch %g46, y43, z44
+y43:
+    %v47 = mul %v23, %e0
+    %v48 = add %e1, 3
+    %p49 = ptrindex.i64 %d, %ix
+    store %p49, %v23 [align(8)]
+    %n50 = sub %n, 1
+    %r51 = call @cy3_3(%a, %d, %n50, %s, %e1, %e1)
+    jump back(%r51)
+z44:
+    %v52 = add %e1, 31
+    %p53 = ptrindex.i64 %d, %ix
+    store %p53, %v52 [align(8)]
+    ret %e1
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy3_3(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v54 = or %v, %e1
+    %b57 = and %s, 128
+    %g58 = icmp.eq %b57, 0
+    branch %g58, y55, z56
+y55:
+    %b61 = and %v54, 7
+    %g62 = icmp.eq %b61, 0
+    branch %g62, y59, z60
+y59:
+    %v63 = xor %e1, %e1
+    %v64 = mul %e1, %s
+    %n65 = ashr %n, 2
+    %v66 = call @cy3_0(%a, %d, %n65, %s, %e0, %e1)
+    %v67 = add %v66, %v66
+    %n68 = sub %n, 2
+    %r69 = call @cy3_0(%a, %d, %n68, %s, %v66, %e1)
+    jump back(%r69)
+z60:
+    %v70 = xor %s, %v54
+    %v71 = mul %e1, 100
+    %v72 = sub %e1, %e0
+    %n73 = ashr %n, 2
+    %v74 = call @cy3_1(%a, %d, %n73, %v, %e0, %v70)
+    %v75 = or %v70, %v74
+    %n76 = sub %n, 3
+    %r77 = call @cy3_0(%a, %d, %n76, %v71, %e0, %e1)
+    ret %r77
+z56:
+    %b80 = and %s, 3
+    %g81 = icmp.eq %b80, 0
+    branch %g81, y78, z79
+y78:
+    %v82 = mul %e1, 1
+    %n83 = sub %n, 1
+    %r84 = call @cy3_0(%a, %d, %n83, %s, %v, %e0)
+    ret %r84
+z79:
+    %v85 = add %e0, %e0
+    %n86 = sub %n, 2
+    %r87 = call @cy3_2(%a, %d, %n86, %v54, %e0, %v)
+    jump back(%r87)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy_3(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy3_0(%a, %d, %n, 1, 2, 5)
+    ret %r
+}
+func @cy4_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = mul %s, 31
+    %v2 = add %s, %e1
+    %n3 = sub %n, 1
+    %r4 = call @cy4_2(%a, %d, %n3, %s, %s, %v)
+    ret %r4
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy4_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v5 = mul %e1, 1000003
+    %v6 = xor %e1, 100
+    %b9 = and %e1, 1
+    %g10 = icmp.eq %b9, 0
+    branch %g10, y7, z8
+y7:
+    %v11 = or %v, 1
+    %v12 = sub %e0, 2
+    %b15 = and %v12, 3
+    %g16 = icmp.eq %b15, 0
+    branch %g16, y13, z14
+y13:
+    %v17 = xor %e0, %e0
+    %v18 = add %e1, %v
+    %n19 = ashr %n, 2
+    %v20 = call @cy4_2(%a, %d, %n19, %s, %e0, %v5)
+    %v21 = sub %v11, %v5
+    %n22 = sub %n, 1
+    %r23 = call @cy4_1(%a, %d, %n22, %e1, %v5, %e1)
+    jump back(%r23)
+z14:
+    %v24 = and %v5, 1
+    %v25 = add %v5, 1000003
+    %p26 = ptrindex.i64 %d, %ix
+    store %p26, %v6 [align(8)]
+    %n27 = sub %n, 2
+    %r28 = call @cy4_2(%a, %d, %n27, %e0, %v12, %v12)
+    ret %r28
+z8:
+    %v29 = add %v5, %v5
+    %v30 = mul %v5, %s
+    %n31 = ashr %n, 2
+    %v32 = call @cy4_1(%a, %d, %n31, %s, %e0, %e1)
+    %v33 = or %e1, 2
+    %n34 = sub %n, 1
+    %r35 = call @cy4_2(%a, %d, %n34, %v29, %v, %e1)
+    jump back(%r35)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy4_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v36 = xor %e0, %v
+    %b39 = and %e0, 1
+    %g40 = icmp.eq %b39, 0
+    branch %g40, y37, z38
+y37:
+    %v41 = and %e0, %e0
+    %v42 = xor %s, %v
+    %v43 = and %v36, 100
+    %n44 = sub %n, 1
+    %r45 = call @cy4_0(%a, %d, %n44, %s, %v43, %e0)
+    jump back(%r45)
+z38:
+    %v46 = and %v36, 31
+    %v47 = xor %v36, %v46
+    %b50 = and %v36, 64
+    %g51 = icmp.eq %b50, 0
+    branch %g51, y48, z49
+y48:
+    %v52 = xor %v, 31
+    %v53 = and %s, %v36
+    %v54 = or %e0, %e1
+    %n55 = sub %n, 1
+    %r56 = call @cy4_0(%a, %d, %n55, %s, %v46, %v36)
+    ret %r56
+z49:
+    %n57 = sub %n, 1
+    %r58 = call @cy4_0(%a, %d, %n57, %v46, %e0, %e0)
+    jump back(%r58)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy_4(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy4_0(%a, %d, %n, 1, 2, 5)
+    ret %r
+}
+func @cy5_0(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v1 = add %v, 2
+    %v2 = mul %v1, %v1
+    %b5 = and %v, 4
+    %g6 = icmp.eq %b5, 0
+    branch %g6, y3, z4
+y3:
+    %v7 = and %v, 2
+    %v8 = xor %s, %v1
+    %p9 = ptrindex.i64 %d, %ix
+    store %p9, %v2 [align(8)]
+    %n10 = sub %n, 2
+    %r11 = call @cy5_1(%a, %d, %n10, %v8)
+    jump back(%r11)
+z4:
+    %v12 = or %s, %v1
+    %v13 = or %v1, %v
+    %n14 = sub %n, 2
+    %r15 = call @cy5_1(%a, %d, %n14, %v13)
+    jump back(%r15)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy5_1(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v16 = xor %v, 100
+    %v17 = and %v, %v
+    %b20 = and %v16, 2
+    %g21 = icmp.eq %b20, 0
+    branch %g21, y18, z19
+y18:
+    %b24 = and %v17, 4
+    %g25 = icmp.eq %b24, 0
+    branch %g25, y22, z23
+y22:
+    %v26 = mul %v17, 31
+    %v27 = sub %v26, 5
+    %b30 = and %v17, 4
+    %g31 = icmp.eq %b30, 0
+    branch %g31, y28, z29
+y28:
+    %v32 = sub %v17, %v
+    %n33 = sub %n, 1
+    %r34 = call @cy5_0(%a, %d, %n33, %s)
+    jump back(%r34)
+z29:
+    %v35 = add %v26, 100
+    %n36 = sub %n, 1
+    %r37 = call @cy5_2(%a, %d, %n36, %v27)
+    ret %r37
+z23:
+    %b40 = and %s, 1
+    %g41 = icmp.eq %b40, 0
+    branch %g41, y38, z39
+y38:
+    %v42 = mul %v17, 5
+    %v43 = add %v, %v16
+    %v44 = add %v42, 100
+    %n45 = sub %n, 2
+    %r46 = call @cy5_2(%a, %d, %n45, %s)
+    ret %r46
+z39:
+    %v47 = or %v17, %v
+    %v48 = xor %v, %v16
+    %v49 = xor %v47, 1000003
+    %n50 = sub %n, 1
+    %r51 = call @cy5_1(%a, %d, %n50, %v48)
+    jump back(%r51)
+z19:
+    %b54 = and %v17, 2
+    %g55 = icmp.eq %b54, 0
+    branch %g55, y52, z53
+y52:
+    %b58 = and %v, 7
+    %g59 = icmp.eq %b58, 0
+    branch %g59, y56, z57
+y56:
+    %v60 = or %v17, %v
+    %v61 = add %v, %s
+    %n62 = sub %n, 3
+    %r63 = call @cy5_2(%a, %d, %n62, %s)
+    jump back(%r63)
+z57:
+    %v64 = sub %s, %v17
+    %n65 = sub %n, 1
+    %r66 = call @cy5_2(%a, %d, %n65, %v16)
+    jump back(%r66)
+z53:
+    %v67 = mul %v17, 3
+    %b70 = and %v16, 128
+    %g71 = icmp.eq %b70, 0
+    branch %g71, y68, z69
+y68:
+    %v72 = mul %s, %v17
+    %v73 = and %v72, 2
+    %n74 = sub %n, 1
+    %r75 = call @cy5_2(%a, %d, %n74, %v67)
+    jump back(%r75)
+z69:
+    %v76 = xor %v17, 1000003
+    %v77 = add %v, %v16
+    %v78 = mul %v77, %v
+    %v79 = or %v, 5
+    %n80 = ashr %n, 2
+    %v81 = call @cy5_2(%a, %d, %n80, %v78)
+    %v82 = xor %v79, %v17
+    %n83 = sub %n, 3
+    %r84 = call @cy5_2(%a, %d, %n83, %v77)
+    jump back(%r84)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy5_2(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v85 = mul %s, %s
+    %b88 = and %v85, 128
+    %g89 = icmp.eq %b88, 0
+    branch %g89, y86, z87
+y86:
+    %v90 = sub %v, 5
+    %n91 = sub %n, 1
+    %r92 = call @cy5_0(%a, %d, %n91, %s)
+    jump back(%r92)
+z87:
+    %v93 = or %v, 2
+    %v94 = sub %v85, %s
+    %v95 = add %s, %s
+    %v96 = mul %v94, 2
+    %p97 = ptrindex.i64 %d, %ix
+    store %p97, %v [align(8)]
+    %n98 = sub %n, 2
+    %r99 = call @cy5_0(%a, %d, %n98, %v85)
+    jump back(%r99)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy_5(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy5_0(%a, %d, %n, 1)
+    ret %r
+}
+func @cy6_0(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b3 = and %v, 3
+    %g4 = icmp.eq %b3, 0
+    branch %g4, y1, z2
+y1:
+    %v5 = or %v, 3
+    %v6 = or %v5, %v
+    %v7 = xor %v, 100
+    %n8 = ashr %n, 2
+    %v9 = call @cy6_4(%a, %d, %n8, %v6)
+    %v10 = mul %v5, %v9
+    %n11 = sub %n, 1
+    %r12 = call @cy6_0(%a, %d, %n11, %v7)
+    jump back(%r12)
+z2:
+    %v13 = xor %v, %v
+    %v14 = or %v13, 31
+    %v15 = add %s, %v
+    %v16 = mul %v15, %v
+    %p17 = ptrindex.i64 %d, %ix
+    store %p17, %s [align(8)]
+    %n18 = sub %n, 1
+    %r19 = call @cy6_1(%a, %d, %n18, %s)
+    jump back(%r19)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy6_1(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v20 = and %s, 31
+    %v21 = sub %v20, 100
+    %b24 = and %v, 4
+    %g25 = icmp.eq %b24, 0
+    branch %g25, y22, z23
+y22:
+    %v26 = xor %v21, %v20
+    %v27 = mul %v21, 1000003
+    %b30 = and %s, 64
+    %g31 = icmp.eq %b30, 0
+    branch %g31, y28, z29
+y28:
+    ret %v
+z29:
+    %p32 = ptrindex.i64 %d, %ix
+    store %p32, %v20 [align(8)]
+    %n33 = ashr %n, 2
+    %v34 = call @cy6_1(%a, %d, %n33, %s)
+    %v35 = xor %v26, %v26
+    %n36 = sub %n, 2
+    %r37 = call @cy6_2(%a, %d, %n36, %s)
+    ret %r37
+z23:
+    %b40 = and %v20, 128
+    %g41 = icmp.eq %b40, 0
+    branch %g41, y38, z39
+y38:
+    %v42 = xor %v21, 31
+    %v43 = add %v21, 2
+    %v44 = add %v, %v
+    %n45 = sub %n, 3
+    %r46 = call @cy6_2(%a, %d, %n45, %s)
+    ret %r46
+z39:
+    %v47 = sub %s, 100
+    %v48 = and %s, %v20
+    %v49 = add %v21, %v48
+    %n50 = sub %n, 1
+    %r51 = call @cy6_2(%a, %d, %n50, %s)
+    ret %r51
+out:
+    ret %s
+}
+func @cy6_2(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v52 = or %s, %s
+    %b55 = and %v, 1
+    %g56 = icmp.eq %b55, 0
+    branch %g56, y53, z54
+y53:
+    %v57 = xor %v52, %v52
+    %v58 = and %s, %v57
+    %b61 = and %v52, 64
+    %g62 = icmp.eq %b61, 0
+    branch %g62, y59, z60
+y59:
+    %v63 = mul %s, %v
+    %v64 = or %s, %v
+    %v65 = sub %v63, 1000003
+    %n66 = ashr %n, 2
+    %v67 = call @cy6_0(%a, %d, %n66, %s)
+    %v68 = or %s, %v64
+    %n69 = sub %n, 1
+    %r70 = call @cy6_0(%a, %d, %n69, %s)
+    jump back(%r70)
+z60:
+    %v71 = mul %v, 1000003
+    %v72 = xor %s, %v71
+    %v73 = mul %v57, %v58
+    %p74 = ptrindex.i64 %d, %ix
+    store %p74, %v52 [align(8)]
+    %n75 = sub %n, 1
+    %r76 = call @cy6_3(%a, %d, %n75, %v72)
+    ret %r76
+z54:
+    %v77 = xor %v52, %v
+    %b80 = and %v52, 64
+    %g81 = icmp.eq %b80, 0
+    branch %g81, y78, z79
+y78:
+    %v82 = add %v52, 1000003
+    %v83 = add %v82, %s
+    %n84 = sub %n, 2
+    %r85 = call @cy6_3(%a, %d, %n84, %s)
+    jump back(%r85)
+z79:
+    %v86 = and %v52, 100
+    %v87 = or %v, %v52
+    %n88 = sub %n, 3
+    %r89 = call @cy6_0(%a, %d, %n88, %s)
+    jump back(%r89)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy6_3(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v90 = sub %v, %s
+    %b93 = and %v90, 64
+    %g94 = icmp.eq %b93, 0
+    branch %g94, y91, z92
+y91:
+    %v95 = sub %v, %v90
+    %v96 = and %v95, %v
+    %b99 = and %v, 4
+    %g100 = icmp.eq %b99, 0
+    branch %g100, y97, z98
+y97:
+    %v101 = add %s, 3
+    %v102 = mul %v90, 2
+    %v103 = sub %v96, 1
+    %n104 = ashr %n, 2
+    %v105 = call @cy6_2(%a, %d, %n104, %v103)
+    %v106 = add %s, 100
+    %n107 = sub %n, 3
+    %r108 = call @cy6_4(%a, %d, %n107, %v102)
+    ret %r108
+z98:
+    %v109 = or %v90, %v95
+    %n110 = sub %n, 1
+    %r111 = call @cy6_4(%a, %d, %n110, %s)
+    ret %r111
+z92:
+    %b114 = and %s, 2
+    %g115 = icmp.eq %b114, 0
+    branch %g115, y112, z113
+y112:
+    %v116 = sub %v90, %v
+    %v117 = and %v, %v
+    %v118 = xor %v, %v
+    %v119 = or %v, 2
+    %n120 = sub %n, 2
+    %r121 = call @cy6_4(%a, %d, %n120, %v90)
+    ret %r121
+z113:
+    %v122 = sub %v, %v
+    %v123 = add %v122, %v122
+    %v124 = xor %v122, 5
+    %n125 = sub %n, 1
+    %r126 = call @cy6_2(%a, %d, %n125, %v)
+    ret %r126
+out:
+    ret %s
+}
+func @cy6_4(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b129 = and %v, 2
+    %g130 = icmp.eq %b129, 0
+    branch %g130, y127, z128
+y127:
+    %v131 = add %v, %v
+    %v132 = and %s, %v131
+    %v133 = or %v131, %v132
+    %v134 = and %v131, 1
+    %n135 = sub %n, 2
+    %r136 = call @cy6_0(%a, %d, %n135, %s)
+    jump back(%r136)
+z128:
+    %v137 = add %s, 31
+    %v138 = or %v137, 31
+    %v139 = mul %v138, %v137
+    %n140 = ashr %n, 2
+    %v141 = call @cy6_4(%a, %d, %n140, %s)
+    %v142 = or %v139, %v138
+    %n143 = sub %n, 1
+    %r144 = call @cy6_0(%a, %d, %n143, %s)
+    jump back(%r144)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy_6(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy6_0(%a, %d, %n, 1)
+    ret %r
+}
+func @cy7_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b3 = and %v, 64
+    %g4 = icmp.eq %b3, 0
+    branch %g4, y1, z2
+y1:
+    %b7 = and %s, 2
+    %g8 = icmp.eq %b7, 0
+    branch %g8, y5, z6
+y5:
+    %v9 = or %e0, %e0
+    %b12 = and %v9, 3
+    %g13 = icmp.eq %b12, 0
+    branch %g13, y10, z11
+y10:
+    %v14 = add %v, 1000003
+    %v15 = or %e0, 3
+    %v16 = sub %v9, 2
+    %n17 = sub %n, 2
+    %r18 = call @cy7_1(%a, %d, %n17, %s, %e0)
+    ret %r18
+z11:
+    %v19 = xor %v, 2
+    %v20 = mul %e0, 5
+    %n21 = sub %n, 2
+    %r22 = call @cy7_1(%a, %d, %n21, %v20, %v9)
+    ret %r22
+z6:
+    %v23 = and %v, %s
+    %v24 = xor %s, %e0
+    %b27 = and %e0, 4
+    %g28 = icmp.eq %b27, 0
+    branch %g28, y25, z26
+y25:
+    %v29 = mul %v24, %v23
+    %n30 = sub %n, 1
+    %r31 = call @cy7_1(%a, %d, %n30, %s, %v23)
+    ret %r31
+z26:
+    %n32 = sub %n, 3
+    %r33 = call @cy7_1(%a, %d, %n32, %v24, %e0)
+    ret %r33
+z2:
+    %v34 = mul %s, %v
+    %v35 = add %v34, 3
+    %b38 = and %v, 1
+    %g39 = icmp.eq %b38, 0
+    branch %g39, y36, z37
+y36:
+    %v40 = or %v34, 2
+    %n41 = ashr %n, 2
+    %v42 = call @cy7_1(%a, %d, %n41, %s, %e0)
+    %v43 = add %v42, 100
+    %n44 = sub %n, 2
+    %r45 = call @cy7_1(%a, %d, %n44, %s, %v34)
+    ret %r45
+z37:
+    %b48 = and %v, 4
+    %g49 = icmp.eq %b48, 0
+    branch %g49, y46, z47
+y46:
+    %v50 = mul %e0, 1
+    %n51 = sub %n, 3
+    %r52 = call @cy7_1(%a, %d, %n51, %v, %e0)
+    ret %r52
+z47:
+    %v53 = mul %v, 5
+    %v54 = xor %v34, 2
+    %v55 = or %s, 100
+    %n56 = ashr %n, 2
+    %v57 = call @cy7_0(%a, %d, %n56, %v54, %v)
+    %v58 = or %v53, 3
+    %n59 = sub %n, 1
+    %r60 = call @cy7_0(%a, %d, %n59, %s, %e0)
+    ret %r60
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy7_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v61 = mul %s, %v
+    %b64 = and %v, 3
+    %g65 = icmp.eq %b64, 0
+    branch %g65, y62, z63
+y62:
+    %v66 = add %s, 31
+    %v67 = sub %e0, %v61
+    %b70 = and %v, 2
+    %g71 = icmp.eq %b70, 0
+    branch %g71, y68, z69
+y68:
+    %v72 = xor %v66, %v61
+    %v73 = add %v67, %s
+    %v74 = add %v, %v72
+    %p75 = ptrindex.i64 %d, %ix
+    store %p75, %e0 [align(8)]
+    %n76 = sub %n, 1
+    %r77 = call @cy7_2(%a, %d, %n76, %v74, %e0)
+    ret %r77
+z69:
+    %v78 = add %v, %e0
+    %n79 = sub %n, 2
+    %r80 = call @cy7_2(%a, %d, %n79, %v, %e0)
+    ret %r80
+z63:
+    %v81 = xor %v61, %v61
+    %b84 = and %v61, 1
+    %g85 = icmp.eq %b84, 0
+    branch %g85, y82, z83
+y82:
+    %n86 = sub %n, 1
+    %r87 = call @cy7_2(%a, %d, %n86, %s, %s)
+    ret %r87
+z83:
+    %v88 = xor %v, %v61
+    %v89 = or %e0, 1000003
+    %v90 = xor %v89, 2
+    %v91 = mul %v, %s
+    %n92 = sub %n, 2
+    %r93 = call @cy7_2(%a, %d, %n92, %s, %v91)
+    ret %r93
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy7_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v94 = mul %s, %e0
+    %b97 = and %e0, 2
+    %g98 = icmp.eq %b97, 0
+    branch %g98, y95, z96
+y95:
+    %v99 = and %s, %e0
+    %v100 = mul %v94, %v99
+    %v101 = or %v100, %s
+    %p102 = ptrindex.i64 %d, %ix
+    store %p102, %v100 [align(8)]
+    %n103 = sub %n, 1
+    %r104 = call @cy7_3(%a, %d, %n103, %s, %v99)
+    ret %r104
+z96:
+    %b107 = and %v94, 4
+    %g108 = icmp.eq %b107, 0
+    branch %g108, y105, z106
+y105:
+    %v109 = mul %v94, %v94
+    %v110 = mul %e0, %v
+    %v111 = xor %v, 5
+    %n112 = sub %n, 2
+    %r113 = call @cy7_3(%a, %d, %n112, %v110, %s)
+    ret %r113
+z106:
+    %v114 = sub %s, 5
+    %v115 = add %v114, %v114
+    %v116 = add %v114, 1
+    %n117 = sub %n, 3
+    %r118 = call @cy7_3(%a, %d, %n117, %v94, %v116)
+    ret %r118
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy7_3(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v119 = mul %e0, 31
+    %v120 = or %v, 100
+    %b123 = and %e0, 64
+    %g124 = icmp.eq %b123, 0
+    branch %g124, y121, z122
+y121:
+    %v125 = sub %v, %v119
+    %v126 = xor %v, %e0
+    %b129 = and %s, 2
+    %g130 = icmp.eq %b129, 0
+    branch %g130, y127, z128
+y127:
+    %v131 = mul %v119, 1000003
+    %n132 = sub %n, 3
+    %r133 = call @cy7_0(%a, %d, %n132, %v119, %v126)
+    jump back(%r133)
+z128:
+    %v134 = xor %v, %v126
+    %v135 = sub %v126, %e0
+    %v136 = add %v120, 1000003
+    %v137 = xor %v136, 1000003
+    %n138 = sub %n, 1
+    %r139 = call @cy7_0(%a, %d, %n138, %v135, %e0)
+    jump back(%r139)
+z122:
+    %b142 = and %v119, 7
+    %g143 = icmp.eq %b142, 0
+    branch %g143, y140, z141
+y140:
+    %v144 = or %v, %v120
+    %p145 = ptrindex.i64 %d, %ix
+    store %p145, %v144 [align(8)]
+    %n146 = sub %n, 3
+    %r147 = call @cy7_2(%a, %d, %n146, %s, %e0)
+    jump back(%r147)
+z141:
+    %v148 = add %s, %e0
+    %v149 = mul %v, %s
+    %p150 = ptrindex.i64 %d, %ix
+    store %p150, %v119 [align(8)]
+    %n151 = ashr %n, 2
+    %v152 = call @cy7_1(%a, %d, %n151, %s, %e0)
+    %v153 = xor %v148, 1000003
+    %n154 = sub %n, 1
+    %r155 = call @cy7_0(%a, %d, %n154, %s, %e0)
+    jump back(%r155)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy_7(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy7_0(%a, %d, %n, 1, 2)
+    ret %r
+}
+func @cy8_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %e2: i64, %e3: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v1 = or %s, 1000003
+    %b4 = and %v, 3
+    %g5 = icmp.eq %b4, 0
+    branch %g5, y2, z3
+y2:
+    %b8 = and %e3, 64
+    %g9 = icmp.eq %b8, 0
+    branch %g9, y6, z7
+y6:
+    %v10 = and %e2, 31
+    %v11 = add %e2, 1
+    %v12 = xor %v11, %v10
+    %n13 = sub %n, 1
+    %r14 = call @cy8_1(%a, %d, %n13, %v, %e0, %e1, %e2, %e3)
+    ret %r14
+z7:
+    %b17 = and %v, 64
+    %g18 = icmp.eq %b17, 0
+    branch %g18, y15, z16
+y15:
+    %v19 = or %v1, 3
+    %v20 = or %v19, 3
+    %v21 = or %e1, %s
+    %v22 = mul %v19, %v1
+    %n23 = sub %n, 3
+    %r24 = call @cy8_1(%a, %d, %n23, %s, %v21, %v20, %v1, %e3)
+    ret %r24
+z16:
+    %v25 = or %e3, %e1
+    %v26 = add %e2, %v1
+    %v27 = and %e3, %e2
+    %v28 = and %e1, 3
+    %n29 = sub %n, 1
+    %r30 = call @cy8_1(%a, %d, %n29, %s, %e0, %e1, %v28, %s)
+    ret %r30
+z3:
+    %b33 = and %s, 128
+    %g34 = icmp.eq %b33, 0
+    branch %g34, y31, z32
+y31:
+    %n35 = sub %n, 1
+    %r36 = call @cy8_1(%a, %d, %n35, %s, %v1, %e3, %e2, %e3)
+    ret %r36
+z32:
+    %b39 = and %e3, 64
+    %g40 = icmp.eq %b39, 0
+    branch %g40, y37, z38
+y37:
+    %v41 = xor %v, 2
+    %v42 = xor %v1, 1
+    %v43 = or %v, %v41
+    %v44 = sub %e3, %v
+    %n45 = sub %n, 2
+    %r46 = call @cy8_1(%a, %d, %n45, %e0, %v42, %e1, %e2, %e3)
+    ret %r46
+z38:
+    %v47 = add %v1, %e0
+    %v48 = add %v47, %e3
+    %v49 = sub %v1, %s
+    %n50 = sub %n, 1
+    %r51 = call @cy8_1(%a, %d, %n50, %s, %e0, %v47, %s, %e3)
+    ret %r51
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %z2 = add %z1, %e2
+    %z3 = xor %z2, %e3
+    ret %z3
+}
+func @cy8_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %e2: i64, %e3: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b54 = and %s, 1
+    %g55 = icmp.eq %b54, 0
+    branch %g55, y52, z53
+y52:
+    %v56 = and %v, 3
+    %b59 = and %e1, 4
+    %g60 = icmp.eq %b59, 0
+    branch %g60, y57, z58
+y57:
+    %v61 = add %v, %v
+    %v62 = and %e3, %e0
+    %v63 = sub %v61, 1
+    %p64 = ptrindex.i64 %d, %ix
+    store %p64, %e0 [align(8)]
+    %n65 = sub %n, 1
+    %r66 = call @cy8_2(%a, %d, %n65, %s, %e3, %e1, %v56, %v63)
+    jump back(%r66)
+z58:
+    %v67 = or %e3, %e1
+    %v68 = and %e1, %e2
+    %p69 = ptrindex.i64 %d, %ix
+    store %p69, %s [align(8)]
+    %n70 = sub %n, 2
+    %r71 = call @cy8_2(%a, %d, %n70, %e1, %e3, %v68, %e2, %v)
+    jump back(%r71)
+z53:
+    %v72 = and %e1, 1
+    %b75 = and %e0, 2
+    %g76 = icmp.eq %b75, 0
+    branch %g76, y73, z74
+y73:
+    %v77 = sub %e1, 100
+    %v78 = xor %s, %v72
+    %v79 = or %v, %v78
+    %n80 = ashr %n, 2
+    %v81 = call @cy8_2(%a, %d, %n80, %s, %e0, %e0, %e2, %v77)
+    %v82 = or %v79, %e2
+    %n83 = sub %n, 2
+    %r84 = call @cy8_2(%a, %d, %n83, %s, %e3, %e1, %e2, %e0)
+    jump back(%r84)
+z74:
+    %v85 = xor %v, %s
+    %v86 = mul %e0, %e2
+    %n87 = ashr %n, 2
+    %v88 = call @cy8_1(%a, %d, %n87, %e1, %v, %e2, %e2, %e3)
+    %v89 = or %v72, %e2
+    ret %v86
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %z2 = add %z1, %e2
+    %z3 = xor %z2, %e3
+    ret %z3
+}
+func @cy8_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %e2: i64, %e3: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v90 = and %e0, %e2
+    %b93 = and %v90, 128
+    %g94 = icmp.eq %b93, 0
+    branch %g94, y91, z92
+y91:
+    %b97 = and %e2, 3
+    %g98 = icmp.eq %b97, 0
+    branch %g98, y95, z96
+y95:
+    %b101 = and %e1, 64
+    %g102 = icmp.eq %b101, 0
+    branch %g102, y99, z100
+y99:
+    %v103 = mul %v, %v
+    %p104 = ptrindex.i64 %d, %ix
+    store %p104, %v90 [align(8)]
+    %n105 = sub %n, 2
+    %r106 = call @cy8_0(%a, %d, %n105, %s, %v90, %v90, %e2, %s)
+    jump back(%r106)
+z100:
+    %v107 = sub %s, %e1
+    %v108 = and %e2, 100
+    %n109 = sub %n, 3
+    %r110 = call @cy8_0(%a, %d, %n109, %s, %e0, %e0, %e0, %v108)
+    jump back(%r110)
+z96:
+    %b113 = and %e3, 64
+    %g114 = icmp.eq %b113, 0
+    branch %g114, y111, z112
+y111:
+    %v115 = xor %e1, %e0
+    %v116 = sub %v, 100
+    %v117 = mul %v, %v90
+    %n118 = sub %n, 1
+    %r119 = call @cy8_0(%a, %d, %n118, %s, %e2, %e1, %e2, %v90)
+    jump back(%r119)
+z112:
+    %v120 = sub %e1, 1
+    %v121 = add %e0, %v90
+    %n122 = sub %n, 2
+    %r123 = call @cy8_0(%a, %d, %n122, %v120, %e0, %e0, %s, %v)
+    jump back(%r123)
+z92:
+    %b126 = and %v, 7
+    %g127 = icmp.eq %b126, 0
+    branch %g127, y124, z125
+y124:
+    %v128 = and %e3, 100
+    %b131 = and %v, 4
+    %g132 = icmp.eq %b131, 0
+    branch %g132, y129, z130
+y129:
+    %p133 = ptrindex.i64 %d, %ix
+    store %p133, %e0 [align(8)]
+    %n134 = ashr %n, 2
+    %v135 = call @cy8_1(%a, %d, %n134, %v, %e0, %v, %e2, %e3)
+    %v136 = add %v, %e2
+    %n137 = sub %n, 1
+    %r138 = call @cy8_1(%a, %d, %n137, %s, %v136, %v90, %e2, %e3)
+    jump back(%r138)
+z130:
+    %v139 = mul %v, %e2
+    %v140 = and %v90, 3
+    %v141 = or %e2, %v90
+    %p142 = ptrindex.i64 %d, %ix
+    store %p142, %e2 [align(8)]
+    %n143 = sub %n, 1
+    %r144 = call @cy8_0(%a, %d, %n143, %e1, %e0, %e1, %s, %e3)
+    jump back(%r144)
+z125:
+    %v145 = add %s, 100
+    %v146 = add %v, %v
+    %b149 = and %e2, 1
+    %g150 = icmp.eq %b149, 0
+    branch %g150, y147, z148
+y147:
+    %v151 = add %v, %v146
+    %v152 = xor %v146, %e0
+    %n153 = ashr %n, 2
+    %v154 = call @cy8_1(%a, %d, %n153, %e2, %e0, %e1, %e2, %e1)
+    %v155 = or %v145, %e1
+    %n156 = sub %n, 3
+    %r157 = call @cy8_0(%a, %d, %n156, %e3, %e0, %v, %v151, %e3)
+    ret %r157
+z148:
+    %v158 = or %v146, %e2
+    %v159 = or %v158, 1000003
+    %n160 = sub %n, 3
+    %r161 = call @cy8_0(%a, %d, %n160, %s, %e0, %v145, %v159, %e1)
+    ret %r161
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %z2 = add %z1, %e2
+    %z3 = xor %z2, %e3
+    ret %z3
+}
+func @cy_8(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy8_0(%a, %d, %n, 1, 2, 5, 8, 11)
+    ret %r
+}
+func @cy9_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v1 = add %e1, %v
+    %b4 = and %e1, 4
+    %g5 = icmp.eq %b4, 0
+    branch %g5, y2, z3
+y2:
+    %v6 = sub %e1, %v
+    %p7 = ptrindex.i64 %d, %ix
+    store %p7, %v6 [align(8)]
+    %n8 = ashr %n, 2
+    %v9 = call @cy9_0(%a, %d, %n8, %s, %e1, %e1)
+    %v10 = add %v6, %e0
+    %n11 = sub %n, 1
+    %r12 = call @cy9_1(%a, %d, %n11, %v, %e0, %e1)
+    ret %r12
+z3:
+    %b15 = and %v, 3
+    %g16 = icmp.eq %b15, 0
+    branch %g16, y13, z14
+y13:
+    %b19 = and %v, 4
+    %g20 = icmp.eq %b19, 0
+    branch %g20, y17, z18
+y17:
+    %v21 = sub %v, %v
+    %p22 = ptrindex.i64 %d, %ix
+    store %p22, %v [align(8)]
+    %n23 = sub %n, 1
+    %r24 = call @cy9_1(%a, %d, %n23, %s, %e0, %e1)
+    ret %r24
+z18:
+    %v25 = or %s, 100
+    %v26 = add %s, %s
+    %p27 = ptrindex.i64 %d, %ix
+    store %p27, %s [align(8)]
+    %n28 = sub %n, 1
+    %r29 = call @cy9_1(%a, %d, %n28, %v26, %e1, %v)
+    ret %r29
+z14:
+    %b32 = and %v1, 3
+    %g33 = icmp.eq %b32, 0
+    branch %g33, y30, z31
+y30:
+    %p34 = ptrindex.i64 %d, %ix
+    store %p34, %v [align(8)]
+    %n35 = sub %n, 1
+    %r36 = call @cy9_1(%a, %d, %n35, %e1, %e0, %v1)
+    ret %r36
+z31:
+    %v37 = add %e1, %v
+    %v38 = mul %v1, 2
+    %v39 = sub %v38, 1000003
+    %p40 = ptrindex.i64 %d, %ix
+    store %p40, %v [align(8)]
+    %n41 = ashr %n, 2
+    %v42 = call @cy9_2(%a, %d, %n41, %s, %e0, %v1)
+    %v43 = and %v42, 1000003
+    %n44 = sub %n, 2
+    %r45 = call @cy9_2(%a, %d, %n44, %v39, %e0, %e1)
+    ret %r45
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy9_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v46 = mul %v, 2
+    %v47 = sub %e1, %v46
+    %b50 = and %v46, 4
+    %g51 = icmp.eq %b50, 0
+    branch %g51, y48, z49
+y48:
+    %v52 = and %e1, %v47
+    %v53 = mul %e1, 3
+    %b56 = and %s, 1
+    %g57 = icmp.eq %b56, 0
+    branch %g57, y54, z55
+y54:
+    %v58 = or %e0, %s
+    %v59 = and %v46, %e1
+    %p60 = ptrindex.i64 %d, %ix
+    store %p60, %v52 [align(8)]
+    %n61 = sub %n, 3
+    %r62 = call @cy9_0(%a, %d, %n61, %v59, %v46, %e1)
+    jump back(%r62)
+z55:
+    %v63 = mul %v, %v46
+    %p64 = ptrindex.i64 %d, %ix
+    store %p64, %v53 [align(8)]
+    %n65 = ashr %n, 2
+    %v66 = call @cy9_2(%a, %d, %n65, %s, %v46, %v46)
+    %v67 = and %v63, %v66
+    %n68 = sub %n, 2
+    %r69 = call @cy9_2(%a, %d, %n68, %s, %s, %v66)
+    jump back(%r69)
+z49:
+    %v70 = mul %e0, 3
+    %b73 = and %v, 128
+    %g74 = icmp.eq %b73, 0
+    branch %g74, y71, z72
+y71:
+    %v75 = add %v47, %s
+    %v76 = add %v46, %e1
+    %v77 = add %e1, %v
+    %n78 = sub %n, 1
+    %r79 = call @cy9_2(%a, %d, %n78, %s, %v75, %e1)
+    ret %r79
+z72:
+    %v80 = sub %e0, %s
+    %v81 = mul %e1, %v46
+    %n82 = sub %n, 3
+    %r83 = call @cy9_1(%a, %d, %n82, %v81, %e1, %e1)
+    jump back(%r83)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy9_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v84 = add %e1, %s
+    %b87 = and %s, 128
+    %g88 = icmp.eq %b87, 0
+    branch %g88, y85, z86
+y85:
+    %v89 = mul %v, 100
+    %v90 = and %v, 1
+    %v91 = and %e0, 1000003
+    ret %e1
+z86:
+    %v92 = mul %v, %e1
+    %v93 = sub %e1, %e0
+    %p94 = ptrindex.i64 %d, %ix
+    store %p94, %v92 [align(8)]
+    %n95 = sub %n, 3
+    %r96 = call @cy9_0(%a, %d, %n95, %e0, %v84, %v84)
+    ret %r96
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy_9(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy9_0(%a, %d, %n, 1, 2, 5)
+    ret %r
+}
+func @cy10_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %e2: i64, %e3: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v1 = sub %e0, 1
+    %v2 = xor %v1, 3
+    %v3 = xor %v, %v1
+    %v4 = or %v, 31
+    %n5 = sub %n, 1
+    %r6 = call @cy10_1(%a, %d, %n5, %v3, %v, %v2, %v2, %e3)
+    jump back(%r6)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %z2 = add %z1, %e2
+    %z3 = xor %z2, %e3
+    ret %z3
+}
+func @cy10_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %e2: i64, %e3: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b9 = and %e0, 3
+    %g10 = icmp.eq %b9, 0
+    branch %g10, y7, z8
+y7:
+    %v11 = and %e3, 1000003
+    %b14 = and %e3, 4
+    %g15 = icmp.eq %b14, 0
+    branch %g15, y12, z13
+y12:
+    %n16 = ashr %n, 2
+    %v17 = call @cy10_0(%a, %d, %n16, %s, %s, %e0, %e1, %e0)
+    %v18 = and %e2, %v
+    %n19 = sub %n, 1
+    %r20 = call @cy10_1(%a, %d, %n19, %s, %e3, %e3, %e2, %e3)
+    ret %r20
+z13:
+    %v21 = sub %e1, %e3
+    %v22 = mul %e1, 1
+    %v23 = sub %e0, %v22
+    %v24 = sub %e2, 1
+    %p25 = ptrindex.i64 %d, %ix
+    store %p25, %v11 [align(8)]
+    %n26 = sub %n, 1
+    %r27 = call @cy10_0(%a, %d, %n26, %v24, %e0, %e1, %s, %v24)
+    ret %r27
+z8:
+    %v28 = mul %e1, %e2
+    %b31 = and %v, 3
+    %g32 = icmp.eq %b31, 0
+    branch %g32, y29, z30
+y29:
+    %v33 = sub %e2, 1
+    %v34 = sub %v28, %e0
+    %n35 = sub %n, 3
+    %r36 = call @cy10_2(%a, %d, %n35, %e1, %e0, %e0, %v33, %e2)
+    ret %r36
+z30:
+    %v37 = sub %e3, %s
+    %v38 = and %e2, %v
+    %n39 = sub %n, 3
+    %r40 = call @cy10_2(%a, %d, %n39, %v38, %e0, %s, %e2, %e3)
+    ret %r40
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %z2 = add %z1, %e2
+    %z3 = xor %z2, %e3
+    ret %z3
+}
+func @cy10_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %e2: i64, %e3: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b43 = and %e0, 2
+    %g44 = icmp.eq %b43, 0
+    branch %g44, y41, z42
+y41:
+    %v45 = or %v, %v
+    %v46 = or %v45, %e1
+    ret %s
+z42:
+    %v47 = xor %e1, %e0
+    %b50 = and %v, 64
+    %g51 = icmp.eq %b50, 0
+    branch %g51, y48, z49
+y48:
+    %v52 = and %e1, %e2
+    %v53 = xor %e3, 1000003
+    %v54 = xor %e2, 100
+    %n55 = sub %n, 1
+    %r56 = call @cy10_2(%a, %d, %n55, %s, %s, %e1, %e2, %s)
+    ret %r56
+z49:
+    %v57 = and %e3, %v47
+    %p58 = ptrindex.i64 %d, %ix
+    store %p58, %s [align(8)]
+    %n59 = sub %n, 1
+    %r60 = call @cy10_0(%a, %d, %n59, %s, %e0, %e1, %e2, %e3)
+    ret %r60
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %z2 = add %z1, %e2
+    %z3 = xor %z2, %e3
+    ret %z3
+}
+func @cy_10(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy10_0(%a, %d, %n, 1, 2, 5, 8, 11)
+    ret %r
+}
+func @cy11_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b3 = and %v, 2
+    %g4 = icmp.eq %b3, 0
+    branch %g4, y1, z2
+y1:
+    %v5 = mul %s, %v
+    %b8 = and %v, 1
+    %g9 = icmp.eq %b8, 0
+    branch %g9, y6, z7
+y6:
+    %v10 = sub %s, %v5
+    %n11 = ashr %n, 2
+    %v12 = call @cy11_2(%a, %d, %n11, %s, %v10)
+    %v13 = sub %v10, %s
+    %n14 = sub %n, 2
+    %r15 = call @cy11_1(%a, %d, %n14, %v10, %v5)
+    jump back(%r15)
+z7:
+    %v16 = sub %s, 2
+    %v17 = sub %v16, %v
+    %v18 = xor %v16, %v
+    %n19 = sub %n, 1
+    %r20 = call @cy11_1(%a, %d, %n19, %s, %e0)
+    jump back(%r20)
+z2:
+    %v21 = sub %s, %e0
+    %v22 = mul %v21, 3
+    %b25 = and %v22, 1
+    %g26 = icmp.eq %b25, 0
+    branch %g26, y23, z24
+y23:
+    %v27 = and %v21, 1000003
+    %v28 = sub %v, %v21
+    %p29 = ptrindex.i64 %d, %ix
+    store %p29, %v27 [align(8)]
+    %n30 = sub %n, 1
+    %r31 = call @cy11_1(%a, %d, %n30, %e0, %v21)
+    ret %r31
+z24:
+    %v32 = mul %e0, %v
+    %v33 = xor %v22, %s
+    %v34 = mul %v22, 2
+    %n35 = sub %n, 1
+    %r36 = call @cy11_1(%a, %d, %n35, %v, %s)
+    ret %r36
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy11_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b39 = and %s, 4
+    %g40 = icmp.eq %b39, 0
+    branch %g40, y37, z38
+y37:
+    %v41 = sub %e0, 1
+    %p42 = ptrindex.i64 %d, %ix
+    store %p42, %v41 [align(8)]
+    %n43 = sub %n, 1
+    %r44 = call @cy11_2(%a, %d, %n43, %e0, %v41)
+    ret %r44
+z38:
+    %v45 = and %s, 2
+    %v46 = mul %v45, %v
+    %v47 = and %e0, %s
+    %p48 = ptrindex.i64 %d, %ix
+    store %p48, %e0 [align(8)]
+    %n49 = ashr %n, 2
+    %v50 = call @cy11_1(%a, %d, %n49, %s, %v45)
+    %v51 = and %v50, 1
+    %n52 = sub %n, 1
+    %r53 = call @cy11_2(%a, %d, %n52, %s, %v50)
+    ret %r53
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy11_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v54 = add %e0, %v
+    %v55 = and %s, %s
+    %b58 = and %e0, 4
+    %g59 = icmp.eq %b58, 0
+    branch %g59, y56, z57
+y56:
+    %b62 = and %e0, 4
+    %g63 = icmp.eq %b62, 0
+    branch %g63, y60, z61
+y60:
+    %n64 = ashr %n, 2
+    %v65 = call @cy11_0(%a, %d, %n64, %v54, %e0)
+    %v66 = add %v55, 5
+    %n67 = sub %n, 1
+    %r68 = call @cy11_0(%a, %d, %n67, %v65, %v65)
+    ret %r68
+z61:
+    %v69 = sub %v, %v
+    %v70 = add %v55, 31
+    %v71 = or %e0, %e0
+    %n72 = sub %n, 2
+    %r73 = call @cy11_0(%a, %d, %n72, %s, %e0)
+    ret %r73
+z57:
+    %v74 = xor %v55, %v54
+    %v75 = or %e0, 100
+    %b78 = and %e0, 7
+    %g79 = icmp.eq %b78, 0
+    branch %g79, y76, z77
+y76:
+    %n80 = sub %n, 1
+    %r81 = call @cy11_0(%a, %d, %n80, %s, %e0)
+    ret %r81
+z77:
+    %v82 = xor %v75, %v54
+    %v83 = xor %s, 5
+    %v84 = xor %v54, %v
+    %n85 = ashr %n, 2
+    %v86 = call @cy11_0(%a, %d, %n85, %s, %e0)
+    %v87 = mul %v84, %v83
+    %n88 = sub %n, 2
+    %r89 = call @cy11_0(%a, %d, %n88, %v87, %e0)
+    ret %r89
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy_11(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy11_0(%a, %d, %n, 1, 2)
+    ret %r
+}
+func @cy12_0(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = add %v, %v
+    %b4 = and %v1, 4
+    %g5 = icmp.eq %b4, 0
+    branch %g5, y2, z3
+y2:
+    %v6 = mul %v, 2
+    %v7 = sub %s, %v1
+    %v8 = sub %v1, %v1
+    %n9 = ashr %n, 2
+    %v10 = call @cy12_3(%a, %d, %n9, %s)
+    %v11 = mul %v6, %s
+    %n12 = sub %n, 1
+    %r13 = call @cy12_1(%a, %d, %n12, %v6)
+    ret %r13
+z3:
+    %v14 = xor %v1, %s
+    %v15 = or %v1, %v
+    %b18 = and %s, 4
+    %g19 = icmp.eq %b18, 0
+    branch %g19, y16, z17
+y16:
+    %v20 = xor %v, 3
+    %v21 = add %v1, 100
+    %p22 = ptrindex.i64 %d, %ix
+    store %p22, %v1 [align(8)]
+    %n23 = sub %n, 1
+    %r24 = call @cy12_1(%a, %d, %n23, %s)
+    ret %r24
+z17:
+    %v25 = and %v14, %s
+    %v26 = add %s, %s
+    %b29 = and %v26, 7
+    %g30 = icmp.eq %b29, 0
+    branch %g30, y27, z28
+y27:
+    %v31 = or %v14, 2
+    %v32 = xor %v26, 3
+    %v33 = mul %s, 31
+    %v34 = add %v14, %v14
+    %n35 = sub %n, 3
+    %r36 = call @cy12_1(%a, %d, %n35, %v32)
+    ret %r36
+z28:
+    %p37 = ptrindex.i64 %d, %ix
+    store %p37, %v1 [align(8)]
+    %n38 = sub %n, 1
+    %r39 = call @cy12_1(%a, %d, %n38, %v26)
+    ret %r39
+out:
+    ret %s
+}
+func @cy12_1(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b42 = and %v, 1
+    %g43 = icmp.eq %b42, 0
+    branch %g43, y40, z41
+y40:
+    %b46 = and %s, 4
+    %g47 = icmp.eq %b46, 0
+    branch %g47, y44, z45
+y44:
+    %v48 = add %v, %s
+    %n49 = sub %n, 2
+    %r50 = call @cy12_1(%a, %d, %n49, %s)
+    ret %r50
+z45:
+    %v51 = sub %s, %s
+    %v52 = mul %v51, %v51
+    %b55 = and %s, 4
+    %g56 = icmp.eq %b55, 0
+    branch %g56, y53, z54
+y53:
+    %v57 = xor %v52, %v51
+    %v58 = or %v52, %v
+    %p59 = ptrindex.i64 %d, %ix
+    store %p59, %v [align(8)]
+    %n60 = sub %n, 3
+    %r61 = call @cy12_2(%a, %d, %n60, %v)
+    jump back(%r61)
+z54:
+    %v62 = add %v51, %v52
+    %v63 = or %s, %v62
+    %n64 = sub %n, 3
+    %r65 = call @cy12_4(%a, %d, %n64, %v51)
+    ret %r65
+z41:
+    %v66 = or %s, %s
+    %v67 = xor %s, %s
+    %b70 = and %v67, 64
+    %g71 = icmp.eq %b70, 0
+    branch %g71, y68, z69
+y68:
+    %v72 = sub %v, %v
+    %b75 = and %v72, 2
+    %g76 = icmp.eq %b75, 0
+    branch %g76, y73, z74
+y73:
+    %v77 = and %v66, 1
+    ret %v72
+z74:
+    %v78 = or %v66, 1
+    %v79 = mul %v66, %v72
+    %n80 = sub %n, 3
+    %r81 = call @cy12_2(%a, %d, %n80, %v72)
+    ret %r81
+z69:
+    %b84 = and %v67, 7
+    %g85 = icmp.eq %b84, 0
+    branch %g85, y82, z83
+y82:
+    %n86 = ashr %n, 2
+    %v87 = call @cy12_4(%a, %d, %n86, %v66)
+    %v88 = xor %v67, 1000003
+    %n89 = sub %n, 1
+    %r90 = call @cy12_2(%a, %d, %n89, %s)
+    jump back(%r90)
+z83:
+    %v91 = and %v, %v66
+    %v92 = sub %v91, 5
+    %p93 = ptrindex.i64 %d, %ix
+    store %p93, %v [align(8)]
+    %n94 = ashr %n, 2
+    %v95 = call @cy12_2(%a, %d, %n94, %s)
+    %v96 = or %v92, %v67
+    %n97 = sub %n, 2
+    %r98 = call @cy12_2(%a, %d, %n97, %s)
+    jump back(%r98)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy12_2(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v99 = add %s, 1
+    %b102 = and %s, 7
+    %g103 = icmp.eq %b102, 0
+    branch %g103, y100, z101
+y100:
+    %b106 = and %v99, 1
+    %g107 = icmp.eq %b106, 0
+    branch %g107, y104, z105
+y104:
+    %v108 = add %v99, 31
+    %v109 = xor %v108, %v
+    %v110 = xor %v109, 1
+    %n111 = ashr %n, 2
+    %v112 = call @cy12_4(%a, %d, %n111, %v110)
+    %v113 = or %v109, %v110
+    %n114 = sub %n, 1
+    %r115 = call @cy12_3(%a, %d, %n114, %s)
+    jump back(%r115)
+z105:
+    %v116 = and %s, %v99
+    %v117 = or %s, 31
+    %v118 = and %v99, 1
+    %n119 = sub %n, 2
+    %r120 = call @cy12_0(%a, %d, %n119, %v118)
+    ret %r120
+z101:
+    %v121 = or %s, %v
+    %n122 = sub %n, 2
+    %r123 = call @cy12_3(%a, %d, %n122, %s)
+    jump back(%r123)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy12_3(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b126 = and %s, 4
+    %g127 = icmp.eq %b126, 0
+    branch %g127, y124, z125
+y124:
+    %b130 = and %s, 1
+    %g131 = icmp.eq %b130, 0
+    branch %g131, y128, z129
+y128:
+    %n132 = ashr %n, 2
+    %v133 = call @cy12_3(%a, %d, %n132, %s)
+    %v134 = sub %v, %v133
+    ret %v133
+z129:
+    %v135 = xor %s, %v
+    %v136 = xor %v, 5
+    %v137 = add %s, %s
+    %n138 = sub %n, 3
+    %r139 = call @cy12_4(%a, %d, %n138, %s)
+    jump back(%r139)
+z125:
+    %b142 = and %s, 3
+    %g143 = icmp.eq %b142, 0
+    branch %g143, y140, z141
+y140:
+    %v144 = or %v, 2
+    %p145 = ptrindex.i64 %d, %ix
+    store %p145, %v [align(8)]
+    %n146 = ashr %n, 2
+    %v147 = call @cy12_3(%a, %d, %n146, %s)
+    %v148 = sub %v144, 31
+    %n149 = sub %n, 2
+    %r150 = call @cy12_2(%a, %d, %n149, %s)
+    jump back(%r150)
+z141:
+    %v151 = mul %v, %v
+    %n152 = sub %n, 2
+    %r153 = call @cy12_4(%a, %d, %n152, %v151)
+    jump back(%r153)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy12_4(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v154 = mul %s, %s
+    %v155 = add %s, %v
+    %b158 = and %v, 128
+    %g159 = icmp.eq %b158, 0
+    branch %g159, y156, z157
+y156:
+    %v160 = add %v, 31
+    %n161 = ashr %n, 2
+    %v162 = call @cy12_1(%a, %d, %n161, %v154)
+    %v163 = xor %v, 1000003
+    %n164 = sub %n, 2
+    %r165 = call @cy12_3(%a, %d, %n164, %s)
+    ret %r165
+z157:
+    %v166 = xor %s, 100
+    %v167 = xor %v155, %v166
+    %p168 = ptrindex.i64 %d, %ix
+    store %p168, %v155 [align(8)]
+    %n169 = ashr %n, 2
+    %v170 = call @cy12_4(%a, %d, %n169, %v167)
+    %v171 = xor %v154, 31
+    ret %v166
+out:
+    ret %s
+}
+func @cy_12(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy12_0(%a, %d, %n, 1)
+    ret %r
+}
+func @cy13_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b3 = and %v, 3
+    %g4 = icmp.eq %b3, 0
+    branch %g4, y1, z2
+y1:
+    %v5 = xor %e0, 1
+    %b8 = and %s, 3
+    %g9 = icmp.eq %b8, 0
+    branch %g9, y6, z7
+y6:
+    %v10 = sub %v, %v5
+    %v11 = xor %v10, 2
+    %n12 = sub %n, 1
+    %r13 = call @cy13_1(%a, %d, %n12, %s, %e0, %e1)
+    ret %r13
+z7:
+    %v14 = xor %v, 1
+    %v15 = sub %v14, %e0
+    ret %s
+z2:
+    %v16 = sub %v, 3
+    %v17 = add %e0, %v
+    %b20 = and %v, 64
+    %g21 = icmp.eq %b20, 0
+    branch %g21, y18, z19
+y18:
+    %v22 = sub %v17, %v16
+    %v23 = add %v17, 3
+    %v24 = and %e0, %v23
+    %n25 = sub %n, 1
+    %r26 = call @cy13_2(%a, %d, %n25, %v16, %v, %e1)
+    ret %r26
+z19:
+    %v27 = mul %e0, 2
+    %v28 = xor %e1, %v
+    %n29 = ashr %n, 2
+    %v30 = call @cy13_1(%a, %d, %n29, %e1, %e1, %v)
+    %v31 = and %v27, %v28
+    %n32 = sub %n, 3
+    %r33 = call @cy13_0(%a, %d, %n32, %v31, %v, %v16)
+    ret %r33
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy13_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b36 = and %e1, 128
+    %g37 = icmp.eq %b36, 0
+    branch %g37, y34, z35
+y34:
+    %b40 = and %e0, 1
+    %g41 = icmp.eq %b40, 0
+    branch %g41, y38, z39
+y38:
+    %v42 = sub %e1, %e0
+    %n43 = ashr %n, 2
+    %v44 = call @cy13_1(%a, %d, %n43, %e1, %e0, %v)
+    %v45 = and %s, %s
+    %n46 = sub %n, 1
+    %r47 = call @cy13_2(%a, %d, %n46, %v45, %e0, %v44)
+    jump back(%r47)
+z39:
+    %v48 = add %e1, %v
+    %n49 = ashr %n, 2
+    %v50 = call @cy13_0(%a, %d, %n49, %e1, %v, %v)
+    %v51 = and %v48, 2
+    %n52 = sub %n, 1
+    %r53 = call @cy13_3(%a, %d, %n52, %s, %e1, %e1)
+    jump back(%r53)
+z35:
+    %v54 = add %v, 100
+    %v55 = sub %v, %s
+    %b58 = and %e0, 128
+    %g59 = icmp.eq %b58, 0
+    branch %g59, y56, z57
+y56:
+    %v60 = mul %e0, 1000003
+    %v61 = and %e1, 5
+    %n62 = sub %n, 1
+    %r63 = call @cy13_3(%a, %d, %n62, %s, %v55, %v54)
+    jump back(%r63)
+z57:
+    %v64 = and %v54, %e1
+    %v65 = and %s, %v64
+    %v66 = or %v55, %v
+    %n67 = sub %n, 1
+    %r68 = call @cy13_0(%a, %d, %n67, %e1, %v, %v65)
+    ret %r68
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy13_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b71 = and %s, 128
+    %g72 = icmp.eq %b71, 0
+    branch %g72, y69, z70
+y69:
+    %b75 = and %e1, 7
+    %g76 = icmp.eq %b75, 0
+    branch %g76, y73, z74
+y73:
+    %v77 = add %s, 31
+    %v78 = sub %v, %v77
+    %n79 = sub %n, 3
+    %r80 = call @cy13_3(%a, %d, %n79, %v77, %v, %v)
+    jump back(%r80)
+z74:
+    %v81 = and %e1, %e0
+    %n82 = sub %n, 1
+    %r83 = call @cy13_2(%a, %d, %n82, %e1, %e0, %e1)
+    jump back(%r83)
+z70:
+    %v84 = mul %v, %v
+    %b87 = and %v, 4
+    %g88 = icmp.eq %b87, 0
+    branch %g88, y85, z86
+y85:
+    %v89 = or %v84, %e1
+    %v90 = xor %v89, %s
+    %p91 = ptrindex.i64 %d, %ix
+    store %p91, %v [align(8)]
+    %n92 = sub %n, 1
+    %r93 = call @cy13_3(%a, %d, %n92, %s, %v, %v84)
+    ret %r93
+z86:
+    %v94 = xor %v, %s
+    %v95 = and %v84, 2
+    %v96 = add %s, %e0
+    %n97 = ashr %n, 2
+    %v98 = call @cy13_1(%a, %d, %n97, %v96, %v, %v)
+    %v99 = and %v, %e0
+    ret %v96
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy13_3(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v100 = or %v, 100
+    %v101 = sub %s, 5
+    %p102 = ptrindex.i64 %d, %ix
+    store %p102, %v101 [align(8)]
+    %n103 = sub %n, 2
+    %r104 = call @cy13_3(%a, %d, %n103, %s, %e0, %v)
+    ret %r104
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    ret %z1
+}
+func @cy_13(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy13_0(%a, %d, %n, 1, 2, 5)
+    ret %r
+}
+func @cy14_0(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b3 = and %s, 3
+    %g4 = icmp.eq %b3, 0
+    branch %g4, y1, z2
+y1:
+    %v5 = sub %s, %s
+    %v6 = sub %v, 100
+    %v7 = mul %s, %v
+    %n8 = sub %n, 1
+    %r9 = call @cy14_1(%a, %d, %n8, %v)
+    ret %r9
+z2:
+    %v10 = or %s, %s
+    %v11 = sub %v10, %s
+    %n12 = sub %n, 3
+    %r13 = call @cy14_1(%a, %d, %n12, %s)
+    jump back(%r13)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy14_1(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v14 = and %s, %s
+    %v15 = sub %s, %s
+    %b18 = and %v15, 128
+    %g19 = icmp.eq %b18, 0
+    branch %g19, y16, z17
+y16:
+    %v20 = xor %v, %s
+    %v21 = add %s, 1000003
+    %b24 = and %v20, 2
+    %g25 = icmp.eq %b24, 0
+    branch %g25, y22, z23
+y22:
+    %v26 = sub %v15, %s
+    %v27 = sub %v20, 1000003
+    %v28 = sub %v21, %v14
+    %n29 = ashr %n, 2
+    %v30 = call @cy14_2(%a, %d, %n29, %v14)
+    %v31 = and %v, 1
+    %n32 = sub %n, 2
+    %r33 = call @cy14_2(%a, %d, %n32, %v20)
+    ret %r33
+z23:
+    %n34 = ashr %n, 2
+    %v35 = call @cy14_0(%a, %d, %n34, %v)
+    %v36 = add %v20, %v
+    %n37 = sub %n, 2
+    %r38 = call @cy14_3(%a, %d, %n37, %s)
+    ret %r38
+z17:
+    %v39 = add %s, 31
+    %v40 = mul %v15, %v14
+    %b43 = and %s, 2
+    %g44 = icmp.eq %b43, 0
+    branch %g44, y41, z42
+y41:
+    %v45 = xor %v15, 5
+    %n46 = sub %n, 1
+    %r47 = call @cy14_2(%a, %d, %n46, %v39)
+    ret %r47
+z42:
+    %v48 = xor %v40, 2
+    %v49 = sub %v40, %v14
+    %v50 = or %v15, 5
+    %n51 = ashr %n, 2
+    %v52 = call @cy14_4(%a, %d, %n51, %v)
+    %v53 = sub %v15, %v40
+    %n54 = sub %n, 1
+    %r55 = call @cy14_4(%a, %d, %n54, %v48)
+    ret %r55
+out:
+    ret %s
+}
+func @cy14_2(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v56 = add %v, %s
+    %b59 = and %v56, 1
+    %g60 = icmp.eq %b59, 0
+    branch %g60, y57, z58
+y57:
+    %v61 = sub %s, %v56
+    %v62 = mul %v56, %v56
+    %n63 = sub %n, 3
+    %r64 = call @cy14_1(%a, %d, %n63, %v61)
+    jump back(%r64)
+z58:
+    %v65 = mul %v56, 2
+    %v66 = add %v56, 100
+    %v67 = mul %v56, %v
+    %v68 = sub %v65, 31
+    %n69 = sub %n, 1
+    %r70 = call @cy14_3(%a, %d, %n69, %v67)
+    jump back(%r70)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy14_3(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v71 = add %v, 1000003
+    %v72 = or %v, %v71
+    %b75 = and %v, 3
+    %g76 = icmp.eq %b75, 0
+    branch %g76, y73, z74
+y73:
+    %v77 = sub %v72, %v71
+    %p78 = ptrindex.i64 %d, %ix
+    store %p78, %v71 [align(8)]
+    %n79 = sub %n, 1
+    %r80 = call @cy14_4(%a, %d, %n79, %s)
+    jump back(%r80)
+z74:
+    %v81 = sub %v72, %v72
+    %p82 = ptrindex.i64 %d, %ix
+    store %p82, %v81 [align(8)]
+    %n83 = sub %n, 3
+    %r84 = call @cy14_4(%a, %d, %n83, %s)
+    jump back(%r84)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy14_4(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v85 = sub %s, %s
+    %v86 = sub %s, 5
+    %b89 = and %v85, 3
+    %g90 = icmp.eq %b89, 0
+    branch %g90, y87, z88
+y87:
+    %v91 = add %v86, %s
+    %v92 = or %v91, 1
+    %b95 = and %v85, 64
+    %g96 = icmp.eq %b95, 0
+    branch %g96, y93, z94
+y93:
+    %v97 = sub %v91, %s
+    %v98 = or %v, 1000003
+    %v99 = sub %v98, 2
+    %n100 = sub %n, 2
+    %r101 = call @cy14_3(%a, %d, %n100, %s)
+    ret %r101
+z94:
+    %n102 = sub %n, 3
+    %r103 = call @cy14_1(%a, %d, %n102, %s)
+    ret %r103
+z88:
+    %v104 = add %v85, %v
+    %v105 = mul %v104, %s
+    %b108 = and %v105, 7
+    %g109 = icmp.eq %b108, 0
+    branch %g109, y106, z107
+y106:
+    %v110 = or %v86, 1000003
+    %v111 = and %v85, %v86
+    %n112 = sub %n, 3
+    %r113 = call @cy14_0(%a, %d, %n112, %v105)
+    ret %r113
+z107:
+    %v114 = and %v86, 5
+    %v115 = xor %v105, %v114
+    %p116 = ptrindex.i64 %d, %ix
+    store %p116, %v115 [align(8)]
+    %n117 = sub %n, 3
+    %r118 = call @cy14_1(%a, %d, %n117, %s)
+    ret %r118
+out:
+    ret %s
+}
+func @cy_14(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy14_0(%a, %d, %n, 1)
+    ret %r
+}
+func @cy15_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %n1 = sub %n, 1
+    %kf3 = const.f64 1.5
+    %f3 = fmul %x, %kf3
+    %r2 = call @cy15_2(%a, %d, %n1, %v, %f3)
+    jump back(%r2)
+back(%rr: i64):
+    ret %rr
+out:
+    %zb = bitcast.i64 %x
+    %zz = xor %s, %zb
+    ret %zz
+}
+func @cy15_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v4 = mul %v, 31
+    %b7 = and %s, 2
+    %g8 = icmp.eq %b7, 0
+    branch %g8, y5, z6
+y5:
+    %b11 = and %s, 128
+    %g12 = icmp.eq %b11, 0
+    branch %g12, y9, z10
+y9:
+    %n13 = sub %n, 1
+    %r14 = call @cy15_1(%a, %d, %n13, %s, %x)
+    ret %r14
+z10:
+    %n15 = sub %n, 1
+    %kf17 = const.f64 0.5
+    %f17 = fmul %x, %kf17
+    %r16 = call @cy15_2(%a, %d, %n15, %s, %f17)
+    jump back(%r16)
+z6:
+    %v18 = mul %v, 1000003
+    %b21 = and %s, 2
+    %g22 = icmp.eq %b21, 0
+    branch %g22, y19, z20
+y19:
+    %v23 = sub %s, %v
+    %v24 = add %v4, %v
+    %n25 = ashr %n, 2
+    %kf27 = const.f64 0.5
+    %f27 = fsub %x, %kf27
+    %v26 = call @cy15_2(%a, %d, %n25, %v, %f27)
+    %v28 = add %v24, 31
+    %n29 = sub %n, 3
+    %r30 = call @cy15_2(%a, %d, %n29, %v28, %x)
+    jump back(%r30)
+z20:
+    %v31 = mul %v, 5
+    %v32 = sub %v31, %v
+    %n33 = sub %n, 1
+    %r34 = call @cy15_2(%a, %d, %n33, %s, %x)
+    jump back(%r34)
+back(%rr: i64):
+    ret %rr
+out:
+    %zb = bitcast.i64 %x
+    %zz = xor %s, %zb
+    ret %zz
+}
+func @cy15_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v35 = and %v, 1
+    %v36 = mul %v, %v
+    %v37 = sub %v36, %v
+    %v38 = and %s, %v36
+    ret %v38
+out:
+    %zb = bitcast.i64 %x
+    %zz = xor %s, %zb
+    ret %zz
+}
+func @cy_15(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = const.f64 1.0
+    %r = call @cy15_0(%a, %d, %n, 1, %x0)
+    ret %r
+}
+func @cy16_0(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = xor %v, %v
+    %b4 = and %v1, 4
+    %g5 = icmp.eq %b4, 0
+    branch %g5, y2, z3
+y2:
+    %v6 = add %v, %s
+    %v7 = xor %v6, %s
+    %p8 = ptrindex.i64 %d, %ix
+    store %p8, %v [align(8)]
+    %n9 = sub %n, 3
+    %r10 = call @cy16_1(%a, %d, %n9, %s)
+    ret %r10
+z3:
+    %v11 = xor %v, 1
+    %p12 = ptrindex.i64 %d, %ix
+    store %p12, %v11 [align(8)]
+    %n13 = sub %n, 3
+    %r14 = call @cy16_0(%a, %d, %n13, %s)
+    ret %r14
+out:
+    ret %s
+}
+func @cy16_1(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v15 = add %s, 1000003
+    %v16 = add %s, 2
+    %p17 = ptrindex.i64 %d, %ix
+    store %p17, %v16 [align(8)]
+    %n18 = sub %n, 3
+    %r19 = call @cy16_2(%a, %d, %n18, %v15)
+    ret %r19
+out:
+    ret %s
+}
+func @cy16_2(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v20 = or %v, 100
+    %b23 = and %v, 128
+    %g24 = icmp.eq %b23, 0
+    branch %g24, y21, z22
+y21:
+    %b27 = and %v20, 2
+    %g28 = icmp.eq %b27, 0
+    branch %g28, y25, z26
+y25:
+    %v29 = xor %v20, 5
+    %b32 = and %v20, 64
+    %g33 = icmp.eq %b32, 0
+    branch %g33, y30, z31
+y30:
+    %v34 = add %v20, %v
+    %v35 = mul %v29, %v20
+    %n36 = ashr %n, 2
+    %v37 = call @cy16_0(%a, %d, %n36, %v35)
+    %v38 = mul %v29, %s
+    %n39 = sub %n, 3
+    %r40 = call @cy16_0(%a, %d, %n39, %s)
+    jump back(%r40)
+z31:
+    %v41 = mul %v20, %v29
+    %v42 = sub %v, %v41
+    %n43 = sub %n, 2
+    %r44 = call @cy16_2(%a, %d, %n43, %s)
+    jump back(%r44)
+z26:
+    %b47 = and %s, 7
+    %g48 = icmp.eq %b47, 0
+    branch %g48, y45, z46
+y45:
+    %v49 = xor %s, %v20
+    %p50 = ptrindex.i64 %d, %ix
+    store %p50, %v20 [align(8)]
+    %n51 = sub %n, 1
+    %r52 = call @cy16_0(%a, %d, %n51, %v49)
+    jump back(%r52)
+z46:
+    %p53 = ptrindex.i64 %d, %ix
+    store %p53, %s [align(8)]
+    %n54 = sub %n, 3
+    %r55 = call @cy16_0(%a, %d, %n54, %v20)
+    jump back(%r55)
+z22:
+    %b58 = and %v20, 1
+    %g59 = icmp.eq %b58, 0
+    branch %g59, y56, z57
+y56:
+    %n60 = sub %n, 3
+    %r61 = call @cy16_1(%a, %d, %n60, %s)
+    ret %r61
+z57:
+    %v62 = xor %v20, %v
+    %v63 = mul %v20, %s
+    %b66 = and %v, 2
+    %g67 = icmp.eq %b66, 0
+    branch %g67, y64, z65
+y64:
+    %v68 = sub %s, 1
+    %v69 = sub %v, %v62
+    %p70 = ptrindex.i64 %d, %ix
+    store %p70, %s [align(8)]
+    %n71 = ashr %n, 2
+    %v72 = call @cy16_0(%a, %d, %n71, %s)
+    %v73 = and %v72, %v68
+    %n74 = sub %n, 2
+    %r75 = call @cy16_0(%a, %d, %n74, %v62)
+    jump back(%r75)
+z65:
+    %n76 = sub %n, 2
+    %r77 = call @cy16_2(%a, %d, %n76, %s)
+    jump back(%r77)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy_16(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy16_0(%a, %d, %n, 1)
+    ret %r
+}
+func @cy17_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = mul %e0, 2
+    %v2 = sub %s, 2
+    %v3 = xor %v2, 100
+    %v4 = mul %e1, %e0
+    %n5 = ashr %n, 2
+    %kf7 = const.f64 1.5
+    %f7 = fadd %x, %kf7
+    %v6 = call @cy17_2(%a, %d, %n5, %v2, %e1, %v3, %f7)
+    %v8 = sub %s, %v
+    %n9 = sub %n, 3
+    %kf11 = const.f64 -1.0
+    %f11 = fadd %x, %kf11
+    %r10 = call @cy17_1(%a, %d, %n9, %v3, %v1, %e1, %f11)
+    jump back(%r10)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy17_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b14 = and %v, 1
+    %g15 = icmp.eq %b14, 0
+    branch %g15, y12, z13
+y12:
+    %v16 = mul %v, %e1
+    %b19 = and %e0, 128
+    %g20 = icmp.eq %b19, 0
+    branch %g20, y17, z18
+y17:
+    %v21 = sub %v, 1
+    %b24 = and %e0, 2
+    %g25 = icmp.eq %b24, 0
+    branch %g25, y22, z23
+y22:
+    %p26 = ptrindex.i64 %d, %ix
+    store %p26, %v21 [align(8)]
+    %n27 = sub %n, 3
+    %r28 = call @cy17_2(%a, %d, %n27, %e1, %e0, %v, %x)
+    ret %r28
+z23:
+    %v29 = or %e0, %v
+    %v30 = and %v, %v29
+    %v31 = mul %s, 31
+    ret %v29
+z18:
+    %v32 = mul %v16, %s
+    %b35 = and %e0, 4
+    %g36 = icmp.eq %b35, 0
+    branch %g36, y33, z34
+y33:
+    %v37 = mul %v16, %v
+    %n38 = sub %n, 2
+    %kf40 = const.f64 -1.0
+    %f40 = fmul %x, %kf40
+    %r39 = call @cy17_2(%a, %d, %n38, %e1, %e1, %v16, %f40)
+    ret %r39
+z34:
+    %v41 = sub %v32, 3
+    %n42 = sub %n, 2
+    %r43 = call @cy17_0(%a, %d, %n42, %v41, %e0, %v16, %x)
+    ret %r43
+z13:
+    %n44 = sub %n, 1
+    %kf46 = const.f64 -1.0
+    %f46 = fadd %x, %kf46
+    %r45 = call @cy17_2(%a, %d, %n44, %s, %e1, %v, %f46)
+    ret %r45
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy17_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b49 = and %v, 2
+    %g50 = icmp.eq %b49, 0
+    branch %g50, y47, z48
+y47:
+    %v51 = xor %e0, %e0
+    %v52 = xor %s, %v
+    %b55 = and %v51, 4
+    %g56 = icmp.eq %b55, 0
+    branch %g56, y53, z54
+y53:
+    %v57 = add %e1, 1
+    %n58 = ashr %n, 2
+    %v59 = call @cy17_2(%a, %d, %n58, %v57, %e0, %v, %x)
+    %v60 = xor %v57, 1
+    %n61 = sub %n, 1
+    %kf63 = const.f64 1.5
+    %f63 = fmul %x, %kf63
+    %r62 = call @cy17_0(%a, %d, %n61, %v, %e0, %v57, %f63)
+    ret %r62
+z54:
+    %v64 = sub %v52, %e0
+    %v65 = mul %e0, %e0
+    %p66 = ptrindex.i64 %d, %ix
+    store %p66, %v [align(8)]
+    %n67 = sub %n, 1
+    %r68 = call @cy17_0(%a, %d, %n67, %s, %e1, %e1, %x)
+    ret %r68
+z48:
+    %v69 = sub %v, 5
+    %b72 = and %s, 2
+    %g73 = icmp.eq %b72, 0
+    branch %g73, y70, z71
+y70:
+    %v74 = mul %e0, %v
+    %p75 = ptrindex.i64 %d, %ix
+    store %p75, %v74 [align(8)]
+    %n76 = sub %n, 3
+    %kf78 = const.f64 -1.0
+    %f78 = fmul %x, %kf78
+    %r77 = call @cy17_0(%a, %d, %n76, %s, %v, %e1, %f78)
+    ret %r77
+z71:
+    %v79 = and %v69, %s
+    %n80 = sub %n, 1
+    %kf82 = const.f64 1.5
+    %f82 = fadd %x, %kf82
+    %r81 = call @cy17_0(%a, %d, %n80, %e1, %e0, %e0, %f82)
+    ret %r81
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy_17(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = const.f64 1.0
+    %r = call @cy17_0(%a, %d, %n, 1, 2, 5, %x0)
+    ret %r
+}
+func @cy18_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = xor %e1, 2
+    %b4 = and %e0, 64
+    %g5 = icmp.eq %b4, 0
+    branch %g5, y2, z3
+y2:
+    %v6 = or %v1, 2
+    %v7 = mul %s, %v6
+    %v8 = mul %v1, 5
+    %p9 = ptrindex.i64 %d, %ix
+    store %p9, %v8 [align(8)]
+    %n10 = ashr %n, 2
+    %v11 = call @cy18_1(%a, %d, %n10, %e1, %v6, %v7, %x)
+    %v12 = or %v7, %s
+    %n13 = sub %n, 3
+    %kf15 = const.f64 1.5
+    %f15 = fadd %x, %kf15
+    %r14 = call @cy18_0(%a, %d, %n13, %v1, %e0, %e1, %f15)
+    ret %r14
+z3:
+    %v16 = and %v, %s
+    %n17 = ashr %n, 2
+    %v18 = call @cy18_0(%a, %d, %n17, %v1, %s, %e1, %x)
+    %v19 = sub %v18, %e0
+    %n20 = sub %n, 1
+    %r21 = call @cy18_1(%a, %d, %n20, %e0, %e0, %v, %x)
+    jump back(%r21)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy18_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b24 = and %v, 7
+    %g25 = icmp.eq %b24, 0
+    branch %g25, y22, z23
+y22:
+    %b28 = and %v, 64
+    %g29 = icmp.eq %b28, 0
+    branch %g29, y26, z27
+y26:
+    %v30 = or %e0, %s
+    %v31 = and %s, %v
+    %n32 = sub %n, 3
+    %r33 = call @cy18_2(%a, %d, %n32, %e1, %v, %e1, %x)
+    jump back(%r33)
+z27:
+    %v34 = sub %v, %e1
+    %p35 = ptrindex.i64 %d, %ix
+    store %p35, %v [align(8)]
+    %n36 = sub %n, 3
+    %r37 = call @cy18_2(%a, %d, %n36, %s, %e0, %e1, %x)
+    jump back(%r37)
+z23:
+    %v38 = add %v, 1
+    %v39 = sub %e0, 3
+    %b42 = and %v, 1
+    %g43 = icmp.eq %b42, 0
+    branch %g43, y40, z41
+y40:
+    %v44 = add %v39, 31
+    %v45 = sub %e0, 3
+    %n46 = sub %n, 1
+    %r47 = call @cy18_2(%a, %d, %n46, %v45, %s, %e1, %x)
+    jump back(%r47)
+z41:
+    %v48 = mul %e0, %e0
+    %v49 = or %v38, 1000003
+    %v50 = or %v39, %e1
+    %p51 = ptrindex.i64 %d, %ix
+    store %p51, %v [align(8)]
+    %n52 = sub %n, 1
+    %r53 = call @cy18_2(%a, %d, %n52, %v38, %e1, %v48, %x)
+    jump back(%r53)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy18_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v54 = xor %e0, %s
+    %b57 = and %v54, 4
+    %g58 = icmp.eq %b57, 0
+    branch %g58, y55, z56
+y55:
+    %v59 = mul %s, %s
+    %v60 = mul %v59, %v54
+    %p61 = ptrindex.i64 %d, %ix
+    store %p61, %e1 [align(8)]
+    %n62 = sub %n, 3
+    %r63 = call @cy18_3(%a, %d, %n62, %s, %e0, %e1, %x)
+    ret %r63
+z56:
+    %v64 = add %v, %s
+    %p65 = ptrindex.i64 %d, %ix
+    store %p65, %s [align(8)]
+    %n66 = sub %n, 2
+    %kf68 = const.f64 -1.0
+    %f68 = fadd %x, %kf68
+    %r67 = call @cy18_3(%a, %d, %n66, %v, %e0, %v64, %f68)
+    jump back(%r67)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy18_3(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %n69 = ashr %n, 2
+    %v70 = call @cy18_2(%a, %d, %n69, %s, %e0, %e0, %x)
+    %v71 = sub %s, %e1
+    ret %e0
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy18_4(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64, %e1: i64, %x: f64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v72 = mul %s, %e1
+    %v73 = and %e0, %e1
+    %b76 = and %v73, 128
+    %g77 = icmp.eq %b76, 0
+    branch %g77, y74, z75
+y74:
+    %v78 = or %e0, %s
+    %v79 = and %e0, 5
+    %v80 = xor %e0, %v72
+    %v81 = xor %e1, %v79
+    %n82 = sub %n, 1
+    %r83 = call @cy18_0(%a, %d, %n82, %s, %v78, %e1, %x)
+    ret %r83
+z75:
+    %v84 = add %e0, %e0
+    %v85 = add %v72, 1
+    %n86 = sub %n, 1
+    %r87 = call @cy18_0(%a, %d, %n86, %v85, %v84, %v84, %x)
+    ret %r87
+out:
+    %z0 = add %s, %e0
+    %z1 = xor %z0, %e1
+    %zb = bitcast.i64 %x
+    %zz = xor %z1, %zb
+    ret %zz
+}
+func @cy_18(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %x0 = const.f64 1.0
+    %r = call @cy18_0(%a, %d, %n, 1, 2, 5, %x0)
+    ret %r
+}
+func @cy19_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b3 = and %s, 128
+    %g4 = icmp.eq %b3, 0
+    branch %g4, y1, z2
+y1:
+    %v5 = and %e0, %e0
+    %v6 = sub %v5, %v
+    %b9 = and %v6, 2
+    %g10 = icmp.eq %b9, 0
+    branch %g10, y7, z8
+y7:
+    %n11 = ashr %n, 2
+    %v12 = call @cy19_2(%a, %d, %n11, %s, %s)
+    %v13 = mul %s, %v5
+    ret %s
+z8:
+    %v14 = and %s, %v6
+    %v15 = xor %v6, %v14
+    %p16 = ptrindex.i64 %d, %ix
+    store %p16, %v [align(8)]
+    %n17 = sub %n, 2
+    %r18 = call @cy19_1(%a, %d, %n17, %v6, %v6)
+    ret %r18
+z2:
+    %v19 = and %s, %e0
+    %v20 = mul %v19, %v19
+    %v21 = add %v20, 31
+    %n22 = ashr %n, 2
+    %v23 = call @cy19_1(%a, %d, %n22, %s, %v21)
+    %v24 = and %v20, 100
+    %n25 = sub %n, 1
+    %r26 = call @cy19_2(%a, %d, %n25, %s, %v19)
+    ret %r26
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy19_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v27 = xor %s, %e0
+    %v28 = or %v27, 2
+    %b31 = and %e0, 3
+    %g32 = icmp.eq %b31, 0
+    branch %g32, y29, z30
+y29:
+    %v33 = mul %e0, %v27
+    %v34 = xor %v27, %v28
+    %b37 = and %v28, 2
+    %g38 = icmp.eq %b37, 0
+    branch %g38, y35, z36
+y35:
+    %v39 = add %v34, %v28
+    %v40 = xor %v33, %v27
+    %p41 = ptrindex.i64 %d, %ix
+    store %p41, %v34 [align(8)]
+    ret %v27
+z36:
+    %v42 = add %s, 1000003
+    %v43 = or %v33, %v27
+    %p44 = ptrindex.i64 %d, %ix
+    store %p44, %v42 [align(8)]
+    %n45 = sub %n, 1
+    %r46 = call @cy19_2(%a, %d, %n45, %s, %s)
+    ret %r46
+z30:
+    %v47 = and %v27, 31
+    %v48 = xor %e0, 100
+    %b51 = and %v48, 4
+    %g52 = icmp.eq %b51, 0
+    branch %g52, y49, z50
+y49:
+    %n53 = ashr %n, 2
+    %v54 = call @cy19_2(%a, %d, %n53, %v47, %v47)
+    %v55 = and %v54, %v54
+    %n56 = sub %n, 2
+    %r57 = call @cy19_1(%a, %d, %n56, %s, %e0)
+    ret %r57
+z50:
+    %v58 = add %v47, 1
+    %n59 = ashr %n, 2
+    %v60 = call @cy19_2(%a, %d, %n59, %v27, %e0)
+    %v61 = and %s, 2
+    %n62 = sub %n, 3
+    %r63 = call @cy19_0(%a, %d, %n62, %v60, %v28)
+    ret %r63
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy19_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v64 = add %s, %e0
+    %b67 = and %v, 1
+    %g68 = icmp.eq %b67, 0
+    branch %g68, y65, z66
+y65:
+    %b71 = and %v, 7
+    %g72 = icmp.eq %b71, 0
+    branch %g72, y69, z70
+y69:
+    %v73 = or %s, 31
+    %v74 = and %s, 2
+    %b77 = and %e0, 7
+    %g78 = icmp.eq %b77, 0
+    branch %g78, y75, z76
+y75:
+    %v79 = mul %v74, %v73
+    %v80 = xor %s, %v79
+    %v81 = and %v73, %v80
+    %n82 = sub %n, 2
+    %r83 = call @cy19_0(%a, %d, %n82, %v81, %e0)
+    jump back(%r83)
+z76:
+    %v84 = mul %s, %e0
+    %v85 = xor %v73, 1
+    %v86 = add %v74, %v64
+    %n87 = sub %n, 1
+    %r88 = call @cy19_0(%a, %d, %n87, %s, %v64)
+    jump back(%r88)
+z70:
+    %b91 = and %v, 128
+    %g92 = icmp.eq %b91, 0
+    branch %g92, y89, z90
+y89:
+    %n93 = ashr %n, 2
+    %v94 = call @cy19_1(%a, %d, %n93, %s, %e0)
+    %v95 = or %v, 1
+    %n96 = sub %n, 3
+    %r97 = call @cy19_0(%a, %d, %n96, %s, %v64)
+    ret %r97
+z90:
+    %n98 = ashr %n, 2
+    %v99 = call @cy19_1(%a, %d, %n98, %s, %e0)
+    %v100 = or %v, %v64
+    %n101 = sub %n, 1
+    %r102 = call @cy19_0(%a, %d, %n101, %s, %s)
+    jump back(%r102)
+z66:
+    %v103 = add %s, %e0
+    %v104 = or %v, %v
+    %v105 = or %v64, %s
+    %v106 = xor %v, %v104
+    %n107 = sub %n, 2
+    %r108 = call @cy19_2(%a, %d, %n107, %s, %v64)
+    jump back(%r108)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy_19(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy19_0(%a, %d, %n, 1, 2)
+    ret %r
+}
+func @cy20_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = or %s, 5
+    %v2 = or %e0, %v1
+    %b5 = and %v2, 128
+    %g6 = icmp.eq %b5, 0
+    branch %g6, y3, z4
+y3:
+    %b9 = and %v2, 4
+    %g10 = icmp.eq %b9, 0
+    branch %g10, y7, z8
+y7:
+    %b13 = and %v1, 1
+    %g14 = icmp.eq %b13, 0
+    branch %g14, y11, z12
+y11:
+    %v15 = xor %s, %e0
+    %n16 = sub %n, 2
+    %r17 = call @cy20_2(%a, %d, %n16, %s, %v)
+    jump back(%r17)
+z12:
+    %v18 = xor %s, %v1
+    %v19 = and %v1, 2
+    %v20 = or %v19, %v19
+    %p21 = ptrindex.i64 %d, %ix
+    store %p21, %v19 [align(8)]
+    %n22 = sub %n, 2
+    %r23 = call @cy20_0(%a, %d, %n22, %s, %e0)
+    jump back(%r23)
+z8:
+    %v24 = and %v, 2
+    %b27 = and %e0, 3
+    %g28 = icmp.eq %b27, 0
+    branch %g28, y25, z26
+y25:
+    %v29 = add %e0, 3
+    %n30 = sub %n, 1
+    %r31 = call @cy20_1(%a, %d, %n30, %s, %v2)
+    ret %r31
+z26:
+    %v32 = mul %v24, 1
+    %v33 = xor %v2, %v
+    %v34 = xor %v33, 1
+    %n35 = ashr %n, 2
+    %v36 = call @cy20_0(%a, %d, %n35, %s, %e0)
+    %v37 = or %v32, 2
+    %n38 = sub %n, 1
+    %r39 = call @cy20_2(%a, %d, %n38, %e0, %e0)
+    jump back(%r39)
+z4:
+    %v40 = mul %v1, 31
+    %v41 = or %e0, 1
+    %n42 = sub %n, 3
+    %r43 = call @cy20_1(%a, %d, %n42, %s, %e0)
+    jump back(%r43)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy20_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b46 = and %s, 1
+    %g47 = icmp.eq %b46, 0
+    branch %g47, y44, z45
+y44:
+    %v48 = xor %v, %e0
+    %b51 = and %e0, 1
+    %g52 = icmp.eq %b51, 0
+    branch %g52, y49, z50
+y49:
+    %n53 = sub %n, 1
+    %r54 = call @cy20_0(%a, %d, %n53, %s, %e0)
+    ret %r54
+z50:
+    %v55 = or %e0, %e0
+    %n56 = sub %n, 1
+    %r57 = call @cy20_2(%a, %d, %n56, %v48, %e0)
+    ret %r57
+z45:
+    %b60 = and %e0, 7
+    %g61 = icmp.eq %b60, 0
+    branch %g61, y58, z59
+y58:
+    %v62 = sub %v, 1000003
+    %n63 = sub %n, 1
+    %r64 = call @cy20_2(%a, %d, %n63, %s, %e0)
+    ret %r64
+z59:
+    %v65 = add %v, 1000003
+    %v66 = sub %v65, 31
+    %n67 = sub %n, 3
+    %r68 = call @cy20_0(%a, %d, %n67, %s, %e0)
+    ret %r68
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy20_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b71 = and %e0, 7
+    %g72 = icmp.eq %b71, 0
+    branch %g72, y69, z70
+y69:
+    %v73 = sub %s, %v
+    %b76 = and %e0, 3
+    %g77 = icmp.eq %b76, 0
+    branch %g77, y74, z75
+y74:
+    %v78 = and %v73, 2
+    %v79 = and %e0, %v78
+    %n80 = ashr %n, 2
+    %v81 = call @cy20_0(%a, %d, %n80, %v73, %e0)
+    %v82 = and %v79, 3
+    %n83 = sub %n, 3
+    %r84 = call @cy20_0(%a, %d, %n83, %s, %s)
+    ret %r84
+z75:
+    %v85 = sub %v73, 5
+    %v86 = sub %e0, 31
+    %v87 = add %v, 3
+    %n88 = sub %n, 1
+    %r89 = call @cy20_1(%a, %d, %n88, %e0, %v86)
+    ret %r89
+z70:
+    %b92 = and %v, 64
+    %g93 = icmp.eq %b92, 0
+    branch %g93, y90, z91
+y90:
+    %n94 = sub %n, 1
+    %r95 = call @cy20_0(%a, %d, %n94, %s, %e0)
+    ret %r95
+z91:
+    %v96 = and %e0, %v
+    %v97 = add %v96, %e0
+    %v98 = mul %v, %v96
+    %n99 = sub %n, 2
+    %r100 = call @cy20_1(%a, %d, %n99, %s, %v)
+    ret %r100
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy_20(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy20_0(%a, %d, %n, 1, 2)
+    ret %r
+}
+func @cy21_0(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = xor %s, %v
+    %n2 = sub %n, 2
+    %r3 = call @cy21_1(%a, %d, %n2, %v1)
+    ret %r3
+out:
+    ret %s
+}
+func @cy21_1(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v4 = and %s, %s
+    %b7 = and %s, 3
+    %g8 = icmp.eq %b7, 0
+    branch %g8, y5, z6
+y5:
+    %b11 = and %s, 64
+    %g12 = icmp.eq %b11, 0
+    branch %g12, y9, z10
+y9:
+    %v13 = xor %v, 1
+    %b16 = and %v, 1
+    %g17 = icmp.eq %b16, 0
+    branch %g17, y14, z15
+y14:
+    %p18 = ptrindex.i64 %d, %ix
+    store %p18, %v [align(8)]
+    %n19 = sub %n, 3
+    %r20 = call @cy21_2(%a, %d, %n19, %s)
+    ret %r20
+z15:
+    %v21 = add %s, 31
+    %v22 = or %v13, %s
+    %n23 = sub %n, 2
+    %r24 = call @cy21_2(%a, %d, %n23, %v22)
+    jump back(%r24)
+z10:
+    %v25 = or %v, 3
+    %v26 = sub %v4, %v
+    %b29 = and %v4, 64
+    %g30 = icmp.eq %b29, 0
+    branch %g30, y27, z28
+y27:
+    %v31 = or %v25, %v4
+    %v32 = add %v31, %v26
+    %n33 = sub %n, 2
+    %r34 = call @cy21_2(%a, %d, %n33, %s)
+    jump back(%r34)
+z28:
+    ret %s
+z6:
+    %v35 = and %s, 5
+    %b38 = and %s, 2
+    %g39 = icmp.eq %b38, 0
+    branch %g39, y36, z37
+y36:
+    %v40 = xor %v4, %v
+    %v41 = sub %v, 100
+    %b44 = and %v4, 3
+    %g45 = icmp.eq %b44, 0
+    branch %g45, y42, z43
+y42:
+    %v46 = or %v, %v4
+    %p47 = ptrindex.i64 %d, %ix
+    store %p47, %v4 [align(8)]
+    %n48 = sub %n, 3
+    %r49 = call @cy21_1(%a, %d, %n48, %s)
+    ret %r49
+z43:
+    %v50 = add %v4, 3
+    %v51 = or %v40, %v
+    %n52 = ashr %n, 2
+    %v53 = call @cy21_2(%a, %d, %n52, %v51)
+    %v54 = mul %v50, %v4
+    %n55 = sub %n, 1
+    %r56 = call @cy21_2(%a, %d, %n55, %s)
+    jump back(%r56)
+z37:
+    %v57 = sub %v35, %v35
+    %b60 = and %s, 1
+    %g61 = icmp.eq %b60, 0
+    branch %g61, y58, z59
+y58:
+    %v62 = xor %v35, 2
+    %v63 = mul %v57, 2
+    %v64 = xor %v62, 1
+    %n65 = sub %n, 1
+    %r66 = call @cy21_2(%a, %d, %n65, %s)
+    jump back(%r66)
+z59:
+    %v67 = sub %s, %v35
+    %v68 = or %v67, 1
+    %p69 = ptrindex.i64 %d, %ix
+    store %p69, %v67 [align(8)]
+    %n70 = sub %n, 1
+    %r71 = call @cy21_2(%a, %d, %n70, %v67)
+    jump back(%r71)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy21_2(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v72 = and %s, %s
+    %b75 = and %s, 1
+    %g76 = icmp.eq %b75, 0
+    branch %g76, y73, z74
+y73:
+    %v77 = and %v, %s
+    %v78 = mul %v, 3
+    %v79 = sub %v77, %v
+    %n80 = sub %n, 2
+    %r81 = call @cy21_1(%a, %d, %n80, %v78)
+    ret %r81
+z74:
+    %v82 = or %v72, %s
+    %v83 = xor %v82, %v72
+    %v84 = mul %v83, %v72
+    %v85 = mul %v, 31
+    %p86 = ptrindex.i64 %d, %ix
+    store %p86, %s [align(8)]
+    %n87 = sub %n, 2
+    %r88 = call @cy21_3(%a, %d, %n87, %s)
+    ret %r88
+out:
+    ret %s
+}
+func @cy21_3(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v89 = mul %s, 1
+    %b92 = and %v, 2
+    %g93 = icmp.eq %b92, 0
+    branch %g93, y90, z91
+y90:
+    %v94 = and %s, %v89
+    %v95 = mul %v, 1000003
+    %b98 = and %v, 64
+    %g99 = icmp.eq %b98, 0
+    branch %g99, y96, z97
+y96:
+    %v100 = and %s, %v89
+    %v101 = add %v89, 100
+    %n102 = sub %n, 2
+    %r103 = call @cy21_0(%a, %d, %n102, %v101)
+    jump back(%r103)
+z97:
+    %v104 = sub %v89, 1000003
+    %v105 = sub %v89, %v
+    %p106 = ptrindex.i64 %d, %ix
+    store %p106, %v [align(8)]
+    %n107 = sub %n, 1
+    %r108 = call @cy21_0(%a, %d, %n107, %s)
+    jump back(%r108)
+z91:
+    %v109 = add %v89, %s
+    %v110 = sub %s, 3
+    %b113 = and %v109, 64
+    %g114 = icmp.eq %b113, 0
+    branch %g114, y111, z112
+y111:
+    %v115 = mul %v109, %v
+    %v116 = and %v109, %v
+    %p117 = ptrindex.i64 %d, %ix
+    store %p117, %v115 [align(8)]
+    %n118 = ashr %n, 2
+    %v119 = call @cy21_3(%a, %d, %n118, %s)
+    %v120 = and %v110, 2
+    %n121 = sub %n, 1
+    %r122 = call @cy21_1(%a, %d, %n121, %s)
+    jump back(%r122)
+z112:
+    %v123 = sub %v110, 2
+    %v124 = or %v109, %s
+    %p125 = ptrindex.i64 %d, %ix
+    store %p125, %v [align(8)]
+    %n126 = ashr %n, 2
+    %v127 = call @cy21_2(%a, %d, %n126, %s)
+    %v128 = sub %v123, %v110
+    %n129 = sub %n, 1
+    %r130 = call @cy21_0(%a, %d, %n129, %v124)
+    jump back(%r130)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy_21(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy21_0(%a, %d, %n, 1)
+    ret %r
+}
+func @cy22_0(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v1 = xor %e0, %e0
+    %v2 = and %e0, %v1
+    %b5 = and %v2, 4
+    %g6 = icmp.eq %b5, 0
+    branch %g6, y3, z4
+y3:
+    %v7 = add %v1, %v
+    %p8 = ptrindex.i64 %d, %ix
+    store %p8, %v1 [align(8)]
+    %n9 = ashr %n, 2
+    %v10 = call @cy22_2(%a, %d, %n9, %s, %e0)
+    %v11 = mul %v10, %v7
+    %n12 = sub %n, 2
+    %r13 = call @cy22_1(%a, %d, %n12, %v11, %v11)
+    jump back(%r13)
+z4:
+    %v14 = add %v, 2
+    %v15 = or %v2, %s
+    %p16 = ptrindex.i64 %d, %ix
+    store %p16, %v14 [align(8)]
+    %n17 = sub %n, 1
+    %r18 = call @cy22_1(%a, %d, %n17, %v14, %e0)
+    jump back(%r18)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy22_1(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v19 = and %s, 2
+    %v20 = xor %s, 1
+    %b23 = and %s, 4
+    %g24 = icmp.eq %b23, 0
+    branch %g24, y21, z22
+y21:
+    %n25 = sub %n, 3
+    %r26 = call @cy22_2(%a, %d, %n25, %v19, %v19)
+    jump back(%r26)
+z22:
+    %v27 = or %v19, %v
+    %v28 = mul %v27, 1000003
+    %n29 = sub %n, 1
+    %r30 = call @cy22_2(%a, %d, %n29, %s, %e0)
+    jump back(%r30)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy22_2(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v31 = xor %s, 3
+    %b34 = and %s, 1
+    %g35 = icmp.eq %b34, 0
+    branch %g35, y32, z33
+y32:
+    %b38 = and %e0, 4
+    %g39 = icmp.eq %b38, 0
+    branch %g39, y36, z37
+y36:
+    %n40 = sub %n, 1
+    %r41 = call @cy22_3(%a, %d, %n40, %v31, %s)
+    jump back(%r41)
+z37:
+    %v42 = sub %v31, 2
+    %n43 = ashr %n, 2
+    %v44 = call @cy22_2(%a, %d, %n43, %v42, %e0)
+    %v45 = mul %e0, %s
+    %n46 = sub %n, 3
+    %r47 = call @cy22_3(%a, %d, %n46, %v42, %e0)
+    jump back(%r47)
+z33:
+    %v48 = or %v, %v31
+    %v49 = sub %v, 1000003
+    %b52 = and %e0, 7
+    %g53 = icmp.eq %b52, 0
+    branch %g53, y50, z51
+y50:
+    %v54 = and %v49, 100
+    %n55 = ashr %n, 2
+    %v56 = call @cy22_0(%a, %d, %n55, %s, %e0)
+    %v57 = add %s, %v48
+    %n58 = sub %n, 1
+    %r59 = call @cy22_3(%a, %d, %n58, %s, %v31)
+    jump back(%r59)
+z51:
+    %v60 = or %v, %v48
+    %v61 = xor %v60, 1
+    %n62 = ashr %n, 2
+    %v63 = call @cy22_3(%a, %d, %n62, %v60, %v61)
+    %v64 = xor %v63, 1
+    %n65 = sub %n, 1
+    %r66 = call @cy22_3(%a, %d, %n65, %s, %v63)
+    jump back(%r66)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy22_3(%a: ptr, %d: ptr, %n: isize, %s: i64, %e0: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v67 = mul %v, %s
+    %b70 = and %v67, 2
+    %g71 = icmp.eq %b70, 0
+    branch %g71, y68, z69
+y68:
+    %v72 = sub %e0, %v
+    %v73 = xor %s, %v
+    %v74 = sub %v, %e0
+    %n75 = sub %n, 3
+    %r76 = call @cy22_2(%a, %d, %n75, %s, %e0)
+    jump back(%r76)
+z69:
+    %v77 = mul %e0, %v
+    %v78 = or %v, 1000003
+    %n79 = ashr %n, 2
+    %v80 = call @cy22_1(%a, %d, %n79, %v77, %e0)
+    %v81 = sub %e0, %v78
+    %n82 = sub %n, 2
+    %r83 = call @cy22_0(%a, %d, %n82, %e0, %e0)
+    jump back(%r83)
+back(%rr: i64):
+    ret %rr
+out:
+    %z0 = add %s, %e0
+    ret %z0
+}
+func @cy_22(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy22_0(%a, %d, %n, 1, 2)
+    ret %r
+}
+func @cy23_0(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %b3 = and %s, 64
+    %g4 = icmp.eq %b3, 0
+    branch %g4, y1, z2
+y1:
+    %b7 = and %s, 2
+    %g8 = icmp.eq %b7, 0
+    branch %g8, y5, z6
+y5:
+    %v9 = add %s, %s
+    %v10 = add %s, %v9
+    %p11 = ptrindex.i64 %d, %ix
+    store %p11, %v10 [align(8)]
+    %n12 = sub %n, 3
+    %r13 = call @cy23_1(%a, %d, %n12, %v10)
+    ret %r13
+z6:
+    %v14 = and %v, 5
+    %v15 = sub %v, 1000003
+    %v16 = mul %v, 1
+    %n17 = sub %n, 1
+    %r18 = call @cy23_1(%a, %d, %n17, %s)
+    ret %r18
+z2:
+    %v19 = or %s, %v
+    %b22 = and %s, 1
+    %g23 = icmp.eq %b22, 0
+    branch %g23, y20, z21
+y20:
+    %n24 = sub %n, 1
+    %r25 = call @cy23_1(%a, %d, %n24, %v19)
+    ret %r25
+z21:
+    %v26 = sub %s, %v19
+    %v27 = add %v, %v26
+    %v28 = or %v27, %v
+    %n29 = ashr %n, 2
+    %v30 = call @cy23_3(%a, %d, %n29, %s)
+    %v31 = xor %v19, 3
+    %n32 = sub %n, 1
+    %r33 = call @cy23_0(%a, %d, %n32, %s)
+    ret %r33
+out:
+    ret %s
+}
+func @cy23_1(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v34 = or %s, %s
+    %v35 = sub %s, %v
+    %n36 = sub %n, 3
+    %r37 = call @cy23_0(%a, %d, %n36, %v)
+    jump back(%r37)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy23_2(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %b40 = and %v, 128
+    %g41 = icmp.eq %b40, 0
+    branch %g41, y38, z39
+y38:
+    %b44 = and %v, 1
+    %g45 = icmp.eq %b44, 0
+    branch %g45, y42, z43
+y42:
+    %v46 = add %s, %v
+    %n47 = sub %n, 2
+    %r48 = call @cy23_4(%a, %d, %n47, %s)
+    ret %r48
+z43:
+    %v49 = mul %v, 31
+    %v50 = or %v49, 5
+    %n51 = ashr %n, 2
+    %v52 = call @cy23_4(%a, %d, %n51, %v50)
+    %v53 = sub %v49, 100
+    %n54 = sub %n, 3
+    %r55 = call @cy23_3(%a, %d, %n54, %v52)
+    ret %r55
+z39:
+    %v56 = sub %v, %s
+    %b59 = and %v, 128
+    %g60 = icmp.eq %b59, 0
+    branch %g60, y57, z58
+y57:
+    %v61 = or %v, 1
+    %v62 = and %v61, %v
+    %n63 = sub %n, 1
+    %r64 = call @cy23_2(%a, %d, %n63, %s)
+    ret %r64
+z58:
+    %v65 = or %s, 3
+    %p66 = ptrindex.i64 %d, %ix
+    store %p66, %v [align(8)]
+    ret %v56
+out:
+    ret %s
+}
+func @cy23_3(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i64 %a, %ix
+    %w0 = load.i64 %pv [align(8)]
+    %v = add %w0, 0
+    %v67 = sub %s, 5
+    %v68 = add %v, 100
+    %b71 = and %v, 1
+    %g72 = icmp.eq %b71, 0
+    branch %g72, y69, z70
+y69:
+    %v73 = and %v, 5
+    %v74 = sub %v, 5
+    %b77 = and %v74, 1
+    %g78 = icmp.eq %b77, 0
+    branch %g78, y75, z76
+y75:
+    %v79 = sub %v67, %v73
+    %b82 = and %v, 2
+    %g83 = icmp.eq %b82, 0
+    branch %g83, y80, z81
+y80:
+    %v84 = xor %v68, 1
+    %v85 = sub %v68, 2
+    %v86 = or %v85, %v68
+    %v87 = xor %v68, %v84
+    %p88 = ptrindex.i64 %d, %ix
+    store %p88, %v74 [align(8)]
+    %n89 = sub %n, 1
+    %r90 = call @cy23_4(%a, %d, %n89, %s)
+    ret %r90
+z81:
+    %v91 = and %v67, %v73
+    %v92 = and %v79, 100
+    %v93 = and %v68, 2
+    %v94 = mul %v92, %v68
+    %p95 = ptrindex.i64 %d, %ix
+    store %p95, %v93 [align(8)]
+    %n96 = ashr %n, 2
+    %v97 = call @cy23_2(%a, %d, %n96, %v68)
+    %v98 = add %s, 100
+    %n99 = sub %n, 1
+    %r100 = call @cy23_4(%a, %d, %n99, %v98)
+    ret %r100
+z76:
+    %v101 = sub %v68, %s
+    %b104 = and %v, 64
+    %g105 = icmp.eq %b104, 0
+    branch %g105, y102, z103
+y102:
+    %v106 = or %v73, %v
+    %v107 = mul %s, %s
+    %n108 = sub %n, 2
+    %r109 = call @cy23_4(%a, %d, %n108, %v101)
+    ret %r109
+z103:
+    %v110 = mul %v68, 1
+    %v111 = or %v68, %v67
+    %p112 = ptrindex.i64 %d, %ix
+    store %p112, %s [align(8)]
+    %n113 = sub %n, 3
+    %r114 = call @cy23_4(%a, %d, %n113, %s)
+    ret %r114
+z70:
+    %b117 = and %v68, 4
+    %g118 = icmp.eq %b117, 0
+    branch %g118, y115, z116
+y115:
+    %v119 = or %v68, %v68
+    %v120 = sub %v68, 5
+    %b123 = and %v120, 7
+    %g124 = icmp.eq %b123, 0
+    branch %g124, y121, z122
+y121:
+    %v125 = add %v, 100
+    %v126 = add %v67, 100
+    %p127 = ptrindex.i64 %d, %ix
+    store %p127, %v126 [align(8)]
+    %n128 = sub %n, 1
+    %r129 = call @cy23_4(%a, %d, %n128, %v68)
+    ret %r129
+z122:
+    %v130 = mul %v119, %v67
+    %v131 = sub %s, %v120
+    %n132 = ashr %n, 2
+    %v133 = call @cy23_2(%a, %d, %n132, %v131)
+    %v134 = or %s, %v67
+    %n135 = sub %n, 1
+    %r136 = call @cy23_3(%a, %d, %n135, %v131)
+    ret %r136
+z116:
+    %v137 = and %s, 31
+    %b140 = and %s, 4
+    %g141 = icmp.eq %b140, 0
+    branch %g141, y138, z139
+y138:
+    %v142 = add %v, %v67
+    %v143 = or %v67, %v67
+    %p144 = ptrindex.i64 %d, %ix
+    store %p144, %v [align(8)]
+    %n145 = sub %n, 1
+    %r146 = call @cy23_4(%a, %d, %n145, %v137)
+    ret %r146
+z139:
+    %v147 = sub %v68, 5
+    %v148 = and %s, %v68
+    %v149 = or %v137, %s
+    %n150 = sub %n, 3
+    %r151 = call @cy23_4(%a, %d, %n150, %s)
+    ret %r151
+out:
+    ret %s
+}
+func @cy23_4(%a: ptr, %d: ptr, %n: isize, %s: i64) -> i64 {
+entry:
+    %c = icmp.sgt %n, 0
+    branch %c, go, out
+go:
+    %ix = and %n, 63
+    %pv = ptrindex.i8 %a, %ix
+    %w0 = load.i8 %pv [align(1)]
+    %v = zext.i64 %w0
+    %v152 = sub %s, 5
+    %v153 = xor %s, 5
+    %v154 = mul %v, 1000003
+    %n155 = sub %n, 3
+    %r156 = call @cy23_2(%a, %d, %n155, %v154)
+    jump back(%r156)
+back(%rr: i64):
+    ret %rr
+out:
+    ret %s
+}
+func @cy_23(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %r = call @cy23_0(%a, %d, %n, 1)
+    ret %r
+}

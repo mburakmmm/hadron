@@ -4,11 +4,18 @@
 //! slot) across that call. When `%n` is live at that use anyway, computing `%m` right before the use
 //! removes one live value and adds none. Only wrapping add/sub and bitwise operations move: they
 //! have no effects and cannot trap, so their order against the call is not observable.
+//!
+//! `returnAtCalls`: a call whose result only travels to a shared return gets a return of its own.
+//! It is then a call in tail position for `tail_call.zig`, and no value lives across it: a cycle of
+//! three or more functions runs in constant stack also when a call leaves from inside a loop.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
 const opcodes = @import("../hir/opcodes.zig");
 const module_mod = @import("../hir/module.zig");
 const use_def_mod = @import("use_def.zig");
+const recursion_mod = @import("recursion.zig");
+const cfg_mod = @import("cfg.zig");
+const cfg_simplify_mod = @import("cfg_simplify.zig");
 
 fn cheap(op: opcodes.Opcode) bool {
     return switch (op) {
@@ -22,6 +29,44 @@ fn isCall(op: ?opcodes.Opcode) bool {
 }
 
 const Sunk = struct { inst: ids.InstId, before: u32 };
+
+/// `r = call ..; jump X(r)` with `X(p): ret p` becomes `r = call ..; ret r`. Returns the number of
+/// jumps replaced; a shared return without another entry is deleted.
+pub fn returnAtCalls(allocator: std.mem.Allocator, scratch: std.mem.Allocator, func: *module_mod.Function) error{OutOfMemory}!u32 {
+    var changed: u32 = 0;
+    for (func.block_order.items) |bid| {
+        const blk = &func.blocks.items[bid.toIndex().?];
+        if (!blk.alive) continue;
+        var term: ?ids.InstId = null;
+        var k = blk.insts.items.len;
+        const call = while (k > 0) {
+            k -= 1;
+            const iid = blk.insts.items[k];
+            if (!func.insts.items[iid.toIndex().?].alive) continue;
+            if (term != null) break iid;
+            term = iid;
+        } else continue;
+        const inst = &func.insts.items[term.?.toIndex().?];
+        if (opcodes.fromId(inst.opcode) != .jump or !isCall(opcodes.fromId(func.insts.items[call.toIndex().?].opcode))) continue;
+        const results = func.instResults(call) orelse &.{};
+        if (!recursion_mod.returnsValues(func, term.?, results)) continue;
+        try func.operand_pool.ensureUnusedCapacity(allocator, results.len);
+        const start: u32 = @intCast(func.operand_pool.items.len);
+        // `results` lies in another list than the one that grows.
+        func.operand_pool.appendSliceAssumeCapacity(results);
+        inst.opcode = opcodes.info(.ret).id;
+        inst.uses_rich_operands = false;
+        inst.operands = if (results.len == 0) .empty else .{ .start = start, .len = @intCast(results.len) };
+        func.inst_extras.items[term.?.toIndex().?] = .none;
+        changed += 1;
+    }
+    if (changed > 0) {
+        var cfg = try cfg_mod.CfgAnalysis.compute(scratch, func);
+        defer cfg.deinit(scratch);
+        _ = cfg_simplify_mod.removeUnreachable(func, &cfg);
+    }
+    return changed;
+}
 
 /// Returns the number of moved instructions. Block contents are reordered; nothing is created.
 pub fn run(allocator: std.mem.Allocator, func: *module_mod.Function) error{OutOfMemory}!u32 {
@@ -178,4 +223,79 @@ test "P6.R3 call_sink: moves an operation behind a call only when its operands l
     var after = try interp.runFunction(alloc, &mod, "f", &args, .{});
     defer after.deinit();
     try std.testing.expectEqual(before.status.returned[0].i64_val, after.status.returned[0].i64_val);
+}
+
+test "P6.R3 returnAtCalls: a call that only feeds a shared return gets its own" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @g(%a: i64) -> i64 {
+        \\entry:
+        \\    %r = mul %a, 3
+        \\    ret %r
+        \\}
+        \\func @f(%x: i64) -> i64 {
+        \\entry:
+        \\    %c = icmp.sgt %x, 0
+        \\    branch %c, a, b
+        \\a:
+        \\    %r = call @g(%x)
+        \\    jump back(%r)
+        \\b:
+        \\    %q = call @g(%x)
+        \\    %q1 = add %q, 1
+        \\    jump back(%q1)
+        \\back(%v: i64):
+        \\    ret %v
+        \\}
+        \\func @h(%x: i64) -> i64 {
+        \\entry:
+        \\    %c = icmp.sgt %x, 0
+        \\    branch %c, a, b
+        \\a:
+        \\    %r = call @g(%x)
+        \\    jump back(%r)
+        \\b:
+        \\    %q = call @f(%x)
+        \\    jump back(%q)
+        \\back(%v: i64):
+        \\    ret %v
+        \\}
+        \\func @other(%x: i64) -> i64 {
+        \\entry:
+        \\    %r = call @g(%x)
+        \\    jump back(%x)
+        \\back(%v: i64):
+        \\    ret %v
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    // f: the addition stays between. h: both, so nothing reaches `back`. other: returns another value.
+    for ([_]u32{ 0, 1, 2, 0 }, mod.functions.items) |want, *f| {
+        try std.testing.expectEqual(want, try returnAtCalls(alloc, alloc, f));
+        try std.testing.expectEqual(@as(u32, 0), try returnAtCalls(alloc, alloc, f));
+    }
+    try std.testing.expect(mod.functions.items[1].blocks.items[3].alive);
+    try std.testing.expect(!mod.functions.items[2].blocks.items[3].alive);
+    _ = mod.bumpRevision();
+    try verifier.verify(&mod, &diags, .{});
+    for ([_]u64{ 5, @bitCast(@as(i64, -5)) }, [_]u64{ 15, @bitCast(@as(i64, -14)) }) |x, want| {
+        for ([_][]const u8{ "f", "h" }) |name| {
+            var out = try interp.runFunction(alloc, &mod, name, &.{.{ .i64_val = x }}, .{});
+            defer out.deinit();
+            try std.testing.expectEqual(want, out.status.returned[0].i64_val);
+        }
+    }
 }

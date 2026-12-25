@@ -115,6 +115,14 @@ pub const CallSite = struct {
     is_call: bool = true,
 };
 
+/// The registers destroyed by calls inside the hull of a value, but in holes of its
+/// live range.
+const HoleClobber = struct {
+    vreg_idx: u32,
+    mask: u32 = 0,
+    keep: bool = false,
+};
+
 pub const EntryFixedUse = struct {
     pos: u32,
     bank: Bank,
@@ -1319,6 +1327,8 @@ pub fn allocateWithRegs(
         segs_flat = flat;
     }
 
+    var holes: std.ArrayList(HoleClobber) = .empty;
+    defer holes.deinit(allocator);
     for (intervals) |*iv| {
         if (!iv.has_range) continue;
         const len: u64 = @max(@as(u64, 1), iv.end - iv.start + 1);
@@ -1333,8 +1343,20 @@ pub fn allocateWithRegs(
             const mid = c_lo + (c_hi - c_lo) / 2;
             if (calls.items[mid].pos < iv.start) c_lo = mid + 1 else c_hi = mid;
         }
+        var seg: usize = 0;
+        var hole: HoleClobber = .{ .vreg_idx = iv.vreg_idx };
         for (calls.items[c_lo..]) |c| {
             if (c.pos >= iv.end) break;
+            // P6.R3: a call in a hole of the live range (it ends another path, such as a call in tail
+            // position) finds nothing of this value to destroy. A segment that starts at the call
+            // counts: the value may enter the block there.
+            if (c.is_call and iv.segs.len > 0) {
+                while (iv.segs[seg][1] <= c.pos) seg += 1; // the last segment ends at `iv.end` > c.pos
+                if (iv.segs[seg][0] > c.pos) {
+                    hole.mask |= if (bank == .gpr) c.clobber_gpr_mask else if (iv.class == .vec128 or iv.class == .vec256) 0xffff_ffff else c.clobber_fp_mask;
+                    continue;
+                }
+            }
             // Non-call clobbers (fixed-register instructions) also exclude the instruction's own
             // early-clobber results; inputs whose last use is the instruction may still sit there.
             if (!c.is_call and iv.start <= c.pos and iv.end > c.pos) {
@@ -1353,6 +1375,7 @@ pub fn allocateWithRegs(
                     c.clobber_fp_mask;
             }
         }
+        if (hole.mask != 0) try holes.append(allocator, hole);
         // Prevent any interval allocated before a pending entry-ABI physical register read from clobbering it.
         for (entry_fixed_uses.items) |efu| {
             if (efu.bank == bank and iv.start < efu.pos) {
@@ -1360,6 +1383,23 @@ pub fn allocateWithRegs(
             }
         }
     }
+
+    // Move/tie affinity is bank-independent: built once per function, shared by both banks.
+    var aff = try Affinity.build(allocator, mfunc, intervals.len);
+    defer aff.deinit(allocator);
+    // A value whose copies do live across such a call stays out of its registers as well: in
+    // different registers the copy would remain, often on the back edge of a loop.
+    for (holes.items) |*h| {
+        const bank = bankOf(intervals[h.vreg_idx].class);
+        h.keep = for (aff.of(h.vreg_idx)) |other| {
+            const o = &intervals[other];
+            if (o.has_range and bankOf(o.class) == bank and (o.clobber_mask & h.mask) != 0) break true;
+        } else false;
+    }
+    for (holes.items) |h| if (h.keep) {
+        intervals[h.vreg_idx].clobber_mask |= h.mask;
+        intervals[h.vreg_idx].crosses_call = true;
+    };
 
     // P6.R3: values in front of a delayed prologue stay out of the registers it saves.
     for (mfunc.early_vregs.items) |v| {
@@ -1390,9 +1430,6 @@ pub fn allocateWithRegs(
     }
     const rt_ptr: ?*const remat.RematTable = if (remat_table) |*rt| rt else null;
 
-    // Move/tie affinity is bank-independent: built once per function, shared by both banks.
-    var aff = try Affinity.build(allocator, mfunc, intervals.len);
-    defer aff.deinit(allocator);
     switch (strategy) {
         .linear_scan => {
             try scanBank(allocator, &ri, mfunc, intervals, .gpr, locs, &res, &aff);
@@ -2833,4 +2870,39 @@ test "M05P/P2.4 bitmask pickFreeReg respects clobber_mask, fixed_hint, aff, and 
     };
     const r_unclob = pickFreeReg(&ri, .gpr, &iv_clob, 0, &aff, &locs).?;
     try std.testing.expect(r_unclob != 7);
+}
+
+test "P6.R3 regalloc: a call in a hole of the live range does not count, one at the start of a segment does" {
+    const alloc = std.testing.allocator;
+    const reg = struct {
+        fn op(v: mir.VReg, role: mir.OperandRole) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = role, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    }.op;
+    const to = struct {
+        fn op(b: mir.MBlockId) mir.MOperand {
+            return .{ .kind = .{ .block = b }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    }.op;
+    // b0 defines v; b1 ends with a call and does not know v; b2 uses v, behind a call of its own or not.
+    for ([_]bool{ false, true }) |call_in_b2| {
+        var mf = mir.MFunction.init(alloc, .invalid);
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const b1 = try mf.createBlock();
+        const b2 = try mf.createBlock();
+        const v = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 1 }, &.{reg(v, .def)});
+        _ = try mf.appendInst(b0, .{ .op = .branch_cond, .is_terminator = true }, &.{ reg(v, .use), to(b1), to(b2) });
+        try mf.addEdge(b0, b1, &.{});
+        try mf.addEdge(b0, b2, &.{});
+        const call: mir.MInst = .{ .op = .call, .is_call = true, .clobber_gpr_mask = 0x0fff };
+        _ = try mf.appendInst(b1, call, &.{});
+        _ = try mf.appendInst(b1, .{ .op = .ret, .is_terminator = true }, &.{});
+        if (call_in_b2) _ = try mf.appendInst(b2, call, &.{});
+        _ = try mf.appendInst(b2, .{ .op = .target_op, .target_opcode = 1 }, &.{reg(v, .use)});
+        _ = try mf.appendInst(b2, .{ .op = .ret, .is_terminator = true }, &.{});
+        const res = try allocateWithStrategy(alloc, target_mod.Target.x86_64_linux, &mf, .priority_backtracking);
+        try std.testing.expectEqual(call_in_b2, res.used_callee_saved_gpr_mask != 0 or res.spill_slot_count > 0);
+    }
 }

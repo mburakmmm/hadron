@@ -584,7 +584,7 @@ pub fn runProfiled(
         var moved: u32 = 0;
         for (mod.functions.items, 0..) |*func, f_idx| {
             if (func.is_declaration) continue;
-            const n = try call_sink_mod.run(allocator, func);
+            const n = try call_sink_mod.returnAtCalls(mod.ctx.allocator, allocator, func) + try call_sink_mod.run(allocator, func);
             if (n > 0) changed[f_idx] = true;
             moved += n;
         }
