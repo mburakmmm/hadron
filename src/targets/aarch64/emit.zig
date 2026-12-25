@@ -2,6 +2,7 @@ const std = @import("std");
 const module_mod = @import("../../hir/module.zig");
 const mir = @import("../../mir/mir.zig");
 const switch_lower = @import("../../mir/switch_lower.zig");
+const shrink_wrap = @import("../../mir/shrink_wrap.zig");
 const image = @import("../../object/image.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
@@ -2444,7 +2445,9 @@ pub fn emitFunction(
     var sym_fixups: std.ArrayList(SymFixup) = .empty;
     errdefer sym_fixups.deinit(allocator);
 
-    try frame.emitPrologue(&cb, layout);
+    const early = try shrink_wrap.check(allocator, mfunc, ~abi.caller_saved_gpr_mask | 1 << 30, ~abi.caller_saved_fp_mask, @intCast(@backingInt(selector.AArch64Op.load_in_stack)));
+    defer if (early) |e| allocator.free(e);
+    if (early == null) try frame.emitPrologue(&cb, layout);
 
     // P6.R9: the `adr` of the last `switch_target`, and the jump table entries to fill in.
     var table_adr: u32 = 0;
@@ -2465,6 +2468,8 @@ pub fn emitFunction(
             while (pad >= 4) : (pad -= 4) _ = try cb.emit(encoder.nop_word);
         }
         block_offsets[b_idx] = cb.currentOffset();
+        const framed = early == null or !early.?[b_idx];
+        if (early != null and mir.MBlockId.eql(bid, mfunc.prologue_at.?)) try frame.emitPrologue(&cb, layout);
 
         const next_blk_id: ?mir.MBlockId = if (order_idx + 1 < mfunc.block_order.items.len)
             mfunc.block_order.items[order_idx + 1]
@@ -2622,7 +2627,20 @@ pub fn emitFunction(
                     }
                     try emitTwoWay(&cb, allocator, fix, ops[0].kind.block, ops[1].kind.block, next_blk_id);
                 },
-                .call => {
+                .call => if (inst.is_terminator) {
+                    // P6.R3 sibling call: the epilogue leaves the arguments and an indirect callee alone.
+                    if (framed) try frame.emitEpilogue(&cb, layout);
+                    if (ops[0].kind == .reg) {
+                        _ = try cb.emit(try encoder.br(ops[0].kind.reg.preg));
+                    } else {
+                        const off = try cb.emit(try encoder.b(0));
+                        try sym_fixups.append(allocator, .{
+                            .offset = off,
+                            .kind = .aarch64_branch26,
+                            .symbol_name = mod.symbols.resolve(ops[0].kind.symbol) orelse return error.InvalidOperand,
+                        });
+                    }
+                } else {
                     if (inst.target_opcode != 0) {
                         const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
                         const helper_name: []const u8 = switch (aop) {
@@ -2652,7 +2670,7 @@ pub fn emitFunction(
                     }
                 },
                 .ret => {
-                    try frame.emitEpilogue(&cb, layout);
+                    if (framed) try frame.emitEpilogue(&cb, layout);
                     _ = try cb.emit(try encoder.ret(abi.PReg.lr_reg));
                 },
                 .trap => {

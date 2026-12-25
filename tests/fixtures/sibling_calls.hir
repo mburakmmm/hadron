@@ -1,0 +1,151 @@
+; P6.R3: calls whose result is returned at once.
+hir 0.1
+module @sibling_calls
+
+extern func @c_mix(%a: i64, %b: i64, %c: f64) -> i64 [cc(c)]
+extern func @c_note(%a: i64) -> void [cc(c)]
+extern func @c_low(%a: i64) -> i8 [signext] [cc(c)]
+extern func @c_read(%p: ptr, %n: i64) -> i64 [cc(c)]
+extern func @c_nine(%a: i64, %b: i64, %c: i64, %d: i64, %e: i64, %f: i64, %g: i64, %h: i64, %i: i64, %j: i64) -> i64 [cc(c)]
+
+; Three states of a machine, each in a function of its own.
+func @s_a(%n: i64, %acc: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, more
+out:
+    ret %acc
+more:
+    %m = sub %n, 1
+    %x = mul %acc, %k
+    %y = add %x, %n
+    %odd = and %y, 1
+    %c = icmp.eq %odd, 0
+    branch %c, tb, tc
+tb:
+    %r = call @s_b(%m, %y, %k)
+    ret %r
+tc:
+    %q = call @s_c(%y, %k, %m)
+    ret %q
+}
+func @s_b(%n: i64, %acc: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, more
+out:
+    %e = xor %acc, 85
+    ret %e
+more:
+    %m = sub %n, 1
+    %x = xor %acc, %n
+    %r = call @s_c(%x, %k, %m)
+    ret %r
+}
+func @s_c(%acc: i64, %k: i64, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, more
+out:
+    ret %k
+more:
+    %m = sub %n, 1
+    %x = rotl %acc, 7
+    %k1 = add %k, 2
+    %r = call @s_a(%m, %x, %k1)
+    ret %r
+}
+; Through a pointer the caller got, and one it loads from a table.
+func @by_ptr(%f: fnptr<(i64, i64)->i64, c>, %a: i64, %b: i64) -> i64 [cc(c), export] {
+entry:
+    %s = add %a, %b
+    %r = call.indirect %f(%s, %a)
+    ret %r
+}
+; Values live across the first call: saved registers must be back before the jump.
+func @saved(%f: fnptr<(i64, i64)->i64, c>, %a: i64, %b: i64, %c: i64, %d: i64) -> i64 [cc(c), export] {
+entry:
+    %r0 = call.indirect %f(%a, %b)
+    %r1 = call.indirect %f(%c, %r0)
+    %r2 = call.indirect %f(%d, %r1)
+    %x0 = xor %a, %r0
+    %x1 = add %b, %r1
+    %x2 = mul %x0, %x1
+    %x3 = sub %c, %d
+    %x4 = add %x2, %x3
+    %r = call.indirect %f(%x4, %r2)
+    ret %r
+}
+func @to_c(%a: i64, %b: i64, %x: f64) -> i64 [cc(c), export] {
+entry:
+    %y = fadd %x, %x
+    %r = call @c_mix(%b, %a, %y)
+    ret %r
+}
+func @no_result(%a: i64) -> void [cc(c), export] {
+entry:
+    %b = mul %a, 3
+    call @c_note(%b)
+    ret
+}
+; Not sibling calls: the narrow result is extended first, ten arguments need the stack, and the callee
+; reads the frame.
+func @narrow(%a: i64) -> i8 [signext] [cc(c), export] {
+entry:
+    %r = call @c_low(%a)
+    ret %r
+}
+func @wide_args(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %b = add %a, 1
+    %r = call @c_nine(%a, %b, %a, %b, %a, %b, %a, %b, %a, %b)
+    ret %r
+}
+func @own_frame(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %p = stackalloc.i64 4 [align(16)]
+    %q = ptrindex.i64 %p, 3
+    store %p, %a [align(8)]
+    store %q, %a [align(8)]
+    %p1 = ptrindex.i64 %p, 1
+    %p2 = ptrindex.i64 %p, 2
+    %c5 = const.i64 5
+    %c6 = const.i64 6
+    store %p1, %c5 [align(8)]
+    store %p2, %c6 [align(8)]
+    %r = call @c_read(%p, 4)
+    ret %r
+}
+; The result is not what is returned.
+func @other_value(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %r = call @c_mix(%a, %a, 1.0)
+    ret %a
+}
+; Floating-point results.
+func @f_even(%n: i64, %x: f64) -> f64 [cc(c), export] {
+entry:
+    %z = icmp.eq %n, 0
+    branch %z, out, more
+out:
+    ret %x
+more:
+    %m = sub %n, 1
+    %y = fmul %x, 0.5
+    %r = call @f_odd(%m, %n, %y)
+    ret %r
+}
+func @f_odd(%n: i64, %w: i64, %x: f64) -> f64 [cc(c), export] {
+entry:
+    %z = icmp.eq %n, 0
+    branch %z, out, more
+out:
+    ret %x
+more:
+    %m = sub %n, 1
+    %t = and %w, 15
+    %u = sitofp.f64 %t
+    %y = fadd %x, %u
+    %r = call @f_even(%m, %y)
+    ret %r
+}

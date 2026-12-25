@@ -11,6 +11,7 @@ const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
 const mir = @import("../../mir/mir.zig");
 const switch_lower = @import("../../mir/switch_lower.zig");
+const shrink_wrap = @import("../../mir/shrink_wrap.zig");
 const RegInfo = @import("../../mir/reginfo.zig").RegInfo;
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
@@ -2254,6 +2255,48 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
     }
 }
 
+/// Saves the caller's registers and makes the frame.
+fn emitPrologue(xb: *encoder.X64Buffer, fr: Frame, win: bool) !void {
+    try xb.pushGpr(.rbp);
+    try xb.movGpr(.w64, .rbp, .rsp);
+    for (fr.saved_gprs[0..fr.n_saved_gprs]) |r| try xb.pushGpr(r);
+    if (fr.sub_bytes > 0) {
+        if (win and fr.sub_bytes >= 4096) {
+            // Win64 guard pages must be touched in order.
+            const pages = fr.sub_bytes / 4096;
+            const rem = fr.sub_bytes % 4096;
+            try xb.movImm32(.r10, pages);
+            const probe = xb.currentOffset();
+            try xb.subImm32(.w64, .rsp, 4096);
+            try xb.storeGpr(.b32, .rsp, 0, .rax);
+            try xb.subImm32(.w32, .r10, 1);
+            const back = try xb.jccRel32LocalPlaceholder(.ne);
+            xb.patchRel32At(back, probe);
+            if (rem > 0) try xb.subImm32(.w64, .rsp, @intCast(rem));
+        } else {
+            try xb.subImm32(.w64, .rsp, @intCast(fr.sub_bytes));
+        }
+    }
+    for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| {
+        try xb.movdquStore(.rbp, fr.xmm_save_off + @as(i32, @intCast(16 * k)), @fromBackingInt(@intCast(@as(u4, @intCast(x)))));
+    }
+}
+
+/// Restores the caller's registers and stack pointer.
+fn emitEpilogue(xb: *encoder.X64Buffer, fr: Frame, uses_ymm: bool) !void {
+    if (uses_ymm) try xb.vzeroupper();
+    for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| {
+        try xb.movdquLoad(@fromBackingInt(@intCast(@as(u4, @intCast(x)))), .rbp, fr.xmm_save_off + @as(i32, @intCast(16 * k)));
+    }
+    // P6.R3: the frame size is constant, so rsp is adjusted from itself. Taking it from
+    // rbp, which a callee has just popped from memory, made every return wait for
+    // that load (`tak` on an i5-12450H: 394 -> 270 us).
+    if (fr.sub_bytes > 0) try xb.addImm32(.w64, .rsp, @intCast(fr.sub_bytes));
+    var k: u32 = fr.n_saved_gprs;
+    while (k > 0) : (k -= 1) try xb.popGpr(fr.saved_gprs[k - 1]);
+    try xb.popGpr(.rbp);
+}
+
 pub fn emitFunction(
     allocator: std.mem.Allocator,
     target: target_mod.Target,
@@ -2311,30 +2354,9 @@ pub fn emitFunction(
     errdefer xb.deinit();
     xb.vex128 = vex128;
 
-    // Prologue.
-    try xb.pushGpr(.rbp);
-    try xb.movGpr(.w64, .rbp, .rsp);
-    for (fr.saved_gprs[0..fr.n_saved_gprs]) |r| try xb.pushGpr(r);
-    if (fr.sub_bytes > 0) {
-        if (win and fr.sub_bytes >= 4096) {
-            // Win64 guard pages must be touched in order.
-            const pages = fr.sub_bytes / 4096;
-            const rem = fr.sub_bytes % 4096;
-            try xb.movImm32(.r10, pages);
-            const probe = xb.currentOffset();
-            try xb.subImm32(.w64, .rsp, 4096);
-            try xb.storeGpr(.b32, .rsp, 0, .rax);
-            try xb.subImm32(.w32, .r10, 1);
-            const back = try xb.jccRel32LocalPlaceholder(.ne);
-            xb.patchRel32At(back, probe);
-            if (rem > 0) try xb.subImm32(.w64, .rsp, @intCast(rem));
-        } else {
-            try xb.subImm32(.w64, .rsp, @intCast(fr.sub_bytes));
-        }
-    }
-    for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| {
-        try xb.movdquStore(.rbp, fr.xmm_save_off + @as(i32, @intCast(16 * k)), @fromBackingInt(@intCast(@as(u4, @intCast(x)))));
-    }
+    const early = try shrink_wrap.check(allocator, mf, ri.callee_gpr, ri.callee_fp, @intCast(@backingInt(isel.X86Op.load_in_stack)));
+    defer if (early) |e| allocator.free(e);
+    if (early == null) try emitPrologue(&xb, fr, win);
 
     const block_offsets = try allocator.alloc(u32, mf.blocks.items.len);
     defer allocator.free(block_offsets);
@@ -2356,6 +2378,8 @@ pub fn emitFunction(
         // M05P/P3.7: loop headers start on `loop_align` (the function starts on a multiple).
         if (loop_heads.len > 0 and loop_heads[b_idx]) try xb.nopPad(calign.loopPadding(xb.currentOffset()));
         block_offsets[b_idx] = xb.currentOffset();
+        const framed = early == null or !early.?[b_idx];
+        if (early != null and mir.MBlockId.eql(bid, mf.prologue_at.?)) try emitPrologue(&xb, fr, win);
         const next: ?u32 = if (pos + 1 < order.len) @intCast(order[pos + 1].toIndex().?) else null;
         for (mf.blocks.items[b_idx].insts.items) |iid| {
             const inst = mf.insts.items[iid.toIndex().?];
@@ -2449,21 +2473,19 @@ pub fn emitFunction(
                     }
                 },
                 .ret => {
-                    if (uses_ymm) try xb.vzeroupper();
-                    for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| {
-                        try xb.movdquLoad(@fromBackingInt(@intCast(@as(u4, @intCast(x)))), .rbp, fr.xmm_save_off + @as(i32, @intCast(16 * k)));
-                    }
-                    // P6.R3: the frame size is constant, so rsp is adjusted from itself. Taking it from
-                    // rbp, which a callee has just popped from memory, made every return wait for
-                    // that load (`tak` on an i5-12450H: 394 -> 270 us).
-                    if (fr.sub_bytes > 0) try xb.addImm32(.w64, .rsp, @intCast(fr.sub_bytes));
-                    var k: u32 = fr.n_saved_gprs;
-                    while (k > 0) : (k -= 1) try xb.popGpr(fr.saved_gprs[k - 1]);
-                    try xb.popGpr(.rbp);
+                    if (framed) try emitEpilogue(&xb, fr, uses_ymm);
                     try xb.ret();
                 },
-                .trap => try xb.ud2(),
-                .call => {
+                .call => if (inst.is_terminator) {
+                    // P6.R3 sibling call: arguments and an indirect callee are in caller-saved registers.
+                    if (framed) try emitEpilogue(&xb, fr, uses_ymm);
+                    if (inst.target_opcode == @backingInt(isel.CallKind.varargs)) try xb.xorGpr(.w32, .rax, .rax);
+                    switch (ops[0].kind) {
+                        .symbol => |sym| try xb.jmpSymbol(mod.symbols.resolve(sym) orelse return error.UnsupportedInstruction),
+                        .reg => try xb.jmpReg(try gpr(ops[0])),
+                        else => return error.UnsupportedInstruction,
+                    }
+                } else {
                     const kind: isel.CallKind = @fromBackingInt(@intCast(inst.target_opcode));
                     // Callees may run legacy SSE code: leave the upper ymm state clean (no ymm value
                     // is live across a call; the allocator treats vec256 as fully call-clobbered).
@@ -2480,6 +2502,7 @@ pub fn emitFunction(
                         },
                     }
                 },
+                .trap => try xb.ud2(),
                 .target_op => try emitTargetOp(&xb, @fromBackingInt(@intCast(inst.target_opcode)), ops, &ectx),
                 else => return error.UnsupportedInstruction,
             }

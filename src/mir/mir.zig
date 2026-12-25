@@ -92,6 +92,8 @@ pub const MInst = struct {
     clobbers_flags: bool = false,
     is_terminator: bool = false,
     is_call: bool = false,
+    /// P6.R3: this call may become a jump when its result is returned at once (`tail_call.zig`).
+    may_tail: bool = false,
     has_side_effects: bool = false,
     /// M05P/P2.3 two-address hint: operand index (into this instruction's operands) of the use the
     /// allocator should try to place in the same register as operand 0 (the def), 0 = none. A hint
@@ -146,6 +148,12 @@ pub const MFunction = struct {
     frame_slots: std.ArrayList(FrameSlot) = .empty,
     outgoing_arg_bytes: u32 = 0,
     has_calls: bool = false,
+    /// The function hands out addresses inside its own frame (`stackalloc`).
+    frame_exposed: bool = false,
+    /// P6.R3: the block that sets up the frame when the early returns need none (`shrink_wrap.zig`).
+    prologue_at: ?MBlockId = null,
+    /// Registers used in front of it: they must not get a call-preserved register.
+    early_vregs: std.ArrayList(VReg) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, name: ids.SymbolId) MFunction {
         return .{
@@ -165,6 +173,7 @@ pub const MFunction = struct {
         self.operand_pool.deinit(self.allocator);
         self.edge_arg_pool.deinit(self.allocator);
         self.frame_slots.deinit(self.allocator);
+        self.early_vregs.deinit(self.allocator);
     }
 
     pub fn newVReg(self: *MFunction, class: RegClass) !VReg {

@@ -1161,11 +1161,17 @@ fn selectCall(
         .clobber_fp_mask = ri.caller_saved_fp,
         .clobbers_flags = true,
         .is_call = true,
+        .may_tail = mayTail(csig.params),
         .has_side_effects = true,
     }, mops.items);
     for (fixups[0..n_fix]) |fx| {
         _ = try mf.appendInst(blk, targetInst(.ext), &.{ def(fx.dst, .gpr32), use(fx.tmp, .gpr64), imm(@backingInt(fx.kind)) });
     }
+}
+
+fn mayTail(params: []const abi.ArgLocation) bool {
+    for (params) |loc| if (loc == .stack) return false;
+    return true;
 }
 
 pub fn selectFunction(
@@ -1945,6 +1951,7 @@ pub fn selectFunction(
                     _ = try mf.appendInst(blk, mi, so[0 .. 3 + aext.len]);
                 },
                 .stackalloc => {
+                    mf.frame_exposed = true;
                     if (ops[0] != .literal) return error.MirUnsupported;
                     const count: u64 = std.math.cast(u64, ops[0].literal.int) orelse return error.MirUnsupported;
                     const tl = layout_mod.layoutOf(target, &mod.types, inst.ty) catch return error.LayoutOverflow;

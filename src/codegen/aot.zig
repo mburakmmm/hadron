@@ -15,6 +15,9 @@ const mir_dce = @import("../mir/dce.zig");
 const branch_fuse = @import("../mir/branch_fuse.zig");
 const mir_peephole = @import("../mir/peephole.zig");
 const jump_thread = @import("../mir/jump_thread.zig");
+const a64_abi = @import("../targets/aarch64/abi.zig");
+const tail_call = @import("../mir/tail_call.zig");
+const shrink_wrap = @import("../mir/shrink_wrap.zig");
 const mir_sched = @import("../mir/sched.zig");
 const cost_mod = @import("../target/cost.zig");
 const RegInfo = @import("../mir/reginfo.zig").RegInfo;
@@ -509,6 +512,8 @@ pub fn compileModuleToImageWithOptions(
                 const m_pp = profile_mod.begin(opts.profile);
                 _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
                 _ = try jump_thread.run(allocator, &mf);
+                // ip0 (x16) and ip1 may be needed by the epilogue, x30 is restored by it.
+                _ = try tail_call.run(allocator, &mf, a64_abi.caller_saved_gpr_mask & ~@as(u32, 7 << 16 | 1 << 30));
                 m_pp.end(.mir_combine);
             }
             if (opts.opt_level == 2 or opts.opt_level == 3) {
@@ -650,6 +655,7 @@ fn selectA64(
         // P3.1: one linear scan, cheap enough for O0 as well.
         const m_fuse = profile_mod.begin(opts.profile);
         _ = try branch_fuse.run(allocator, &mf, A64FusePolicy{ .fp_selects = regs.n_gpr_scratch < 5 });
+        if (opts.opt_level >= 1) try shrink_wrap.split(allocator, &mf);
         m_fuse.end(.mir_combine);
     }
     const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
@@ -687,6 +693,7 @@ fn compileX86Mir(
         // P3.1: one linear scan, cheap enough for O0 as well.
         const m_fuse = profile_mod.begin(opts.profile);
         _ = try branch_fuse.run(allocator, &mf, X64FusePolicy{ .fp_selects = ri.n_gpr_scratch < 5 });
+        if (opts.opt_level >= 1) try shrink_wrap.split(allocator, &mf);
         m_fuse.end(.mir_combine);
     }
     const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
@@ -697,6 +704,7 @@ fn compileX86Mir(
         const m_pp = profile_mod.begin(opts.profile);
         _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
         _ = try jump_thread.run(allocator, &mf);
+        _ = try tail_call.run(allocator, &mf, ri.caller_saved_gpr);
         m_pp.end(.mir_combine);
     }
     if (opts.opt_level == 2 or opts.opt_level == 3) {
@@ -4160,8 +4168,9 @@ test "M05P/P6.R3 x86-64 rbx: allocated, and reserved again where an instruction 
                 if (std.mem.eql(u8, name, "tr_pressure") and t.abi == .sysv and lvl == .o0) try std.testing.expectEqual(@as(u32, 1), stats.scratch_retries);
                 if (std.mem.eql(u8, name, "tr_fib")) {
                     try std.testing.expectEqual(@as(u32, 0), stats.scratch_retries + stats.spill_stores);
-                    // push rbp; mov rbp, rsp; push rbx
-                    try std.testing.expectEqualSlices(u8, &.{ 0x55, 0x48, 0x89, 0xe5, 0x53 }, code.code[0..5]);
+                    // push rbp; mov rbp, rsp; push rbx: at the start, or behind the early return.
+                    const at = std.mem.indexOf(u8, code.code, &.{ 0x55, 0x48, 0x89, 0xe5, 0x53 });
+                    try std.testing.expect(if (lvl == .o0) at == 0 else at.? > 0);
                 }
             }
         }
@@ -4197,4 +4206,105 @@ test "P6.R11 FP selects keep their own compare in a function without enough spil
             if (t.arch == .x86_64) try std.testing.expect(stats.scratch_retries > 0);
         }
     }
+}
+
+test "P6.R3 sibling calls: jumps on all targets at O1, calls where the frame or the stack is still needed" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    const src = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "tests/fixtures/sibling_calls.hir", alloc, .limited(1 << 20));
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+    const Want = struct { name: []const u8, calls: u32, jumps: u32 };
+    const wants = [_]Want{
+        .{ .name = "s_a", .calls = 0, .jumps = 2 },       .{ .name = "s_b", .calls = 0, .jumps = 1 },
+        .{ .name = "by_ptr", .calls = 0, .jumps = 1 },    .{ .name = "saved", .calls = 3, .jumps = 1 },
+        .{ .name = "to_c", .calls = 0, .jumps = 1 },      .{ .name = "no_result", .calls = 0, .jumps = 1 },
+        .{ .name = "narrow", .calls = 1, .jumps = 0 },    .{ .name = "wide_args", .calls = 1, .jumps = 0 },
+        .{ .name = "own_frame", .calls = 1, .jumps = 0 }, .{ .name = "other_value", .calls = 1, .jumps = 0 },
+        .{ .name = "f_even", .calls = 0, .jumps = 1 },
+    };
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| {
+        for (m.functions.items) |*f| {
+            const w = for (wants) |w| {
+                if (std.mem.eql(u8, w.name, m.symbols.resolve(f.name).?)) break w;
+            } else continue;
+            const feats = features_mod.TargetFeatures.baselineFor(t);
+            const regs = RegInfo.forTarget(t);
+            var mf = if (t.arch == .aarch64)
+                (try selectA64(alloc, t, feats, &m, f, .{ .opt_level = 1 }, regs))[0]
+            else blk: {
+                var mf = try x64_isel.selectFunction(alloc, t, feats.x86_64, &m, f, false);
+                _ = try regalloc.allocateWithRegs(alloc, t, regs, &mf, .linear_scan);
+                break :blk mf;
+            };
+            defer mf.deinit();
+            _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
+            _ = try jump_thread.run(alloc, &mf);
+            const n = try tail_call.run(alloc, &mf, if (t.arch == .aarch64) a64_abi.caller_saved_gpr_mask else regs.caller_saved_gpr);
+            var calls: u32 = 0;
+            for (mf.block_order.items) |b| for (mf.blocks.items[b.toIndex().?].insts.items) |iid| {
+                const inst = mf.insts.items[iid.toIndex().?];
+                if (inst.is_call and !inst.is_terminator) calls += 1;
+            };
+            errdefer std.debug.print("{s} {t}: {d} calls, {d} jumps\n", .{ w.name, t.arch, calls, n });
+            try std.testing.expectEqual(w.jumps, n);
+            try std.testing.expectEqual(w.calls, calls);
+            try std.testing.expectEqual(w.calls > 0, mf.has_calls);
+        }
+    }
+}
+
+test "P6.R3 early returns: the prologue moves behind them unless they need the frame" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    const src = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "tests/fixtures/early_return.hir", alloc, .limited(1 << 20));
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| for ([_]u8{ 1, 2 }) |level| {
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+        for (m.functions.items) |*f| {
+            if (f.is_declaration) continue;
+            const name = m.symbols.resolve(f.name).?;
+            const feats = features_mod.TargetFeatures.baselineFor(t);
+            const regs = RegInfo.forTarget(t);
+            const opts: AotOptions = .{ .opt_level = level };
+            var mf = if (t.arch == .aarch64)
+                (try selectA64(alloc, t, feats, &m, f, opts, regs))[0]
+            else blk: {
+                var mf = try x64_isel.selectFunction(alloc, t, feats.x86_64, &m, f, false);
+                _ = try branch_fuse.run(alloc, &mf, X64FusePolicy{ .fp_selects = true });
+                try shrink_wrap.split(alloc, &mf);
+                _ = try regalloc.allocateWithRegs(alloc, t, regs, &mf, if (level == 1) .linear_scan else .priority_backtracking);
+                break :blk mf;
+            };
+            defer mf.deinit();
+            _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
+            _ = try jump_thread.run(alloc, &mf);
+            const stack_op: u16 = if (t.arch == .aarch64) @intCast(@backingInt(selector.AArch64Op.load_in_stack)) else @intCast(@backingInt(x64_isel.X86Op.load_in_stack));
+            const early = try shrink_wrap.check(alloc, &mf, regs.callee_gpr, regs.callee_fp, stack_op);
+            errdefer std.debug.print("{s} {t} {t} O{d}\n", .{ name, t.arch, t.abi, level });
+            if (std.mem.eql(u8, name, "er_many")) continue; // depends on the number of registers
+            const stays = std.mem.eql(u8, name, "er_stack") or std.mem.eql(u8, name, "er_frame");
+            try std.testing.expectEqual(stays, early == null);
+            const e = early orelse continue;
+            try std.testing.expect(e[mf.block_order.items[0].toIndex().?] and !e[mf.prologue_at.?.toIndex().?]);
+        }
+    };
 }

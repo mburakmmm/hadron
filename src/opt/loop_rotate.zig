@@ -226,13 +226,22 @@ fn rotate(st: *State, lp: loops_mod.NaturalLoop, in_loop: []const bool, opts: Op
     }
 
     // A call dwarfs the saved jump, while the extra block parameters cost call-preserved registers.
+    // Except in a recursive function that `recursion.zig` turned into a loop: its first test becomes
+    // an early return without a frame (`shrink_wrap.zig`).
+    const leaves = opOf(func, terminator(func, exit) orelse return false) == .ret;
     var loop_insts: u32 = 0;
     for (lp.body_blocks) |b| for (func.blocks.items[b.toIndex().?].insts.items) |iid| {
         if (!func.insts.items[iid.toIndex().?].alive) continue;
         loop_insts += 1;
         if (loop_insts > opts.max_loop_insts) return false;
-        const op = opOf(func, iid);
-        if (op == .call or op == .call_indirect) return false;
+        switch (opOf(func, iid) orelse return false) {
+            .call_indirect => return false,
+            .call => {
+                const extra = func.instExtra(iid) orelse return false;
+                if (!leaves or extra != .symbol or !ids.SymbolId.eql(extra.symbol, func.name)) return false;
+            },
+            else => {},
+        }
     };
 
     var copied: std.ArrayList(ids.InstId) = .empty;

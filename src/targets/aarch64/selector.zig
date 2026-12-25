@@ -3077,6 +3077,7 @@ pub fn selectFunction(
                 },
 
                 .stackalloc => {
+                    mfunc.frame_exposed = true;
                     const dst = val_to_vreg[results[0].toIndex().?];
                     if (ops[0] != .literal) return error.UnsupportedInstruction;
                     const count: u64 = @intCast(ops[0].literal.int);
@@ -3383,8 +3384,12 @@ pub fn selectFunction(
 
                     mfunc.has_calls = true;
                     mfunc.outgoing_arg_bytes = @max(mfunc.outgoing_arg_bytes, csig.stack_bytes);
+                    const may_tail = for (csig.params) |loc| {
+                        if (loc == .stack) break false;
+                    } else true;
                     _ = try mfunc.appendInst(cur_mblk, .{
                         .op = .call,
+                        .may_tail = may_tail,
                         .clobber_gpr_mask = csig.clobber_gpr_mask,
                         .clobber_fp_mask = csig.clobber_fp_mask,
                         .clobbers_flags = true,

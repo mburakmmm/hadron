@@ -51,6 +51,7 @@ const R_AARCH64_ABS64: u32 = 257;
 const R_AARCH64_ADR_PREL_PG_HI21: u32 = 275;
 const R_AARCH64_ADD_ABS_LO12_NC: u32 = 277;
 const R_AARCH64_CALL26: u32 = 283;
+const R_AARCH64_JUMP26: u32 = 282;
 const R_AARCH64_ADR_GOT_PAGE: u32 = 311;
 const R_AARCH64_LD64_GOT_LO12_NC: u32 = 312;
 
@@ -286,7 +287,12 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     }.less);
 
     for (sorted_fixups) |fix| {
-        const rtype = try mapRelocType(img.target.arch, fix.kind);
+        var rtype = try mapRelocType(img.target.arch, fix.kind);
+        if (fix.kind == .aarch64_branch26) {
+            // `b` (a sibling call) and `bl` differ in the top bit of the instruction.
+            const code = img.sections.items[fix.section_index].bytes.items;
+            if (code[@intCast(fix.offset + 3)] & 0x80 == 0) rtype = R_AARCH64_JUMP26;
+        }
         const sym_idx = orig_to_elf_sym[fix.target_symbol];
         const r_info: u64 = (@as(u64, sym_idx) << 32) | rtype;
         try rela_lists[fix.section_index].append(allocator, .{

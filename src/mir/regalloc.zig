@@ -1314,6 +1314,12 @@ pub fn allocateWithRegs(
         }
     }
 
+    // P6.R3: values in front of a delayed prologue stay out of the registers it saves.
+    for (mfunc.early_vregs.items) |v| {
+        const iv = &intervals[v.toIndex().?];
+        iv.clobber_mask |= if (bankOf(iv.class) == .gpr) ri.callee_gpr else ri.callee_fp;
+    }
+
     // 4. Register allocation per register bank (GPR & FP).
     const locs = try allocator.alloc(?AllocLocation, n_vregs);
     defer allocator.free(locs);

@@ -919,6 +919,13 @@ pub const X64Buffer = struct {
         });
     }
 
+    /// `jmp symbol`, the direct sibling call.
+    pub fn jmpSymbol(self: *X64Buffer, symbol_name: []const u8) !void {
+        try self.emitByte(0xe9);
+        const disp_off = try self.emitI32(0);
+        try self.sym_fixups.append(self.allocator, .{ .offset = disp_off, .kind = .x86_64_plt32, .symbol_name = symbol_name, .addend = -4 });
+    }
+
     pub fn callReg(self: *X64Buffer, r: abi.Gpr) !void {
         const raw = @backingInt(r);
         try self.emitRex(false, 0, 0, raw, false);

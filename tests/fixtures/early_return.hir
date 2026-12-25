@@ -1,0 +1,187 @@
+; P6.R3: early returns in front of the frame of a function that calls.
+hir 0.1
+module @early_return
+
+extern func @c_visit(%a: i64) -> i64 [cc(c)]
+extern func @c_fvisit(%a: f64) -> f64 [cc(c)]
+
+; Sum of a binary tree { left, right, value }.
+func @er_tree(%t: ptr) -> i64 [cc(c), export] {
+entry:
+    %ti = ptrtoint.i64 %t
+    %n = icmp.eq %ti, 0
+    branch %n, leaf, node
+leaf:
+    ret 0
+node:
+    %pr = ptrindex.i64 %t, 1
+    %pv = ptrindex.i64 %t, 2
+    %l = load.ptr %t [align(8)]
+    %a = call @er_tree(%l)
+    %r = load.ptr %pr [align(8)]
+    %b = call @er_tree(%r)
+    %v = load.i64 %pv [align(8)]
+    %s = add %a, %b
+    %x = xor %a, %v
+    %u = add %s, %x
+    ret %u
+}
+
+; Three tests, one shared return, a constant and an argument needed behind them.
+func @er_chain(%a: i64, %b: i64, %c: i64) -> i64 [cc(c), export] {
+entry:
+    %k = const.i64 77
+    %t = icmp.slt %a, 0
+    branch %t, out(%b), second
+second:
+    %u = icmp.eq %a, %b
+    branch %u, out(%k), third
+third:
+    %m = mul %a, %b
+    %w = icmp.ugt %m, 5000
+    branch %w, out(%m), body
+body:
+    %x = call @c_visit(%a)
+    %y = call @c_visit(%m)
+    %z = add %x, %y
+    %z1 = add %z, %c
+    %z2 = xor %z1, %k
+    jump out(%z2)
+out(%r: i64):
+    %q = add %r, 1
+    ret %q
+}
+
+; Floating point across the call.
+func @er_float(%x: f64, %n: i32) -> f64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out, more
+out:
+    ret %x
+more:
+    %m = sub %n, 1
+    %h = fmul %x, 0.5
+    %r = call @er_float(%h, %m)
+    %v = call @c_fvisit(%x)
+    %s = fadd %r, %v
+    ret %s
+}
+
+; Arguments on the stack: the early test reads one of them.
+func @er_stack(%a: i64, %b: i64, %c: i64, %d: i64, %e: i64, %f: i64, %g: i64, %h: i64, %i: i64, %j: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.eq %j, 0
+    branch %z, out, more
+out:
+    %s = add %i, %a
+    ret %s
+more:
+    %v = call @c_visit(%j)
+    %x = mul %v, %i
+    %y = add %x, %b
+    %w = sub %y, %h
+    ret %w
+}
+
+; The early way writes to the frame: the prologue stays at the start.
+func @er_frame(%a: isize, %b: i64) -> i64 [cc(c), export] {
+entry:
+    %p = stackalloc.i64 4 [align(8)]
+    %i = and %a, 3
+    %q = ptrindex.i64 %p, %i
+    store %q, %b [align(8)]
+    %z = icmp.slt %b, 0
+    branch %z, out, more
+out:
+    %v = load.i64 %q [align(8)]
+    ret %v
+more:
+    %w = load.i64 %q [align(8)]
+    %x = call @c_visit(%w)
+    %y = add %x, %x
+    ret %y
+}
+
+; The way on is a loop with calls that is entered again from its end.
+func @er_loop(%n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.sle %n, 0
+    branch %z, out(%k), lp(%n, %k)
+lp(%i: i64, %acc: i64):
+    %v = call @c_visit(%i)
+    %a = mul %acc, 3
+    %b = add %a, %v
+    %i1 = sub %i, 1
+    %go = icmp.sgt %i1, 0
+    branch %go, lp(%i1, %b), out(%b)
+out(%r: i64):
+    ret %r
+}
+
+; An early return that calls on: a jump without any frame.
+func @er_tail(%a: i64, %b: i64) -> i64 [cc(c), export] {
+entry:
+    %z = icmp.slt %a, %b
+    branch %z, out, more
+out:
+    %s = sub %b, %a
+    ret %s
+more:
+    %v = call @c_visit(%a)
+    %w = add %v, %b
+    ret %w
+}
+
+; Recursion that becomes a loop and one that stays.
+func @er_fib(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %lt = icmp.slt %n, 2
+    branch %lt, base, rec
+base:
+    ret %n
+rec:
+    %a = sub %n, 1
+    %b = sub %n, 2
+    %x = call @er_fib(%a)
+    %y = call @er_fib(%b)
+    %r = add %x, %y
+    ret %r
+}
+
+; More values behind the prologue than registers that survive a call.
+func @er_many(%p: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %a = load.i64 %p [align(8)]
+    %p1 = ptrindex.i64 %p, 1
+    %b = load.i64 %p1 [align(8)]
+    %p2 = ptrindex.i64 %p, 2
+    %c = load.i64 %p2 [align(8)]
+    %p3 = ptrindex.i64 %p, 3
+    %d = load.i64 %p3 [align(8)]
+    %p4 = ptrindex.i64 %p, 4
+    %e = load.i64 %p4 [align(8)]
+    %p5 = ptrindex.i64 %p, 5
+    %f = load.i64 %p5 [align(8)]
+    %p6 = ptrindex.i64 %p, 6
+    %g = load.i64 %p6 [align(8)]
+    %p7 = ptrindex.i64 %p, 7
+    %h = load.i64 %p7 [align(8)]
+    %z = icmp.eq %n, 0
+    branch %z, out, more
+out:
+    %o = add %a, %h
+    ret %o
+more:
+    %v = call @c_visit(%n)
+    %s0 = mul %a, %v
+    %s1 = add %s0, %b
+    %s2 = xor %s1, %c
+    %s3 = add %s2, %d
+    %s4 = xor %s3, %e
+    %s5 = add %s4, %f
+    %s6 = xor %s5, %g
+    %s7 = add %s6, %h
+    %s8 = add %s7, %n
+    ret %s8
+}
