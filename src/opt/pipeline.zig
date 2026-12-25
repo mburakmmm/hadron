@@ -910,3 +910,50 @@ test "P6.C3 what a function becomes does not depend on how many functions come b
         }
     }
 }
+
+test "P6.R14 a short loop with a removed duplicate is still unrolled completely" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const opcodes = @import("../hir/opcodes.zig");
+    const gpa = std.testing.allocator;
+    // The address is computed twice, as front ends do: GVN removes one of them and DCE finds nothing.
+    const src =
+        \\hir 0.1
+        \\module @short
+        \\func @carry(%b: ptr<host>, %c0: i64) -> i64 [export] {
+        \\entry:
+        \\    jump head(%c0, 0)
+        \\head(%c: i64, %k: isize):
+        \\    %g = icmp.slt %k, 4
+        \\    branch %g, body, done
+        \\body:
+        \\    %p = ptrindex.i64 %b, %k
+        \\    %x = load.i64 %p [align(8)]
+        \\    %y = add %x, %c
+        \\    %o = icmp.ult %y, %c
+        \\    %z = booltoint.i64 %o
+        \\    %q = ptrindex.i64 %b, %k
+        \\    store %q, %y [align(8)]
+        \\    %k1 = add %k, 1
+        \\    jump head(%z, %k1)
+        \\done:
+        \\    ret %c
+        \\}
+    ;
+    var ctx = context.Context.init(gpa, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag_mod.DiagnosticBag.init(gpa, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier_mod.verify(&mod, &diags, .{});
+    _ = try run(gpa, &mod, target_mod.Target.aarch64_macos, .o2, null);
+    const func = &mod.functions.items[0];
+    var stores: u32 = 0;
+    for (func.block_order.items) |bid| for (func.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const op = opcodes.fromId(func.insts.items[iid.toIndex().?].opcode).?;
+        if (op == .store) stores += 1;
+        try std.testing.expect(op != .branch);
+    };
+    try std.testing.expectEqual(4, stores);
+}

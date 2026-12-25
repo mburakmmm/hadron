@@ -6,6 +6,22 @@ const use_def_mod = @import("use_def.zig");
 const budget_mod = @import("budget.zig");
 const effects_mod = @import("effects.zig");
 
+/// Takes removed instructions out of the block lists. Passes that remove a duplicate only mark it, and
+/// passes that match whole loop bodies refuse a list with marked entries.
+pub fn dropDead(func: *module_mod.Function) void {
+    for (func.block_order.items) |bid| {
+        const blk = &func.blocks.items[bid.toIndex().?];
+        if (!blk.alive) continue;
+        var kept: usize = 0;
+        for (blk.insts.items) |iid| {
+            if (!func.insts.items[iid.toIndex().?].alive) continue;
+            blk.insts.items[kept] = iid;
+            kept += 1;
+        }
+        blk.insts.shrinkRetainingCapacity(kept);
+    }
+}
+
 /// Effect-, trap-, volatile-, and nontermination-preserving Dead Code Elimination (`DCE`).
 /// Iterates over a linear O(N) def-use count worklist so dead pure dependency chains collapse cleanly.
 pub fn run(
@@ -80,18 +96,7 @@ pub fn run(
     }
 
     if (changed) {
-        for (func.block_order.items) |bid| {
-            const blk = &func.blocks.items[bid.toIndex().?];
-            if (!blk.alive) continue;
-            var write_idx: usize = 0;
-            for (blk.insts.items) |iid| {
-                if (func.insts.items[iid.toIndex().?].alive) {
-                    blk.insts.items[write_idx] = iid;
-                    write_idx += 1;
-                }
-            }
-            blk.insts.shrinkRetainingCapacity(write_idx);
-        }
+        dropDead(func);
         if (remarks) |rl| try rl.record(.{ .pass_id = "O1-DCE", .func = func_id, .kind = .applied, .reason = "eliminated dead pure instructions" });
         am.bumpKeepingCfg(mod, func_id);
     }

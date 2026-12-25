@@ -122,6 +122,7 @@ pub fn runO1(
 
             total.record(own);
             again[f_idx] = !std.meta.eql(revision, mod.revision);
+            if (again[f_idx]) dce_mod.dropDead(func);
 
             // Analyses are keyed by the module revision, so they rarely outlive a visit to another
             // function: dropping them keeps the peak at one function instead of the whole module.
