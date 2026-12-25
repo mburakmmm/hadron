@@ -4,7 +4,7 @@
 #   tools/perf_gate.sh [options] BASE_REF     gate the working tree against BASE_REF
 #   tools/perf_gate.sh [options] -S           self-vs-self calibration of this host (no base)
 #
-# Options: -p PROFILE (policy profile, default apple-m4; CI uses `ci`), -l LEVELS (default o2,o3),
+# Options: -p PROFILE (policy profile, default apple-m4; CI uses `ci`), -l LEVELS (default o1,o2,o3),
 # -r ROUNDS (default 2; -S and -K need >= 3), -n RUNS per runtime sample (default 5), -s SAMPLES per
 # compile sample (default 7), -c CPU (pin every benchmark process to logical CPU N: `taskset -c N`
 # on Linux, HADRON_BENCH_AFFINITY=1<<N on Windows; macOS cannot pin and records `unpinned`),
@@ -29,7 +29,7 @@
 set -uo pipefail
 
 profile=apple-m4
-levels=o2,o3
+levels=o1,o2,o3
 rounds=2
 runs=5
 samples=7

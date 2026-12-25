@@ -7,7 +7,7 @@
 //! means.
 //!
 //! Usage: `zig build bench-runtime -Doptimize=ReleaseFast -- [--runs N] [--levels o1,o2,...]
-//! [--suite dev|heldout] [--out FILE] [--baseline FILE]`. `--suite heldout` measures the sealed
+//! [--suite dev|heldout|coverage|everyday|field|fieldcheck] [--out FILE] [--baseline FILE]`. `--suite heldout` measures the sealed
 //! P6.0b set (checkpoints only; never tune against it). Environment (development-only): `HADRON_BENCH_CC` (default
 //! `/usr/bin/cc`) and `HADRON_BENCH_CPU` (Hadron CPU profile and the reference's `-march=`).
 //! Executes on macOS and Linux hosts.
@@ -25,6 +25,8 @@ const suite_driver_c = @embedFile("runtime_suite_driver.c");
 const Suite = suites_mod.Suite;
 const suites = suites_mod.suites;
 const max_groups = suites_mod.max_groups;
+const Robust = suites_mod.Robust;
+const medianF = suites_mod.medianF;
 
 const CaseRun = struct {
     name: []const u8,
@@ -40,12 +42,6 @@ fn parseLevel(name: []const u8) ?OptLevel {
         if (std.ascii.eqlIgnoreCase(l.label(), name)) return l;
     }
     return null;
-}
-
-fn medianF(xs: []f64) f64 {
-    std.mem.sort(f64, xs, {}, std.sort.asc(f64));
-    const n = xs.len;
-    return if (n % 2 == 1) xs[n / 2] else (xs[n / 2 - 1] + xs[n / 2]) / 2;
 }
 
 fn spread(xs: []const f64) f64 {
@@ -100,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
             out_path = v;
         } else if (std.mem.eql(u8, a, "--suite")) {
             suite = suites_mod.find(v) orelse {
-                std.debug.print("bench-runtime: unknown suite {s} (dev, heldout, coverage)\n", .{v});
+                std.debug.print("bench-runtime: unknown suite {s} (dev, heldout, coverage, everyday, field, fieldcheck)\n", .{v});
                 return error.InvalidArgument;
             };
         } else if (std.mem.eql(u8, a, "--baseline")) {
@@ -246,6 +242,7 @@ pub fn main(init: std.process.Init) !void {
         var group_log: [max_groups]f64 = @splat(0);
         var group_n: [max_groups]u32 = @splat(0);
         var all_log: f64 = 0;
+        const ratios = try arena.alloc(f64, cases.items.len);
         try w.print("    {{ \"opt_level\": \"{s}\", \"obj_bytes\": {d}, \"cases\": [\n", .{ lvl.label(), obj.len });
         for (cases.items, 0..) |*c, ci| {
             const sh = spread(c.h_ns.items);
@@ -259,6 +256,7 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
             all_log += @log(ratio);
+            ratios[ci] = ratio;
             // `code_hash`: the kernel's machine code plus everything it calls (P5.2 uses it to tell
             // a layout-only timing change from a code change); "" when the symbol is not found.
             var hbuf: [16]u8 = undefined;
@@ -271,8 +269,9 @@ pub fn main(init: std.process.Init) !void {
             try w.print("{s}\"{s}\": {d:.4}", .{ if (gi == 0) " " else ", ", g, gm });
         }
         const overall = @exp(all_log / @as(f64, @floatFromInt(cases.items.len)));
-        try w.print(" }}, \"overall_geomean\": {d:.4} }}{s}\n", .{ overall, if (li + 1 < levels.items.len) "," else "" });
-        std.debug.print("bench-runtime: {s}: {d} cases checked, overall geomean ratio {d:.3} (", .{ lvl.label(), cases.items.len, overall });
+        const robust = Robust.of(ratios);
+        try w.print(" }}, \"overall_geomean\": {d:.4}, \"capped_geomean\": {d:.4}, \"median_ratio\": {d:.4}, \"share_below_080\": {d:.4} }}{s}\n", .{ overall, robust.capped, robust.median, robust.below, if (li + 1 < levels.items.len) "," else "" });
+        std.debug.print("bench-runtime: {s}: {d} cases checked, overall geomean ratio {d:.3}, capped at 1.25 {d:.3}, median {d:.3}, below .80 {d:.0}% (", .{ lvl.label(), cases.items.len, overall, robust.capped, robust.median, robust.below * 100 });
         for (groups, 0..) |g, gi| {
             const gm = if (group_n[gi] > 0) @exp(group_log[gi] / @as(f64, @floatFromInt(group_n[gi]))) else 0;
             std.debug.print("{s}{s} {d:.2}", .{ if (gi == 0) "" else ", ", g, gm });

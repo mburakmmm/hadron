@@ -3,8 +3,9 @@
  "note": "P6.0a measurement contract: per-host profiles from `tools/perf_gate.sh -S -r 3` (self-vs-self, `perf-gate --calibrate`): thresholds = max(3 %, 2 x the largest self-vs-self change), whole percent; kernel default covers the 90th percentile, other kernels get overrides. Fractions (0.08 = 8 %). Re-calibrate after changing the suite, the harness or the host.",
  "profiles": {
   "apple-m4": {
-   "calibration": "perf-gate --calibrate: 3 self-vs-self rounds on Apple M4 (macos, unpinned (macOS has no CPU affinity control)); noise: geomean 1.30%, kernel p90 3.73% max 31.22%, compile 1.00%; compile_slowdown raised from the self-vs-self 3 % to 8 %: two different compiler builds (P5.2, base worktree vs working tree) differed by up to 3.9 % in e2e compile time, which a same-binary calibration cannot see (2 x 3.9 % -> 8 %); compile_warn 3 % keeps the owner's profile-above-3 % rule",
+   "calibration": "perf-gate --calibrate: 3 self-vs-self rounds on Apple M4 (macos, unpinned (macOS has no CPU affinity control)); noise: geomean 1.30%, kernel p90 3.73% max 31.22%, compile 1.00%; compile_slowdown raised from the self-vs-self 3 % to 8 %: two different compiler builds (P5.2, base worktree vs working tree) differed by up to 3.9 % in e2e compile time, which a same-binary calibration cannot see (2 x 3.9 % -> 8 %); compile_warn 3 % keeps the owner's profile-above-3 % rule; O1 runtime added 2026-12-25 (owner decision) from 3 self-vs-self rounds: geomean 0.61%, kernel p90 3.86% max 18.92%, O2/O3 thresholds unchanged",
    "runtime_levels": [
+    "o1",
     "o2",
     "o3"
    ],
@@ -55,6 +56,31 @@
     {
      "level": "o3",
      "kernel": "vec4",
+     "slowdown": 0.1
+    },
+    {
+     "level": "o1",
+     "kernel": "gcd",
+     "slowdown": 0.09
+    },
+    {
+     "level": "o1",
+     "kernel": "bsearch",
+     "slowdown": 0.38
+    },
+    {
+     "level": "o1",
+     "kernel": "runs",
+     "slowdown": 0.12
+    },
+    {
+     "level": "o1",
+     "kernel": "chase",
+     "slowdown": 0.09
+    },
+    {
+     "level": "o1",
+     "kernel": "dot_f64",
      "slowdown": 0.1
     }
    ],
@@ -124,8 +150,9 @@
    "checkpoint_rounds": 3
   },
   "i5-wsl2": {
-   "calibration": "perf-gate --calibrate: 3 self-vs-self rounds on 12th Gen Intel(R) Core(TM) i5-12450H (linux-wsl2, cpus 2); noise: geomean 0.55%, kernel p90 2.45% max 26.41%, compile 2.01%, reference clang 21; compile_slowdown is at least 8 %: two different compiler builds differ by up to 3.9 % in e2e compile time (P5.2), which a same-binary calibration cannot see; compile_warn 3 % keeps the owner's profile-above-3 % rule",
+   "calibration": "perf-gate --calibrate: 3 self-vs-self rounds on 12th Gen Intel(R) Core(TM) i5-12450H (linux-wsl2, cpus 2); noise: geomean 0.55%, kernel p90 2.45% max 26.41%, compile 2.01%, reference clang 21; compile_slowdown is at least 8 %: two different compiler builds differ by up to 3.9 % in e2e compile time (P5.2), which a same-binary calibration cannot see; compile_warn 3 % keeps the owner's profile-above-3 % rule; O1 runtime added 2026-12-25 (owner decision) from 3 self-vs-self rounds: geomean 0.77%, kernel p90 2.36% max 9.63%, O2/O3 thresholds unchanged",
    "runtime_levels": [
+    "o1",
     "o2",
     "o3"
    ],
@@ -177,6 +204,26 @@
      "level": "o3",
      "kernel": "strided",
      "slowdown": 0.11
+    },
+    {
+     "level": "o1",
+     "kernel": "fib",
+     "slowdown": 0.2
+    },
+    {
+     "level": "o1",
+     "kernel": "evenodd",
+     "slowdown": 0.06
+    },
+    {
+     "level": "o1",
+     "kernel": "histogram",
+     "slowdown": 0.17
+    },
+    {
+     "level": "o1",
+     "kernel": "isort",
+     "slowdown": 0.06
     }
    ],
    "compile_levels": [
@@ -202,8 +249,9 @@
    "checkpoint_rounds": 3
   },
   "i5-windows": {
-   "calibration": "perf-gate --calibrate: 3 self-vs-self rounds on 12th Gen Intel(R) Core(TM) i5-12450H (windows, affinity mask 0x4); noise: geomean 0.38%, kernel p90 1.38% max 2.65%, compile 5.15%, reference clang 21, Windows EcoQoS opted out; compile_slowdown is at least 8 %: two different compiler builds differ by up to 3.9 % in e2e compile time (P5.2), which a same-binary calibration cannot see; compile_warn 3 % keeps the owner's profile-above-3 % rule",
+   "calibration": "perf-gate --calibrate: 3 self-vs-self rounds on 12th Gen Intel(R) Core(TM) i5-12450H (windows, affinity mask 0x4); noise: geomean 0.38%, kernel p90 1.38% max 2.65%, compile 5.15%, reference clang 21, Windows EcoQoS opted out; compile_slowdown is at least 8 %: two different compiler builds differ by up to 3.9 % in e2e compile time (P5.2), which a same-binary calibration cannot see; compile_warn 3 % keeps the owner's profile-above-3 % rule; O1 runtime added 2026-12-25 (owner decision) from 3 self-vs-self rounds: geomean 0.47%, kernel p90 1.82% max 9.01%, O2/O3 thresholds unchanged",
    "runtime_levels": [
+    "o1",
     "o2",
     "o3"
    ],
@@ -250,6 +298,51 @@
      "level": "o3",
      "kernel": "indirect",
      "slowdown": 0.06
+    },
+    {
+     "level": "o1",
+     "kernel": "hash_mix",
+     "slowdown": 0.07
+    },
+    {
+     "level": "o1",
+     "kernel": "bitcount",
+     "slowdown": 0.13
+    },
+    {
+     "level": "o1",
+     "kernel": "bitrev",
+     "slowdown": 0.04
+    },
+    {
+     "level": "o1",
+     "kernel": "bsearch",
+     "slowdown": 0.04
+    },
+    {
+     "level": "o1",
+     "kernel": "switch",
+     "slowdown": 0.19
+    },
+    {
+     "level": "o1",
+     "kernel": "parity",
+     "slowdown": 0.04
+    },
+    {
+     "level": "o1",
+     "kernel": "fib",
+     "slowdown": 0.16
+    },
+    {
+     "level": "o1",
+     "kernel": "vec4",
+     "slowdown": 0.04
+    },
+    {
+     "level": "o1",
+     "kernel": "condsum",
+     "slowdown": 0.14
     }
    ],
    "compile_levels": [

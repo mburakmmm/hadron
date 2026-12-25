@@ -139,7 +139,7 @@ pub fn main(init: std.process.Init) !void {
             out_path = v;
         } else if (std.mem.eql(u8, a, "--suite")) {
             suite = suites_mod.find(v) orelse {
-                std.debug.print("bench-reference: unknown suite {s} (dev, heldout, coverage)\n", .{v});
+                std.debug.print("bench-reference: unknown suite {s} (dev, heldout, coverage, everyday, field, fieldcheck)\n", .{v});
                 return error.InvalidArgument;
             };
         } else if (std.mem.eql(u8, a, "--module")) {
@@ -199,18 +199,22 @@ pub fn main(init: std.process.Init) !void {
         var obj: []u8 = &.{};
         for (0..compile_runs) |k| {
             const t0 = std.Io.Clock.awake.now(io);
-            var c2 = hadron.context.Context.init(gpa, .{});
+            // One pool per compilation, like the CLI and the C API (P6.C1).
+            var pool = hadron.pool.Pool.init(gpa);
+            defer pool.deinit();
+            const ca = pool.allocator();
+            var c2 = hadron.context.Context.init(ca, .{});
             defer c2.deinit() catch {};
-            var d2 = hadron.diag.DiagnosticBag.init(gpa, 64);
+            var d2 = hadron.diag.DiagnosticBag.init(ca, 64);
             defer d2.deinit();
             var m2 = try hadron.hir.parser.parse(&c2, src, &d2);
             defer m2.deinit();
             try hadron.hir.verifier.verify(&m2, &d2, .{});
-            _ = try hadron.opt.pipeline.runWithFeatures(gpa, &m2, tgt, tf, lvl, null);
-            const o = try hadron.codegen.aot.compileModuleToObjectWithOptions(gpa, tgt, tf, &m2, .{ .opt_level = @backingInt(lvl) });
+            _ = try hadron.opt.pipeline.runWithFeatures(ca, &m2, tgt, tf, lvl, null);
+            const o = try hadron.codegen.aot.compileModuleToObjectWithOptions(ca, tgt, tf, &m2, .{ .opt_level = @backingInt(lvl) });
             times[k] = @intCast(t0.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds());
             if (k == 0) obj = try arena.dupe(u8, o);
-            gpa.free(o);
+            ca.free(o);
         }
         const name = try std.fmt.allocPrint(arena, "hadron_{s}", .{lvl.label()});
         const objname = try std.fmt.allocPrint(arena, "{s}.o", .{name});
@@ -218,7 +222,7 @@ pub fn main(init: std.process.Init) !void {
         try configs.append(arena, .{
             .label = name,
             .tool = "libhadron (in-process)",
-            .compile_scope = "parse + verify + optimize + codegen + object, in-process",
+            .compile_scope = "parse + verify + optimize + codegen + object, in-process, pool allocator",
             .compile_ns = medianU(times),
             .obj_bytes = obj.len,
         });

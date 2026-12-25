@@ -192,6 +192,20 @@
     "overall_geomean": {
      "type": "number",
      "exclusiveMinimum": 0
+    },
+    "capped_geomean": {
+     "type": "number",
+     "exclusiveMinimum": 0,
+     "description": "P6.M2: geometric mean with every ratio capped at 1.25. Absent in reports from before, like the next two"
+    },
+    "median_ratio": {
+     "type": "number",
+     "exclusiveMinimum": 0
+    },
+    "share_below_080": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1
     }
    }
   },

@@ -25,11 +25,18 @@ pub const Suite = struct {
     groups: []const []const u8,
 };
 
+/// P6.M1: 48 programs, six per group, split three and three by a hash of the name before the first
+/// measurement. `field` is open for tuning; of `fieldcheck` only the geometric means are read, to
+/// see whether an improvement carries over to programs nobody looked at.
+const field_groups = [_][]const u8{ "fp", "hash", "parse", "dispatch", "struct", "multiword", "call", "narrow" };
+
 pub const suites = [_]Suite{
     .{ .name = "dev", .hir = @embedFile("runtime_suite.hir"), .ref_c = @embedFile("runtime_suite_ref.c"), .cases_h = @embedFile("runtime_suite_cases.h"), .version = 2, .groups = &.{ "scalar", "branch", "call", "memory", "loop", "fp_simd", "app" } },
     .{ .name = "heldout", .hir = @embedFile("heldout/suite.hir"), .ref_c = @embedFile("heldout/ref.c"), .cases_h = @embedFile("heldout/cases.h"), .version = 3, .groups = &.{ "hash", "parse", "dispatch", "sort", "struct", "fp", "simd_int", "multiword", "sparse", "call", "narrow" } },
     .{ .name = "coverage", .hir = @embedFile("coverage/suite.hir"), .ref_c = @embedFile("coverage/ref.c"), .cases_h = @embedFile("coverage/cases.h"), .version = 1, .groups = &.{ "checked", "convert", "simd", "atomic", "memop", "pressure", "app" } },
     .{ .name = "everyday", .hir = @embedFile("everyday/suite.hir"), .ref_c = @embedFile("everyday/ref.c"), .cases_h = @embedFile("everyday/cases.h"), .version = 1, .groups = &.{ "text", "data", "number", "picture" } },
+    .{ .name = "field", .hir = @embedFile("field/suite.hir"), .ref_c = @embedFile("field/ref.c"), .cases_h = @embedFile("field/cases.h"), .version = 1, .groups = &field_groups },
+    .{ .name = "fieldcheck", .hir = @embedFile("fieldcheck/suite.hir"), .ref_c = @embedFile("fieldcheck/ref.c"), .cases_h = @embedFile("fieldcheck/cases.h"), .version = 1, .groups = &field_groups },
 };
 pub const max_groups = 16;
 
@@ -49,3 +56,42 @@ pub const heldout_sha256 = [_][]const u8{
     "804ca35c39e4d11a2eefbada92b7ace7bcbd3c41b0285d79e2130257c54e2e23",
     "c3d2a2b19e7ad18c421eddc9c94ddf6bd0a76508d5796ab9eb00bf31ea94ff46",
 };
+
+/// Sorts `xs` and returns its median.
+pub fn medianF(xs: []f64) f64 {
+    std.mem.sort(f64, xs, {}, std.sort.asc(f64));
+    const n = xs.len;
+    return if (n % 2 == 1) xs[n / 2] else (xs[n / 2 - 1] + xs[n / 2]) / 2;
+}
+
+/// P6.M2: figures that a few very fast kernels cannot lift, next to the plain geometric mean.
+pub const Robust = struct {
+    /// Geometric mean with every ratio capped at `cap`.
+    capped: f64,
+    median: f64,
+    /// Share of the kernels below `floor`.
+    below: f64,
+
+    const cap = 1.25;
+    const floor = 0.80;
+
+    /// Sorts `ratios`; at least one.
+    pub fn of(ratios: []f64) Robust {
+        var log_sum: f64 = 0;
+        var slow: f64 = 0;
+        for (ratios) |r| {
+            log_sum += @log(@min(r, cap));
+            if (r < floor) slow += 1;
+        }
+        const n: f64 = @floatFromInt(ratios.len);
+        return .{ .capped = @exp(log_sum / n), .median = medianF(ratios), .below = slow / n };
+    }
+};
+
+test "P6.M2 one very fast kernel lifts the geometric mean but not the robust figures" {
+    var xs = [_]f64{ 0.5, 16.0, 1.0, 0.8 };
+    const r = Robust.of(&xs);
+    try std.testing.expectApproxEqAbs(@as(f64, @exp(@log(0.5 * 1.25 * 1.0 * 0.8) / 4.0)), r.capped, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.9), r.median, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.25), r.below, 1e-12);
+}

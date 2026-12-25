@@ -349,7 +349,7 @@ pub fn build(b: *std.Build) void {
     });
     const bench_runtime_run = b.addRunArtifact(bench_runtime_exe);
     bench_runtime_run.addPassthruArgs();
-    const bench_runtime_step = b.step("bench-runtime", "Run the M05P runtime suite: Hadron per level vs host C reference, results checked (args: [--runs N] [--levels o1,o2] [--suite dev|coverage|heldout] [--out FILE] [--baseline FILE])");
+    const bench_runtime_step = b.step("bench-runtime", "Run the M05P runtime suite: Hadron per level vs host C reference, results checked (args: [--runs N] [--levels o1,o2] [--suite dev|coverage|everyday|field|fieldcheck|heldout] [--out FILE] [--baseline FILE])");
     bench_runtime_step.dependOn(&bench_runtime_run.step);
 
     // M05P/P1.4: the runtime suite through optional external references (LLVM/Cranelift/QBE).

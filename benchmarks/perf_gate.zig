@@ -316,11 +316,19 @@ fn ceilPct(x: f64) f64 {
 /// whole percent; the kernel default covers the 90th percentile of kernels, the rest get overrides.
 pub fn calibrate(gpa: std.mem.Allocator, rounds: []const [2]Json, compile: ?[2]Json, w: *std.Io.Writer) !void {
     if (rounds.len < 3) return error.NeedThreeRounds;
-    const lvls = [_][]const u8{ "o2", "o3" };
+    // The levels the rounds measured; O2 and O3 always, O1 since the owner decision of 2026-12-25.
+    var lvls: std.ArrayList([]const u8) = .empty;
+    defer lvls.deinit(gpa);
+    for (arr(rounds[0][0], "levels") orelse return error.BadReport) |l| try lvls.append(gpa, str(l, "opt_level") orelse return error.BadReport);
+    for ([_][]const u8{ "o2", "o3" }) |need| {
+        for (lvls.items) |l| {
+            if (std.mem.eql(u8, l, need)) break;
+        } else return error.BadReport;
+    }
     var geo_noise: f64 = 0;
     var knoise: std.ArrayList(struct { lvl: []const u8, name: []const u8, n: f64 }) = .empty;
     defer knoise.deinit(gpa);
-    for (lvls) |lvl| {
+    for (lvls.items) |lvl| {
         for (rounds, 0..) |r, ri| {
             const bl = findBy(arr(r[0], "levels") orelse return error.BadReport, "opt_level", lvl) orelse return error.BadReport;
             const cl = findBy(arr(r[1], "levels") orelse return error.BadReport, "opt_level", lvl) orelse return error.BadReport;
@@ -367,7 +375,9 @@ pub fn calibrate(gpa: std.mem.Allocator, rounds: []const [2]Json, compile: ?[2]J
         sorted[sorted.len - 1] * 100,
         cnoise * 100,
     });
-    try w.print(" \"runtime_levels\": [\"o2\", \"o3\"], \"geomean_drop\": {d:.2}, \"kernel_slowdown\": {d:.2}, \"kernel_spread_factor\": 0.0,\n \"kernel_overrides\": [", .{ ceilPct(@max(noise_floor, 2 * geo_noise)), kdef });
+    try w.writeAll(" \"runtime_levels\": [");
+    for (lvls.items, 0..) |l, i| try w.print("{s}\"{s}\"", .{ if (i == 0) "" else ", ", l });
+    try w.print("], \"geomean_drop\": {d:.2}, \"kernel_slowdown\": {d:.2}, \"kernel_spread_factor\": 0.0,\n \"kernel_overrides\": [", .{ ceilPct(@max(noise_floor, 2 * geo_noise)), kdef });
     var first = true;
     for (knoise.items) |kn| {
         const t = ceilPct(@max(noise_floor, 2 * kn.n));
