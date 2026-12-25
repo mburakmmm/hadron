@@ -1,0 +1,246 @@
+; P6.R7: loops over rows of a grid whose bodies branch, turned into vector code.
+hir 0.1
+module @stencil
+
+; s == 3 || (s == 2 && r[x] != 0): the guarded load lies between two others of the row.
+func @st_life(%r: ptr, %o: ptr, %n: isize, %w: isize) -> void [cc(c), export] {
+entry:
+    jump lp(1)
+lp(%x: isize):
+    %go = icmp.slt %x, %n
+    branch %go, body, done
+body:
+    %xm = sub %x, 1
+    %x1 = add %x, 1
+    %a0 = sub %xm, %w
+    %p0 = ptrindex.i8 %r, %a0
+    %v0 = load.i8 %p0 [align(1)]
+    %a1 = sub %x, %w
+    %p1 = ptrindex.i8 %r, %a1
+    %v1 = load.i8 %p1 [align(1)]
+    %p3 = ptrindex.i8 %r, %xm
+    %v3 = load.i8 %p3 [align(1)]
+    %p4 = ptrindex.i8 %r, %x1
+    %v4 = load.i8 %p4 [align(1)]
+    %a5 = add %x1, %w
+    %p5 = ptrindex.i8 %r, %a5
+    %v5 = load.i8 %p5 [align(1)]
+    %s0 = add %v0, %v1
+    %s1 = add %s0, %v3
+    %s2 = add %s1, %v4
+    %s = add %s2, %v5
+    %c3 = icmp.eq %s, 3
+    branch %c3, yes, two
+two:
+    %c2 = icmp.eq %s, 2
+    branch %c2, own, no
+own:
+    %pm = ptrindex.i8 %r, %x
+    %m = load.i8 %pm [align(1)]
+    %nz = icmp.ne %m, 0
+    branch %nz, yes, no
+yes:
+    jump out(true)
+no:
+    jump out(false)
+out(%b: bool):
+    %z = booltoint.i8 %b
+    %po = ptrindex.i8 %o, %x
+    store %po, %z [align(1)]
+    jump next
+next:
+    %x2 = add %x, 1
+    jump lp(%x2)
+done:
+    ret
+}
+
+; 32-bit cells; one arm passes on a comparison instead of a constant.
+func @st_edge(%r: ptr, %o: ptr, %n: isize, %w: isize) -> void [cc(c), export] {
+entry:
+    jump lp(1)
+lp(%x: isize):
+    %go = icmp.slt %x, %n
+    branch %go, body, done
+body:
+    %xm = sub %x, 1
+    %x1 = add %x, 1
+    %p0 = ptrindex.i32 %r, %xm
+    %v0 = load.i32 %p0 [align(4)]
+    %p1 = ptrindex.i32 %r, %x1
+    %v1 = load.i32 %p1 [align(4)]
+    %up = sub %x, %w
+    %p2 = ptrindex.i32 %r, %up
+    %v2 = load.i32 %p2 [align(4)]
+    %d = sub %v1, %v0
+    %c = icmp.sgt %d, 100
+    branch %c, out(true), rest
+rest:
+    %pm = ptrindex.i32 %r, %x
+    %m = load.i32 %pm [align(4)]
+    %e = sub %m, %v2
+    %f = icmp.slt %e, -50
+    jump out(%f)
+out(%b: bool):
+    %z = booltoint.i32 %b
+    %po = ptrindex.i32 %o, %x
+    store %po, %z [align(4)]
+    jump lp(%x1)
+done:
+    ret
+}
+
+; The guarded load is outside of what every trip reads: stays a branch.
+func @st_beyond(%r: ptr, %o: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%x: isize):
+    %go = icmp.slt %x, %n
+    branch %go, body, done
+body:
+    %p0 = ptrindex.i32 %r, %x
+    %v0 = load.i32 %p0 [align(4)]
+    %x1 = add %x, 1
+    %p1 = ptrindex.i32 %r, %x1
+    %v1 = load.i32 %p1 [align(4)]
+    %c = icmp.slt %v0, %v1
+    branch %c, more, out(%v0)
+more:
+    %x2 = add %x, 2
+    %p2 = ptrindex.i32 %r, %x2
+    %v2 = load.i32 %p2 [align(4)]
+    jump out(%v2)
+out(%v: i32):
+    %po = ptrindex.i32 %o, %x
+    store %po, %v [align(4)]
+    jump lp(%x1)
+done:
+    ret
+}
+
+; The bracket belongs to another row, and the row offset is not the same: stays a branch.
+func @st_rows(%r: ptr, %o: ptr, %n: isize, %w: isize) -> void [cc(c), export] {
+entry:
+    jump lp(1)
+lp(%x: isize):
+    %go = icmp.slt %x, %n
+    branch %go, body, done
+body:
+    %xm = sub %x, 1
+    %x1 = add %x, 1
+    %p0 = ptrindex.i32 %r, %xm
+    %v0 = load.i32 %p0 [align(4)]
+    %p1 = ptrindex.i32 %r, %x1
+    %v1 = load.i32 %p1 [align(4)]
+    %c = icmp.slt %v0, %v1
+    branch %c, more, out(%v0)
+more:
+    %dn = add %x, %w
+    %p2 = ptrindex.i32 %r, %dn
+    %v2 = load.i32 %p2 [align(4)]
+    jump out(%v2)
+out(%v: i32):
+    %po = ptrindex.i32 %o, %x
+    store %po, %v [align(4)]
+    jump lp(%x1)
+done:
+    ret
+}
+
+; Sum of five cells, no branch: rows above and below only.
+func @st_blur(%r: ptr, %o: ptr, %n: isize, %w: isize) -> void [cc(c), export] {
+entry:
+    jump lp(1)
+lp(%x: isize):
+    %go = icmp.slt %x, %n
+    branch %go, body, done
+body:
+    %xm = sub %x, 1
+    %x1 = add %x, 1
+    %p0 = ptrindex.i16 %r, %xm
+    %v0 = load.i16 %p0 [align(2)]
+    %p1 = ptrindex.i16 %r, %x1
+    %v1 = load.i16 %p1 [align(2)]
+    %up = sub %x, %w
+    %p2 = ptrindex.i16 %r, %up
+    %v2 = load.i16 %p2 [align(2)]
+    %dn = add %x, %w
+    %p3 = ptrindex.i16 %r, %dn
+    %v3 = load.i16 %p3 [align(2)]
+    %pc = ptrindex.i16 %r, %x
+    %vc = load.i16 %pc [align(2)]
+    %a = add %v0, %v1
+    %b = add %v2, %v3
+    %s = add %a, %b
+    %t = add %s, %vc
+    %u = lshr %t, 2
+    %po = ptrindex.i16 %o, %x
+    store %po, %u [align(2)]
+    jump lp(%x1)
+done:
+    ret
+}
+
+; Input and output are one array: the row above and the next cell are read, the cell is written.
+func @st_inplace(%r: ptr, %n: isize, %w: isize) -> void [cc(c), export] {
+entry:
+    jump lp(1)
+lp(%x: isize):
+    %go = icmp.slt %x, %n
+    branch %go, body, done
+body:
+    %x1 = add %x, 1
+    %p1 = ptrindex.i32 %r, %x1
+    %v1 = load.i32 %p1 [align(4)]
+    %up = sub %x1, %w
+    %p2 = ptrindex.i32 %r, %up
+    %v2 = load.i32 %p2 [align(4)]
+    %s = add %v1, %v2
+    %po = ptrindex.i32 %r, %x
+    store %po, %s [align(4)]
+    jump lp(%x1)
+done:
+    ret
+}
+
+; Empty blocks that lead to each other once the unused merged values are gone.
+func @st_empty(%r: ptr, %o: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(1)
+lp(%x: isize):
+    %go = icmp.slt %x, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %r, %x
+    %v = load.i32 %p [align(4)]
+    %m = mul %v, %v
+    %c1 = icmp.eq %v, 2
+    branch %c1, yes, no
+yes:
+    %c2 = icmp.ugt %m, 3
+    jump out(5, %c2)
+no:
+    %c3 = icmp.ult %m, 100
+    branch %c3, a, b
+a:
+    %c4 = icmp.slt %v, 0
+    branch %c4, c, d
+c:
+    jump e(5)
+d:
+    jump e(0)
+e(%u1: i32):
+    jump f(%v)
+b:
+    jump f(%m)
+f(%u2: i32):
+    jump out(%m, false)
+out(%u3: i32, %q: bool):
+    %z = booltoint.i32 %q
+    %po = ptrindex.i32 %o, %x
+    store %po, %z [align(4)]
+    %x1 = add %x, 1
+    jump lp(%x1)
+done:
+    ret
+}

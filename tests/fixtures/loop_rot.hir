@@ -60,6 +60,30 @@ done(%r: i64):
     ret %r
 }
 
+; Two latches that stay two: one arm stores.
+func @lr_latches_store(%n: i64, %p: ptr) -> i64 [cc(c), export] {
+entry:
+    jump lp(%n, 0)
+lp(%x: i64, %c: i64):
+    %stop = icmp.sle %x, 1
+    branch %stop, done(%c), body
+body:
+    %o = and %x, 1
+    %odd = icmp.ne %o, 0
+    %c1 = add %c, 1
+    branch %odd, up, down
+up:
+    store %p, %x [align(8)]
+    %t = mul %x, 3
+    %x1 = add %t, 1
+    jump lp(%x1, %c1)
+down:
+    %x2 = lshr %x, 1
+    jump lp(%x2, %c1)
+done(%r: i64):
+    ret %r
+}
+
 ; Store and load in the header run once more than the body.
 func @lr_header_effects(%n: i64) -> i64 [cc(c), export] {
 entry:

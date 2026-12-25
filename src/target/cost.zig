@@ -79,6 +79,10 @@ pub const CpuModel = struct {
     /// P6.R4, `bsearch` (an unpredictable branch, one latch per side): two copies win 6-8 % on an
     /// i5-12450H and lose 7-9 % on an M4 (median over 8 code offsets).
     rotate_max_latches: u32 = 2,
+    /// P6.R7: turn a branch on loaded data into a `select` also where the loop compares the selected
+    /// value later on. A guessed branch lets that comparison start early, a `select` does not:
+    /// `runs` wins 39 % on an i5-12450H and loses 15 % on an M4.
+    select_compared: bool = true,
     /// M05P/P3.4 post-allocation list-scheduler issue width and instruction latencies (cycles).
     issue_width: u8 = 4,
     int_alu_lat: u8 = 1,
@@ -118,6 +122,7 @@ pub const CpuModel = struct {
                     .unroll_max_factor = 4,
                     .unroll_max_insts = 128,
                     .rotate_max_latches = 1,
+                    .select_compared = false,
                     .issue_width = 6,
                     .int_alu_lat = 1,
                     .int_mul_lat = 3,

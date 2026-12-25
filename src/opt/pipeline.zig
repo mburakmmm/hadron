@@ -18,6 +18,7 @@ const unroll_mod = @import("loop_unroll.zig");
 const lsr_mod = @import("lsr.zig");
 const call_sink_mod = @import("call_sink.zig");
 const select_branch_mod = @import("select_branch.zig");
+const branch_select_mod = @import("branch_select.zig");
 const div_const_mod = @import("div_const.zig");
 const gvn_mod = @import("gvn.zig");
 const loops_mod = @import("loops.zig");
@@ -371,6 +372,25 @@ pub fn runProfiled(
                 try func.trimSlack(mod.ctx.allocator);
             }
         }
+    }
+
+    // P6.R7: after the vectorizer, which converts whole loop bodies itself, and before the loop passes.
+    if (policy.rotate_max_insts > 0) {
+        const m_sel = profile_mod.begin(profile);
+        var am = analysis_mod.AnalysisManager.init(allocator);
+        defer am.deinit();
+        for (mod.functions.items, 0..) |*func, f_idx| {
+            if (func.is_declaration) continue;
+            const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
+            var b = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+            if (try branch_select_mod.run(allocator, mod, f_idx, target, .{ .compared = cpu.select_compared }, &b) == 0) continue;
+            metrics.any_changed = true;
+            metrics.total_rewrites += b.rewrites;
+            _ = try dce_mod.run(allocator, &am, mod, fid, &b, remarks);
+            am.invalidateFunc(fid, .{});
+            try func.trimSlack(mod.ctx.allocator);
+        }
+        m_sel.end(.opt_scalar);
     }
 
     if (policy.full_unroll_insts > 0) {

@@ -67,6 +67,8 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "wide_carry")) return "wide_carry_driver.c";
     if (std.mem.eql(u8, fixture, "loop_forms")) return "loop_forms_driver.c";
     if (std.mem.eql(u8, fixture, "sibling_calls")) return "sibling_calls_driver.c";
+    if (std.mem.eql(u8, fixture, "stencil")) return "stencil_driver.c";
+    if (std.mem.eql(u8, fixture, "branch_select")) return "branch_select_driver.c";
     if (std.mem.eql(u8, fixture, "early_return")) return "early_return_driver.c";
     if (std.mem.eql(u8, fixture, "rotate_const")) return "rotate_const_driver.c";
     if (std.mem.eql(u8, fixture, "vec_shift")) return "vec_shift_driver.c";
@@ -212,6 +214,10 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(lf_src);
     const sc_src = try cwd.readFileAlloc(io, "tests/fixtures/sibling_calls.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(sc_src);
+    const stn_src = try cwd.readFileAlloc(io, "tests/fixtures/stencil.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(stn_src);
+    const bs_src = try cwd.readFileAlloc(io, "tests/fixtures/branch_select.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(bs_src);
     const er_src = try cwd.readFileAlloc(io, "tests/fixtures/early_return.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(er_src);
     defer allocator.free(wc_src);
@@ -220,12 +226,18 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(lf_driver);
     const sc_driver = try cwd.readFileAlloc(io, "tests/fixtures/sibling_calls_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(sc_driver);
+    const stn_driver = try cwd.readFileAlloc(io, "tests/fixtures/stencil_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(stn_driver);
+    const bs_driver = try cwd.readFileAlloc(io, "tests/fixtures/branch_select_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(bs_driver);
     const er_driver = try cwd.readFileAlloc(io, "tests/fixtures/early_return_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(er_driver);
     defer allocator.free(wc_driver);
     try out.writeFile(io, .{ .sub_path = "wide_carry_driver.c", .data = wc_driver });
     try out.writeFile(io, .{ .sub_path = "loop_forms_driver.c", .data = lf_driver });
     try out.writeFile(io, .{ .sub_path = "sibling_calls_driver.c", .data = sc_driver });
+    try out.writeFile(io, .{ .sub_path = "stencil_driver.c", .data = stn_driver });
+    try out.writeFile(io, .{ .sub_path = "branch_select_driver.c", .data = bs_driver });
     try out.writeFile(io, .{ .sub_path = "early_return_driver.c", .data = er_driver });
     const rc_src = try cwd.readFileAlloc(io, "tests/fixtures/rotate_const.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(rc_src);
@@ -365,6 +377,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "wide_carry", .src = wc_src },
                     .{ .name = "loop_forms", .src = lf_src },
                     .{ .name = "sibling_calls", .src = sc_src },
+                    .{ .name = "stencil", .src = stn_src },
+                    .{ .name = "branch_select", .src = bs_src },
                     .{ .name = "early_return", .src = er_src },
                     // P6.R1a rotates by a constant.
                     .{ .name = "rotate_const", .src = rc_src },

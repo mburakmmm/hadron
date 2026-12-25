@@ -403,12 +403,28 @@ pub const Access = struct {
 
     /// The loop touches the same bytes through both accesses.
     fn sameRange(a: Access, b: Access) bool {
+        return a.sameRow(b) and a.offset == b.offset;
+    }
+
+    /// They differ by a constant number of elements.
+    fn sameRow(a: Access, b: Access) bool {
         const same_off = if (a.base_off) |x| (if (b.base_off) |y| ids.ValueId.eql(x, y) else false) else b.base_off == null;
-        return ids.ValueId.eql(a.base, b.base) and same_off and a.offset == b.offset and a.size == b.size and a.stride == b.stride;
+        return ids.ValueId.eql(a.base, b.base) and same_off and a.size == b.size and a.stride == b.stride;
     }
 };
 
-const GuardPair = struct { a: u32, b: u32 };
+/// Accesses `a` and `b`, with the smallest and largest offset of all accesses of the same rows.
+const GuardPair = struct {
+    a: u32,
+    b: u32,
+    off_a: [2]i64,
+    off_b: [2]i64,
+
+    /// Adds an access at `off` when it differs from the noted range in its offset only.
+    fn widen(r: *[2]i64, off: i64) void {
+        r.* = .{ @min(r[0], off), @max(r[1], off) };
+    }
+};
 const AddrInfo = struct { base: ids.ValueId, offset: i64, base_off: ?ids.ValueId = null, reverse: bool = false, stride: u8 = 1, elem_ty: ids.TypeId };
 
 pub const Plan = struct {
@@ -478,8 +494,22 @@ pub const Plan = struct {
             const q = self.accesses.items[g.b];
             if ((p.sameRange(x) and q.sameRange(y)) or (p.sameRange(y) and q.sameRange(x))) return null;
         }
+        for (self.guards.items) |*g| {
+            const p = self.accesses.items[g.a];
+            const q = self.accesses.items[g.b];
+            if (p.sameRow(x) and q.sameRow(y)) {
+                GuardPair.widen(&g.off_a, x.offset);
+                GuardPair.widen(&g.off_b, y.offset);
+                return null;
+            }
+            if (p.sameRow(y) and q.sameRow(x)) {
+                GuardPair.widen(&g.off_a, y.offset);
+                GuardPair.widen(&g.off_b, x.offset);
+                return null;
+            }
+        }
         if (self.guards.items.len >= ctx.opts.max_guard_pairs) return .too_many_guards;
-        try self.guards.append(ctx.allocator, .{ .a = @intCast(a), .b = @intCast(b) });
+        try self.guards.append(ctx.allocator, .{ .a = @intCast(a), .b = @intCast(b), .off_a = @splat(x.offset), .off_b = @splat(y.offset) });
         return null;
     }
 
@@ -748,6 +778,8 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     const iv_param = cmp_ops[0].value;
     if (cmp_ops[1] == .value and definedInLoop(func, cmp_ops[1].value, h, b)) return .bound_not_invariant;
 
+    plan.header = h;
+    plan.body = b;
     // Classify header parameters.
     var iv_found = false;
     for (h_blk.params.items, 0..) |p, k| {
@@ -780,7 +812,8 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                     inc_as_index = true;
                     continue;
                 }
-                return .iv_used_as_data;
+                const next = stepIndex(ctx, plan, .{ .offset = 1 }, site.inst, site.slot) orelse return .iv_used_as_data;
+                if (!indexOnly(ctx, plan, next, site.inst, 4) or !try noteStride(ctx, plan, site.inst, next)) return .iv_used_as_data;
             }
             if (inc_as_index) try plan.index_off.put(ctx.allocator, @intCast(def.toIndex().?), .{ .offset = 1 });
             plan.iv = .{
@@ -822,8 +855,6 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     }
     if (!iv_found) return .no_induction;
 
-    plan.header = h;
-    plan.body = b;
     plan.pre = pre;
     plan.pre_term = pre_term;
     plan.pre_args = pre_args;
@@ -890,6 +921,13 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 }
                 if (op == .add and other == .value and !definedInLoop(func, other.value, h, b)) {
                     try plan.index_off.put(ctx.allocator, @intCast(site.inst.toIndex().?), .{ .offset = 0, .base_off = other.value });
+                    continue;
+                }
+            }
+            // Rows above and below: `iv ± C ± inv`.
+            if (stepIndex(ctx, plan, .{}, site.inst, site.slot)) |next| {
+                if (indexOnly(ctx, plan, next, site.inst, 4)) {
+                    if (!try noteStride(ctx, plan, site.inst, next)) return .iv_used_as_data;
                     continue;
                 }
             }
@@ -1308,21 +1346,92 @@ fn noteStride(ctx: *Ctx, plan: *Plan, def: ids.InstId, off: IndexOff) Error!bool
     for (ctx.ud.usesOf(res)) |site| {
         const op = va.opcodeOf(func, site.inst) orelse return false;
         if (isAddrOp(op) and site.slot == 1) continue;
-        if (op != .add and !(op == .sub and site.slot == 0)) return false;
-        var os: [4]Operand = undefined;
-        const ops = va.instOps(func, site.inst, &os) orelse return false;
-        const other = ops[1 - site.slot];
-        var next = off;
-        if (va.constIntOperand(func, other)) |c| {
-            const d = if (op == .add) c else std.math.negate(c) catch return false;
-            next.offset = std.math.add(i64, off.offset, d) catch return false;
-        } else {
-            if (op == .sub or other != .value or off.base_off != null or definedInLoop(func, other.value, plan.header, plan.body)) return false;
-            next.base_off = other.value;
-        }
+        const next = stepIndex(ctx, plan, off, site.inst, site.slot) orelse return false;
         if (!try noteStride(ctx, plan, site.inst, next)) return false;
     }
     return true;
+}
+
+/// The index `def` makes of `off` in operand `slot`: plus or minus a constant, plus one invariant.
+fn stepIndex(ctx: *const Ctx, plan: *const Plan, off: IndexOff, def: ids.InstId, slot: usize) ?IndexOff {
+    const func = ctx.func;
+    const op = va.opcodeOf(func, def) orelse return null;
+    if (op != .add and !(op == .sub and slot == 0)) return null;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, def, &os) orelse return null;
+    const other = ops[1 - slot];
+    var next = off;
+    if (va.constIntOperand(func, other)) |c| {
+        const d = if (op == .add) c else std.math.negate(c) catch return null;
+        next.offset = std.math.add(i64, off.offset, d) catch return null;
+    } else {
+        if (op == .sub or other != .value or off.base_off != null or definedInLoop(func, other.value, plan.header, plan.body)) return null;
+        next.base_off = other.value;
+    }
+    return next;
+}
+
+/// Whether `noteStride` accepts `def`, without recording anything.
+fn indexOnly(ctx: *const Ctx, plan: *const Plan, off: IndexOff, def: ids.InstId, depth: u32) bool {
+    const func = ctx.func;
+    if (depth == 0 or !ids.BlockId.eql(func.insts.items[def.toIndex().?].block, plan.body)) return false;
+    const res = func.instResults(def).?[0];
+    if (ctx.ud.useCount(res) == 0) return false;
+    for (ctx.ud.usesOf(res)) |site| {
+        if (isAddrOp(va.opcodeOf(func, site.inst)) and site.slot == 1) continue;
+        const next = stepIndex(ctx, plan, off, site.inst, site.slot) orelse return false;
+        if (!indexOnly(ctx, plan, next, site.inst, depth - 1)) return false;
+    }
+    return true;
+}
+
+/// `x - inv` as an index of the body becomes `x + (0 - inv)`, the only form the analysis knows for an
+/// offset of a row. Returns whether anything changed.
+fn addNegated(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, ud: *const use_def_mod.UseDefAnalysis, lp: loops_mod.NaturalLoop) Error!bool {
+    const pre = lp.preheader orelse return false;
+    if (lp.body_blocks.len != 2 or lp.latches.len != 1 or ids.BlockId.eql(lp.latches[0], lp.header)) return false;
+    const b = lp.latches[0];
+    var made: [4]struct { of: ids.ValueId, neg: ids.ValueId } = undefined;
+    var n: usize = 0;
+    var changed = false;
+    var i: usize = 0;
+    while (i < func.blocks.items[b.toIndex().?].insts.items.len) : (i += 1) {
+        const iid = func.blocks.items[b.toIndex().?].insts.items[i];
+        if (!func.insts.items[iid.toIndex().?].alive or va.opcodeOf(func, iid) != .sub) continue;
+        const res = func.instResults(iid).?[0];
+        if (!ids.TypeId.eql(va.valueType(func, res), types.TypePool.isize_id)) continue;
+        var os: [4]Operand = undefined;
+        const ops = va.instOps(func, iid, &os) orelse continue;
+        if (ops[0] != .value or ops[1] != .value or va.constIntOperand(func, ops[1]) != null) continue;
+        if (!definedInLoop(func, ops[0].value, lp.header, b) or definedInLoop(func, ops[1].value, lp.header, b)) continue;
+        const uses = ud.usesOf(res);
+        const index = for (uses) |u| {
+            const op = va.opcodeOf(func, u.inst);
+            if (!(isAddrOp(op) and u.slot == 1) and op != .add and op != .sub) break false;
+        } else uses.len > 0;
+        if (!index) continue;
+        // `ops` points into a pool the builders append to.
+        const lhs = ops[0];
+        const inv = ops[1].value;
+        const neg = for (made[0..n]) |m| {
+            if (ids.ValueId.eql(m.of, inv)) break m.neg;
+        } else blk: {
+            if (n == made.len) continue;
+            if (terminator(func, pre) == null) return changed;
+            var pb: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = pre, .cursor = func.blocks.items[pre.toIndex().?].insts.items.len - 1 };
+            const v = try pb.binop(.sub, .{ .literal = .{ .int = 0 } }, .{ .value = inv }, types.TypePool.isize_id);
+            made[n] = .{ .of = inv, .neg = v };
+            n += 1;
+            break :blk v;
+        };
+        var bb: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = b, .cursor = i };
+        const sum = try bb.binop(.add, lhs, .{ .value = neg }, types.TypePool.isize_id);
+        i += 1;
+        _ = use_def_mod.replaceAllUses(func, res, sum);
+        func.insts.items[iid.toIndex().?].alive = false;
+        changed = true;
+    }
+    return changed;
 }
 
 /// Records the address instruction `iid` of the body in `plan.addr_info`.
@@ -2231,7 +2340,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
         };
         const bound_v: ids.ValueId = bound.value;
         // One `ptrtoint` per base and one byte range per (base, offset, size).
-        const RangeKey = struct { base: u32, base_off: ?u32, offset: i64, size: u64, stride: u8 };
+        const RangeKey = struct { base: u32, base_off: ?u32, lo: i64, hi: i64, size: u64, stride: u8 };
         var addr_cache: std.AutoHashMapUnmanaged(u32, ids.ValueId) = .empty;
         defer addr_cache.deinit(allocator);
         var range_cache: std.AutoHashMapUnmanaged(RangeKey, [2]ids.ValueId) = .empty;
@@ -2239,13 +2348,15 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
         var ok: ?ids.ValueId = null;
         for (plan.guards.items) |g| {
             const pair = [2]Access{ plan.accesses.items[g.a], plan.accesses.items[g.b] };
+            const offs = [2][2]i64{ g.off_a, g.off_b };
             var starts: [2]ids.ValueId = undefined;
             var ends: [2]ids.ValueId = undefined;
             for (pair, 0..) |acc, pi| {
                 const key: RangeKey = .{
                     .base = @intCast(acc.base.toIndex().?),
                     .base_off = if (acc.base_off) |o| @intCast(o.toIndex().?) else null,
-                    .offset = acc.offset,
+                    .lo = offs[pi][0],
+                    .hi = offs[pi][1],
                     .size = acc.size,
                     .stride = acc.stride,
                 };
@@ -2261,10 +2372,10 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!void {
                 };
                 // Strided: `[stride*init + o, stride*(n-1) + o + 1)`.
                 const st: Operand = .{ .literal = .{ .int = acc.stride } };
-                const end_off = acc.offset + 1 - @as(i64, acc.stride);
+                const end_off = offs[pi][1] + 1 - @as(i64, acc.stride);
                 var lo_i = if (acc.stride == 1) init_v else try vpre.binop(.mul, .{ .value = init_v }, st, isz);
                 var hi_i = if (acc.stride == 1) bound_v else try vpre.binop(.mul, .{ .value = bound_v }, st, isz);
-                if (acc.offset != 0) lo_i = try vpre.binop(.add, .{ .value = lo_i }, .{ .literal = .{ .int = acc.offset } }, isz);
+                if (offs[pi][0] != 0) lo_i = try vpre.binop(.add, .{ .value = lo_i }, .{ .literal = .{ .int = offs[pi][0] } }, isz);
                 if (end_off != 0) hi_i = try vpre.binop(.add, .{ .value = hi_i }, .{ .literal = .{ .int = end_off } }, isz);
                 if (acc.base_off) |o| {
                     lo_i = try vpre.binop(.add, .{ .value = lo_i }, .{ .value = o }, isz);
@@ -2346,6 +2457,11 @@ pub fn run(
                     continue :outer;
                 }
             }
+            if (canonicalHeader(func, lp.header) and try addNegated(allocator, mod, func, &ud, lp)) {
+                _ = done_headers.remove(hk);
+                _ = mod.bumpRevision();
+                continue :outer;
+            }
             var ctx: Ctx = .{
                 .allocator = allocator,
                 .mod = mod,
@@ -2403,4 +2519,47 @@ pub fn run(
         break;
     }
     return transformed;
+}
+
+test "P6.R7 stencils: rows above and below, guarded loads between two others; loads beyond them stay branches" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("pipeline.zig");
+    const alloc = std.testing.allocator;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    const src = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, "tests/fixtures/stencil.hir", alloc, .limited(1 << 20));
+    defer alloc.free(src);
+    const Want = struct { name: []const u8, vector: bool };
+    const wants = [_]Want{
+        .{ .name = "st_life", .vector = true },
+        .{ .name = "st_edge", .vector = true },
+        .{ .name = "st_beyond", .vector = false },
+        .{ .name = "st_rows", .vector = false },
+        .{ .name = "st_blur", .vector = true },
+        .{ .name = "st_empty", .vector = true },
+        .{ .name = "st_inplace", .vector = true },
+    };
+    for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| {
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        _ = try pipeline.run(alloc, &mod, t, .o2, null);
+        try verifier.verify(&mod, &diags, .{});
+        for (mod.functions.items) |*f| {
+            const w = for (wants) |w| {
+                if (std.mem.eql(u8, w.name, mod.symbols.resolve(f.name).?)) break w;
+            } else return error.TestUnexpectedResult;
+            var vector = false;
+            for (f.insts.items) |inst| {
+                if (inst.alive and opcodes.fromId(inst.opcode) == .load and mod.types.get(inst.ty).? == .vec) vector = true;
+            }
+            errdefer std.debug.print("{s} {t}\n", .{ w.name, t.arch });
+            try std.testing.expectEqual(w.vector, vector);
+        }
+    }
 }

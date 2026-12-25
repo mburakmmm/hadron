@@ -703,6 +703,6 @@ test "P6.R4 pipeline: O2/O3 rotate small loops, O1 and the size levels do not" {
         var mod = try T.parse(&ctx, &diags, src);
         defer mod.deinit();
         _ = try pipeline.run(alloc, &mod, t, .o2, null);
-        try std.testing.expectEqual(branches, T.count(&mod, "lr_latches", .branch));
+        try std.testing.expectEqual(branches, T.count(&mod, "lr_latches_store", .branch));
     }
 }

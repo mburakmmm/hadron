@@ -10,9 +10,12 @@
 //!   * plain loads whose exact address (same pointer value, or `ptrindex` of the same base and
 //!     index) is accessed with the same type and at least the same alignment by a block that runs
 //!     on every iteration — the speculated load reads memory the iteration reads anyway;
+//!   * plain loads between two such addresses less than a page apart (P6.R7: the middle cell of a
+//!     stencil): the byte lies in the same object and on the page of one of the two;
 //!   * no stores, calls or other effects in a conditional arm (no masked stores are formed).
 //! Order is preserved along every original path: the branch block, then the true arm, the false
-//! arm, the selects and the merge block. The decision is all-or-nothing: the region is first
+//! arm, the selects and the merge block. Empty blocks shared by several branches (`a || (b && c)`)
+//! are looked through. The decision is all-or-nothing: the region is first
 //! simulated (shape and speculation checks) and only then rewritten with the same steps.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
@@ -136,7 +139,7 @@ const Step = union(enum) {
     hammock: struct { x: u8, t_arm: ?u8, f_arm: ?u8, m: u8, shared: bool = false },
 };
 
-fn edgeArgs(func: *const module_mod.Function, term: ids.InstId, to_then: ?bool) []const Operand {
+pub fn edgeArgs(func: *const module_mod.Function, term: ids.InstId, to_then: ?bool) []const Operand {
     const extra = func.instExtra(term) orelse return &.{};
     return switch (extra) {
         .jump => |j| j.args.slice(Operand, func.edge_arg_pool.items),
@@ -145,7 +148,7 @@ fn edgeArgs(func: *const module_mod.Function, term: ids.InstId, to_then: ?bool) 
     };
 }
 
-fn lastLive(func: *const module_mod.Function, b: ids.BlockId) ?ids.InstId {
+pub fn lastLive(func: *const module_mod.Function, b: ids.BlockId) ?ids.InstId {
     const items = func.blocks.items[b.toIndex().?].insts.items;
     var k = items.len;
     while (k > 0) {
@@ -169,7 +172,9 @@ fn nextStep(sim: *const Sim) ?Step {
             .branch => |br| {
                 const t = sim.local(br.t) orelse continue;
                 const f = sim.local(br.f) orelse continue;
-                if (t == f or t == x or f == x) continue;
+                if (t == x or f == x) continue;
+                // Both edges lead to the merge block with different arguments.
+                if (t == f) return .{ .hammock = .{ .x = x, .t_arm = null, .f_arm = null, .m = t, .shared = !sim.predsAre(t, &.{x}) } };
                 // An arm is entered only from `x`; its parameters are bound to the branch's edge
                 // arguments when it is merged.
                 const t_is_arm = sim.predsAre(t, &.{x}) and sim.term[t] == .jump;
@@ -235,6 +240,9 @@ fn loadIsSafe(func: *const module_mod.Function, sim: *const Sim, pos: []const u8
     const ops = va.instOps(func, iid, &os) orelse return false;
     if (ops.len != 1 or ops[0] != .value) return false;
     const ty = func.insts.items[iid.toIndex().?].ty;
+    const at = Affine.of(func, ops[0].value);
+    var below: ?i64 = null;
+    var above: ?i64 = null;
     for (0..sim.n) |bi| {
         if (sim.speculated[bi] or pos[bi] >= pos[blk]) continue;
         for (func.blocks.items[sim.blocks[bi].toIndex().?].insts.items) |other| {
@@ -256,10 +264,73 @@ fn loadIsSafe(func: *const module_mod.Function, sim: *const Sim, pos: []const u8
             };
             if (!ids.TypeId.eql(oty, ty)) continue;
             if (samePointer(func, ops[0].value, oops[0].value)) return true;
+            const x = at orelse continue;
+            const y = Affine.of(func, oops[0].value) orelse continue;
+            if (!ids.TypeId.eql(x.ty, ty) or !x.sameTerms(y)) continue;
+            const by = std.math.sub(i64, y.off, x.off) catch continue;
+            if (by <= 0) below = @max(below orelse by, by);
+            if (by >= 0) above = @min(above orelse by, by);
+            // At most 16 bytes per element.
+            if (below != null and above != null and above.? - below.? < 4096 / 16) return true;
         }
     }
     return false;
 }
+
+/// `base + size * (sum of terms + off)`.
+const Affine = struct {
+    base: ids.ValueId,
+    ty: ids.TypeId,
+    off: i64 = 0,
+    terms: [4]Term1 = undefined,
+    n: u8 = 0,
+
+    const Term1 = struct { v: ids.ValueId, neg: bool };
+
+    fn of(func: *const module_mod.Function, ptr: ids.ValueId) ?Affine {
+        const d = va.defInst(func, ptr) orelse return null;
+        if (va.opcodeOf(func, d) != .ptrindex) return null;
+        var os: [4]Operand = undefined;
+        const ops = va.instOps(func, d, &os) orelse return null;
+        if (ops.len != 2 or ops[0] != .value) return null;
+        var a: Affine = .{ .base = ops[0].value, .ty = func.insts.items[d.toIndex().?].ty };
+        return if (a.add(func, ops[1], false, 6)) a else null;
+    }
+
+    fn add(a: *Affine, func: *const module_mod.Function, o: Operand, neg: bool, depth: u32) bool {
+        if (va.constIntOperand(func, o)) |c| {
+            a.off = if (neg) a.off -% c else a.off +% c;
+            return true;
+        }
+        if (o != .value) return false;
+        if (depth > 0) if (va.defInst(func, o.value)) |d| {
+            const op = va.opcodeOf(func, d) orelse return false;
+            if (op == .add or op == .sub) {
+                var os: [4]Operand = undefined;
+                const ops = va.instOps(func, d, &os) orelse return false;
+                const l = ops[0];
+                const r = ops[1];
+                return a.add(func, l, neg, depth - 1) and a.add(func, r, neg != (op == .sub), depth - 1);
+            }
+        };
+        if (a.n == a.terms.len) return false;
+        a.terms[a.n] = .{ .v = o.value, .neg = neg };
+        a.n += 1;
+        return true;
+    }
+
+    fn sameTerms(a: Affine, b: Affine) bool {
+        if (a.n != b.n or !ids.ValueId.eql(a.base, b.base) or !ids.TypeId.eql(a.ty, b.ty)) return false;
+        var used: [4]bool = @splat(false);
+        for (a.terms[0..a.n]) |x| {
+            const k = for (b.terms[0..b.n], 0..) |y, k| {
+                if (!used[k] and x.neg == y.neg and ids.ValueId.eql(x.v, y.v)) break k;
+            } else return false;
+            used[k] = true;
+        }
+        return true;
+    }
+};
 
 fn samePointer(func: *const module_mod.Function, a: ids.ValueId, b: ids.ValueId) bool {
     if (ids.ValueId.eql(a, b)) return true;
@@ -272,6 +343,114 @@ fn samePointer(func: *const module_mod.Function, a: ids.ValueId, b: ids.ValueId)
     const ao = va.instOps(func, da, &as) orelse return false;
     const bo = va.instOps(func, db, &bs) orelse return false;
     return ao.len == 2 and bo.len == 2 and va.operandsIdentical(ao[0], bo[0]) and va.operandsIdentical(ao[1], bo[1]);
+}
+
+/// The target of an edge to `b`: an empty block that several blocks jump to is passed over.
+fn through(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, b: ids.BlockId) ids.BlockId {
+    if (func.blocks.items[b.toIndex().?].params.items.len != 0 or cfg.preds(b).len < 2) return b;
+    const t = lastLive(func, b) orelse return b;
+    for (func.blocks.items[b.toIndex().?].insts.items) |iid| {
+        if (func.insts.items[iid.toIndex().?].alive and !ids.InstId.eql(iid, t)) return b;
+    }
+    const extra = func.instExtra(t) orelse return b;
+    return if (extra == .jump and !ids.BlockId.eql(extra.jump.target, b) and func.blocks.items[extra.jump.target.toIndex().?].params.items.len > 0) extra.jump.target else b;
+}
+
+/// Makes the edges of the loop body skip the blocks `through` passes over.
+fn passEmpty(allocator: std.mem.Allocator, func: *module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp: loops_mod.NaturalLoop) !void {
+    // Decided before any edge moves: `through` looks at the edges.
+    var target: [max_region + 1]ids.BlockId = undefined;
+    for (lp.body_blocks, 0..) |b, i| target[i] = through(func, cfg, b);
+    for (lp.body_blocks, 0..) |b, i| {
+        if (ids.BlockId.eql(b, lp.header) or !ids.BlockId.eql(target[i], b)) continue;
+        const term = lastLive(func, b) orelse continue;
+        for ([_]?bool{ true, false }) |side| {
+            const extra = &func.inst_extras.items[term.toIndex().?];
+            const e: *module_mod.Edge = switch (extra.*) {
+                .jump => |*j| j,
+                .branch => |*br| if (side.?) &br.then_edge else &br.else_edge,
+                else => continue,
+            };
+            const mid = e.target;
+            const to = for (lp.body_blocks, 0..) |x, j| {
+                if (ids.BlockId.eql(x, mid)) break target[j];
+            } else mid;
+            if (ids.BlockId.eql(to, mid)) continue;
+            // The same values are available in every predecessor of an empty block.
+            const args = try allocator.dupe(Operand, edgeArgs(func, lastLive(func, mid).?, null));
+            defer allocator.free(args);
+            const span = try func.appendEdgeArgs(allocator, args);
+            e.* = .{ .target = to, .args = span };
+        }
+    }
+    for (lp.body_blocks, 0..) |b, i| {
+        if (ids.BlockId.eql(b, lp.header) or ids.BlockId.eql(target[i], b)) continue;
+        killTerm(func, b);
+        func.blocks.items[b.toIndex().?].alive = false;
+    }
+}
+
+fn boolConst(func: *const module_mod.Function, o: Operand) ?bool {
+    const lit = switch (o) {
+        .literal => |l| l,
+        .value => |v| blk: {
+            const d = va.defInst(func, v) orelse return null;
+            if (va.opcodeOf(func, d) != .const_op) return null;
+            const ops = func.instRichOperands(d) orelse return null;
+            if (ops.len != 1 or ops[0] != .literal) return null;
+            break :blk ops[0].literal;
+        },
+    };
+    return if (lit == .boolean) lit.boolean else null;
+}
+
+/// `booltoint.T` of a parameter of a body block moves to the edges: `select v, 1, 0`, or a constant.
+/// Lanes have no `bool` data.
+fn castOnEdges(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, lp: loops_mod.NaturalLoop) !void {
+    for (lp.body_blocks) |m| {
+        const mb = &func.blocks.items[m.toIndex().?];
+        if (ids.BlockId.eql(m, lp.header) or !mb.alive) continue;
+        params: for (mb.params.items, 0..) |p, slot| {
+            if (!ids.TypeId.eql(func.values.items[p.toIndex().?].ty, types.TypePool.bool_id)) continue;
+            var ud = try use_def_mod.UseDefAnalysis.compute(allocator, func);
+            defer ud.deinit(allocator);
+            if (ud.useCount(p) == 0) continue;
+            const ty = func.insts.items[ud.usesOf(p)[0].inst.toIndex().?].ty;
+            for (ud.usesOf(p)) |u| {
+                if (va.opcodeOf(func, u.inst) != .booltoint or !ids.TypeId.eql(func.insts.items[u.inst.toIndex().?].ty, ty)) continue :params;
+            }
+            for (lp.body_blocks) |b| {
+                if (!func.blocks.items[b.toIndex().?].alive) continue;
+                const term = lastLive(func, b) orelse continue;
+                for ([_]bool{ true, false }) |side| {
+                    const e: module_mod.Edge = switch (func.inst_extras.items[term.toIndex().?]) {
+                        .jump => |j| if (side) j else continue,
+                        .branch => |br| if (side) br.then_edge else br.else_edge,
+                        else => continue,
+                    };
+                    if (!ids.BlockId.eql(e.target, m)) continue;
+                    const old = e.args.slice(Operand, func.edge_arg_pool.items)[slot];
+                    const new: Operand = if (boolConst(func, old)) |c| .{ .literal = .{ .int = @intFromBool(c) } } else blk: {
+                        const v = try asValue(allocator, mod, func, b, old, types.TypePool.bool_id);
+                        const one = try asValue(allocator, mod, func, b, .{ .literal = .{ .int = 1 } }, ty);
+                        const zero = try asValue(allocator, mod, func, b, .{ .literal = .{ .int = 0 } }, ty);
+                        const s = try func.appendRichInst(allocator, b, opcodes.info(.select).id, ty, &.{ .{ .value = v }, .{ .value = one }, .{ .value = zero } }, &.{ty}, &.{}, .none, func.span, false, &mod.types, mod.ctx.limits);
+                        // In front of the terminator.
+                        const list = func.blocks.items[b.toIndex().?].insts.items;
+                        const at = std.mem.indexOfScalar(ids.InstId, list, term).?;
+                        std.mem.rotate(ids.InstId, list[at..], 1);
+                        break :blk .{ .value = func.instResults(s).?[0] };
+                    };
+                    func.edge_arg_pool.items[e.args.start + slot] = new;
+                }
+            }
+            func.values.items[p.toIndex().?].ty = ty;
+            for (ud.usesOf(p)) |u| {
+                _ = use_def_mod.replaceAllUses(func, func.instResults(u.inst).?[0], p);
+                func.insts.items[u.inst.toIndex().?].alive = false;
+            }
+        }
+    }
 }
 
 /// Initializes the simulation for loop `lp`; null when the loop is not a candidate.
@@ -291,8 +470,8 @@ fn initSim(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp
         const term = lastLive(func, b) orelse return null;
         const extra = func.instExtra(term) orelse return null;
         sim.term[i] = switch (extra) {
-            .jump => |j| .{ .jump = j.target },
-            .branch => |br| .{ .branch = .{ .t = br.then_edge.target, .f = br.else_edge.target } },
+            .jump => |j| .{ .jump = through(func, cfg, j.target) },
+            .branch => |br| .{ .branch = .{ .t = through(func, cfg, br.then_edge.target), .f = through(func, cfg, br.else_edge.target) } },
             else => return null,
         };
         // Every edge stays inside the body; only the latch returns to the header.
@@ -311,12 +490,21 @@ fn initSim(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp
                 if (func.blocks.items[b.toIndex().?].params.items.len != 0) return null;
                 continue;
             }
-            const pl = sim.local(pb) orelse return null;
+            if (sim.local(pb) == null) return null;
+        }
+        // Looked through: no edge leads here any more.
+        if (!ids.BlockId.eql(through(func, cfg, b), b)) sim.alive[i] = false;
+    }
+    for (0..sim.n) |i| {
+        if (!sim.alive[i]) continue;
+        var sb: [2]ids.BlockId = undefined;
+        for (Sim.succsOf(sim.term[i], &sb)) |s| {
+            const to = sim.local(s) orelse continue;
             var dup = false;
-            for (sim.preds[i][0..sim.n_preds[i]]) |q| dup = dup or q == pl;
+            for (sim.preds[to][0..sim.n_preds[to]]) |q| dup = dup or q == i;
             if (dup) continue;
-            sim.preds[i][sim.n_preds[i]] = pl;
-            sim.n_preds[i] += 1;
+            sim.preds[to][sim.n_preds[to]] = @intCast(i);
+            sim.n_preds[to] += 1;
         }
     }
     return sim;
@@ -342,7 +530,7 @@ fn plan(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp: l
         }
     }
     if (live != 1 or n_steps == 0) return null;
-    var pos: [max_region]u8 = undefined;
+    var pos: [max_region]u8 = @splat(max_region);
     for (sim.members[last][0..sim.n_members[last]], 0..) |m, k| pos[m] = @intCast(k);
     var spec_count: u32 = 0;
     for (0..sim.n) |i| {
@@ -376,12 +564,12 @@ fn asValue(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_
     }
 }
 
-fn killTerm(func: *module_mod.Function, b: ids.BlockId) void {
+pub fn killTerm(func: *module_mod.Function, b: ids.BlockId) void {
     const t = lastLive(func, b).?;
     func.insts.items[t.toIndex().?].alive = false;
 }
 
-fn rehome(allocator: std.mem.Allocator, func: *module_mod.Function, into: ids.BlockId, from: ids.BlockId) !void {
+pub fn rehome(allocator: std.mem.Allocator, func: *module_mod.Function, into: ids.BlockId, from: ids.BlockId) !void {
     for (func.blocks.items[from.toIndex().?].insts.items) |iid| {
         const ii = iid.toIndex().?;
         if (!func.insts.items[ii].alive) continue;
@@ -395,7 +583,7 @@ fn rehome(allocator: std.mem.Allocator, func: *module_mod.Function, into: ids.Bl
 }
 
 /// Replaces block `m`'s parameters by `select cond, a, b` (or the common value) created in `x`.
-fn bindParams(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, x: ids.BlockId, m: ids.BlockId, cond: ?ids.ValueId, t_args: []const Operand, f_args: []const Operand) !void {
+pub fn bindParams(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, x: ids.BlockId, m: ids.BlockId, cond: ?ids.ValueId, t_args: []const Operand, f_args: []const Operand) !void {
     const params = func.blocks.items[m.toIndex().?].params.items;
     for (params, 0..) |p, k| {
         const ty = func.values.items[p.toIndex().?].ty;
@@ -414,7 +602,7 @@ fn bindParams(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modu
 }
 
 /// Ends `x` with `jump m(select cond, a, b, ...)`.
-fn jumpWithSelects(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, x: ids.BlockId, m: ids.BlockId, cond: ids.ValueId, t_args: []const Operand, f_args: []const Operand) !void {
+pub fn jumpWithSelects(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, x: ids.BlockId, m: ids.BlockId, cond: ids.ValueId, t_args: []const Operand, f_args: []const Operand) !void {
     const params = func.blocks.items[m.toIndex().?].params.items;
     var args: std.ArrayList(Operand) = .empty;
     defer args.deinit(allocator);
@@ -445,6 +633,8 @@ pub fn convertLoop(
     var steps: [2 * max_region]Step = undefined;
     const n_steps = plan(func, cfg, lp, limits, &steps) orelse return false;
     var sim = initSim(func, cfg, lp, limits).?;
+    try passEmpty(allocator, func, cfg, lp);
+    try castOnEdges(allocator, mod, func, lp);
     for (steps[0..n_steps]) |st| {
         switch (st) {
             .straight => |s| {

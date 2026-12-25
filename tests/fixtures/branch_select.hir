@@ -1,0 +1,271 @@
+hir 0.1
+module @branch_select
+; P6.R7: branches on data inside loops, turned into `select`s where that is legal and pays.
+
+; Longest run of equal neighbours and the number of runs: one two-sided and one one-sided branch.
+func @bs_runs(%a: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0, 0, 0, 256)
+lp(%i: i64, %run: i64, %best: i64, %cnt: i64, %prev: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pi = trunc.isize %i
+    %p = ptrindex.i8 %a, %pi
+    %b = load.i8 %p [align(1)]
+    %c = zext.i32 %b
+    %same = icmp.eq %c, %prev
+    %i1 = add %i, 1
+    branch %same, more, fresh
+more:
+    %r1 = add %run, 1
+    jump join(%r1, %cnt)
+fresh:
+    %c1 = add %cnt, 1
+    jump join(1, %c1)
+join(%r: i64, %k: i64):
+    %gt = icmp.sgt %r, %best
+    branch %gt, up, next(%best)
+up:
+    jump next(%r)
+next(%bb: i64):
+    jump lp(%i1, %r, %bb, %k, %c)
+done:
+    %m = mul %cnt, 1000
+    %s = add %m, %best
+    ret %s
+}
+
+; Two latches with different arguments; the values of the loop steer it.
+func @bs_collatz(%n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(%n, 0)
+lp(%x: i64, %st: i64):
+    %go = icmp.sgt %x, 1
+    branch %go, step, fin
+step:
+    %st1 = add %st, 1
+    %lb = and %x, 1
+    %odd = icmp.ne %lb, 0
+    branch %odd, oddb, evenb
+oddb:
+    %t = mul %x, 3
+    %t1 = add %t, 1
+    jump lp(%t1, %st1)
+evenb:
+    %h = lshr %x, 1
+    jump lp(%h, %st1)
+fin:
+    ret %st
+}
+
+; Merged values of several types, constants on both sides, an unchanged argument.
+func @bs_types(%a: ptr, %b: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %a, 7, 3, 1.5, false, 0)
+lp(%i: i64, %q: ptr, %w: i8, %h: i16, %f: f64, %z: bool, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pi = trunc.isize %i
+    %p = ptrindex.i64 %a, %pi
+    %v = load.i64 %p [align(8)]
+    %t = trunc.i8 %v
+    %i1 = add %i, 1
+    %c = icmp.slt %v, 40
+    branch %c, yes, no
+yes:
+    %w1 = add %w, %t
+    jump join(%b, %w1, 5, 2.5, true, %acc)
+no:
+    %h1 = trunc.i16 %v
+    %h2 = xor %h1, %h
+    jump join(%a, 9, %h2, %f, false, %acc)
+join(%q1: ptr, %wn: i8, %hn: i16, %fn: f64, %zn: bool, %same: i64):
+    %x0 = zext.i64 %wn
+    %x1 = zext.i64 %hn
+    %x2 = booltoint.i64 %zn
+    %x3 = fptosi.i64 %fn
+    %e = ptrcmp.eq %q1, %a
+    %x4 = booltoint.i64 %e
+    %m0 = mul %same, 31
+    %m1 = add %m0, %x0
+    %m2 = mul %m1, 31
+    %m3 = add %m2, %x1
+    %m4 = xor %m3, %x2
+    %m5 = add %m4, %x3
+    %m6 = shl %x4, 20
+    %m7 = add %m5, %m6
+    jump lp(%i1, %q1, %wn, %hn, %fn, %zn, %m7)
+done:
+    ret %acc
+}
+
+; An `else if` whose arms meet in one block with three predecessors.
+func @bs_chain(%a: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 1)
+lp(%i: i64, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pi = trunc.isize %i
+    %p = ptrindex.i64 %a, %pi
+    %v = load.i64 %p [align(8)]
+    %i1 = add %i, 1
+    %c = icmp.slt %v, 10
+    branch %c, low, rest
+low:
+    %x = add %acc, %v
+    jump join(%x)
+rest:
+    %d = icmp.ugt %v, 200
+    branch %d, high, mid
+high:
+    %y = xor %acc, %v
+    jump join(%y)
+mid:
+    %z = shl %acc, 1
+    jump join(%z)
+join(%r: i64):
+    jump lp(%i1, %r)
+done:
+    ret %acc
+}
+
+; Stay branches: a division that would trap, a load, a store and a call.
+func @bs_guarded(%a: ptr, %b: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i64, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pi = trunc.isize %i
+    %p = ptrindex.i64 %a, %pi
+    %v = load.i64 %p [align(8)]
+    %i1 = add %i, 1
+    %nz = icmp.ne %v, 0
+    branch %nz, div, j1(%acc)
+div:
+    %d = udiv 100000, %v
+    %s = add %acc, %d
+    jump j1(%s)
+j1(%q: i64):
+    %in = icmp.ult %v, 8
+    branch %in, ld, j2(%q)
+ld:
+    %pbi = trunc.isize %v
+    %pb = ptrindex.i64 %b, %pbi
+    %w = load.i64 %pb [align(8)]
+    %s2 = add %q, %w
+    jump j2(%s2)
+j2(%q2: i64):
+    %eq = icmp.eq %v, 3
+    branch %eq, st, j3
+st:
+    %pc = ptrindex.i64 %b, 1
+    store %pc, %i [align(8)]
+    jump j3
+j3:
+    jump lp(%i1, %q2)
+done:
+    ret %acc
+}
+
+; A binary search: the merged bounds make the next address.
+func @bs_search(%a: ptr, %n: i64, %key: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %n)
+lp(%lo: i64, %hi: i64):
+    %go = icmp.slt %lo, %hi
+    branch %go, body, done
+body:
+    %s = add %lo, %hi
+    %mid = lshr %s, 1
+    %pi = trunc.isize %mid
+    %p = ptrindex.i64 %a, %pi
+    %v = load.i64 %p [align(8)]
+    %lt = icmp.slt %v, %key
+    branch %lt, right, left
+right:
+    %l1 = add %mid, 1
+    jump lp(%l1, %hi)
+left:
+    jump lp(%lo, %mid)
+done:
+    ret %lo
+}
+
+; Tests a plain counter: predicted.
+func @bs_counter(%n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i64, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %i1 = add %i, 1
+    %c = icmp.slt %i, 20
+    branch %c, a1, b1
+a1:
+    %x = add %acc, 3
+    jump join(%x)
+b1:
+    %y = xor %acc, %i
+    jump join(%y)
+join(%r: i64):
+    jump lp(%i1, %r)
+done:
+    ret %acc
+}
+
+; Clamps doubles from below.
+func @bs_float(%a: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %z = const.f64 0.0
+    jump lp(0, %z)
+lp(%i: i64, %acc: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pi = trunc.isize %i
+    %p = ptrindex.i64 %a, %pi
+    %v = load.i64 %p [align(8)]
+    %f = sitofp.f64 %v
+    %i1 = add %i, 1
+    %c = fcmp.olt %f, 16.0
+    branch %c, small, join(%f)
+small:
+    jump join(16.0)
+join(%w: f64):
+    %s = fadd %acc, %w
+    jump lp(%i1, %s)
+done:
+    %r = bitcast.i64 %acc
+    ret %r
+}
+
+; An overflow flag: rarely set.
+func @bs_overflow(%a: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0, 0)
+lp(%i: i64, %acc: i64, %cnt: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pi = trunc.isize %i
+    %p = ptrindex.i64 %a, %pi
+    %v = load.i64 %p [align(8)]
+    %i1 = add %i, 1
+    %s, %o = add.checked.s %acc, %v
+    branch %o, over, lp(%i1, %s, %cnt)
+over:
+    %h = ashr %s, 1
+    %c1 = add %cnt, 1
+    jump lp(%i1, %h, %c1)
+done:
+    %cs = shl %cnt, 48
+    %r = xor %acc, %cs
+    ret %r
+}

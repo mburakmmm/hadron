@@ -10,6 +10,7 @@ typedef uint64_t u64;
 i64 lr_sum(i64, i64);
 i64 lr_swap(i64, i64, i64);
 i64 lr_latches(i64);
+i64 lr_latches_store(i64, i64 *);
 i64 lr_header_effects(i64);
 i64 lr_header_div(i64, i64 *);
 i64 lr_break(i64, i64);
@@ -47,6 +48,10 @@ int main(void) {
         i64 c = 0;
         for (u64 x = (u64)n; (i64)x > 1; c++) x = x & 1 ? x * 3 + 1 : x >> 1;
         eq("lr_latches", n, (u64)lr_latches(n), (u64)c);
+        i64 seen = -9, odd = -9;
+        for (u64 x = (u64)n; (i64)x > 1; x = x & 1 ? x * 3 + 1 : x >> 1) if (x & 1) odd = (i64)x;
+        eq("lr_latches_store", n, (u64)lr_latches_store(n, &seen), (u64)c);
+        eq("lr_latches_store seen", n, (u64)seen, (u64)odd);
         u64 w = 1;
         for (i64 i = 0; i < n; i++) w = w * 3 + (u64)i;
         eq("lr_header_effects", n, (u64)lr_header_effects(n), (u64)(trips + 1) * 1000003 + w);

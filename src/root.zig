@@ -124,6 +124,7 @@ pub const opt = struct {
     pub const lsr = @import("opt/lsr.zig");
     pub const loop_carry = @import("opt/loop_carry.zig");
     pub const loop_rotate = @import("opt/loop_rotate.zig");
+    pub const branch_select = @import("opt/branch_select.zig");
     pub const vectorize = @import("opt/vectorize.zig");
 };
 
