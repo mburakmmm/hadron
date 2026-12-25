@@ -35,6 +35,10 @@ pub const LaneOp = enum {
     shl,
     lshr,
     ashr,
+    add_sat_s,
+    add_sat_u,
+    sub_sat_s,
+    sub_sat_u,
 
     pub fn fromOpcode(op: opcodes.Opcode) ?LaneOp {
         return switch (op) {
@@ -52,6 +56,10 @@ pub const LaneOp = enum {
             .shl => .shl,
             .lshr => .lshr,
             .ashr => .ashr,
+            .add_saturating_s => .add_sat_s,
+            .add_saturating_u => .add_sat_u,
+            .sub_saturating_s => .sub_sat_s,
+            .sub_saturating_u => .sub_sat_u,
             else => null,
         };
     }
@@ -76,6 +84,10 @@ pub const LaneOp = enum {
             .shl => .shl,
             .lshr => .lshr,
             .ashr => .ashr,
+            .add_sat_s => .add_saturating_s,
+            .add_sat_u => .add_saturating_u,
+            .sub_sat_s => .sub_saturating_s,
+            .sub_sat_u => .sub_saturating_u,
         };
     }
 
@@ -94,6 +106,8 @@ pub const LaneOp = enum {
             .fdiv => .fp_div,
             .shl, .lshr => .shift_imm,
             .ashr => .ashr_imm,
+            .add_sat_s, .sub_sat_s => .int_sat_s,
+            .add_sat_u, .sub_sat_u => .int_sat_u,
         };
     }
 };

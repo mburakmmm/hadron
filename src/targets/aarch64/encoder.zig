@@ -1005,6 +1005,18 @@ pub fn cbnz(w: Width, rt: abi.PReg, byte_offset: i32) EncodeError!u32 {
     return (@as(u32, @backingInt(w)) << 31) | (0b0110101 << 24) | (@as(u32, imm19) << 5) | try gprEnc(rt, false, true);
 }
 
+/// `adr rd, #offset`.
+pub fn adr(rd: abi.PReg, offset: i32) EncodeError!u32 {
+    const o = std.math.cast(i21, offset) orelse return error.BranchOutOfRange;
+    const u: u32 = @as(u21, @bitCast(o));
+    return ((u & 3) << 29) | (0b10000 << 24) | ((u >> 2) << 5) | try gprEnc(rd, false, false);
+}
+
+/// `ldrsw rt, [rn, rm, lsl #2]`.
+pub fn ldrswIndexed(rt: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return 0xb8a07800 | (@as(u32, try gprEnc(rm, false, false)) << 16) | (@as(u32, try gprEnc(rn, true, false)) << 5) | try gprEnc(rt, false, false);
+}
+
 pub fn br(rn: abi.PReg) EncodeError!u32 {
     return (0b1101011000011111000000 << 10) | (@as(u32, try gprEnc(rn, false, false)) << 5);
 }
@@ -1649,6 +1661,10 @@ test "aarch64 instruction encoding goldens verified against clang/objdump" {
     const d3 = abi.PReg.fp(3);
 
     try std.testing.expectEqual(@as(u32, 0xd2824680), try movz(.x64, x0, 0x1234, 0));
+    try std.testing.expectEqual(@as(u32, 0x100000a1), try adr(x1, 20));
+    try std.testing.expectEqual(@as(u32, 0x70fffff2), try adr(abi.PReg.gpr(18), -1));
+    try std.testing.expectEqual(@as(u32, 0xb8a37841), try ldrswIndexed(x1, x2, x3));
+    try std.testing.expectEqual(@as(u32, 0xd61f0040), try br(x2));
     try std.testing.expectEqual(@as(u32, 0xf2b579a0), try movk(.x64, x0, 0xabcd, 16));
     try std.testing.expectEqual(@as(u32, 0x92800001), try movn(.x64, x1, 0, 0));
     try std.testing.expectEqual(@as(u32, 0x8b020020), try addReg(.x64, x0, x1, x2));

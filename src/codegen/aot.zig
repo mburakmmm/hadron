@@ -118,9 +118,9 @@ const X64SchedPolicy = struct {
                 .addps, .subps, .addpd, .subpd => .{ .latency = cpu.vec_fp_lat },
                 else => .{ .latency = cpu.vec_alu_lat },
             } else .{ .latency = cpu.vec_alu_lat },
-            .vbin, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsplat, .vextract, .vinsert, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16 => .{ .latency = cpu.vec_alu_lat },
+            .vbin, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsat_imm, .vsplat, .vextract, .vinsert, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16 => .{ .latency = cpu.vec_alu_lat },
             .mul_wide, .mul_high => .{ .latency = cpu.int_mul_lat },
-            .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .ovf, .sat, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
+            .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .ovf, .sat, .sat_imm, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
             else => .{ .latency = cpu.int_alu_lat },
         };
     }

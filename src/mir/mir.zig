@@ -69,6 +69,10 @@ pub const MOp = enum(u16) {
     spill_reload,
     jump,
     branch_cond,
+    /// P6.R9, see `switch_lower.zig`: `[use address, imm number of targets, block..., imm target number
+    /// per entry...]`. The offsets follow the jump, and the `switch_target` of the back end, earlier in
+    /// the same block, computes the address from them.
+    jump_table,
     /// M05P/P3.1 fused compare and conditional branch: `[block then, block else, <compare operands>]`
     /// where `target_opcode` names the target's flag-setting compare (its operand layout without
     /// the boolean result). Produced only by `branch_fuse.run`; clobbers flags.

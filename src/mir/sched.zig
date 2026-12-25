@@ -74,7 +74,7 @@ fn decodeNode(
 ) ?NodeMeta {
     if (inst.is_terminator or inst.is_call) return null;
     var info: InstInfo = switch (inst.op) {
-        .jump, .branch_cond, .cmp_branch, .call, .ret, .trap => return null,
+        .jump, .branch_cond, .jump_table, .cmp_branch, .call, .ret, .trap => return null,
         .nop, .copy, .const_int => .{ .latency = cpu.int_alu_lat },
         .const_fp => .{ .latency = cpu.fp_alu_lat },
         .spill_reload => .{ .latency = cpu.load_lat, .mem = .spill_load },

@@ -95,7 +95,7 @@ pub const X64Buffer = struct {
         try self.bytes.append(self.allocator, b);
     }
 
-    fn emitI32(self: *X64Buffer, v: i32) !u32 {
+    pub fn emitI32(self: *X64Buffer, v: i32) !u32 {
         const off = self.currentOffset();
         var buf: [4]u8 = undefined;
         std.mem.writeInt(i32, &buf, v, .little);
@@ -261,6 +261,23 @@ pub const X64Buffer = struct {
         try self.emitRex(true, d, idxRaw(index), b, false);
         try self.emitByte(0x8d);
         try self.emitModRmMem(d, base, index, disp);
+    }
+
+    /// `movslq (base,index,4), dst`.
+    pub fn movsxdMem(self: *X64Buffer, dst: abi.Gpr, base: abi.Gpr, index: MemIndex) !void {
+        const d = @backingInt(dst);
+        try self.emitRex(true, d, idxRaw(index), @backingInt(base), false);
+        try self.emitByte(0x63);
+        try self.emitModRmMem(d, base, index, 0);
+    }
+
+    /// `lea dst, [rip + ?]`; returns the offset of the displacement for `patchRel32At`.
+    pub fn leaRipLocal(self: *X64Buffer, dst: abi.Gpr) !u32 {
+        const d = @backingInt(dst);
+        try self.emitRex(true, d, 0, 0, false);
+        try self.emitByte(0x8d);
+        try self.emitByte((@as(u8, @as(u3, @truncate(d))) << 3) | 0b101);
+        return self.emitI32(0);
     }
 
     pub fn leaRipRel(self: *X64Buffer, dst: abi.Gpr, symbol_name: []const u8) !void {
@@ -897,6 +914,13 @@ pub const X64Buffer = struct {
         try self.emitRex(false, 0, 0, raw, false);
         try self.emitByte(0xff);
         try self.emitModRmReg(2, raw);
+    }
+
+    pub fn jmpReg(self: *X64Buffer, r: abi.Gpr) !void {
+        const raw = @backingInt(r);
+        try self.emitRex(false, 0, 0, raw, false);
+        try self.emitByte(0xff);
+        try self.emitModRmReg(4, raw);
     }
 
     pub fn ret(self: *X64Buffer) !void {

@@ -39,6 +39,7 @@ pub const MemorySSA = struct {
     phi_incomings: []PhiIncoming,
     inst_to_node: []?MemNodeId,
     block_phi: []?MemNodeId,
+    cfg: *const cfg_mod.CfgAnalysis,
 
     pub fn deinit(self: *MemorySSA, allocator: std.mem.Allocator) void {
         allocator.free(self.nodes);
@@ -343,6 +344,7 @@ pub const MemorySSA = struct {
 
         return .{
             .nodes = try nodes.toOwnedSlice(allocator),
+            .cfg = cfg,
             .phi_incomings = flat_incomings,
             .inst_to_node = inst_to_node,
             .block_phi = block_phi,
@@ -370,7 +372,8 @@ pub const MemorySSA = struct {
         while (steps < max_steps) : (steps += 1) {
             const n = self.nodes[cur];
             switch (n.kind) {
-                .live_on_entry, .phi => return cur,
+                .live_on_entry => return cur,
+                .phi => return self.throughPhi(aa, mod, func, cur, loc, max_steps - steps) orelse cur,
                 .use => cur = n.defining_access,
                 .def => {
                     const def_iid = n.inst orelse return cur;
@@ -383,6 +386,74 @@ pub const MemorySSA = struct {
             }
         }
         return null;
+    }
+
+    /// The one access that decides `loc` at a phi when nothing on the paths into it writes there (a loop
+    /// that leaves `loc` alone, for example). `loc` must be the same address on every trip.
+    fn throughPhi(
+        self: *const MemorySSA,
+        aa: *const alias_mod.AliasAnalysis,
+        mod: *const module_mod.Module,
+        func: *const module_mod.Function,
+        phi: MemNodeId,
+        loc: alias_mod.MemoryLocation,
+        max_steps: u32,
+    ) ?MemNodeId {
+        if (!fixedAddress(self, func, phi, loc)) return null;
+        var phis: [8]MemNodeId = undefined;
+        phis[0] = phi;
+        var n: usize = 1;
+        var k: usize = 0;
+        var found: ?MemNodeId = null;
+        var steps: u32 = 0;
+        while (k < n) : (k += 1) {
+            incoming: for (self.phiIncomingSlice(phis[k])) |in| {
+                var cur = in.access;
+                while (true) : (steps += 1) {
+                    if (steps >= max_steps) return null;
+                    const node = self.nodes[cur];
+                    switch (node.kind) {
+                        .use => {
+                            cur = node.defining_access;
+                            continue;
+                        },
+                        .phi => {
+                            if (std.mem.indexOfScalar(MemNodeId, phis[0..n], cur) != null) continue :incoming;
+                            if (n == phis.len or !fixedAddress(self, func, cur, loc)) return null;
+                            phis[n] = cur;
+                            n += 1;
+                            continue :incoming;
+                        },
+                        .def => {
+                            const iid = node.inst orelse return null;
+                            const eff = effects_mod.classifyInst(func, iid);
+                            if (!eff.is_volatile and !eff.is_atomic and !aa.instModRef(mod, func, iid, loc).writes()) {
+                                cur = node.defining_access;
+                                continue;
+                            }
+                        },
+                        .live_on_entry => {},
+                    }
+                    if (found != null and found.? != cur) return null;
+                    found = cur;
+                    continue :incoming;
+                }
+            }
+        }
+        return found;
+    }
+
+    /// Whether the address of `loc` is computed before `phi`'s block, or is a fixed offset into an object
+    /// made before it.
+    fn fixedAddress(self: *const MemorySSA, func: *const module_mod.Function, phi: MemNodeId, loc: alias_mod.MemoryLocation) bool {
+        if (loc.offset != null and (loc.base == .func_param or loc.base == .global_sym)) return true;
+        const v = loc.ptr_val orelse return false;
+        const home = switch (func.values.items[v.toIndex() orelse return false].def) {
+            .func_param => return true,
+            .block_param => |b| b.block,
+            .inst_result => |r| func.insts.items[r.inst.toIndex().?].block,
+        };
+        return self.cfg.strictlyDominates(home, self.nodes[phi].block);
     }
 };
 

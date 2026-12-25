@@ -17,6 +17,7 @@ const vectorize_mod = @import("vectorize.zig");
 const unroll_mod = @import("loop_unroll.zig");
 const lsr_mod = @import("lsr.zig");
 const call_sink_mod = @import("call_sink.zig");
+const select_branch_mod = @import("select_branch.zig");
 const div_const_mod = @import("div_const.zig");
 const gvn_mod = @import("gvn.zig");
 const loops_mod = @import("loops.zig");
@@ -508,6 +509,22 @@ pub fn runProfiled(
             try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
         }
         m_div.end(.opt_scalar);
+    }
+
+    // P6.R9: after every pass that reads loops or makes `select`s.
+    if (policy.rotate_max_insts > 0) {
+        const m_steer = profile_mod.begin(profile);
+        var steered = false;
+        for (mod.functions.items, 0..) |*func, f_idx| {
+            if (func.is_declaration or try select_branch_mod.run(allocator, mod, func) == 0) continue;
+            changed[f_idx] = true;
+            steered = true;
+        }
+        if (steered) {
+            metrics.any_changed = true;
+            _ = mod.bumpRevision();
+        }
+        m_steer.end(.opt_scalar);
     }
 
     // P6.R3: last, so that no later pass moves the operations back in front of the calls.

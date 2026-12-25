@@ -23,6 +23,7 @@ const pair_fold = @import("../../target/pair_fold.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const features_mod = @import("../../target/features.zig");
 const mir = @import("../../mir/mir.zig");
+const switch_lower = @import("../../mir/switch_lower.zig");
 const RegInfo = @import("../../mir/reginfo.zig").RegInfo;
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
@@ -130,6 +131,10 @@ pub const X86Op = enum(u16) {
     /// [early_clobber_def dst, use a, use b, early_clobber_def t1, early_clobber_def t2,
     ///  early_clobber_def t3, imm signed, imm sub, imm lane bytes (4 or 8)]: saturating add/subtract
     vsat,
+    /// The signed form with a constant second operand of known sign, so that it can only overflow in
+    /// one direction: [early_clobber_def dst, use a, use b, early_clobber_def t, imm sub,
+    /// imm 1 = towards MAX | 0 = towards MIN, imm lane bytes (4 or 8)]
+    vsat_imm,
     /// [early_clobber_def dst, use a, imm psub opcode]: dst = 0 - a
     vneg,
     /// M05P/P4.4: [def dst, use a, imm X64Buffer.PackedShift, imm amount]: `movdqa dst, a` + SSE2
@@ -210,6 +215,9 @@ pub const X86Op = enum(u16) {
     /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2, imm SatKind, imm signed, imm bits]
     /// (u64 mul clobbers rax/rdx)
     sat,
+    /// [early_clobber_def dst, use a, early_clobber_def t(gpr64), imm sub, imm bits (32 or 64), imm c]:
+    /// signed saturating add/subtract of a constant that fits 32 bits
+    sat_imm,
     /// [early_clobber_def dst, use magnitude, use sign, early_clobber_def g, t1, t2, imm is64, imm is_vec]
     fcopysign,
     /// [def dst(gpr32), use a, early_clobber_def t(gpr64), imm FClassKind, imm is64]
@@ -249,6 +257,9 @@ pub const X86Op = enum(u16) {
     /// (Produced by `mir/branch_fuse`): `fselect` with its compare folded in:
     /// [ecdef dst, use t, use f, imm compare op (cmp_set/cmp_set_imm/fcmp_set), <compare operands>].
     fselect_cmp,
+    /// [def dst(gpr64), use index(gpr64), early_clobber_def t(gpr64)]: the address that the `jump_table`
+    /// ending this block goes to.
+    switch_target,
 };
 
 pub const VMaskKind = enum(u8) { not, fneg, fabs };
@@ -950,6 +961,78 @@ const Ctx = struct {
                 try out.append(self.allocator, try self.anyOperand(blk, a, self.valTy(p)));
             }
         }
+    }
+};
+
+/// The x86-64 side of `switch_lower.lower`. The scrutinee is zero-extended to 32 bits, or has 64.
+const SwitchCtx = struct {
+    ctx: *Ctx,
+    block_map: []const mir.MBlockId,
+    cases: []const module_mod.SwitchCase,
+    default: module_mod.Edge,
+    scr: mir.VReg,
+    bits: u8,
+
+    fn edgeOf(s: *SwitchCtx, e: u32) module_mod.Edge {
+        return if (e == switch_lower.default_edge) s.default else s.cases[e].edge;
+    }
+    pub fn target(s: *SwitchCtx, e: u32) mir.MBlockId {
+        return s.block_map[s.edgeOf(e).target.toIndex().?];
+    }
+    pub fn args(s: *SwitchCtx, b: mir.MBlockId, e: u32, out: *std.ArrayList(mir.VReg)) SelectError!void {
+        return s.ctx.edgeArgs(b, s.edgeOf(e), out);
+    }
+    pub fn hasLiteralArgs(s: *SwitchCtx, e: u32) bool {
+        for (s.edgeOf(e).args.slice(module_mod.Operand, s.ctx.func.edge_arg_pool.items)) |a| if (a == .literal) return true;
+        return false;
+    }
+    /// `v` as the sign-extended immediate of a compare or subtraction of the scrutinee.
+    fn imm32(s: *SwitchCtx, v: u64) ?i32 {
+        return if (s.bits == 64) std.math.cast(i32, @as(i64, @bitCast(v))) else @bitCast(@as(u32, @truncate(v)));
+    }
+    fn compare(s: *SwitchCtx, b: mir.MBlockId, a: mir.VReg, cond: Cond, bits: u8, v: u64) SelectError!mir.VReg {
+        const mf = s.ctx.mf;
+        const d = try mf.newVReg(.gpr32);
+        const rc = classForBits(bits);
+        const small = if (bits == 64) std.math.cast(i32, @as(i64, @bitCast(v))) else s.imm32(v);
+        if (small) |c| {
+            _ = try mf.appendInst(b, targetInst(.cmp_set_imm), &.{ def(d, .gpr32), use(a, rc), imm(@backingInt(cond)), imm(bits), imm(@bitCast(@as(i64, c))) });
+        } else {
+            const t = try mf.newVReg(rc);
+            _ = try mf.appendInst(b, .{ .op = .const_int }, &.{ def(t, rc), .{ .kind = .{ .imm_i64 = @bitCast(v) }, .role = .use, .constraint = .{ .any_in_class = rc } } });
+            _ = try mf.appendInst(b, targetInst(.cmp_set), &.{ def(d, .gpr32), use(a, rc), use(t, rc), imm(@backingInt(cond)), imm(bits), imm(0) });
+        }
+        return d;
+    }
+    pub fn test_(s: *SwitchCtx, b: mir.MBlockId, below: bool, v: u64) SelectError!mir.VReg {
+        return s.compare(b, s.scr, if (below) .b else .e, if (s.bits == 64) 64 else 32, v);
+    }
+    pub fn index(s: *SwitchCtx, b: mir.MBlockId, min: u64) SelectError!?mir.VReg {
+        if (s.bits == 64 and min == 0) return s.scr;
+        const mf = s.ctx.mf;
+        const c = s.imm32(min) orelse return null;
+        const d = try mf.newVReg(.gpr64);
+        if (min == 0) {
+            _ = try mf.appendInst(b, targetInst(.ext), &.{ def(d, .gpr64), use(s.scr, .gpr32), imm(@backingInt(ExtKind.mov32)) });
+        } else {
+            // The 32-bit form clears the upper half.
+            var mi = targetInst(.alu_imm);
+            mi.clobbers_flags = true;
+            _ = try mf.appendInst(b, mi, &.{ def(d, .gpr64), use(s.scr, classForBits(s.bits)), imm(@backingInt(AluKind.sub)), imm(if (s.bits == 64) 64 else 32), imm(@bitCast(@as(i64, c))) });
+        }
+        return d;
+    }
+    pub fn above(s: *SwitchCtx, b: mir.MBlockId, idx: mir.VReg, max: u64) SelectError!mir.VReg {
+        return s.compare(b, idx, .a, 64, max);
+    }
+    pub fn tableTarget(s: *SwitchCtx, b: mir.MBlockId, idx: mir.VReg) SelectError!mir.VReg {
+        const mf = s.ctx.mf;
+        const d = try mf.newVReg(.gpr64);
+        const t = try mf.newVReg(.gpr64);
+        var mi = targetInst(.switch_target);
+        mi.clobbers_flags = true;
+        _ = try mf.appendInst(b, mi, &.{ def(d, .gpr64), use(idx, .gpr64), ecDef(t, .gpr64) });
+        return d;
     }
 };
 
@@ -1945,35 +2028,20 @@ pub fn selectFunction(
                 },
                 .call, .call_indirect => try selectCall(&ctx, blk, hop == .call_indirect, ops, results, extra),
                 .switch_term => {
-                    const scr = ops[0].value;
-                    const bits = try ctx.valBits(scr);
-                    const rc = classForBits(bits);
-                    const scr_vr = val_to_vreg[scr.toIndex().?];
                     const cases = extra.switch_data.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
-                    const def_edge = extra.switch_data.default_edge;
-                    var chain = blk;
-                    for (cases) |c| {
-                        try ctx.edgeArgs(chain, c.edge, &edge_a);
-                        const lit = try ctx.operand(chain, .{ .literal = c.value }, bits);
-                        const eq = try mf.newVReg(.gpr32);
-                        _ = try mf.appendInst(chain, targetInst(.cmp_set), &.{ def(eq, .gpr32), use(scr_vr, rc), use(lit, rc), imm(@backingInt(Cond.e)), imm(bits), imm(0) });
-                        const case_blk = block_map[c.edge.target.toIndex().?];
-                        const next_blk = try mf.createBlock();
-                        _ = try mf.appendInst(chain, .{ .op = .branch_cond, .is_terminator = true }, &.{
-                            use(eq, .gpr32),
-                            .{ .kind = .{ .block = case_blk }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                            .{ .kind = .{ .block = next_blk }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                        });
-                        try mf.addEdge(chain, case_blk, edge_a.items);
-                        try mf.addEdge(chain, next_blk, &.{});
-                        chain = next_blk;
-                    }
-                    try ctx.edgeArgs(chain, def_edge, &edge_a);
-                    const def_blk = block_map[def_edge.target.toIndex().?];
-                    _ = try mf.appendInst(chain, .{ .op = .jump, .is_terminator = true }, &.{
-                        .{ .kind = .{ .block = def_blk }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                    });
-                    try mf.addEdge(chain, def_blk, edge_a.items);
+                    const bits = try ctx.valBits(ops[0].value);
+                    var sw: SwitchCtx = .{
+                        .ctx = &ctx,
+                        .block_map = block_map,
+                        .cases = cases,
+                        .default = extra.switch_data.default_edge,
+                        .scr = val_to_vreg[ops[0].value.toIndex().?],
+                        .bits = bits,
+                    };
+                    const list = try allocator.alloc(switch_lower.Case, cases.len);
+                    defer allocator.free(list);
+                    for (cases, list, 0..) |c, *l, k| l.* = .{ .value = switch_lower.pattern(c.value, bits) orelse return error.MirUnsupported, .edge = @intCast(k) };
+                    try switch_lower.lower(&sw, allocator, &mf, blk, list);
                 },
                 .fence => {
                     if (extra != .atomic_attrs) return error.MirUnsupported;
@@ -2292,6 +2360,17 @@ fn selectVectorOrGap(
                 const bits = try ctx.valBits(results[0]);
                 if (bits == 1) return error.MirUnsupported;
                 const rc = classForBits(bits);
+                if (bits >= 32 and (hop == .add_saturating_s or hop == .sub_saturating_s)) if (addr_fold.intConstOf(ctx.func, ops[1])) |c| {
+                    const v: i64 = if (bits == 32) @as(i32, @truncate(@as(i64, @truncate(c)))) else @truncate(c);
+                    if (std.math.cast(i32, v)) |imm32| {
+                        const a = try ctx.operand(blk, ops[0], bits);
+                        const t = try mf.newVReg(.gpr64);
+                        var mi = targetInst(.sat_imm);
+                        mi.clobbers_flags = true;
+                        _ = try mf.appendInst(blk, mi, &.{ ecDef(ctx.val_to_vreg[results[0].toIndex().?], rc), use(a, rc), ecDef(t, .gpr64), imm(@intFromBool(hop == .sub_saturating_s)), imm(bits), .{ .kind = .{ .imm_i64 = imm32 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
+                        return true;
+                    }
+                };
                 const a = try ctx.operand(blk, ops[0], bits);
                 const b = try ctx.operand(blk, ops[1], bits);
                 const t1 = try mf.newVReg(.gpr64);
@@ -2378,6 +2457,11 @@ fn selectVectorOrGap(
                 const signed = hop == .add_saturating_s or hop == .sub_saturating_s;
                 const sub = hop == .sub_saturating_s or hop == .sub_saturating_u;
                 const t1 = try mf.newVReg(.vec128);
+                if (signed) if (addr_fold.splatIntConstOf(ctx.func, ops[1])) |c| {
+                    const negative = (if (vi.eb == 4) @as(i64, @as(i32, @truncate(@as(i64, @truncate(c))))) else @as(i64, @truncate(c))) < 0;
+                    _ = try mf.appendInst(blk, targetInst(.vsat_imm), &.{ ecDef(dst, .vec128), use(a, .vec128), use(b, .vec128), ecDef(t1, .vec128), imm(@intFromBool(sub)), imm(@intFromBool(sub == negative)), imm(vi.eb) });
+                    return true;
+                };
                 const t2 = try mf.newVReg(.vec128);
                 const t3 = try mf.newVReg(.vec128);
                 _ = try mf.appendInst(blk, targetInst(.vsat), &.{ ecDef(dst, .vec128), use(a, .vec128), use(b, .vec128), ecDef(t1, .vec128), ecDef(t2, .vec128), ecDef(t3, .vec128), imm(@intFromBool(signed)), imm(@intFromBool(sub)), imm(vi.eb) });

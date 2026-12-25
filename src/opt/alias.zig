@@ -2,6 +2,7 @@ const std = @import("std");
 const ids = @import("../core/ids.zig");
 const types = @import("../hir/types.zig");
 const opcodes = @import("../hir/opcodes.zig");
+const cfg_mod = @import("cfg.zig");
 const module_mod = @import("../hir/module.zig");
 const target_mod = @import("../target/target.zig");
 const layout_mod = @import("../target/layout.zig");
@@ -62,6 +63,37 @@ pub const MemoryLocation = struct {
     offset: ?i64 = null,
     size: ?u64 = null,
     ptr_val: ?ids.ValueId = null,
+    /// P6.R9: bounds of the byte offset from `base` where it varies. Offsets are mathematical: one that
+    /// leaves the object, or wraps, loses the right to access it (HIR §6).
+    bounds: ByteRange = .{},
+    /// Where `offset` is null: the pointer with the first varying index, and the fixed distance of
+    /// `ptr_val` from it.
+    root: ?struct { ptr: ids.ValueId, off: i64 } = null,
+
+    fn byteBounds(self: MemoryLocation) ByteRange {
+        return if (self.offset) |o| .{ .lo = o, .hi = o } else self.bounds;
+    }
+};
+
+pub const ByteRange = struct {
+    lo: i128 = -no_bound,
+    hi: i128 = no_bound,
+
+    pub const no_bound: i128 = 1 << 100;
+
+    fn add(a: ByteRange, b: ByteRange) ByteRange {
+        return .{
+            .lo = if (a.lo == -no_bound or b.lo == -no_bound) -no_bound else a.lo + b.lo,
+            .hi = if (a.hi == no_bound or b.hi == no_bound) no_bound else a.hi + b.hi,
+        };
+    }
+
+    fn scaled(a: ByteRange, by: i128) ByteRange {
+        return .{
+            .lo = if (a.lo == -no_bound) a.lo else a.lo * by,
+            .hi = if (a.hi == no_bound) a.hi else a.hi * by,
+        };
+    }
 };
 
 pub const StackAllocInfo = struct {
@@ -129,16 +161,159 @@ fn edgeTargetAndArg(func: *const module_mod.Function, site: use_def_mod.UseSite)
     };
 }
 
+fn intWidth(pool: *const types.TypePool, ty: ids.TypeId, pointer_bits: u16) ?u8 {
+    return switch (pool.get(ty) orelse return null) {
+        .i8 => 8,
+        .i16 => 16,
+        .i32 => 32,
+        .i64 => 64,
+        .isize => @intCast(pointer_bits),
+        else => null,
+    };
+}
+
+/// The left side of the signed `x < y` that a `branch` tests.
+fn lessThan(func: *const module_mod.Function, branch: ids.InstId) ?module_mod.Operand {
+    const cond: ids.ValueId = if (func.instRichOperands(branch)) |r|
+        (if (r.len > 0 and r[0] == .value) r[0].value else return null)
+    else
+        (func.instOperands(branch) orelse return null)[0];
+    const def = func.values.items[cond.toIndex() orelse return null].def;
+    if (def != .inst_result) return null;
+    const iid = def.inst_result.inst;
+    if (opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) != .icmp_slt) return null;
+    if (func.instRichOperands(iid)) |r| return r[0];
+    return .{ .value = (func.instOperands(iid) orelse return null)[0] };
+}
+
+/// The arguments of the only edge from a block with these instructions to `to`.
+fn jumpArgs(func: *const module_mod.Function, insts: []const ids.InstId, to: ids.BlockId) ?[]const module_mod.Operand {
+    if (insts.len == 0) return null;
+    const extra = func.instExtra(insts[insts.len - 1]) orelse return null;
+    const edge = switch (extra) {
+        .jump => |e| e,
+        .branch => |b| if (ids.BlockId.eql(b.then_edge.target, b.else_edge.target)) return null else if (ids.BlockId.eql(b.then_edge.target, to)) b.then_edge else b.else_edge,
+        else => return null,
+    };
+    return edge.args.slice(module_mod.Operand, func.edge_arg_pool.items);
+}
+
+fn isIncrement(mod: *const module_mod.Module, func: *const module_mod.Function, op: module_mod.Operand, of: ids.ValueId, pointer_bits: u16) bool {
+    if (op != .value) return false;
+    const vd = func.values.items[op.value.toIndex() orelse return false];
+    if (vd.def != .inst_result) return false;
+    const iid = vd.def.inst_result.inst;
+    if (opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) != .add) return false;
+    const a: module_mod.Operand, const b: module_mod.Operand = if (func.instRichOperands(iid)) |r|
+        .{ r[0], r[1] }
+    else if (func.instOperands(iid)) |v|
+        .{ .{ .value = v[0] }, .{ .value = v[1] } }
+    else
+        return false;
+    return a == .value and ids.ValueId.eql(a.value, of) and resolveStaticIntOperand(mod, func, b, vd.ty, pointer_bits) == 1;
+}
+
 /// Sound provenance-based pointer alias and escape analysis (NO type-based alias assumptions / TBAA).
 pub const AliasAnalysis = struct {
     target: target_mod.Target,
     stackallocs: []StackAllocInfo,
     /// Dense map indexed by `InstId.toIndex()` -> index into `stackallocs` (or null).
     inst_to_alloc: []?u32,
+    /// Per value: a block parameter that counts up from a value that is not negative
+    /// (`findCounters`); empty until then.
+    counters: []bool = &.{},
 
     pub fn deinit(self: *AliasAnalysis, allocator: std.mem.Allocator) void {
         allocator.free(self.stackallocs);
         allocator.free(self.inst_to_alloc);
+        allocator.free(self.counters);
+    }
+
+    /// Finds loop counters `i = start; i < x; i += 1` with `start >= 0`: they are never negative. The
+    /// test runs before every step, so the step cannot wrap.
+    pub fn findCounters(
+        self: *AliasAnalysis,
+        allocator: std.mem.Allocator,
+        mod: *const module_mod.Module,
+        func: *const module_mod.Function,
+        cfg: *const cfg_mod.CfgAnalysis,
+    ) error{OutOfMemory}!void {
+        for (func.block_order.items) |h| {
+            const blk = &func.blocks.items[h.toIndex().?];
+            if (!blk.alive or blk.params.items.len == 0 or blk.insts.items.len == 0 or !cfg.isReachable(h)) continue;
+            const extra = func.instExtra(blk.insts.items[blk.insts.items.len - 1]) orelse continue;
+            if (extra != .branch) continue;
+            const inside = extra.branch.then_edge.target;
+            const ip = cfg.preds(inside);
+            if (ids.BlockId.eql(inside, extra.branch.else_edge.target) or ip.len != 1) continue;
+            const test_ops = lessThan(func, blk.insts.items[blk.insts.items.len - 1]) orelse continue;
+            const slot = for (blk.params.items, 0..) |p, k| {
+                if (test_ops == .value and ids.ValueId.eql(test_ops.value, p)) break k;
+            } else continue;
+            const p = blk.params.items[slot];
+            const ok = for (cfg.preds(h)) |pred| {
+                const pid: ids.BlockId = @fromBackingInt(pred);
+                const insts = func.blocks.items[pred].insts.items;
+                const arg = (jumpArgs(func, insts, h) orelse break false)[slot];
+                if (cfg.dominates(inside, pid)) {
+                    if (!isIncrement(mod, func, arg, p, self.target.pointer_bits)) break false;
+                } else if (cfg.dominates(h, pid)) {
+                    break false; // back around without the test
+                } else if ((resolveStaticIntOperand(mod, func, arg, func.values.items[p.toIndex().?].ty, self.target.pointer_bits) orelse break false) < 0) break false;
+            } else true;
+            if (!ok) continue;
+            if (self.counters.len == 0) {
+                self.counters = try allocator.alloc(bool, func.values.items.len);
+                @memset(self.counters, false);
+            }
+            self.counters[p.toIndex().?] = true;
+        }
+    }
+
+    /// Bounds of an address-sized index from the few operations around it.
+    fn indexRange(self: *const AliasAnalysis, mod: *const module_mod.Module, func: *const module_mod.Function, op: module_mod.Operand, ty: ids.TypeId, depth: u32) ByteRange {
+        const bits = self.target.pointer_bits;
+        if (resolveStaticIntOperand(mod, func, op, ty, bits)) |c| return .{ .lo = c, .hi = c };
+        if (op != .value or depth == 0) return .{};
+        const vi = op.value.toIndex() orelse return .{};
+        if (vi < self.counters.len and self.counters[vi]) return .{ .lo = 0 };
+        const def = func.values.items[vi].def;
+        if (def != .inst_result) return .{};
+        const iid = def.inst_result.inst;
+        const inst = func.insts.items[iid.toIndex().?];
+        const hop = opcodes.fromId(inst.opcode) orelse return .{};
+        var buf: [2]module_mod.Operand = undefined;
+        const ops: []const module_mod.Operand = func.instRichOperands(iid) orelse blk: {
+            const vals = func.instOperands(iid) orelse return .{};
+            if (vals.len > buf.len) return .{};
+            for (vals, buf[0..vals.len]) |v, *o| o.* = .{ .value = v };
+            break :blk buf[0..vals.len];
+        };
+        if (ops.len == 0) return .{};
+        const w = intWidth(&mod.types, ty, bits) orelse return .{};
+        const full_hi: i128 = (@as(i128, 1) << @intCast(w - 1)) - 1;
+        const c: ?i64 = if (ops.len == 2) resolveStaticIntOperand(mod, func, ops[1], ty, bits) else null;
+        switch (hop) {
+            .bit_and => if (c != null and c.? >= 0) return .{ .lo = 0, .hi = c.? },
+            .urem => if (c != null and c.? > 0) return .{ .lo = 0, .hi = c.? - 1 },
+            .lshr => if (c != null and c.? > 0 and c.? < w) return .{ .lo = 0, .hi = (@as(i128, 1) << @intCast(w - @as(u8, @intCast(c.?)))) - 1 },
+            .add => if (c) |k| {
+                const r = self.indexRange(mod, func, ops[0], ty, depth - 1);
+                // Without an upper bound the sum may wrap to a negative value.
+                if (r.lo != -ByteRange.no_bound and r.hi != ByteRange.no_bound and r.hi + k <= full_hi and r.lo + k >= -full_hi - 1) return r.add(.{ .lo = k, .hi = k });
+            },
+            .zext, .sext, .trunc => {
+                if (ops[0] != .value) return .{};
+                const from_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                const from = intWidth(&mod.types, from_ty, bits) orelse return .{};
+                const r = self.indexRange(mod, func, ops[0], from_ty, depth - 1);
+                if (hop == .trunc) return if (from == w or (r.lo >= -full_hi - 1 and r.hi <= full_hi)) r else .{};
+                if (hop == .sext or r.lo >= 0) return r;
+                if (from < w) return .{ .lo = 0, .hi = (@as(i128, 1) << @intCast(from)) - 1 };
+            },
+            else => {},
+        }
+        return .{};
     }
 
     pub fn getStackAllocInfo(self: *const AliasAnalysis, inst_id: ids.InstId) ?StackAllocInfo {
@@ -368,6 +543,8 @@ pub const AliasAnalysis = struct {
     ) MemoryLocation {
         var cur = ptr_val;
         var offset_accum: ?i64 = 0;
+        var bounds: ByteRange = .{ .lo = 0, .hi = 0 };
+        var root: @FieldType(MemoryLocation, "root") = null;
         var depth: u32 = 0;
 
         while (depth < 32) : (depth += 1) {
@@ -378,6 +555,8 @@ pub const AliasAnalysis = struct {
                 .func_param => |pidx| return .{
                     .base = .{ .func_param = pidx },
                     .offset = offset_accum,
+                    .bounds = bounds,
+                    .root = root,
                     .size = access_size,
                     .ptr_val = ptr_val,
                 },
@@ -396,6 +575,8 @@ pub const AliasAnalysis = struct {
                         .stackalloc => return .{
                             .base = .{ .stackalloc = ir.inst },
                             .offset = offset_accum,
+                            .bounds = bounds,
+                            .root = root,
                             .size = access_size,
                             .ptr_val = ptr_val,
                         },
@@ -405,6 +586,8 @@ pub const AliasAnalysis = struct {
                                 return .{
                                     .base = .{ .global_sym = extra.symbol },
                                     .offset = offset_accum,
+                                    .bounds = bounds,
+                                    .root = root,
                                     .size = access_size,
                                     .ptr_val = ptr_val,
                                 };
@@ -435,6 +618,11 @@ pub const AliasAnalysis = struct {
                                 if (rich.len >= 1 and rich[0] == .value) base_val = rich[0].value;
                             }
                             const bv = base_val orelse break;
+                            const before = offset_accum;
+                            bounds = if (layout_mod.fieldOffset(self.target, &mod.types, inst.ty, extra.field_index)) |foff|
+                                bounds.add(.{ .lo = foff, .hi = foff })
+                            else |_|
+                                .{};
                             if (offset_accum) |acc| {
                                 if (layout_mod.fieldOffset(self.target, &mod.types, inst.ty, extra.field_index)) |foff| {
                                     if (std.math.cast(i64, foff)) |fo_i64| {
@@ -446,6 +634,7 @@ pub const AliasAnalysis = struct {
                                     offset_accum = null;
                                 }
                             }
+                            if (before != null and offset_accum == null) root = .{ .ptr = cur, .off = before.? };
                             cur = bv;
                             continue;
                         },
@@ -464,6 +653,8 @@ pub const AliasAnalysis = struct {
                                 }
                             }
                             const bv = base_val orelse break;
+                            const before = offset_accum;
+                            bounds = bounds.add(self.indexRange(mod, func, off_op.?, types.TypePool.isize_id, 6));
                             if (offset_accum) |acc| {
                                 if (resolveStaticIntOperand(mod, func, off_op.?, types.TypePool.isize_id, self.target.pointer_bits)) |delta| {
                                     offset_accum = std.math.add(i64, acc, delta) catch null;
@@ -471,6 +662,7 @@ pub const AliasAnalysis = struct {
                                     offset_accum = null;
                                 }
                             }
+                            if (before != null and offset_accum == null) root = .{ .ptr = cur, .off = before.? };
                             cur = bv;
                             continue;
                         },
@@ -489,6 +681,11 @@ pub const AliasAnalysis = struct {
                                 }
                             }
                             const bv = base_val orelse break;
+                            const before = offset_accum;
+                            bounds = if (layout_mod.layoutOf(self.target, &mod.types, inst.ty)) |tl|
+                                bounds.add(self.indexRange(mod, func, idx_op.?, types.TypePool.isize_id, 6).scaled(std.mem.alignForward(u64, tl.size, tl.@"align")))
+                            else |_|
+                                .{};
                             if (offset_accum) |acc| {
                                 if (resolveStaticIntOperand(mod, func, idx_op.?, types.TypePool.isize_id, self.target.pointer_bits)) |idx_i64| {
                                     if (layout_mod.layoutOf(self.target, &mod.types, inst.ty)) |tl| {
@@ -511,6 +708,7 @@ pub const AliasAnalysis = struct {
                                     offset_accum = null;
                                 }
                             }
+                            if (before != null and offset_accum == null) root = .{ .ptr = cur, .off = before.? };
                             cur = bv;
                             continue;
                         },
@@ -547,6 +745,17 @@ pub const AliasAnalysis = struct {
 
         // Same known base object -> inspect byte ranges.
         if (a.base.isKnownDistinctObject() and a.base.eql(b.base)) {
+            if (a.size != null and b.size != null and (a.offset == null or b.offset == null)) {
+                const x = a.byteBounds();
+                const y = b.byteBounds();
+                if (a.root != null and b.root != null and ids.ValueId.eql(a.root.?.ptr, b.root.?.ptr)) {
+                    const p: i128 = a.root.?.off;
+                    const q: i128 = b.root.?.off;
+                    if (p == q and a.size.? == b.size.? and a.size.? > 0) return .must_alias;
+                    return if (p + a.size.? <= q or q + b.size.? <= p) .no_alias else .may_alias;
+                }
+                if ((x.hi != ByteRange.no_bound and x.hi + a.size.? <= y.lo) or (y.hi != ByteRange.no_bound and y.hi + b.size.? <= x.lo)) return .no_alias;
+            }
             if (a.offset != null and b.offset != null and a.size != null and b.size != null) {
                 const s1 = a.size.?;
                 const s2 = b.size.?;
@@ -755,4 +964,89 @@ test "alias and escape analysis distinguishes disjoint stackallocs/fields and de
     try std.testing.expectEqual(ModRef.none, aa.instModRef(&mod, func, call_iid, loc_s2_0));
     try std.testing.expectEqual(ModRef.mod_ref, aa.instModRef(&mod, func, call_iid, loc_esc));
     try std.testing.expectEqual(ModRef.mod_ref, aa.instModRef(&mod, func, call_iid, loc_arg));
+}
+
+test "alias ranges: bounded indexes, counters that never go negative and shared varying roots" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+
+    const src =
+        \\hir 0.1
+        \\module @alias_ranges
+        \\func @f(%b: ptr, %x: i64, %u: isize, %n: isize) -> i64 {
+        \\entry:
+        \\    %k64 = and %x, 7
+        \\    %k = trunc.isize %k64
+        \\    %ps = ptrindex.i64 %b, %k
+        \\    %po = ptrindex.i64 %ps, 1
+        \\    %pu = ptrindex.i64 %b, %u
+        \\    %pv = ptrindex.i64 %pu, 1
+        \\    %o9 = ptrindex.i64 %b, 9
+        \\    %o8 = ptrindex.i64 %b, 8
+        \\    jump lp(0, -1, %n)
+        \\lp(%i: isize, %j: isize, %d: isize):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %q9 = ptrindex.i64 %o9, %i
+        \\    %q8 = ptrindex.i64 %o8, %i
+        \\    %qj = ptrindex.i64 %o9, %j
+        \\    %qd = ptrindex.i64 %o9, %d
+        \\    store %q9, %x [align(8)]
+        \\    store %q8, %x [align(8)]
+        \\    store %qj, %x [align(8)]
+        \\    store %qd, %x [align(8)]
+        \\    %i1 = add %i, 1
+        \\    %j1 = add %j, 1
+        \\    %d1 = sub %d, 1
+        \\    jump lp(%i1, %j1, %d1)
+        \\done:
+        \\    store %ps, %x [align(8)]
+        \\    store %po, %x [align(8)]
+        \\    store %pu, %x [align(8)]
+        \\    store %pv, %x [align(8)]
+        \\    ret 0
+        \\}
+    ;
+    const a = std.testing.allocator;
+    var ctx = context.Context.init(a, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(a, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    const func = &mod.functions.items[0];
+    var cfg = try cfg_mod.CfgAnalysis.compute(a, func);
+    defer cfg.deinit(a);
+    var ud = try use_def_mod.UseDefAnalysis.compute(a, func);
+    defer ud.deinit(a);
+    var aa = try AliasAnalysis.compute(a, &mod, @fromBackingInt(0), &ud, target_mod.Target.aarch64_macos);
+    defer aa.deinit(a);
+    try aa.findCounters(a, &mod, func, &cfg);
+
+    // The stores in block order: q9 q8 qj qd, then ps po pu pv.
+    var locs: [8]MemoryLocation = undefined;
+    var n: usize = 0;
+    for (func.block_order.items) |bid| for (func.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        if (opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) != .store) continue;
+        locs[n] = aa.resolveLocation(&mod, func, AliasAnalysis.instPtrOperand(func, iid, 0).?, 8);
+        n += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 8), n);
+    const q9, const q8, const qj, const qd, const ps, const po, const pu, const pv = locs;
+    // b[k] and b[k + 1] end before b[9 + i]; b[k + 1] can be b[8 + i].
+    try std.testing.expectEqual(AliasResult.no_alias, aa.alias(ps, q9));
+    try std.testing.expectEqual(AliasResult.no_alias, aa.alias(q9, po));
+    try std.testing.expectEqual(AliasResult.no_alias, aa.alias(ps, q8));
+    try std.testing.expectEqual(AliasResult.may_alias, aa.alias(po, q8));
+    // A counter from -1, one that counts down and an unknown index have no lower bound.
+    try std.testing.expectEqual(AliasResult.may_alias, aa.alias(po, qj));
+    try std.testing.expectEqual(AliasResult.may_alias, aa.alias(ps, qd));
+    try std.testing.expectEqual(AliasResult.may_alias, aa.alias(pu, q9));
+    // Fixed distances from one varying address.
+    try std.testing.expectEqual(AliasResult.no_alias, aa.alias(ps, po));
+    try std.testing.expectEqual(AliasResult.no_alias, aa.alias(pu, pv));
+    try std.testing.expectEqual(AliasResult.must_alias, aa.alias(pu, aa.resolveLocation(&mod, func, pu.ptr_val.?, 8)));
+    try std.testing.expectEqual(AliasResult.may_alias, aa.alias(pu, ps));
 }

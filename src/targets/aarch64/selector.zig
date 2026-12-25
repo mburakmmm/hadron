@@ -13,6 +13,7 @@ const pair_fold = @import("../../target/pair_fold.zig");
 const features_mod = @import("../../target/features.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const mir = @import("../../mir/mir.zig");
+const switch_lower = @import("../../mir/switch_lower.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
 
@@ -287,6 +288,9 @@ pub const AArch64Op = enum(u16) {
     atomic_store,
     atomic_rmw,
     atomic_cmpxchg,
+    /// [def dst, use index, early_clobber_def t]: the address that the `jump_table` ending this block
+    /// goes to.
+    switch_target,
     // M05P/P3.2 immediate and addressing forms.
     /// `[def, use n, imm imm12, imm shift12]`: `add rd, rn, #imm12{, lsl #12}`.
     add_imm32,
@@ -1126,6 +1130,91 @@ fn appendEdgeArgVRegs(
         try out.append(allocator, try materializeOperand(mfunc, cur_mblk, eo, p_ty, val_to_vreg, pool));
     }
 }
+
+/// The AArch64 side of `switch_lower.lower`. The scrutinee is zero-extended to 32 bits, or has 64.
+const SwitchCtx = struct {
+    allocator: std.mem.Allocator,
+    mfunc: *mir.MFunction,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    block_map: []const mir.MBlockId,
+    val_to_vreg: []const mir.VReg,
+    i128_pairs: []const ?I128Pair,
+    cases: []const module_mod.SwitchCase,
+    default: module_mod.Edge,
+    scr: mir.VReg,
+    is64: bool,
+
+    fn edgeOf(s: *SwitchCtx, e: u32) module_mod.Edge {
+        return if (e == switch_lower.default_edge) s.default else s.cases[e].edge;
+    }
+    pub fn target(s: *SwitchCtx, e: u32) mir.MBlockId {
+        return s.block_map[s.edgeOf(e).target.toIndex().?];
+    }
+    pub fn args(s: *SwitchCtx, b: mir.MBlockId, e: u32, out: *std.ArrayList(mir.VReg)) SelectError!void {
+        out.clearRetainingCapacity();
+        const edge = s.edgeOf(e);
+        const params = s.func.blocks.items[edge.target.toIndex().?].params.items;
+        for (edge.args.slice(module_mod.Operand, s.func.edge_arg_pool.items), params) |a, p| {
+            try appendEdgeArgVRegs(s.allocator, s.mfunc, b, a, s.func.values.items[p.toIndex().?].ty, s.val_to_vreg, s.i128_pairs, &s.mod.types, out);
+        }
+    }
+    pub fn hasLiteralArgs(s: *SwitchCtx, e: u32) bool {
+        for (s.edgeOf(e).args.slice(module_mod.Operand, s.func.edge_arg_pool.items)) |a| if (a == .literal) return true;
+        return false;
+    }
+    fn compare(s: *SwitchCtx, b: mir.MBlockId, a: mir.VReg, cond: encoder.Cond, is64: bool, v: u64) SelectError!mir.VReg {
+        const d = try s.mfunc.newVReg(.gpr32);
+        const rc: mir.RegClass = if (is64) .gpr64 else .gpr32;
+        const sv: i64 = if (is64) @bitCast(v) else @as(i32, @bitCast(@as(u32, @truncate(v))));
+        if (signedArithImm(sv)) |si| {
+            var mi = targetInst(if (is64) .cmp_set_imm64 else .cmp_set_imm32, false);
+            mi.clobbers_flags = true;
+            _ = try s.mfunc.appendInst(b, mi, &.{
+                vregDef(d, .gpr32),                         vregUse(a, rc),
+                immOp(si.imm.imm12),                        immOp(@intFromBool(si.imm.shift12)),
+                immOp(@intFromBool(si.negate and sv != 0)), immOp(@backingInt(cond)),
+            });
+        } else {
+            const t = try s.mfunc.newVReg(rc);
+            _ = try s.mfunc.appendInst(b, .{ .op = .const_int }, &.{ vregDef(t, rc), .{ .kind = .{ .imm_i64 = @bitCast(v) }, .role = .use, .constraint = .{ .any_in_class = rc } } });
+            var mi = targetInst(if (is64) .cmp_set64 else .cmp_set32, false);
+            mi.clobbers_flags = true;
+            _ = try s.mfunc.appendInst(b, mi, &.{ vregDef(d, .gpr32), vregUse(a, rc), vregUse(t, rc), immOp(@backingInt(cond)) });
+        }
+        return d;
+    }
+    pub fn test_(s: *SwitchCtx, b: mir.MBlockId, below: bool, v: u64) SelectError!mir.VReg {
+        return s.compare(b, s.scr, if (below) .cc else .eq, s.is64, v);
+    }
+    pub fn index(s: *SwitchCtx, b: mir.MBlockId, min: u64) SelectError!?mir.VReg {
+        if (s.is64 and min == 0) return s.scr;
+        const d = try s.mfunc.newVReg(.gpr64);
+        if (min == 0) {
+            _ = try s.mfunc.appendInst(b, targetInst(.uxtw64, false), &.{ vregDef(d, .gpr64), vregUse(s.scr, .gpr32) });
+            return d;
+        }
+        const sv: i64 = if (s.is64) @bitCast(min) else @as(i32, @bitCast(@as(u32, @truncate(min))));
+        const si = signedArithImm(sv) orelse return null;
+        // The 32-bit forms clear the upper half.
+        const aop: AArch64Op = if (si.negate) (if (s.is64) .add_imm64 else .add_imm32) else if (s.is64) .sub_imm64 else .sub_imm32;
+        _ = try s.mfunc.appendInst(b, targetInst(aop, false), &.{
+            vregDef(d, .gpr64), vregUse(s.scr, if (s.is64) .gpr64 else .gpr32), immOp(si.imm.imm12), immOp(@intFromBool(si.imm.shift12)),
+        });
+        return d;
+    }
+    pub fn above(s: *SwitchCtx, b: mir.MBlockId, idx: mir.VReg, max: u64) SelectError!mir.VReg {
+        return s.compare(b, idx, .hi, true, max);
+    }
+    pub fn tableTarget(s: *SwitchCtx, b: mir.MBlockId, idx: mir.VReg) SelectError!mir.VReg {
+        const d = try s.mfunc.newVReg(.gpr64);
+        const t = try s.mfunc.newVReg(.gpr64);
+        _ = try s.mfunc.appendInst(b, targetInst(.switch_target, false), &.{
+            vregDef(d, .gpr64), vregUse(idx, .gpr64), .{ .kind = .{ .reg = .{ .vreg = t } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = .gpr64 } },
+        });
+        return d;
+    }
+};
 
 pub fn selectFunction(
     allocator: std.mem.Allocator,
@@ -3423,62 +3512,27 @@ pub fn selectFunction(
                 },
 
                 .switch_term => {
-                    const scr_vr = val_to_vreg[ops[0].value.toIndex().?];
-                    const scr_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                    const scr_rc = mfunc.vregs.items[scr_vr.toIndex().?];
                     const cases = extra.switch_data.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
-                    const def_edge = extra.switch_data.default_edge;
-                    const def_mblk = block_map[def_edge.target.toIndex().?];
-                    const def_hir = &func.blocks.items[def_edge.target.toIndex().?];
-
-                    var def_vregs: std.ArrayList(mir.VReg) = .empty;
-                    defer def_vregs.deinit(allocator);
-                    for (def_edge.args.slice(module_mod.Operand, func.edge_arg_pool.items), def_hir.params.items) |eo, bp| {
-                        const p_ty = func.values.items[bp.toIndex().?].ty;
-                        try appendEdgeArgVRegs(allocator, &mfunc, cur_mblk, eo, p_ty, val_to_vreg, i128_pairs, &mod.types, &def_vregs);
-                    }
-
-                    if (cases.len == 0) {
-                        _ = try mfunc.appendInst(cur_mblk, .{ .op = .jump, .is_terminator = true }, &.{
-                            .{ .kind = .{ .block = def_mblk }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                        });
-                        try mfunc.addEdge(cur_mblk, def_mblk, def_vregs.items);
-                    } else {
-                        var chain_blk = cur_mblk;
-                        for (cases, 0..) |c, ci| {
-                            const lit_v = try materializeLiteral(&mfunc, chain_blk, c.value, scr_ty, &mod.types);
-                            const eq_v = try mfunc.newVReg(.gpr32);
-                            var mi = targetInst(if (is64BitClass(scr_rc)) .cmp_set64 else .cmp_set32, false);
-                            mi.clobbers_flags = true;
-                            _ = try mfunc.appendInst(chain_blk, mi, &.{
-                                .{ .kind = .{ .reg = .{ .vreg = eq_v } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
-                                .{ .kind = .{ .reg = .{ .vreg = scr_vr } }, .role = .use, .constraint = .{ .any_in_class = scr_rc } },
-                                .{ .kind = .{ .reg = .{ .vreg = lit_v } }, .role = .use, .constraint = .{ .any_in_class = scr_rc } },
-                                .{ .kind = .{ .imm_u64 = @backingInt(encoder.Cond.eq) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
-                            });
-
-                            const case_mblk = block_map[c.edge.target.toIndex().?];
-                            const case_hir = &func.blocks.items[c.edge.target.toIndex().?];
-                            var case_vregs: std.ArrayList(mir.VReg) = .empty;
-                            defer case_vregs.deinit(allocator);
-                            for (c.edge.args.slice(module_mod.Operand, func.edge_arg_pool.items), case_hir.params.items) |eo, bp| {
-                                const p_ty = func.values.items[bp.toIndex().?].ty;
-                                try appendEdgeArgVRegs(allocator, &mfunc, chain_blk, eo, p_ty, val_to_vreg, i128_pairs, &mod.types, &case_vregs);
-                            }
-
-                            const is_last = (ci + 1 == cases.len);
-                            const else_mblk = if (is_last) def_mblk else try mfunc.createBlock();
-
-                            _ = try mfunc.appendInst(chain_blk, .{ .op = .branch_cond, .is_terminator = true }, &.{
-                                .{ .kind = .{ .reg = .{ .vreg = eq_v } }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
-                                .{ .kind = .{ .block = case_mblk }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                                .{ .kind = .{ .block = else_mblk }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
-                            });
-                            try mfunc.addEdge(chain_blk, case_mblk, case_vregs.items);
-                            try mfunc.addEdge(chain_blk, else_mblk, if (is_last) def_vregs.items else &.{});
-                            chain_blk = else_mblk;
-                        }
-                    }
+                    const scr_ty = func.values.items[ops[0].value.toIndex().?].ty;
+                    const bits = intBitWidth(&mod.types, scr_ty, target);
+                    if (bits > 64) return error.UnsupportedInstruction;
+                    var sw: SwitchCtx = .{
+                        .allocator = allocator,
+                        .mfunc = &mfunc,
+                        .mod = mod,
+                        .func = func,
+                        .block_map = block_map,
+                        .val_to_vreg = val_to_vreg,
+                        .i128_pairs = i128_pairs,
+                        .cases = cases,
+                        .default = extra.switch_data.default_edge,
+                        .scr = val_to_vreg[ops[0].value.toIndex().?],
+                        .is64 = bits == 64,
+                    };
+                    const list = try allocator.alloc(switch_lower.Case, cases.len);
+                    defer allocator.free(list);
+                    for (cases, list, 0..) |c, *l, k| l.* = .{ .value = switch_lower.pattern(c.value, bits) orelse return error.UnsupportedInstruction, .edge = @intCast(k) };
+                    try switch_lower.lower(&sw, allocator, &mfunc, cur_mblk, list);
                 },
 
                 .trap => {

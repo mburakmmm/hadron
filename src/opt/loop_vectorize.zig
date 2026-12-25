@@ -43,6 +43,7 @@ const module_mod = @import("../hir/module.zig");
 const target_mod = @import("../target/target.zig");
 const cost_mod = @import("../target/cost.zig");
 const cfg_mod = @import("cfg.zig");
+const addr_fold = @import("../target/addr_fold.zig");
 const use_def_mod = @import("use_def.zig");
 const alias_mod = @import("alias.zig");
 const loops_mod = @import("loops.zig");
@@ -1236,7 +1237,14 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
                     if (va.opcodeOf(func, d) == .const_op) continue;
                     return .unsupported_carried_value;
                 }
-                try classes.append(ctx.allocator, .{ .class = lane_op.costClass(), .is_float = ei.is_float, .bits = ei.bits });
+                // Both back ends turn a product by 2^k or 2^k ± 1 into a shift and an add.
+                const by_const = if (lane_op == .mul and ei.bits >= 16) for (ops) |o| {
+                    if (va.constIntOperand(func, o)) |c| break addr_fold.shiftAddConst(c, ei.bits);
+                } else null else null;
+                if (by_const) |shape| {
+                    try classes.append(ctx.allocator, .{ .class = .shift_imm, .is_float = false, .bits = ei.bits });
+                    if (shape.adjust != 0) try classes.append(ctx.allocator, .{ .class = .int_alu, .is_float = false, .bits = ei.bits });
+                } else try classes.append(ctx.allocator, .{ .class = lane_op.costClass(), .is_float = ei.is_float, .bits = ei.bits });
                 if (!is_red) try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
             },
         }
@@ -2321,6 +2329,7 @@ pub fn run(
         defer ud.deinit(allocator);
         var aa = try alias_mod.AliasAnalysis.compute(allocator, mod, func_id, &ud, target);
         defer aa.deinit(allocator);
+        try aa.findCounters(allocator, mod, func, &cfg);
 
         for (li.loops) |lp| {
             const hk: u32 = @intCast(lp.header.toIndex().?);

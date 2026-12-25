@@ -234,6 +234,9 @@ pub const VecOpClass = enum {
     vcmp,
     /// M05P/P4.4 lane-wise `vselect` on a compare mask.
     vselect,
+    /// P6.R9: saturating `add`/`sub`, signed and unsigned.
+    int_sat_s,
+    int_sat_u,
 };
 
 /// Fixed-width vector cost model. Costs are deterministic integer weights tied to the lowering the
@@ -293,6 +296,8 @@ pub const VectorCostModel = struct {
             .int_minmax => 2 * s.alu_cost,
             .shift_imm, .ashr_imm => s.alu_cost,
             .vcmp, .vselect => s.alu_cost,
+            .int_sat_s => 5 * s.alu_cost,
+            .int_sat_u => 3 * s.alu_cost,
             // Scalar HIR fmin/fmax: AArch64 has it natively; x86-64 needs NaN/zero fix-ups.
             .fp_minmax => switch (self.target.arch) {
                 .aarch64 => s.fp_alu_cost,
@@ -450,6 +455,16 @@ pub const VectorCostModel = struct {
             .vselect => switch (self.target.arch) {
                 .aarch64 => s.alu_cost,
                 .x86_64 => 3 * s.alu_cost,
+            },
+            // NEON `sqadd` and the like for every lane size; SSE2 `padds`/`psubs` for bytes and
+            // words, longer sequences for wider lanes.
+            .int_sat_s => if (is_float) null else switch (self.target.arch) {
+                .aarch64 => s.alu_cost,
+                .x86_64 => if (elem_bits <= 16) s.alu_cost else 14 * s.alu_cost,
+            },
+            .int_sat_u => if (is_float) null else switch (self.target.arch) {
+                .aarch64 => s.alu_cost,
+                .x86_64 => if (elem_bits <= 16) s.alu_cost else 9 * s.alu_cost,
             },
         };
     }

@@ -1,6 +1,7 @@
 const std = @import("std");
 const module_mod = @import("../../hir/module.zig");
 const mir = @import("../../mir/mir.zig");
+const switch_lower = @import("../../mir/switch_lower.zig");
 const image = @import("../../object/image.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
@@ -704,6 +705,14 @@ fn emitTargetOp(
     ops: []const mir.MOperand,
 ) !void {
     switch (aop) {
+        // `adr t, table` waits for the table; its register is the placeholder's.
+        .switch_target => {
+            const dst = ops[0].kind.reg.preg;
+            const t = ops[2].kind.reg.preg;
+            _ = try cb.emit(try encoder.adr(t, 0));
+            _ = try cb.emit(try encoder.ldrswIndexed(dst, t, ops[1].kind.reg.preg));
+            _ = try cb.emit(try encoder.addReg(.x64, dst, dst, t));
+        },
         .add32 => _ = try cb.emit(try encoder.addReg(.w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
         .add64 => _ = try cb.emit(try encoder.addReg(.x64, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
         .sub32 => _ = try cb.emit(try encoder.subReg(.w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
@@ -2437,6 +2446,11 @@ pub fn emitFunction(
 
     try frame.emitPrologue(&cb, layout);
 
+    // P6.R9: the `adr` of the last `switch_target`, and the jump table entries to fill in.
+    var table_adr: u32 = 0;
+    var table_entries: std.ArrayList(struct { at: u32, table: u32, block: u32 }) = .empty;
+    defer table_entries.deinit(allocator);
+
     const block_offsets = try allocator.alloc(u32, mfunc.blocks.items.len);
     defer allocator.free(block_offsets);
     @memset(block_offsets, 0);
@@ -2644,8 +2658,21 @@ pub fn emitFunction(
                 .trap => {
                     _ = try cb.emit(encoder.brk(1));
                 },
+                .jump_table => {
+                    _ = try cb.emit(try encoder.br(ops[0].kind.reg.preg));
+                    const t = switch_lower.tableOf(ops);
+                    const start = cb.currentOffset();
+                    const adr = std.mem.readInt(u32, cb.bytes.items[table_adr..][0..4], .little);
+                    const word = try encoder.adr(abi.PReg.gpr(@intCast(adr & 31)), @intCast(start - table_adr));
+                    std.mem.writeInt(u32, cb.bytes.items[table_adr..][0..4], word, .little);
+                    for (t.entries) |e| {
+                        const b = t.targets[@intCast(e.kind.imm_u64)].kind.block;
+                        try table_entries.append(allocator, .{ .at = try cb.emit(0), .table = start, .block = @intCast(b.toIndex().?) });
+                    }
+                },
                 .target_op => {
                     const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
+                    if (aop == .switch_target) table_adr = cb.currentOffset();
                     try emitTargetOp(&cb, mod, mfunc, layout, &sym_fixups, aop, ops);
                 },
             }
@@ -2654,6 +2681,10 @@ pub fn emitFunction(
 
     for (cb.branch_fixups.items) |fix| {
         try cb.patchBranch(fix, block_offsets[fix.target_block]);
+    }
+    for (table_entries.items) |e| {
+        const d = @as(i64, block_offsets[e.block]) - e.table;
+        std.mem.writeInt(i32, cb.bytes.items[e.at..][0..4], @intCast(d), .little);
     }
 
     const code = try cb.bytes.toOwnedSlice(allocator);

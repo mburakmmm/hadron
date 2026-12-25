@@ -10,6 +10,7 @@ const std = @import("std");
 const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
 const mir = @import("../../mir/mir.zig");
+const switch_lower = @import("../../mir/switch_lower.zig");
 const RegInfo = @import("../../mir/reginfo.zig").RegInfo;
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
@@ -462,7 +463,12 @@ const EmitCtx = struct {
     slot_off: []const i32,
     allocator: std.mem.Allocator,
     cold: std.ArrayList(ColdCanon) = .empty,
+    /// Displacement of the `lea` of the last `switch_target`, waiting for its table.
+    table_lea: u32 = 0,
 };
+
+/// One entry of a jump table: the distance from the table to a block.
+const TableEntry = struct { at: u32, table: u32, block: u32 };
 
 /// Common path of `canon_cold`: `d[i] = r[i]` plus one jump taken only when some value is a NaN.
 fn emitCanonCold(xb: *encoder.X64Buffer, ops: []const mir.MOperand, ec: *EmitCtx) !void {
@@ -1474,6 +1480,29 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 try xb.por(dst, t1);
             }
         },
+        .vsat_imm => {
+            const dst = try xmm(ops[0]);
+            const a = try xmm(ops[1]);
+            const b = try xmm(ops[2]);
+            const t = try xmm(ops[3]);
+            const sub = immOf(ops[4]) != 0;
+            const up = immOf(ops[5]) != 0;
+            const wide = immOf(ops[6]) == 8;
+            try xb.movdqaReg(dst, a);
+            try xb.sse66(null, if (sub) (if (wide) 0xfb else 0xfa) else (if (wide) 0xd4 else 0xfe), dst, b);
+            // Overflow shows in the sign bits: towards MAX as ~a & r, towards MIN as a & ~r.
+            try xb.movdqaReg(t, if (up) a else dst);
+            try xb.pandn(t, if (up) dst else a);
+            try laneSignMask(xb, t, wide);
+            // Overflowed lanes become all ones, then all ones without the bits that MAX or MIN lacks.
+            try xb.por(dst, t);
+            if (up) {
+                try xb.psImm(if (wide) .sllq else .slld, t, if (wide) 63 else 31);
+            } else {
+                try xb.psImm(if (wide) .srlq else .srld, t, 1);
+            }
+            try xb.pxor(dst, t);
+        },
         .vshift_imm => {
             const dst = try xmm(ops[0]);
             const a = try xmm(ops[1]);
@@ -2023,8 +2052,12 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 try xb.movGpr(.w64, t1, a);
                 if (kind == .mul) try xb.xorGpr(w, t1, b);
                 try xb.sarImm(w, t1, @intCast(bits - 1));
-                try xb.movImm64(t2, max);
-                try xb.xorGpr(w, t1, t2);
+                if (w == .w32) {
+                    try xb.xorImm32(.w32, t1, 0x7fff_ffff);
+                } else {
+                    try xb.movImm64(t2, max);
+                    try xb.xorGpr(w, t1, t2);
+                }
                 try xb.movGpr(.w64, dst, a);
                 switch (kind) {
                     .add => try xb.addGpr(w, dst, b),
@@ -2055,6 +2088,27 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                     try xb.cmovcc(.w64, .o, dst, t1);
                 },
             }
+        },
+        .switch_target => {
+            const dst = try gpr(ops[0]);
+            const t = try gpr(ops[2]);
+            ec.table_lea = try xb.leaRipLocal(t);
+            try xb.movsxdMem(dst, t, .{ .reg = try gpr(ops[1]), .scale = 2 });
+            try xb.addGpr(.w64, dst, t);
+        },
+        .sat_imm => {
+            const dst = try gpr(ops[0]);
+            const a = try gpr(ops[1]);
+            const t = try gpr(ops[2]);
+            const sub = immOf(ops[3]) != 0;
+            const w = width(immOf(ops[4]));
+            const c: i32 = @intCast(@as(i64, @bitCast(immOf(ops[5]))));
+            const max: u64 = if (w == .w64) 0x7fff_ffff_ffff_ffff else 0x7fff_ffff;
+            // The sign of the constant tells the only direction in which this overflows.
+            try xb.movImm64(t, if (sub == (c < 0)) max else if (w == .w64) max + 1 else 0x8000_0000);
+            try xb.movGpr(w, dst, a);
+            if (sub) try xb.subImm32(w, dst, c) else try xb.addImm32(w, dst, c);
+            try xb.cmovcc(w, .o, dst, t);
         },
         .fcopysign => {
             const dst = try xmm(ops[0]);
@@ -2293,6 +2347,8 @@ pub fn emitFunction(
     for (mf.vregs.items) |rc| {
         if (rc == .vec256) uses_ymm = true;
     }
+    var table_entries: std.ArrayList(TableEntry) = .empty;
+    defer table_entries.deinit(allocator);
     const order = mf.block_order.items;
     const loop_heads: []bool = if (calign.loop_align > 1) try code_align.loopHeaders(allocator, mf) else &.{};
     defer if (loop_heads.len > 0) allocator.free(loop_heads);
@@ -2363,6 +2419,16 @@ pub fn emitFunction(
                         if (next == null or next.? != e) try xb.jmpRel32(e);
                     }
                 },
+                .jump_table => {
+                    try xb.jmpReg(try gpr(ops[0]));
+                    const t = switch_lower.tableOf(ops);
+                    const start = xb.currentOffset();
+                    xb.patchRel32At(ectx.table_lea, start);
+                    for (t.entries) |e| {
+                        const b = t.targets[@intCast(immOf(e))].kind.block;
+                        try table_entries.append(allocator, .{ .at = try xb.emitI32(0), .table = start, .block = @intCast(b.toIndex().?) });
+                    }
+                },
                 .cmp_branch => {
                     // M05P/P3.1: [then, else, <cmp_set / cmp_set_imm operands without the def>].
                     const t: u32 = @intCast(ops[0].kind.block.toIndex().?);
@@ -2423,6 +2489,10 @@ pub fn emitFunction(
     }
     try emitColdCanonBlocks(&xb, ectx.cold.items);
     xb.patchBranches(block_offsets);
+    for (table_entries.items) |e| {
+        const d = @as(i64, block_offsets[e.block]) - e.table;
+        std.mem.writeInt(i32, xb.bytes.items[e.at..][0..4], @intCast(d), .little);
+    }
 
     const code = try allocator.dupe(u8, xb.bytes.items);
     errdefer allocator.free(code);

@@ -106,6 +106,7 @@ pub fn run(
 
     var aa = try alias_mod.AliasAnalysis.compute(allocator, mod, func_id, ud, target);
     defer aa.deinit(allocator);
+    try aa.findCounters(allocator, mod, func, cfg);
 
     var mssa = try memory_ssa_mod.MemorySSA.compute(allocator, mod, func_id, cfg, budget);
     defer mssa.deinit(allocator);
