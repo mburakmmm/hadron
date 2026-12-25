@@ -23,6 +23,9 @@ pub const CodeAlign = struct {
     loop_align: u32 = 0,
     /// Largest padding inserted before one loop header, in bytes.
     loop_max_pad: u32 = 0,
+    /// P6.S2: x86-64 branches take the 8-bit form where the target is near. At the speed levels this
+    /// changes no geomean and moves single kernels up to 14 % both ways, so only Os/Oz do it.
+    short_branches: bool = false,
 
     /// Bytes of padding needed so `offset` (relative to a `function_align`-aligned start) reaches
     /// the loop alignment, or 0 when loop alignment is off or the budget would be exceeded.
@@ -43,7 +46,7 @@ pub fn forTarget(target: target_mod.Target, opt_level: u8) CodeAlign {
         .x86_64 => if (speed)
             .{ .function_align = 64, .loop_align = 64, .loop_max_pad = 63 }
         else
-            .{ .function_align = 16 },
+            .{ .function_align = 16, .short_branches = true },
         .aarch64 => .{ .function_align = 4 },
     };
 }

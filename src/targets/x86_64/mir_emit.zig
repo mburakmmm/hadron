@@ -14,6 +14,7 @@ const switch_lower = @import("../../mir/switch_lower.zig");
 const RegInfo = @import("../../mir/reginfo.zig").RegInfo;
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
+const relax = @import("relax.zig");
 const isel = @import("isel.zig");
 const fp_canon = @import("../../target/fp_canon.zig");
 const div_facts = @import("../../opt/div_facts.zig");
@@ -466,9 +467,6 @@ const EmitCtx = struct {
     /// Displacement of the `lea` of the last `switch_target`, waiting for its table.
     table_lea: u32 = 0,
 };
-
-/// One entry of a jump table: the distance from the table to a block.
-const TableEntry = struct { at: u32, table: u32, block: u32 };
 
 /// Common path of `canon_cold`: `d[i] = r[i]` plus one jump taken only when some value is a NaN.
 fn emitCanonCold(xb: *encoder.X64Buffer, ops: []const mir.MOperand, ec: *EmitCtx) !void {
@@ -2309,6 +2307,7 @@ pub fn emitFunction(
     fr.sub_bytes = cursor - 8 * fr.n_saved_gprs;
 
     var xb = encoder.X64Buffer.init(allocator);
+    xb.track_local = calign.short_branches;
     errdefer xb.deinit();
     xb.vex128 = vex128;
 
@@ -2347,7 +2346,7 @@ pub fn emitFunction(
     for (mf.vregs.items) |rc| {
         if (rc == .vec256) uses_ymm = true;
     }
-    var table_entries: std.ArrayList(TableEntry) = .empty;
+    var table_entries: std.ArrayList(relax.TableEntry) = .empty;
     defer table_entries.deinit(allocator);
     const order = mf.block_order.items;
     const loop_heads: []bool = if (calign.loop_align > 1) try code_align.loopHeaders(allocator, mf) else &.{};
@@ -2423,10 +2422,9 @@ pub fn emitFunction(
                     try xb.jmpReg(try gpr(ops[0]));
                     const t = switch_lower.tableOf(ops);
                     const start = xb.currentOffset();
-                    xb.patchRel32At(ectx.table_lea, start);
                     for (t.entries) |e| {
                         const b = t.targets[@intCast(immOf(e))].kind.block;
-                        try table_entries.append(allocator, .{ .at = try xb.emitI32(0), .table = start, .block = @intCast(b.toIndex().?) });
+                        try table_entries.append(allocator, .{ .at = try xb.emitI32(0), .table = start, .lea = ectx.table_lea, .block = @intCast(b.toIndex().?) });
                     }
                 },
                 .cmp_branch => {
@@ -2488,8 +2486,9 @@ pub fn emitFunction(
         }
     }
     try emitColdCanonBlocks(&xb, ectx.cold.items);
-    xb.patchBranches(block_offsets);
+    if (calign.short_branches) try relax.run(&xb, block_offsets, table_entries.items) else xb.patchBranches(block_offsets);
     for (table_entries.items) |e| {
+        xb.patchRel32At(e.lea, e.table);
         const d = @as(i64, block_offsets[e.block]) - e.table;
         std.mem.writeInt(i32, xb.bytes.items[e.at..][0..4], @intCast(d), .little);
     }

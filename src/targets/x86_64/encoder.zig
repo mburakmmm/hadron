@@ -76,6 +76,9 @@ pub const X64Buffer = struct {
     bytes: std.ArrayList(u8) = .empty,
     branch_fixups: std.ArrayList(BranchFixup) = .empty,
     sym_fixups: std.ArrayList(SymFixup) = .empty,
+    /// P6.S2: displacements of the branches that `patchRel32At` completes, kept with `track_local`.
+    local_branches: std.ArrayList(u32) = .empty,
+    track_local: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) X64Buffer {
         return .{ .allocator = allocator };
@@ -85,6 +88,7 @@ pub const X64Buffer = struct {
         self.bytes.deinit(self.allocator);
         self.branch_fixups.deinit(self.allocator);
         self.sym_fixups.deinit(self.allocator);
+        self.local_branches.deinit(self.allocator);
     }
 
     pub fn currentOffset(self: *const X64Buffer) u32 {
@@ -877,13 +881,19 @@ pub const X64Buffer = struct {
 
     pub fn jmpRel32LocalPlaceholder(self: *X64Buffer) !u32 {
         try self.emitByte(0xe9);
-        return self.emitI32(0);
+        return self.localBranch();
     }
 
     pub fn jccRel32LocalPlaceholder(self: *X64Buffer, cond: Cond) !u32 {
         try self.emitByte(0x0f);
         try self.emitByte(0x80 | @as(u8, @backingInt(cond)));
-        return self.emitI32(0);
+        return self.localBranch();
+    }
+
+    fn localBranch(self: *X64Buffer) !u32 {
+        const at = try self.emitI32(0);
+        if (self.track_local) try self.local_branches.append(self.allocator, at);
+        return at;
     }
 
     pub fn patchRel32At(self: *X64Buffer, disp_off: u32, target_off: u32) void {

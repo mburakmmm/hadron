@@ -56,6 +56,7 @@ pub const targets = struct {
         pub const abi = @import("targets/x86_64/abi.zig");
         pub const encoder = @import("targets/x86_64/encoder.zig");
         pub const isel = @import("targets/x86_64/isel.zig");
+        pub const relax = @import("targets/x86_64/relax.zig");
         pub const codegen = @import("targets/x86_64/codegen.zig");
         pub const vec_combines = @import("targets/x86_64/vec_combines.zig");
     };
