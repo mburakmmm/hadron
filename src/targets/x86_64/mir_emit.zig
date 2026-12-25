@@ -499,11 +499,24 @@ const ColdCanon = struct {
     back: u32,
 };
 
+/// Out-of-line part of `fminmax`: the operands are equal, or one is a NaN.
+const ColdMinMax = struct {
+    kind: isel.FMinMaxKind,
+    fw: encoder.FpWidth,
+    dst: abi.Xmm,
+    a: abi.Xmm,
+    b: abi.Xmm,
+    g: abi.Gpr,
+    jcc: u32,
+    back: u32,
+};
+
 const EmitCtx = struct {
     mod: *const module_mod.Module,
     slot_off: []const i32,
     allocator: std.mem.Allocator,
     cold: std.ArrayList(ColdCanon) = .empty,
+    cold_minmax: std.ArrayList(ColdMinMax) = .empty,
     /// Displacement of the `lea` of the last `switch_target`, waiting for its table.
     table_lea: u32 = 0,
 };
@@ -606,6 +619,33 @@ fn emitColdCanonBlocks(xb: *encoder.X64Buffer, cold: []const ColdCanon) !void {
         };
         const j = try xb.jmpRel32LocalPlaceholder();
         xb.patchRel32At(j, c.back);
+    }
+}
+
+fn emitColdMinMaxBlocks(xb: *encoder.X64Buffer, cold: []const ColdMinMax) !void {
+    for (cold) |c| {
+        xb.patchRel32At(c.jcc, xb.currentOffset());
+        const is_max = c.kind == .max or c.kind == .maxnum;
+        const j_nan = try xb.jccRel32LocalPlaceholder(.p);
+        if (c.dst != c.a and c.dst != c.b) try xb.movdqaReg(c.dst, c.a);
+        try codegen.emitMinMaxOfEqual(xb, is_max, c.dst, if (c.dst == c.b) c.a else c.b);
+        xb.patchRel32At(try xb.jmpRel32LocalPlaceholder(), c.back);
+        xb.patchRel32At(j_nan, xb.currentOffset());
+        if (c.kind == .min or c.kind == .max) {
+            try xb.movImm64(c.g, if (c.fw == .f64) fp_canon.canonical_f64 else fp_canon.canonical_f32);
+            try xb.movGprToXmm(if (c.fw == .f64) .w64 else .w32, c.dst, c.g);
+        } else {
+            // One NaN (quiet or signaling) selects the number; both NaN: a NaN, canonicalized by the NaN plan.
+            const keep = if (c.dst == c.b) c.b else c.a;
+            const other = if (c.dst == c.b) c.a else c.b;
+            try xb.ucomis(c.fw, keep, keep);
+            const j_other = try xb.jccRel32LocalPlaceholder(.p);
+            if (c.dst != keep) try xb.movdqaReg(c.dst, keep);
+            xb.patchRel32At(try xb.jmpRel32LocalPlaceholder(), c.back);
+            xb.patchRel32At(j_other, xb.currentOffset());
+            if (c.dst != other) try xb.movdqaReg(c.dst, other);
+        }
+        xb.patchRel32At(try xb.jmpRel32LocalPlaceholder(), c.back);
     }
 }
 
@@ -1102,8 +1142,10 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             }
             if (dst != a) try xb.movGpr(.w64, dst, a);
             switch (kind) {
-                .add => try xb.addImm32(w, dst, v),
-                .sub => try xb.subImm32(w, dst, v),
+                // One byte shorter; the carry flag it leaves alone is never read from here.
+                .add, .sub => if (xb.size and (v == 1 or v == -1)) {
+                    try xb.stepGpr(w, dst, (kind == .add) == (v == 1));
+                } else if (kind == .add) try xb.addImm32(w, dst, v) else try xb.subImm32(w, dst, v),
                 // A mask without its sign bit clears the upper half in either width.
                 .@"and" => try xb.andImm32(if (v >= 0) .w32 else w, dst, v),
                 .@"or" => try xb.orImm32(w, dst, v),
@@ -1244,31 +1286,16 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             }
         },
         .fminmax => {
-            const dst = try xmm(ops[0]);
-            const a = try xmm(ops[1]);
-            const b = try xmm(ops[2]);
-            const g1 = try gpr(ops[3]);
-            const g2 = try gpr(ops[4]);
-            const kind: isel.FMinMaxKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[5])))));
-            const fw = fpw(immOf(ops[6]));
-            const is_max = kind == .max or kind == .maxnum;
-            try xb.movdqaReg(dst, a);
-            if (kind == .min or kind == .max) {
-                try codegen.emitStrictScalarFminMaxRegs(xb, fw, is_max, dst, b, g1, g2);
-            } else {
-                // Exactly one NaN (quiet or signaling) selects the numeric operand.
-                try xb.ucomis(fw, dst, dst);
-                const j_a_nan = try xb.jccRel32LocalPlaceholder(.p);
-                try xb.ucomis(fw, b, b);
-                const j_b_nan = try xb.jccRel32LocalPlaceholder(.p);
-                try codegen.emitStrictScalarFminMaxRegs(xb, fw, is_max, dst, b, g1, g2);
-                const j_done = try xb.jmpRel32LocalPlaceholder();
-                xb.patchRel32At(j_a_nan, xb.currentOffset());
-                try xb.movdqaReg(dst, b); // both NaN: NaN, canonicalized by the NaN plan
-                const end = xb.currentOffset();
-                xb.patchRel32At(j_b_nan, end);
-                xb.patchRel32At(j_done, end);
-            }
+            // P6.S3: MINSS answers for two numbers that differ; the rest is out of line, so that no
+            // branch depends on which of them is smaller.
+            const kind: isel.FMinMaxKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[4])))));
+            var c: ColdMinMax = .{ .kind = kind, .fw = fpw(immOf(ops[5])), .dst = try xmm(ops[0]), .a = try xmm(ops[1]), .b = try xmm(ops[2]), .g = try gpr(ops[3]), .jcc = 0, .back = 0 };
+            try xb.ucomis(c.fw, c.a, c.b);
+            c.jcc = try xb.jccRel32LocalPlaceholder(.e); // equal or unordered
+            if (c.dst != c.a and c.dst != c.b) try xb.movdqaReg(c.dst, c.a);
+            try xb.minMaxFp(c.fw, kind == .max or kind == .maxnum, c.dst, if (c.dst == c.b) c.a else c.b);
+            c.back = xb.currentOffset();
+            try ec.cold_minmax.append(ec.allocator, c);
         },
         .fround => try xb.roundScalar(fpw(immOf(ops[3])), try xmm(ops[0]), try xmm(ops[1]), @intCast(immOf(ops[2]))),
         .fma => {
@@ -1458,14 +1485,17 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const a = try xmm(ops[1]);
             const b = try xmm(ops[2]);
             const t1 = try xmm(ops[3]);
-            const t2 = try xmm(ops[4]);
             try xb.movdqaReg(dst, a);
             try xb.sse66(null, 0xf4, dst, b); // pmuludq: lanes 0, 2
             try xb.movdqaReg(t1, a);
             try xb.psImm(.srlq, t1, 32);
-            try xb.movdqaReg(t2, b);
-            try xb.psImm(.srlq, t2, 32);
-            try xb.sse66(null, 0xf4, t1, t2); // lanes 1, 3
+            var odd = b;
+            if (ops.len > 4) {
+                odd = try xmm(ops[4]);
+                try xb.movdqaReg(odd, b);
+                try xb.psImm(.srlq, odd, 32);
+            }
+            try xb.sse66(null, 0xf4, t1, odd); // lanes 1, 3
             try xb.pshufd(dst, dst, 0x08);
             try xb.pshufd(t1, t1, 0x08);
             try xb.sse66(null, 0x62, dst, t1); // punpckldq
@@ -1883,7 +1913,6 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const src = try xmm(ops[1]);
             const tx = try xmm(ops[2]);
             const g1 = try gpr(ops[3]);
-            const g2 = try gpr(ops[4]);
             const kind: isel.VFRedKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[5])))));
             const is64 = immOf(ops[6]) != 0;
             const fw: encoder.FpWidth = if (is64) .f64 else .f32;
@@ -1900,7 +1929,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 switch (kind) {
                     .fadd => try xb.addFp(fw, acc, tx),
                     .fmul => try xb.mulFp(fw, acc, tx),
-                    .fmin, .fmax => try codegen.emitStrictScalarFminMaxRegs(xb, fw, kind == .fmax, acc, tx, g1, g2),
+                    .fmin, .fmax => try codegen.emitStrictScalarFminMaxRegs(xb, fw, kind == .fmax, acc, tx, g1),
                 }
             }
             if (wide) try xb.movdqaReg(dst, acc);
@@ -2477,6 +2506,7 @@ pub fn emitFunction(
 
     var ectx: EmitCtx = .{ .mod = mod, .slot_off = slot_off, .allocator = allocator };
     defer ectx.cold.deinit(allocator);
+    defer ectx.cold_minmax.deinit(allocator);
     var uses_ymm = false;
     for (mf.vregs.items) |rc| {
         if (rc == .vec256) uses_ymm = true;
@@ -2623,6 +2653,7 @@ pub fn emitFunction(
         }
     }
     try emitColdCanonBlocks(&xb, ectx.cold.items);
+    try emitColdMinMaxBlocks(&xb, ectx.cold_minmax.items);
     if (calign.short_branches) try relax.run(&xb, block_offsets, table_entries.items) else xb.patchBranches(block_offsets);
     for (table_entries.items) |e| {
         xb.patchRel32At(e.lea, e.table);

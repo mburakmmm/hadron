@@ -49,6 +49,9 @@ pub const Options = struct {
     max_moved_insts: u32 = 256,
     /// Largest number of header values passed on to the body and the exit.
     max_live: u32 = 6,
+    /// P6.S3: the size levels move a test whose first answer is known, which saves the jump back, and
+    /// copy none. A call in the loop does not matter then: no value gets a second home.
+    moves_only: bool = false,
 };
 
 const ValueMap = std.AutoHashMapUnmanaged(u32, Operand);
@@ -237,8 +240,8 @@ fn rotate(st: *State, lp: loops_mod.NaturalLoop, in_loop: []const bool, opts: Op
         loop_insts += 1;
         if (loop_insts > if (lp.latches.len == 1) @max(opts.max_moved_insts, opts.max_loop_insts) else opts.max_loop_insts) return false;
         switch (opOf(func, iid) orelse return false) {
-            .call_indirect => return false,
-            .call => {
+            .call_indirect => if (!opts.moves_only) return false,
+            .call => if (!opts.moves_only) {
                 const extra = func.instExtra(iid) orelse return false;
                 if (!leaves or extra != .symbol or !ids.SymbolId.eql(extra.symbol, func.name)) return false;
             },
@@ -261,7 +264,7 @@ fn rotate(st: *State, lp: loops_mod.NaturalLoop, in_loop: []const bool, opts: Op
     }
     const cond: Operand = if (func.instRichOperands(term)) |rich| rich[0] else .{ .value = func.instOperands(term).?[0] };
     const no_guard = try entersBody(st, lp, in_loop, copied.items, cond, then_in);
-    if (loop_insts > opts.max_loop_insts and !no_guard) return false;
+    if ((loop_insts > opts.max_loop_insts or opts.moves_only) and !no_guard) return false;
 
     if (st.ud == null) {
         st.ud = try use_def_mod.UseDefAnalysis.compute(allocator, func);

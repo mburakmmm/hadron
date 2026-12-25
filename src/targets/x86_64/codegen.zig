@@ -609,56 +609,30 @@ fn canonicalizeNanSlot(xb: *encoder.X64Buffer, mod: *const module_mod.Module, ty
 }
 
 fn emitStrictScalarFminMax(xb: *encoder.X64Buffer, fw: encoder.FpWidth, is_max: bool) !void {
-    try emitStrictScalarFminMaxRegs(xb, fw, is_max, .xmm0, .xmm1, .rax, .rcx);
+    try emitStrictScalarFminMaxRegs(xb, fw, is_max, .xmm0, .xmm1, .rax);
 }
 
-/// a = fmin/fmax(a, b) with HIR semantics (NaN -> canonical NaN, -0 < +0). Clobbers g1, g2.
-pub fn emitStrictScalarFminMaxRegs(xb: *encoder.X64Buffer, fw: encoder.FpWidth, is_max: bool, a: abi.Xmm, b: abi.Xmm, g1: abi.Gpr, g2: abi.Gpr) !void {
-    const w: encoder.Width = if (fw == .f64) .w64 else .w32;
-    const canon_nan: u64 = if (fw == .f64) 0x7ff8_0000_0000_0000 else 0x7fc0_0000;
-
+/// a = fmin/fmax(a, b) with HIR semantics (NaN -> canonical NaN, -0 < +0). Clobbers g.
+pub fn emitStrictScalarFminMaxRegs(xb: *encoder.X64Buffer, fw: encoder.FpWidth, is_max: bool, a: abi.Xmm, b: abi.Xmm, g: abi.Gpr) !void {
     try xb.ucomis(fw, a, b);
+    const j_differ = try xb.jccRel32LocalPlaceholder(.ne); // neither equal nor unordered
     const j_nan = try xb.jccRel32LocalPlaceholder(.p);
-    const j_eq = try xb.jccRel32LocalPlaceholder(.e);
-    if (is_max) {
-        const j_keep = try xb.jccRel32LocalPlaceholder(.a);
-        try xb.movFp(fw, a, b);
-        const j_done1 = try xb.jmpRel32LocalPlaceholder();
-        xb.patchRel32At(j_keep, xb.currentOffset());
-        const j_done2 = try xb.jmpRel32LocalPlaceholder();
-        xb.patchRel32At(j_eq, xb.currentOffset());
-        try xb.movXmmToGpr(w, g1, a);
-        try xb.movXmmToGpr(w, g2, b);
-        try xb.andGpr(w, g1, g2);
-        try xb.movGprToXmm(w, a, g1);
-        const j_done3 = try xb.jmpRel32LocalPlaceholder();
-        xb.patchRel32At(j_nan, xb.currentOffset());
-        try xb.movImm64(g1, canon_nan);
-        try xb.movGprToXmm(w, a, g1);
-        const end_off = xb.currentOffset();
-        xb.patchRel32At(j_done1, end_off);
-        xb.patchRel32At(j_done2, end_off);
-        xb.patchRel32At(j_done3, end_off);
-    } else {
-        const j_keep = try xb.jccRel32LocalPlaceholder(.b);
-        try xb.movFp(fw, a, b);
-        const j_done1 = try xb.jmpRel32LocalPlaceholder();
-        xb.patchRel32At(j_keep, xb.currentOffset());
-        const j_done2 = try xb.jmpRel32LocalPlaceholder();
-        xb.patchRel32At(j_eq, xb.currentOffset());
-        try xb.movXmmToGpr(w, g1, a);
-        try xb.movXmmToGpr(w, g2, b);
-        try xb.orGpr(w, g1, g2);
-        try xb.movGprToXmm(w, a, g1);
-        const j_done3 = try xb.jmpRel32LocalPlaceholder();
-        xb.patchRel32At(j_nan, xb.currentOffset());
-        try xb.movImm64(g1, canon_nan);
-        try xb.movGprToXmm(w, a, g1);
-        const end_off = xb.currentOffset();
-        xb.patchRel32At(j_done1, end_off);
-        xb.patchRel32At(j_done2, end_off);
-        xb.patchRel32At(j_done3, end_off);
-    }
+    try emitMinMaxOfEqual(xb, is_max, a, b);
+    const j_done1 = try xb.jmpRel32LocalPlaceholder();
+    xb.patchRel32At(j_nan, xb.currentOffset());
+    try xb.movImm64(g, if (fw == .f64) 0x7ff8_0000_0000_0000 else 0x7fc0_0000);
+    try xb.movGprToXmm(if (fw == .f64) .w64 else .w32, a, g);
+    const j_done2 = try xb.jmpRel32LocalPlaceholder();
+    xb.patchRel32At(j_differ, xb.currentOffset());
+    try xb.minMaxFp(fw, is_max, a, b);
+    const end = xb.currentOffset();
+    xb.patchRel32At(j_done1, end);
+    xb.patchRel32At(j_done2, end);
+}
+
+/// Values that compare equal have the same bits, or are zeros: the sign is what is left to choose.
+pub fn emitMinMaxOfEqual(xb: *encoder.X64Buffer, is_max: bool, a: abi.Xmm, b: abi.Xmm) !void {
+    if (is_max) try xb.pand(a, b) else try xb.por(a, b);
 }
 
 /// Compiles one verified HIR function into SysV or Win64 x86-64 baseline machine code.

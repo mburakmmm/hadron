@@ -1,0 +1,2972 @@
+; P6.S3: nested counted loops, breaks, loops the data ends, scalar minimum and maximum (generated file).
+hir 0.1
+module @tests_last
+
+type @S12 = struct<i32, i32, i32>
+type @S16 = struct<i64, i64>
+type @S24 = struct<i64, i64, i32, i32>
+type @S40 = struct<i64, i32, i64, i16, i64>
+
+func @tl_0(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.slt %i1, %n
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 3
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    jump lh3(0, %os2, %lm1)
+lh3(%i3: isize, %ls3: i64, %lm3: f32):
+    %lc3 = icmp.slt %i3, 0
+    branch %lc3, lb3, lx3(%ls3, %lm3)
+lb3:
+    %oa4 = and %i3, 63
+    %oc4 = ptrindex.f32 %a, %oa4
+    %ox4 = load.f32 %oc4 [align(4)]
+    %od4 = fmin %ox4, %lm3
+    jump lh5(7, %ls3, %od4)
+lh5(%i5: isize, %ls5: i64, %lm5: f32):
+    %lc5 = icmp.sgt %i5, 0
+    branch %lc5, lb5, lx5(%ls5, %lm5)
+lb5:
+    %oa6 = and %i5, 63
+    %oc6 = ptrindex.f32 %a, %oa6
+    %ox6 = load.f32 %oc6 [align(4)]
+    %od6 = fmax %lm5, %ox6
+    %oa7 = add %i5, 0
+    %ob7 = and %oa7, 63
+    %oc7 = ptrindex.i64 %a, %ob7
+    %ol7 = load.i64 %oc7 [align(8)]
+    %om7 = mul %ls5, 1000003
+    %os7 = xor %om7, %ol7
+    %kt5 = and %os7, 31
+    %kc5 = icmp.eq %kt5, 5
+    branch %kc5, lx5(%os7, %od6), lk5
+lk5:
+    %in5 = sub %i5, 2
+    jump lh5(%in5, %os7, %od6)
+lx5(%xs5: i64, %xm5: f32):
+    %oa8 = and %i3, 63
+    %oc8 = ptrindex.f32 %a, %oa8
+    %ox8 = load.f32 %oc8 [align(4)]
+    %od8 = fmaxnum %ox8, %xm5
+    %kt3 = and %xs5, 31
+    %kc3 = icmp.eq %kt3, 5
+    branch %kc3, lx3(%xs5, %od8), lk3
+lk3:
+    %in3 = add %i3, 3
+    jump lh3(%in3, %xs5, %od8)
+lx3(%xs3: i64, %xm3: f32):
+    %oa9 = and %i1, 63
+    %oc9 = ptrindex.f32 %a, %oa9
+    %ox9 = load.f32 %oc9 [align(4)]
+    %od9 = fmax %ox9, %xm3
+    %oa10 = add %i1, 2
+    %ob10 = and %oa10, 63
+    %oc10 = ptrindex.i64 %a, %ob10
+    %ol10 = load.i64 %oc10 [align(8)]
+    %om10 = mul %xs3, 1000003
+    %os10 = xor %om10, %ol10
+    %oa11 = and %i1, 63
+    %oc11 = ptrindex.f32 %a, %oa11
+    %ox11 = load.f32 %oc11 [align(4)]
+    %od11 = fminnum %ox11, %od9
+    %oq11 = ptrindex.f32 %d, %oa11
+    store %oq11, %od11 [align(4)]
+    %wi12 = and %os10, 255
+    jump wh12(%wi12, %os10, %od11)
+wh12(%w12: i64, %ws12: i64, %wm12: f32):
+    %wc12 = icmp.ne %w12, 0
+    branch %wc12, wb12, wx12
+wb12:
+    %oa13 = and %i1, 63
+    %oc13 = ptrindex.f32 %a, %oa13
+    %ox13 = load.f32 %oc13 [align(4)]
+    %od13 = fmax %ox13, %wm12
+    %oq13 = ptrindex.f32 %d, %oa13
+    store %oq13, %od13 [align(4)]
+    %wn12 = lshr %w12, 1
+    jump wh12(%wn12, %ws12, %od13)
+wx12:
+    %oa14 = and %i1, 63
+    %oq14 = ptrindex.i64 %d, %oa14
+    store %oq14, %ws12 [align(8)]
+    %in1 = add %i1, 1
+    jump lh1(%in1, %ws12, %wm12)
+lx1:
+    store %d, %lm1 [align(4)]
+    ret %ls1
+}
+func @tl_1(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.ne %i1, 10
+    branch %lc1, lb1, lx1(%ls1, %lm1)
+lb1:
+    %oa2 = and %i1, 63
+    %oq2 = ptrindex.i64 %d, %oa2
+    store %oq2, %ls1 [align(8)]
+    %bt3 = and %ls1, 1
+    %bc3 = icmp.eq %bt3, 0
+    branch %bc3, by3, bj3(%ls1, %lm1)
+by3:
+    %oa4 = and %i1, 63
+    %oc4 = ptrindex.f64 %a, %oa4
+    %ox4 = load.f64 %oc4 [align(8)]
+    %od4 = fminnum %ox4, %lm1
+    jump bj3(%ls1, %od4)
+bj3(%bs3: i64, %bm3: f64):
+    jump lh5(0, %bs3, %bm3)
+lh5(%i5: isize, %ls5: i64, %lm5: f64):
+    %lc5 = icmp.sge %i5, 1
+    branch %lc5, lb5, lx5
+lb5:
+    %oa6 = and %i5, 63
+    %oc6 = ptrindex.f64 %a, %oa6
+    %ox6 = load.f64 %oc6 [align(8)]
+    %od6 = fmax %ox6, %lm5
+    %oq6 = ptrindex.f64 %d, %oa6
+    store %oq6, %od6 [align(8)]
+    jump lh7(1, %ls5, %od6)
+lh7(%i7: isize, %ls7: i64, %lm7: f64):
+    %lc7 = icmp.sge %i7, 1
+    branch %lc7, lb7, lx7
+lb7:
+    %oa8 = and %i7, 63
+    %oc8 = ptrindex.f64 %a, %oa8
+    %ox8 = load.f64 %oc8 [align(8)]
+    %od8 = fminnum %ox8, %lm7
+    %in7 = sub %i7, 1
+    jump lh7(%in7, %ls7, %od8)
+lx7:
+    %oa9 = add %i5, 1
+    %ob9 = and %oa9, 63
+    %oc9 = ptrindex.i64 %a, %ob9
+    %ol9 = load.i64 %oc9 [align(8)]
+    %om9 = mul %ls7, 1000003
+    %os9 = xor %om9, %ol9
+    %in5 = add %i5, -1
+    jump lh5(%in5, %os9, %lm7)
+lx5:
+    %kt1 = and %ls5, 31
+    %kc1 = icmp.eq %kt1, 5
+    branch %kc1, lx1(%ls5, %lm5), lk1
+lk1:
+    %in1 = add %i1, 1
+    jump lh1(%in1, %ls5, %lm5)
+lx1(%xs1: i64, %xm1: f64):
+    store %d, %xm1 [align(8)]
+    ret %xs1
+}
+func @tl_2(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(%n, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fminnum %lm1, %lm1
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f64 %a, %oa3
+    %ox3 = load.f64 %oc3 [align(8)]
+    %od3 = fmin %ox3, %od2
+    jump lh4(7, %ls1, %od3)
+lh4(%i4: isize, %ls4: i64, %lm4: f64):
+    %lc4 = icmp.sge %i4, 1
+    branch %lc4, lb4, lx4(%ls4, %lm4)
+lb4:
+    %oa5 = and %i4, 63
+    %oq5 = ptrindex.i64 %d, %oa5
+    store %oq5, %ls4 [align(8)]
+    jump lh6(0, %ls4, %lm4)
+lh6(%i6: isize, %ls6: i64, %lm6: f64):
+    %lc6 = icmp.ne %i6, 0
+    branch %lc6, lb6, lx6(%ls6, %lm6)
+lb6:
+    %oa7 = and %i6, 63
+    %oq7 = ptrindex.i64 %d, %oa7
+    store %oq7, %ls6 [align(8)]
+    %kt6 = and %ls6, 31
+    %kc6 = icmp.eq %kt6, 5
+    branch %kc6, lx6(%ls6, %lm6), lk6
+lk6:
+    %in6 = add %i6, 1
+    jump lh6(%in6, %ls6, %lm6)
+lx6(%xs6: i64, %xm6: f64):
+    jump lh8(1, %xs6, %xm6)
+lh8(%i8: isize, %ls8: i64, %lm8: f64):
+    %lc8 = icmp.sgt %i8, 0
+    branch %lc8, lb8, lx8
+lb8:
+    %oa9 = and %i8, 63
+    %oc9 = ptrindex.f64 %a, %oa9
+    %ox9 = load.f64 %oc9 [align(8)]
+    %od9 = fmin %ox9, %lm8
+    %oa10 = and %i8, 63
+    %oc10 = ptrindex.f64 %a, %oa10
+    %ox10 = load.f64 %oc10 [align(8)]
+    %od10 = fmaxnum %od9, %ox10
+    %oq10 = ptrindex.f64 %d, %oa10
+    store %oq10, %od10 [align(8)]
+    %in8 = sub %i8, 3
+    jump lh8(%in8, %ls8, %od10)
+lx8:
+    %kt4 = and %ls8, 31
+    %kc4 = icmp.eq %kt4, 5
+    branch %kc4, lx4(%ls8, %lm8), lk4
+lk4:
+    %in4 = add %i4, -1
+    jump lh4(%in4, %ls8, %lm8)
+lx4(%xs4: i64, %xm4: f64):
+    jump lh11(1, %xs4, %xm4)
+lh11(%i11: isize, %ls11: i64, %lm11: f64):
+    %lc11 = icmp.sgt %i11, 0
+    branch %lc11, lb11, lx11
+lb11:
+    %oa12 = and %i11, 63
+    %oq12 = ptrindex.i64 %d, %oa12
+    store %oq12, %ls11 [align(8)]
+    %oa13 = and %i11, 63
+    %oq13 = ptrindex.i64 %d, %oa13
+    store %oq13, %ls11 [align(8)]
+    jump lh14(1, %ls11, %lm11)
+lh14(%i14: isize, %ls14: i64, %lm14: f64):
+    %lc14 = icmp.sgt %i14, 0
+    branch %lc14, lb14, lx14
+lb14:
+    %oa15 = and %i14, 63
+    %oc15 = ptrindex.f64 %a, %oa15
+    %ox15 = load.f64 %oc15 [align(8)]
+    %od15 = fmax %ox15, %lm14
+    %oa16 = and %i14, 63
+    %oc16 = ptrindex.f64 %a, %oa16
+    %ox16 = load.f64 %oc16 [align(8)]
+    %od16 = fmax %od15, %ox16
+    %in14 = sub %i14, 2
+    jump lh14(%in14, %ls14, %od16)
+lx14:
+    %in11 = sub %i11, 2
+    jump lh11(%in11, %ls14, %lm14)
+lx11:
+    %oa17 = and %i1, 63
+    %oc17 = ptrindex.f64 %a, %oa17
+    %ox17 = load.f64 %oc17 [align(8)]
+    %od17 = fminnum %lm11, %ox17
+    %in1 = sub %i1, 2
+    jump lh1(%in1, %ls11, %od17)
+lx1:
+    jump lh18(0, %ls1, %lm1)
+lh18(%i18: isize, %ls18: i64, %lm18: f64):
+    %lc18 = icmp.ne %i18, %n
+    branch %lc18, lb18, lx18
+lb18:
+    %oa19 = add %i18, 0
+    %ob19 = and %oa19, 63
+    %oc19 = ptrindex.i64 %a, %ob19
+    %ol19 = load.i64 %oc19 [align(8)]
+    %om19 = mul %ls18, 1000003
+    %os19 = xor %om19, %ol19
+    %oa20 = and %i18, 63
+    %oc20 = ptrindex.f64 %a, %oa20
+    %ox20 = load.f64 %oc20 [align(8)]
+    %od20 = fminnum %ox20, %lm18
+    %oq20 = ptrindex.f64 %d, %oa20
+    store %oq20, %od20 [align(8)]
+    %in18 = add %i18, 1
+    jump lh18(%in18, %os19, %od20)
+lx18:
+    store %d, %lm18 [align(8)]
+    ret %ls18
+}
+func @wl_3(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f64 %a, %x0
+    %v1 = load.f64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f64 %a, %x1
+    %v2 = load.f64 %p1 [align(8)]
+    %m3 = fcmp.oeq %v1, %v2
+    %v4 = select %m3, %v1, %v2
+    %m5 = fcmp.ole %v2, %v2
+    %v6 = select %m3, %v2, %v1
+    %m7 = fcmp.ogt %v2, %v1
+    %v8 = select %m7, %v1, %v2
+    %m9 = fcmp.ogt %v8, %v6
+    %v10 = select %m7, %v1, %v8
+    %a1 = xor %acc, 0
+    %po = ptrindex.f64 %d, %i
+    store %po, %v10 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @tl_4(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(%n, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 3
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f64 %a, %oa3
+    %ox3 = load.f64 %oc3 [align(8)]
+    %od3 = fmin %lm1, %lm1
+    %bt4 = and %os2, 7
+    %bc4 = icmp.eq %bt4, 0
+    branch %bc4, by4, bj4(%os2, %od3)
+by4:
+    %oa5 = and %i1, 63
+    %oc5 = ptrindex.f64 %a, %oa5
+    %ox5 = load.f64 %oc5 [align(8)]
+    %od5 = fmax %ox5, %od3
+    %oa6 = add %i1, 3
+    %ob6 = and %oa6, 63
+    %oc6 = ptrindex.i64 %a, %ob6
+    %ol6 = load.i64 %oc6 [align(8)]
+    %om6 = mul %os2, 1000003
+    %os6 = xor %om6, %ol6
+    %oa7 = and %i1, 63
+    %oc7 = ptrindex.f64 %a, %oa7
+    %ox7 = load.f64 %oc7 [align(8)]
+    %od7 = fmin %ox7, %od5
+    %oq7 = ptrindex.f64 %d, %oa7
+    store %oq7, %od7 [align(8)]
+    jump bj4(%os6, %od7)
+bj4(%bs4: i64, %bm4: f64):
+    %oa8 = and %i1, 63
+    %oc8 = ptrindex.f64 %a, %oa8
+    %ox8 = load.f64 %oc8 [align(8)]
+    %od8 = fminnum %ox8, %bm4
+    jump lh9(0, %bs4, %od8)
+lh9(%i9: isize, %ls9: i64, %lm9: f64):
+    %lc9 = icmp.slt %i9, %n
+    branch %lc9, lb9, lx9(%ls9, %lm9)
+lb9:
+    %oa10 = and %i9, 63
+    %oc10 = ptrindex.f64 %a, %oa10
+    %ox10 = load.f64 %oc10 [align(8)]
+    %od10 = fmin %ox10, %lm9
+    jump lh11(1, %ls9, %od10)
+lh11(%i11: isize, %ls11: i64, %lm11: f64):
+    %lc11 = icmp.sle %i11, 4
+    branch %lc11, lb11, lx11
+lb11:
+    %oa12 = and %i11, 63
+    %oc12 = ptrindex.f64 %a, %oa12
+    %ox12 = load.f64 %oc12 [align(8)]
+    %od12 = fmax %ox12, %lm11
+    %oa13 = and %i11, 63
+    %oq13 = ptrindex.i64 %d, %oa13
+    store %oq13, %ls11 [align(8)]
+    %oa14 = add %i11, 1
+    %ob14 = and %oa14, 63
+    %oc14 = ptrindex.i64 %a, %ob14
+    %ol14 = load.i64 %oc14 [align(8)]
+    %om14 = mul %ls11, 1000003
+    %os14 = xor %om14, %ol14
+    %in11 = add %i11, 1
+    jump lh11(%in11, %os14, %od12)
+lx11:
+    jump lh15(0, %ls11, %lm11)
+lh15(%i15: isize, %ls15: i64, %lm15: f64):
+    %lc15 = icmp.slt %i15, 7
+    branch %lc15, lb15, lx15
+lb15:
+    %oa16 = add %i15, 2
+    %ob16 = and %oa16, 63
+    %oc16 = ptrindex.i64 %a, %ob16
+    %ol16 = load.i64 %oc16 [align(8)]
+    %om16 = mul %ls15, 1000003
+    %os16 = xor %om16, %ol16
+    %oa17 = and %i15, 63
+    %oc17 = ptrindex.f64 %a, %oa17
+    %ox17 = load.f64 %oc17 [align(8)]
+    %od17 = fmax %lm15, %lm15
+    %oa18 = and %i15, 63
+    %oc18 = ptrindex.f64 %a, %oa18
+    %ox18 = load.f64 %oc18 [align(8)]
+    %od18 = fminnum %ox18, %od17
+    %in15 = add %i15, 3
+    jump lh15(%in15, %os16, %od18)
+lx15:
+    %oa19 = and %i9, 63
+    %oc19 = ptrindex.f64 %a, %oa19
+    %ox19 = load.f64 %oc19 [align(8)]
+    %od19 = fmaxnum %lm15, %ox19
+    %kt9 = and %ls15, 31
+    %kc9 = icmp.eq %kt9, 5
+    branch %kc9, lx9(%ls15, %od19), lk9
+lk9:
+    %in9 = add %i9, 1
+    jump lh9(%in9, %ls15, %od19)
+lx9(%xs9: i64, %xm9: f64):
+    %oa20 = and %i1, 63
+    %oq20 = ptrindex.i64 %d, %oa20
+    store %oq20, %xs9 [align(8)]
+    %oa21 = and %i1, 63
+    %oc21 = ptrindex.f64 %a, %oa21
+    %ox21 = load.f64 %oc21 [align(8)]
+    %od21 = fmaxnum %xm9, %ox21
+    %oa22 = and %i1, 63
+    %oc22 = ptrindex.f64 %a, %oa22
+    %ox22 = load.f64 %oc22 [align(8)]
+    %od22 = fmin %od21, %ox22
+    %in1 = sub %i1, 1
+    jump lh1(%in1, %xs9, %od22)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @wl_5(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i32 %a, %x2
+    %v3 = load.i32 %p2 [align(4)]
+    %m4 = icmp.sgt %v1, 5
+    %v5 = select %m4, %v1, %v1
+    %a1 = xor %acc, 0
+    %po = ptrindex.i32 %d, %i
+    store %po, %v5 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @tl_6(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(1, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sle %i1, %n
+    branch %lc1, lb1, lx1(%ls1, %lm1)
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fmin %lm1, %ox2
+    %oq2 = ptrindex.f64 %d, %oa2
+    store %oq2, %od2 [align(8)]
+    %kt1 = and %ls1, 31
+    %kc1 = icmp.eq %kt1, 5
+    branch %kc1, lx1(%ls1, %od2), lk1
+lk1:
+    %in1 = add %i1, 3
+    jump lh1(%in1, %ls1, %od2)
+lx1(%xs1: i64, %xm1: f64):
+    store %d, %xm1 [align(8)]
+    ret %xs1
+}
+func @tl_7(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(4, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oq2 = ptrindex.i64 %d, %oa2
+    store %oq2, %ls1 [align(8)]
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f32 %a, %oa3
+    %ox3 = load.f32 %oc3 [align(4)]
+    %od3 = fminnum %ox3, %lm1
+    %oq3 = ptrindex.f32 %d, %oa3
+    store %oq3, %od3 [align(4)]
+    %wi4 = and %ls1, 255
+    jump wh4(%wi4, %ls1, %od3)
+wh4(%w4: i64, %ws4: i64, %wm4: f32):
+    %wc4 = icmp.ne %w4, 0
+    branch %wc4, wb4, wx4
+wb4:
+    %oa5 = add %i1, 1
+    %ob5 = and %oa5, 63
+    %oc5 = ptrindex.i64 %a, %ob5
+    %ol5 = load.i64 %oc5 [align(8)]
+    %om5 = mul %ws4, 1000003
+    %os5 = xor %om5, %ol5
+    %wn4 = lshr %w4, 1
+    jump wh4(%wn4, %os5, %wm4)
+wx4:
+    %oa6 = and %i1, 63
+    %oc6 = ptrindex.f32 %a, %oa6
+    %ox6 = load.f32 %oc6 [align(4)]
+    %od6 = fmax %wm4, %ox6
+    %oa7 = add %i1, 2
+    %ob7 = and %oa7, 63
+    %oc7 = ptrindex.i64 %a, %ob7
+    %ol7 = load.i64 %oc7 [align(8)]
+    %om7 = mul %ws4, 1000003
+    %os7 = xor %om7, %ol7
+    %in1 = sub %i1, 1
+    jump lh1(%in1, %os7, %od6)
+lx1:
+    jump lh8(0, %ls1, %lm1)
+lh8(%i8: isize, %ls8: i64, %lm8: f32):
+    %lc8 = icmp.ne %i8, %n
+    branch %lc8, lb8, lx8
+lb8:
+    %oa9 = and %i8, 63
+    %oc9 = ptrindex.f32 %a, %oa9
+    %ox9 = load.f32 %oc9 [align(4)]
+    %od9 = fmax %lm8, %lm8
+    %oq9 = ptrindex.f32 %d, %oa9
+    store %oq9, %od9 [align(4)]
+    %bt10 = and %ls8, 7
+    %bc10 = icmp.eq %bt10, 0
+    branch %bc10, by10, bj10(%ls8, %od9)
+by10:
+    %oa11 = and %i8, 63
+    %oq11 = ptrindex.i64 %d, %oa11
+    store %oq11, %ls8 [align(8)]
+    %oa12 = add %i8, 1
+    %ob12 = and %oa12, 63
+    %oc12 = ptrindex.i64 %a, %ob12
+    %ol12 = load.i64 %oc12 [align(8)]
+    %om12 = mul %ls8, 1000003
+    %os12 = xor %om12, %ol12
+    %oa13 = and %i8, 63
+    %oq13 = ptrindex.i64 %d, %oa13
+    store %oq13, %os12 [align(8)]
+    jump bj10(%os12, %od9)
+bj10(%bs10: i64, %bm10: f32):
+    %oa14 = and %i8, 63
+    %oc14 = ptrindex.f32 %a, %oa14
+    %ox14 = load.f32 %oc14 [align(4)]
+    %od14 = fminnum %bm10, %bm10
+    jump lh15(0, %bs10, %od14)
+lh15(%i15: isize, %ls15: i64, %lm15: f32):
+    %lc15 = icmp.ne %i15, %n
+    branch %lc15, lb15, lx15
+lb15:
+    %oa16 = and %i15, 63
+    %oq16 = ptrindex.i64 %d, %oa16
+    store %oq16, %ls15 [align(8)]
+    %oa17 = and %i15, 63
+    %oc17 = ptrindex.f32 %a, %oa17
+    %ox17 = load.f32 %oc17 [align(4)]
+    %od17 = fminnum %ox17, %lm15
+    %oa18 = add %i15, 1
+    %ob18 = and %oa18, 63
+    %oc18 = ptrindex.i64 %a, %ob18
+    %ol18 = load.i64 %oc18 [align(8)]
+    %om18 = mul %ls15, 1000003
+    %os18 = xor %om18, %ol18
+    jump lh19(0, %os18, %od17)
+lh19(%i19: isize, %ls19: i64, %lm19: f32):
+    %lc19 = icmp.slt %i19, 4
+    branch %lc19, lb19, lx19
+lb19:
+    %oa20 = add %i19, 2
+    %ob20 = and %oa20, 63
+    %oc20 = ptrindex.i64 %a, %ob20
+    %ol20 = load.i64 %oc20 [align(8)]
+    %om20 = mul %ls19, 1000003
+    %os20 = xor %om20, %ol20
+    %oa21 = add %i19, 1
+    %ob21 = and %oa21, 63
+    %oc21 = ptrindex.i64 %a, %ob21
+    %ol21 = load.i64 %oc21 [align(8)]
+    %om21 = mul %os20, 1000003
+    %os21 = xor %om21, %ol21
+    %in19 = add %i19, 2
+    jump lh19(%in19, %os21, %lm19)
+lx19:
+    %oa22 = add %i15, 2
+    %ob22 = and %oa22, 63
+    %oc22 = ptrindex.i64 %a, %ob22
+    %ol22 = load.i64 %oc22 [align(8)]
+    %om22 = mul %ls19, 1000003
+    %os22 = xor %om22, %ol22
+    %oa23 = and %i15, 63
+    %oc23 = ptrindex.f32 %a, %oa23
+    %ox23 = load.f32 %oc23 [align(4)]
+    %od23 = fmax %lm19, %ox23
+    %oa24 = add %i15, 0
+    %ob24 = and %oa24, 63
+    %oc24 = ptrindex.i64 %a, %ob24
+    %ol24 = load.i64 %oc24 [align(8)]
+    %om24 = mul %os22, 1000003
+    %os24 = xor %om24, %ol24
+    %in15 = add %i15, 1
+    jump lh15(%in15, %os24, %od23)
+lx15:
+    %oa25 = and %i8, 63
+    %oc25 = ptrindex.f32 %a, %oa25
+    %ox25 = load.f32 %oc25 [align(4)]
+    %od25 = fminnum %lm15, %ox25
+    %oq25 = ptrindex.f32 %d, %oa25
+    store %oq25, %od25 [align(4)]
+    %in8 = add %i8, 1
+    jump lh8(%in8, %ls15, %od25)
+lx8:
+    store %d, %lm8 [align(4)]
+    ret %ls8
+}
+func @tl_8(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(4, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sge %i1, 1
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fmaxnum %ox2, %lm1
+    %wi3 = and %ls1, 255
+    jump wh3(%wi3, %ls1, %od2)
+wh3(%w3: i64, %ws3: i64, %wm3: f64):
+    %wc3 = icmp.ne %w3, 0
+    branch %wc3, wb3, wx3
+wb3:
+    %oa4 = and %i1, 63
+    %oc4 = ptrindex.f64 %a, %oa4
+    %ox4 = load.f64 %oc4 [align(8)]
+    %od4 = fmax %wm3, %ox4
+    %oq4 = ptrindex.f64 %d, %oa4
+    store %oq4, %od4 [align(8)]
+    %wn3 = lshr %w3, 1
+    jump wh3(%wn3, %ws3, %od4)
+wx3:
+    %in1 = sub %i1, 1
+    jump lh1(%in1, %ws3, %wm3)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @wl_9(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f64 %a, %x0
+    %v1 = load.f64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f64 %a, %x1
+    %v2 = load.f64 %p1 [align(8)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.f64 %a, %x2
+    %v3 = load.f64 %p2 [align(8)]
+    %m4 = fcmp.une %v3, %v1
+    %v5 = select %m4, %v1, %v2
+    %a1 = xor %acc, 0
+    %po = ptrindex.f64 %d, %i
+    store %po, %v5 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @tl_10(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(1, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.sle %i1, %n
+    branch %lc1, lb1, lx1(%ls1, %lm1)
+lb1:
+    %oa2 = add %i1, 1
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    %oa3 = add %i1, 3
+    %ob3 = and %oa3, 63
+    %oc3 = ptrindex.i64 %a, %ob3
+    %ol3 = load.i64 %oc3 [align(8)]
+    %om3 = mul %os2, 1000003
+    %os3 = xor %om3, %ol3
+    %wi4 = and %os3, 255
+    jump wh4(%wi4, %os3, %lm1)
+wh4(%w4: i64, %ws4: i64, %wm4: f32):
+    %wc4 = icmp.ne %w4, 0
+    branch %wc4, wb4, wx4
+wb4:
+    %oa5 = and %i1, 63
+    %oc5 = ptrindex.f32 %a, %oa5
+    %ox5 = load.f32 %oc5 [align(4)]
+    %od5 = fminnum %ox5, %wm4
+    %wn4 = lshr %w4, 1
+    jump wh4(%wn4, %ws4, %od5)
+wx4:
+    jump lh6(4, %ws4, %wm4)
+lh6(%i6: isize, %ls6: i64, %lm6: f32):
+    %lc6 = icmp.sgt %i6, 0
+    branch %lc6, lb6, lx6
+lb6:
+    %oa7 = add %i6, 0
+    %ob7 = and %oa7, 63
+    %oc7 = ptrindex.i64 %a, %ob7
+    %ol7 = load.i64 %oc7 [align(8)]
+    %om7 = mul %ls6, 1000003
+    %os7 = xor %om7, %ol7
+    jump lh8(0, %os7, %lm6)
+lh8(%i8: isize, %ls8: i64, %lm8: f32):
+    %lc8 = icmp.slt %i8, 7
+    branch %lc8, lb8, lx8
+lb8:
+    %oa9 = and %i8, 63
+    %oc9 = ptrindex.f32 %a, %oa9
+    %ox9 = load.f32 %oc9 [align(4)]
+    %od9 = fmin %lm8, %lm8
+    %oa10 = add %i8, 0
+    %ob10 = and %oa10, 63
+    %oc10 = ptrindex.i64 %a, %ob10
+    %ol10 = load.i64 %oc10 [align(8)]
+    %om10 = mul %ls8, 1000003
+    %os10 = xor %om10, %ol10
+    %oa11 = and %i8, 63
+    %oq11 = ptrindex.i64 %d, %oa11
+    store %oq11, %os10 [align(8)]
+    %in8 = add %i8, 1
+    jump lh8(%in8, %os10, %od9)
+lx8:
+    %oa12 = add %i6, 3
+    %ob12 = and %oa12, 63
+    %oc12 = ptrindex.i64 %a, %ob12
+    %ol12 = load.i64 %oc12 [align(8)]
+    %om12 = mul %ls8, 1000003
+    %os12 = xor %om12, %ol12
+    %oa13 = and %i6, 63
+    %oq13 = ptrindex.i64 %d, %oa13
+    store %oq13, %os12 [align(8)]
+    %oa14 = and %i6, 63
+    %oc14 = ptrindex.f32 %a, %oa14
+    %ox14 = load.f32 %oc14 [align(4)]
+    %od14 = fmax %lm8, %ox14
+    %oq14 = ptrindex.f32 %d, %oa14
+    store %oq14, %od14 [align(4)]
+    %bt15 = and %os12, 2
+    %bc15 = icmp.eq %bt15, 0
+    branch %bc15, by15, bj15(%os12, %od14)
+by15:
+    %oa16 = add %i6, 2
+    %ob16 = and %oa16, 63
+    %oc16 = ptrindex.i64 %a, %ob16
+    %ol16 = load.i64 %oc16 [align(8)]
+    %om16 = mul %os12, 1000003
+    %os16 = xor %om16, %ol16
+    %oa17 = and %i6, 63
+    %oq17 = ptrindex.i64 %d, %oa17
+    store %oq17, %os16 [align(8)]
+    jump bj15(%os16, %od14)
+bj15(%bs15: i64, %bm15: f32):
+    %in6 = add %i6, -2
+    jump lh6(%in6, %bs15, %bm15)
+lx6:
+    %kt1 = and %ls6, 31
+    %kc1 = icmp.eq %kt1, 5
+    branch %kc1, lx1(%ls6, %lm6), lk1
+lk1:
+    %in1 = add %i1, 1
+    jump lh1(%in1, %ls6, %lm6)
+lx1(%xs1: i64, %xm1: f32):
+    jump lh18(%n, %xs1, %xm1)
+lh18(%i18: isize, %ls18: i64, %lm18: f32):
+    %lc18 = icmp.sge %i18, 1
+    branch %lc18, lb18, lx18
+lb18:
+    %oa19 = and %i18, 63
+    %oc19 = ptrindex.f32 %a, %oa19
+    %ox19 = load.f32 %oc19 [align(4)]
+    %od19 = fmax %lm18, %ox19
+    %oa20 = add %i18, 2
+    %ob20 = and %oa20, 63
+    %oc20 = ptrindex.i64 %a, %ob20
+    %ol20 = load.i64 %oc20 [align(8)]
+    %om20 = mul %ls18, 1000003
+    %os20 = xor %om20, %ol20
+    %oa21 = add %i18, 2
+    %ob21 = and %oa21, 63
+    %oc21 = ptrindex.i64 %a, %ob21
+    %ol21 = load.i64 %oc21 [align(8)]
+    %om21 = mul %os20, 1000003
+    %os21 = xor %om21, %ol21
+    jump lh22(%n, %os21, %od19)
+lh22(%i22: isize, %ls22: i64, %lm22: f32):
+    %lc22 = icmp.sgt %i22, 0
+    branch %lc22, lb22, lx22(%ls22, %lm22)
+lb22:
+    %oa23 = and %i22, 63
+    %oq23 = ptrindex.i64 %d, %oa23
+    store %oq23, %ls22 [align(8)]
+    %oa24 = and %i22, 63
+    %oc24 = ptrindex.f32 %a, %oa24
+    %ox24 = load.f32 %oc24 [align(4)]
+    %od24 = fminnum %lm22, %lm22
+    %oa25 = and %i22, 63
+    %oq25 = ptrindex.i64 %d, %oa25
+    store %oq25, %ls22 [align(8)]
+    jump lh26(0, %ls22, %od24)
+lh26(%i26: isize, %ls26: i64, %lm26: f32):
+    %lc26 = icmp.ne %i26, 1
+    branch %lc26, lb26, lx26
+lb26:
+    %oa27 = add %i26, 2
+    %ob27 = and %oa27, 63
+    %oc27 = ptrindex.i64 %a, %ob27
+    %ol27 = load.i64 %oc27 [align(8)]
+    %om27 = mul %ls26, 1000003
+    %os27 = xor %om27, %ol27
+    %oa28 = and %i26, 63
+    %oc28 = ptrindex.f32 %a, %oa28
+    %ox28 = load.f32 %oc28 [align(4)]
+    %od28 = fmaxnum %ox28, %lm26
+    %in26 = add %i26, 1
+    jump lh26(%in26, %os27, %od28)
+lx26:
+    %kt22 = and %ls26, 31
+    %kc22 = icmp.eq %kt22, 5
+    branch %kc22, lx22(%ls26, %lm26), lk22
+lk22:
+    %in22 = sub %i22, 1
+    jump lh22(%in22, %ls26, %lm26)
+lx22(%xs22: i64, %xm22: f32):
+    jump lh29(0, %xs22, %xm22)
+lh29(%i29: isize, %ls29: i64, %lm29: f32):
+    %lc29 = icmp.slt %i29, %n
+    branch %lc29, lb29, lx29
+lb29:
+    %oa30 = and %i29, 63
+    %oc30 = ptrindex.f32 %a, %oa30
+    %ox30 = load.f32 %oc30 [align(4)]
+    %od30 = fmax %lm29, %ox30
+    %oa31 = add %i29, 2
+    %ob31 = and %oa31, 63
+    %oc31 = ptrindex.i64 %a, %ob31
+    %ol31 = load.i64 %oc31 [align(8)]
+    %om31 = mul %ls29, 1000003
+    %os31 = xor %om31, %ol31
+    jump lh32(7, %os31, %od30)
+lh32(%i32: isize, %ls32: i64, %lm32: f32):
+    %lc32 = icmp.sgt %i32, 0
+    branch %lc32, lb32, lx32
+lb32:
+    %oa33 = and %i32, 63
+    %oc33 = ptrindex.f32 %a, %oa33
+    %ox33 = load.f32 %oc33 [align(4)]
+    %od33 = fmin %lm32, %ox33
+    %in32 = add %i32, -2
+    jump lh32(%in32, %ls32, %od33)
+lx32:
+    %oa34 = and %i29, 63
+    %oq34 = ptrindex.i64 %d, %oa34
+    store %oq34, %ls32 [align(8)]
+    %oa35 = and %i29, 63
+    %oc35 = ptrindex.f32 %a, %oa35
+    %ox35 = load.f32 %oc35 [align(4)]
+    %od35 = fmax %ox35, %lm32
+    %oq35 = ptrindex.f32 %d, %oa35
+    store %oq35, %od35 [align(4)]
+    %in29 = add %i29, 1
+    jump lh29(%in29, %ls32, %od35)
+lx29:
+    %oa36 = add %i18, 2
+    %ob36 = and %oa36, 63
+    %oc36 = ptrindex.i64 %a, %ob36
+    %ol36 = load.i64 %oc36 [align(8)]
+    %om36 = mul %ls29, 1000003
+    %os36 = xor %om36, %ol36
+    %in18 = add %i18, -1
+    jump lh18(%in18, %os36, %lm29)
+lx18:
+    store %d, %lm18 [align(4)]
+    ret %ls18
+}
+func @tl_11(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(7, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.sge %i1, 1
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 0
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f32 %a, %oa3
+    %ox3 = load.f32 %oc3 [align(4)]
+    %od3 = fminnum %lm1, %ox3
+    jump lh4(7, %os2, %od3)
+lh4(%i4: isize, %ls4: i64, %lm4: f32):
+    %lc4 = icmp.sgt %i4, 0
+    branch %lc4, lb4, lx4
+lb4:
+    %oa5 = and %i4, 63
+    %oc5 = ptrindex.f32 %a, %oa5
+    %ox5 = load.f32 %oc5 [align(4)]
+    %od5 = fmin %lm4, %ox5
+    %oa6 = and %i4, 63
+    %oc6 = ptrindex.f32 %a, %oa6
+    %ox6 = load.f32 %oc6 [align(4)]
+    %od6 = fmaxnum %od5, %od5
+    %in4 = add %i4, -3
+    jump lh4(%in4, %ls4, %od6)
+lx4:
+    %in1 = sub %i1, 1
+    jump lh1(%in1, %ls4, %lm4)
+lx1:
+    jump lh7(1, %ls1, %lm1)
+lh7(%i7: isize, %ls7: i64, %lm7: f32):
+    %lc7 = icmp.sge %i7, 1
+    branch %lc7, lb7, lx7
+lb7:
+    %oa8 = and %i7, 63
+    %oc8 = ptrindex.f32 %a, %oa8
+    %ox8 = load.f32 %oc8 [align(4)]
+    %od8 = fmin %lm7, %lm7
+    jump lh9(0, %ls7, %od8)
+lh9(%i9: isize, %ls9: i64, %lm9: f32):
+    %lc9 = icmp.slt %i9, %n
+    branch %lc9, lb9, lx9
+lb9:
+    %oa10 = and %i9, 63
+    %oq10 = ptrindex.i64 %d, %oa10
+    store %oq10, %ls9 [align(8)]
+    %oa11 = and %i9, 63
+    %oc11 = ptrindex.f32 %a, %oa11
+    %ox11 = load.f32 %oc11 [align(4)]
+    %od11 = fmaxnum %ox11, %lm9
+    %oq11 = ptrindex.f32 %d, %oa11
+    store %oq11, %od11 [align(4)]
+    %in9 = add %i9, 1
+    jump lh9(%in9, %ls9, %od11)
+lx9:
+    %oa12 = and %i7, 63
+    %oc12 = ptrindex.f32 %a, %oa12
+    %ox12 = load.f32 %oc12 [align(4)]
+    %od12 = fmax %ox12, %lm9
+    %oq12 = ptrindex.f32 %d, %oa12
+    store %oq12, %od12 [align(4)]
+    jump lh13(4, %ls9, %od12)
+lh13(%i13: isize, %ls13: i64, %lm13: f32):
+    %lc13 = icmp.sge %i13, 1
+    branch %lc13, lb13, lx13
+lb13:
+    %oa14 = and %i13, 63
+    %oc14 = ptrindex.f32 %a, %oa14
+    %ox14 = load.f32 %oc14 [align(4)]
+    %od14 = fmax %lm13, %ox14
+    %oa15 = and %i13, 63
+    %oc15 = ptrindex.f32 %a, %oa15
+    %ox15 = load.f32 %oc15 [align(4)]
+    %od15 = fmin %od14, %ox15
+    %oa16 = and %i13, 63
+    %oc16 = ptrindex.f32 %a, %oa16
+    %ox16 = load.f32 %oc16 [align(4)]
+    %od16 = fmaxnum %od15, %ox16
+    %oq16 = ptrindex.f32 %d, %oa16
+    store %oq16, %od16 [align(4)]
+    %wi17 = and %ls13, 255
+    jump wh17(%wi17, %ls13, %od16)
+wh17(%w17: i64, %ws17: i64, %wm17: f32):
+    %wc17 = icmp.ne %w17, 0
+    branch %wc17, wb17, wx17
+wb17:
+    %oa18 = and %i13, 63
+    %oc18 = ptrindex.f32 %a, %oa18
+    %ox18 = load.f32 %oc18 [align(4)]
+    %od18 = fminnum %ox18, %wm17
+    %wn17 = lshr %w17, 1
+    jump wh17(%wn17, %ws17, %od18)
+wx17:
+    %oa19 = and %i13, 63
+    %oc19 = ptrindex.f32 %a, %oa19
+    %ox19 = load.f32 %oc19 [align(4)]
+    %od19 = fmin %wm17, %ox19
+    jump lh20(7, %ws17, %od19)
+lh20(%i20: isize, %ls20: i64, %lm20: f32):
+    %lc20 = icmp.sgt %i20, 0
+    branch %lc20, lb20, lx20
+lb20:
+    %oa21 = add %i20, 3
+    %ob21 = and %oa21, 63
+    %oc21 = ptrindex.i64 %a, %ob21
+    %ol21 = load.i64 %oc21 [align(8)]
+    %om21 = mul %ls20, 1000003
+    %os21 = xor %om21, %ol21
+    %oa22 = and %i20, 63
+    %oc22 = ptrindex.f32 %a, %oa22
+    %ox22 = load.f32 %oc22 [align(4)]
+    %od22 = fmax %ox22, %lm20
+    %in20 = add %i20, -1
+    jump lh20(%in20, %os21, %od22)
+lx20:
+    %in13 = sub %i13, 1
+    jump lh13(%in13, %ls20, %lm20)
+lx13:
+    %oa23 = and %i7, 63
+    %oq23 = ptrindex.i64 %d, %oa23
+    store %oq23, %ls13 [align(8)]
+    %in7 = add %i7, -1
+    jump lh7(%in7, %ls13, %lm13)
+lx7:
+    store %d, %lm7 [align(4)]
+    ret %ls7
+}
+func @tl_12(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(4, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.sge %i1, 1
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 1
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    jump lh3(%n, %os2, %lm1)
+lh3(%i3: isize, %ls3: i64, %lm3: f32):
+    %lc3 = icmp.sge %i3, 1
+    branch %lc3, lb3, lx3(%ls3, %lm3)
+lb3:
+    %oa4 = add %i3, 2
+    %ob4 = and %oa4, 63
+    %oc4 = ptrindex.i64 %a, %ob4
+    %ol4 = load.i64 %oc4 [align(8)]
+    %om4 = mul %ls3, 1000003
+    %os4 = xor %om4, %ol4
+    %wi5 = and %os4, 255
+    jump wh5(%wi5, %os4, %lm3)
+wh5(%w5: i64, %ws5: i64, %wm5: f32):
+    %wc5 = icmp.ne %w5, 0
+    branch %wc5, wb5, wx5
+wb5:
+    %oa6 = and %i3, 63
+    %oc6 = ptrindex.f32 %a, %oa6
+    %ox6 = load.f32 %oc6 [align(4)]
+    %od6 = fmax %wm5, %ox6
+    %wn5 = lshr %w5, 1
+    jump wh5(%wn5, %ws5, %od6)
+wx5:
+    %oa7 = add %i3, 3
+    %ob7 = and %oa7, 63
+    %oc7 = ptrindex.i64 %a, %ob7
+    %ol7 = load.i64 %oc7 [align(8)]
+    %om7 = mul %ws5, 1000003
+    %os7 = xor %om7, %ol7
+    %oa8 = add %i3, 3
+    %ob8 = and %oa8, 63
+    %oc8 = ptrindex.i64 %a, %ob8
+    %ol8 = load.i64 %oc8 [align(8)]
+    %om8 = mul %os7, 1000003
+    %os8 = xor %om8, %ol8
+    %oa9 = add %i3, 2
+    %ob9 = and %oa9, 63
+    %oc9 = ptrindex.i64 %a, %ob9
+    %ol9 = load.i64 %oc9 [align(8)]
+    %om9 = mul %os8, 1000003
+    %os9 = xor %om9, %ol9
+    %bt10 = and %os9, 2
+    %bc10 = icmp.eq %bt10, 0
+    branch %bc10, by10, bj10(%os9, %wm5)
+by10:
+    %oa11 = and %i3, 63
+    %oc11 = ptrindex.f32 %a, %oa11
+    %ox11 = load.f32 %oc11 [align(4)]
+    %od11 = fmax %ox11, %wm5
+    jump bj10(%os9, %od11)
+bj10(%bs10: i64, %bm10: f32):
+    %oa12 = and %i3, 63
+    %oc12 = ptrindex.f32 %a, %oa12
+    %ox12 = load.f32 %oc12 [align(4)]
+    %od12 = fmin %bm10, %ox12
+    %kt3 = and %bs10, 31
+    %kc3 = icmp.eq %kt3, 5
+    branch %kc3, lx3(%bs10, %od12), lk3
+lk3:
+    %in3 = sub %i3, 1
+    jump lh3(%in3, %bs10, %od12)
+lx3(%xs3: i64, %xm3: f32):
+    %oa13 = add %i1, 0
+    %ob13 = and %oa13, 63
+    %oc13 = ptrindex.i64 %a, %ob13
+    %ol13 = load.i64 %oc13 [align(8)]
+    %om13 = mul %xs3, 1000003
+    %os13 = xor %om13, %ol13
+    %oa14 = add %i1, 2
+    %ob14 = and %oa14, 63
+    %oc14 = ptrindex.i64 %a, %ob14
+    %ol14 = load.i64 %oc14 [align(8)]
+    %om14 = mul %os13, 1000003
+    %os14 = xor %om14, %ol14
+    %wi15 = and %os14, 255
+    jump wh15(%wi15, %os14, %xm3)
+wh15(%w15: i64, %ws15: i64, %wm15: f32):
+    %wc15 = icmp.ne %w15, 0
+    branch %wc15, wb15, wx15
+wb15:
+    %oa16 = add %i1, 0
+    %ob16 = and %oa16, 63
+    %oc16 = ptrindex.i64 %a, %ob16
+    %ol16 = load.i64 %oc16 [align(8)]
+    %om16 = mul %ws15, 1000003
+    %os16 = xor %om16, %ol16
+    %oa17 = add %i1, 1
+    %ob17 = and %oa17, 63
+    %oc17 = ptrindex.i64 %a, %ob17
+    %ol17 = load.i64 %oc17 [align(8)]
+    %om17 = mul %os16, 1000003
+    %os17 = xor %om17, %ol17
+    %wn15 = lshr %w15, 1
+    jump wh15(%wn15, %os17, %wm15)
+wx15:
+    %oa18 = and %i1, 63
+    %oq18 = ptrindex.i64 %d, %oa18
+    store %oq18, %ws15 [align(8)]
+    %oa19 = and %i1, 63
+    %oc19 = ptrindex.f32 %a, %oa19
+    %ox19 = load.f32 %oc19 [align(4)]
+    %od19 = fminnum %wm15, %wm15
+    %oa20 = add %i1, 3
+    %ob20 = and %oa20, 63
+    %oc20 = ptrindex.i64 %a, %ob20
+    %ol20 = load.i64 %oc20 [align(8)]
+    %om20 = mul %ws15, 1000003
+    %os20 = xor %om20, %ol20
+    %in1 = add %i1, -1
+    jump lh1(%in1, %os20, %od19)
+lx1:
+    store %d, %lm1 [align(4)]
+    ret %ls1
+}
+func @tl_13(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(%n, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f32 %a, %oa2
+    %ox2 = load.f32 %oc2 [align(4)]
+    %od2 = fmaxnum %ox2, %lm1
+    %oq2 = ptrindex.f32 %d, %oa2
+    store %oq2, %od2 [align(4)]
+    %in1 = sub %i1, 2
+    jump lh1(%in1, %ls1, %od2)
+lx1:
+    jump lh3(1, %ls1, %lm1)
+lh3(%i3: isize, %ls3: i64, %lm3: f32):
+    %lc3 = icmp.sge %i3, 1
+    branch %lc3, lb3, lx3
+lb3:
+    %oa4 = add %i3, 0
+    %ob4 = and %oa4, 63
+    %oc4 = ptrindex.i64 %a, %ob4
+    %ol4 = load.i64 %oc4 [align(8)]
+    %om4 = mul %ls3, 1000003
+    %os4 = xor %om4, %ol4
+    jump lh5(%n, %os4, %lm3)
+lh5(%i5: isize, %ls5: i64, %lm5: f32):
+    %lc5 = icmp.sge %i5, 1
+    branch %lc5, lb5, lx5
+lb5:
+    %oa6 = and %i5, 63
+    %oc6 = ptrindex.f32 %a, %oa6
+    %ox6 = load.f32 %oc6 [align(4)]
+    %od6 = fmin %ox6, %lm5
+    %oq6 = ptrindex.f32 %d, %oa6
+    store %oq6, %od6 [align(4)]
+    jump lh7(0, %ls5, %od6)
+lh7(%i7: isize, %ls7: i64, %lm7: f32):
+    %lc7 = icmp.ne %i7, 4
+    branch %lc7, lb7, lx7
+lb7:
+    %oa8 = add %i7, 2
+    %ob8 = and %oa8, 63
+    %oc8 = ptrindex.i64 %a, %ob8
+    %ol8 = load.i64 %oc8 [align(8)]
+    %om8 = mul %ls7, 1000003
+    %os8 = xor %om8, %ol8
+    %in7 = add %i7, 1
+    jump lh7(%in7, %os8, %lm7)
+lx7:
+    %in5 = sub %i5, 1
+    jump lh5(%in5, %ls7, %lm7)
+lx5:
+    %oa9 = add %i3, 1
+    %ob9 = and %oa9, 63
+    %oc9 = ptrindex.i64 %a, %ob9
+    %ol9 = load.i64 %oc9 [align(8)]
+    %om9 = mul %ls5, 1000003
+    %os9 = xor %om9, %ol9
+    %oa10 = and %i3, 63
+    %oc10 = ptrindex.f32 %a, %oa10
+    %ox10 = load.f32 %oc10 [align(4)]
+    %od10 = fmax %ox10, %lm5
+    %oq10 = ptrindex.f32 %d, %oa10
+    store %oq10, %od10 [align(4)]
+    %oa11 = and %i3, 63
+    %oc11 = ptrindex.f32 %a, %oa11
+    %ox11 = load.f32 %oc11 [align(4)]
+    %od11 = fmin %od10, %ox11
+    %in3 = sub %i3, 1
+    jump lh3(%in3, %os9, %od11)
+lx3:
+    store %d, %lm3 [align(4)]
+    ret %ls3
+}
+func @wl_14(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %m3 = icmp.slt %v1, 127
+    %v4 = select %m3, %v1, %v1
+    %m5 = icmp.ult %v2, %v4
+    %v6 = select %m3, %v4, %v4
+    %m7 = icmp.ugt %v2, 0
+    %v8 = select %m5, %v4, %v2
+    %a1 = xor %acc, 0
+    %po = ptrindex.i32 %d, %i
+    store %po, %v8 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @tl_15(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.ne %i1, %n
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fmin %lm1, %ox2
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f64 %a, %oa3
+    %ox3 = load.f64 %oc3 [align(8)]
+    %od3 = fmax %ox3, %od2
+    %oq3 = ptrindex.f64 %d, %oa3
+    store %oq3, %od3 [align(8)]
+    %oa4 = add %i1, 2
+    %ob4 = and %oa4, 63
+    %oc4 = ptrindex.i64 %a, %ob4
+    %ol4 = load.i64 %oc4 [align(8)]
+    %om4 = mul %ls1, 1000003
+    %os4 = xor %om4, %ol4
+    %wi5 = and %os4, 255
+    jump wh5(%wi5, %os4, %od3)
+wh5(%w5: i64, %ws5: i64, %wm5: f64):
+    %wc5 = icmp.ne %w5, 0
+    branch %wc5, wb5, wx5
+wb5:
+    %oa6 = and %i1, 63
+    %oc6 = ptrindex.f64 %a, %oa6
+    %ox6 = load.f64 %oc6 [align(8)]
+    %od6 = fmin %wm5, %ox6
+    %oa7 = and %i1, 63
+    %oc7 = ptrindex.f64 %a, %oa7
+    %ox7 = load.f64 %oc7 [align(8)]
+    %od7 = fmaxnum %od6, %ox7
+    %wn5 = lshr %w5, 1
+    jump wh5(%wn5, %ws5, %od7)
+wx5:
+    %bt8 = and %ws5, 2
+    %bc8 = icmp.eq %bt8, 0
+    branch %bc8, by8, bj8(%ws5, %wm5)
+by8:
+    %oa9 = add %i1, 0
+    %ob9 = and %oa9, 63
+    %oc9 = ptrindex.i64 %a, %ob9
+    %ol9 = load.i64 %oc9 [align(8)]
+    %om9 = mul %ws5, 1000003
+    %os9 = xor %om9, %ol9
+    %oa10 = and %i1, 63
+    %oc10 = ptrindex.f64 %a, %oa10
+    %ox10 = load.f64 %oc10 [align(8)]
+    %od10 = fmax %wm5, %ox10
+    %oa11 = and %i1, 63
+    %oc11 = ptrindex.f64 %a, %oa11
+    %ox11 = load.f64 %oc11 [align(8)]
+    %od11 = fminnum %ox11, %od10
+    %oq11 = ptrindex.f64 %d, %oa11
+    store %oq11, %od11 [align(8)]
+    jump bj8(%os9, %od11)
+bj8(%bs8: i64, %bm8: f64):
+    %oa12 = and %i1, 63
+    %oc12 = ptrindex.f64 %a, %oa12
+    %ox12 = load.f64 %oc12 [align(8)]
+    %od12 = fmaxnum %bm8, %ox12
+    %in1 = add %i1, 1
+    jump lh1(%in1, %bs8, %od12)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @tl_16(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.ne %i1, %n
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f32 %a, %oa2
+    %ox2 = load.f32 %oc2 [align(4)]
+    %od2 = fmax %lm1, %ox2
+    %in1 = add %i1, 1
+    jump lh1(%in1, %ls1, %od2)
+lx1:
+    store %d, %lm1 [align(4)]
+    ret %ls1
+}
+func @wl_17(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %m3 = icmp.sge %v1, %v1
+    %v4 = select %m3, %v1, %v1
+    %v5 = sub %v4, %v4
+    %m6 = icmp.ugt %v2, 1
+    %v7 = select %m3, %v1, %v4
+    %v8 = xor %v7, %v5
+    %m9 = icmp.ult %v7, %v8
+    %v10 = select %m9, %v4, %v5
+    %m11 = icmp.slt %v7, %v5
+    %v12 = select %m11, %v5, %v10
+    %a1 = xor %acc, 0
+    %po = ptrindex.i32 %d, %i
+    store %po, %v12 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @tl_18(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.slt %i1, %n
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fmin %lm1, %ox2
+    %oq2 = ptrindex.f64 %d, %oa2
+    store %oq2, %od2 [align(8)]
+    %oa3 = and %i1, 63
+    %oq3 = ptrindex.i64 %d, %oa3
+    store %oq3, %ls1 [align(8)]
+    %oa4 = add %i1, 0
+    %ob4 = and %oa4, 63
+    %oc4 = ptrindex.i64 %a, %ob4
+    %ol4 = load.i64 %oc4 [align(8)]
+    %om4 = mul %ls1, 1000003
+    %os4 = xor %om4, %ol4
+    %in1 = add %i1, 1
+    jump lh1(%in1, %os4, %od2)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @wl_19(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f32 %a, %x0
+    %v1 = load.f32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f32 %a, %x1
+    %v2 = load.f32 %p1 [align(4)]
+    %m3 = fcmp.ogt %v1, %v1
+    %v4 = select %m3, %v1, %v1
+    %a1 = xor %acc, 0
+    %po = ptrindex.f32 %d, %i
+    store %po, %v4 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @tl_20(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.ne %i1, %n
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 3
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    %oa3 = add %i1, 2
+    %ob3 = and %oa3, 63
+    %oc3 = ptrindex.i64 %a, %ob3
+    %ol3 = load.i64 %oc3 [align(8)]
+    %om3 = mul %os2, 1000003
+    %os3 = xor %om3, %ol3
+    %oa4 = and %i1, 63
+    %oc4 = ptrindex.f32 %a, %oa4
+    %ox4 = load.f32 %oc4 [align(4)]
+    %od4 = fmax %lm1, %ox4
+    %oq4 = ptrindex.f32 %d, %oa4
+    store %oq4, %od4 [align(4)]
+    jump lh5(0, %os3, %od4)
+lh5(%i5: isize, %ls5: i64, %lm5: f32):
+    %lc5 = icmp.ne %i5, %n
+    branch %lc5, lb5, lx5
+lb5:
+    %oa6 = and %i5, 63
+    %oc6 = ptrindex.f32 %a, %oa6
+    %ox6 = load.f32 %oc6 [align(4)]
+    %od6 = fmin %ox6, %lm5
+    jump lh7(1, %ls5, %od6)
+lh7(%i7: isize, %ls7: i64, %lm7: f32):
+    %lc7 = icmp.sle %i7, 4
+    branch %lc7, lb7, lx7
+lb7:
+    %oa8 = and %i7, 63
+    %oc8 = ptrindex.f32 %a, %oa8
+    %ox8 = load.f32 %oc8 [align(4)]
+    %od8 = fminnum %lm7, %ox8
+    %oa9 = and %i7, 63
+    %oc9 = ptrindex.f32 %a, %oa9
+    %ox9 = load.f32 %oc9 [align(4)]
+    %od9 = fminnum %od8, %ox9
+    %oq9 = ptrindex.f32 %d, %oa9
+    store %oq9, %od9 [align(4)]
+    %oa10 = add %i7, 0
+    %ob10 = and %oa10, 63
+    %oc10 = ptrindex.i64 %a, %ob10
+    %ol10 = load.i64 %oc10 [align(8)]
+    %om10 = mul %ls7, 1000003
+    %os10 = xor %om10, %ol10
+    %in7 = add %i7, 1
+    jump lh7(%in7, %os10, %od9)
+lx7:
+    %oa11 = add %i5, 2
+    %ob11 = and %oa11, 63
+    %oc11 = ptrindex.i64 %a, %ob11
+    %ol11 = load.i64 %oc11 [align(8)]
+    %om11 = mul %ls7, 1000003
+    %os11 = xor %om11, %ol11
+    %oa12 = and %i5, 63
+    %oc12 = ptrindex.f32 %a, %oa12
+    %ox12 = load.f32 %oc12 [align(4)]
+    %od12 = fmin %lm7, %ox12
+    %oq12 = ptrindex.f32 %d, %oa12
+    store %oq12, %od12 [align(4)]
+    %bt13 = and %os11, 2
+    %bc13 = icmp.eq %bt13, 0
+    branch %bc13, by13, bj13(%os11, %od12)
+by13:
+    %oa14 = and %i5, 63
+    %oq14 = ptrindex.i64 %d, %oa14
+    store %oq14, %os11 [align(8)]
+    %oa15 = add %i5, 1
+    %ob15 = and %oa15, 63
+    %oc15 = ptrindex.i64 %a, %ob15
+    %ol15 = load.i64 %oc15 [align(8)]
+    %om15 = mul %os11, 1000003
+    %os15 = xor %om15, %ol15
+    jump bj13(%os15, %od12)
+bj13(%bs13: i64, %bm13: f32):
+    %in5 = add %i5, 1
+    jump lh5(%in5, %bs13, %bm13)
+lx5:
+    %oa16 = add %i1, 2
+    %ob16 = and %oa16, 63
+    %oc16 = ptrindex.i64 %a, %ob16
+    %ol16 = load.i64 %oc16 [align(8)]
+    %om16 = mul %ls5, 1000003
+    %os16 = xor %om16, %ol16
+    %in1 = add %i1, 1
+    jump lh1(%in1, %os16, %lm5)
+lx1:
+    store %d, %lm1 [align(4)]
+    ret %ls1
+}
+func @tl_21(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.ne %i1, %n
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f32 %a, %oa2
+    %ox2 = load.f32 %oc2 [align(4)]
+    %od2 = fmaxnum %lm1, %ox2
+    %oq2 = ptrindex.f32 %d, %oa2
+    store %oq2, %od2 [align(4)]
+    %bt3 = and %ls1, 2
+    %bc3 = icmp.eq %bt3, 0
+    branch %bc3, by3, bj3(%ls1, %od2)
+by3:
+    %oa4 = add %i1, 1
+    %ob4 = and %oa4, 63
+    %oc4 = ptrindex.i64 %a, %ob4
+    %ol4 = load.i64 %oc4 [align(8)]
+    %om4 = mul %ls1, 1000003
+    %os4 = xor %om4, %ol4
+    jump bj3(%os4, %od2)
+bj3(%bs3: i64, %bm3: f32):
+    %in1 = add %i1, 1
+    jump lh1(%in1, %bs3, %bm3)
+lx1:
+    jump lh5(0, %ls1, %lm1)
+lh5(%i5: isize, %ls5: i64, %lm5: f32):
+    %lc5 = icmp.ne %i5, 4
+    branch %lc5, lb5, lx5(%ls5, %lm5)
+lb5:
+    %oa6 = and %i5, 63
+    %oc6 = ptrindex.f32 %a, %oa6
+    %ox6 = load.f32 %oc6 [align(4)]
+    %od6 = fmaxnum %ox6, %lm5
+    %oa7 = and %i5, 63
+    %oc7 = ptrindex.f32 %a, %oa7
+    %ox7 = load.f32 %oc7 [align(4)]
+    %od7 = fmax %od6, %od6
+    %oq7 = ptrindex.f32 %d, %oa7
+    store %oq7, %od7 [align(4)]
+    %kt5 = and %ls5, 31
+    %kc5 = icmp.eq %kt5, 5
+    branch %kc5, lx5(%ls5, %od7), lk5
+lk5:
+    %in5 = add %i5, 1
+    jump lh5(%in5, %ls5, %od7)
+lx5(%xs5: i64, %xm5: f32):
+    store %d, %xm5 [align(4)]
+    ret %xs5
+}
+func @wl_22(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i16 %a, %x0
+    %v1 = load.i16 %p0 [align(2)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i16 %a, %x1
+    %v2 = load.i16 %p1 [align(2)]
+    %m3 = icmp.slt %v1, %v1
+    %v4 = select %m3, %v1, %v2
+    %m5 = icmp.ult %v1, 0
+    %v6 = select %m5, %v1, %v1
+    %a1 = xor %acc, 0
+    %po = ptrindex.i16 %d, %i
+    store %po, %v6 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wl_23(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i8 %a, %x0
+    %v1 = load.i8 %p0 [align(1)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i8 %a, %x1
+    %v2 = load.i8 %p1 [align(1)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i8 %a, %x2
+    %v3 = load.i8 %p2 [align(1)]
+    %m4 = icmp.ult %v1, 0
+    %v5 = select %m4, %v3, %v3
+    %m6 = icmp.ult %v3, %v1
+    %v7 = select %m6, %v3, %v1
+    %a1 = add %acc, %v7
+    %po = ptrindex.i8 %d, %i
+    store %po, %v7 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @tl_24(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(1, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 1
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f32 %a, %oa3
+    %ox3 = load.f32 %oc3 [align(4)]
+    %od3 = fmaxnum %ox3, %lm1
+    %oa4 = add %i1, 0
+    %ob4 = and %oa4, 63
+    %oc4 = ptrindex.i64 %a, %ob4
+    %ol4 = load.i64 %oc4 [align(8)]
+    %om4 = mul %os2, 1000003
+    %os4 = xor %om4, %ol4
+    %wi5 = and %os4, 255
+    jump wh5(%wi5, %os4, %od3)
+wh5(%w5: i64, %ws5: i64, %wm5: f32):
+    %wc5 = icmp.ne %w5, 0
+    branch %wc5, wb5, wx5
+wb5:
+    %oa6 = and %i1, 63
+    %oc6 = ptrindex.f32 %a, %oa6
+    %ox6 = load.f32 %oc6 [align(4)]
+    %od6 = fminnum %ox6, %wm5
+    %wn5 = lshr %w5, 1
+    jump wh5(%wn5, %ws5, %od6)
+wx5:
+    jump lh7(%n, %ws5, %wm5)
+lh7(%i7: isize, %ls7: i64, %lm7: f32):
+    %lc7 = icmp.sgt %i7, 0
+    branch %lc7, lb7, lx7(%ls7, %lm7)
+lb7:
+    %oa8 = add %i7, 1
+    %ob8 = and %oa8, 63
+    %oc8 = ptrindex.i64 %a, %ob8
+    %ol8 = load.i64 %oc8 [align(8)]
+    %om8 = mul %ls7, 1000003
+    %os8 = xor %om8, %ol8
+    %kt7 = and %os8, 31
+    %kc7 = icmp.eq %kt7, 5
+    branch %kc7, lx7(%os8, %lm7), lk7
+lk7:
+    %in7 = add %i7, -1
+    jump lh7(%in7, %os8, %lm7)
+lx7(%xs7: i64, %xm7: f32):
+    %oa9 = and %i1, 63
+    %oc9 = ptrindex.f32 %a, %oa9
+    %ox9 = load.f32 %oc9 [align(4)]
+    %od9 = fmin %xm7, %ox9
+    %in1 = add %i1, -1
+    jump lh1(%in1, %xs7, %od9)
+lx1:
+    store %d, %lm1 [align(4)]
+    ret %ls1
+}
+func @tl_25(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(%n, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1(%ls1, %lm1)
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fminnum %ox2, %lm1
+    %oq2 = ptrindex.f64 %d, %oa2
+    store %oq2, %od2 [align(8)]
+    jump lh3(0, %ls1, %od2)
+lh3(%i3: isize, %ls3: i64, %lm3: f64):
+    %lc3 = icmp.ne %i3, %n
+    branch %lc3, lb3, lx3
+lb3:
+    %oa4 = add %i3, 2
+    %ob4 = and %oa4, 63
+    %oc4 = ptrindex.i64 %a, %ob4
+    %ol4 = load.i64 %oc4 [align(8)]
+    %om4 = mul %ls3, 1000003
+    %os4 = xor %om4, %ol4
+    %oa5 = and %i3, 63
+    %oq5 = ptrindex.i64 %d, %oa5
+    store %oq5, %os4 [align(8)]
+    %wi6 = and %os4, 255
+    jump wh6(%wi6, %os4, %lm3)
+wh6(%w6: i64, %ws6: i64, %wm6: f64):
+    %wc6 = icmp.ne %w6, 0
+    branch %wc6, wb6, wx6
+wb6:
+    %oa7 = and %i3, 63
+    %oc7 = ptrindex.f64 %a, %oa7
+    %ox7 = load.f64 %oc7 [align(8)]
+    %od7 = fmin %wm6, %ox7
+    %wn6 = lshr %w6, 1
+    jump wh6(%wn6, %ws6, %od7)
+wx6:
+    %oa8 = and %i3, 63
+    %oc8 = ptrindex.f64 %a, %oa8
+    %ox8 = load.f64 %oc8 [align(8)]
+    %od8 = fmax %ox8, %wm6
+    jump lh9(0, %ws6, %od8)
+lh9(%i9: isize, %ls9: i64, %lm9: f64):
+    %lc9 = icmp.ne %i9, 7
+    branch %lc9, lb9, lx9
+lb9:
+    %oa10 = add %i9, 3
+    %ob10 = and %oa10, 63
+    %oc10 = ptrindex.i64 %a, %ob10
+    %ol10 = load.i64 %oc10 [align(8)]
+    %om10 = mul %ls9, 1000003
+    %os10 = xor %om10, %ol10
+    %in9 = add %i9, 1
+    jump lh9(%in9, %os10, %lm9)
+lx9:
+    %oa11 = and %i3, 63
+    %oq11 = ptrindex.i64 %d, %oa11
+    store %oq11, %ls9 [align(8)]
+    %in3 = add %i3, 1
+    jump lh3(%in3, %ls9, %lm9)
+lx3:
+    %kt1 = and %ls3, 31
+    %kc1 = icmp.eq %kt1, 5
+    branch %kc1, lx1(%ls3, %lm3), lk1
+lk1:
+    %in1 = sub %i1, 1
+    jump lh1(%in1, %ls3, %lm3)
+lx1(%xs1: i64, %xm1: f64):
+    store %d, %xm1 [align(8)]
+    ret %xs1
+}
+func @tl_26(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(%n, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f32 %a, %oa2
+    %ox2 = load.f32 %oc2 [align(4)]
+    %od2 = fmin %ox2, %lm1
+    %wi3 = and %ls1, 255
+    jump wh3(%wi3, %ls1, %od2)
+wh3(%w3: i64, %ws3: i64, %wm3: f32):
+    %wc3 = icmp.ne %w3, 0
+    branch %wc3, wb3, wx3
+wb3:
+    %oa4 = and %i1, 63
+    %oc4 = ptrindex.f32 %a, %oa4
+    %ox4 = load.f32 %oc4 [align(4)]
+    %od4 = fmin %wm3, %ox4
+    %wn3 = lshr %w3, 1
+    jump wh3(%wn3, %ws3, %od4)
+wx3:
+    %oa5 = and %i1, 63
+    %oc5 = ptrindex.f32 %a, %oa5
+    %ox5 = load.f32 %oc5 [align(4)]
+    %od5 = fmax %wm3, %wm3
+    %oq5 = ptrindex.f32 %d, %oa5
+    store %oq5, %od5 [align(4)]
+    jump lh6(1, %ws3, %od5)
+lh6(%i6: isize, %ls6: i64, %lm6: f32):
+    %lc6 = icmp.sle %i6, %n
+    branch %lc6, lb6, lx6
+lb6:
+    %oa7 = and %i6, 63
+    %oc7 = ptrindex.f32 %a, %oa7
+    %ox7 = load.f32 %oc7 [align(4)]
+    %od7 = fminnum %lm6, %ox7
+    %oa8 = and %i6, 63
+    %oc8 = ptrindex.f32 %a, %oa8
+    %ox8 = load.f32 %oc8 [align(4)]
+    %od8 = fmax %od7, %ox8
+    %oa9 = and %i6, 63
+    %oq9 = ptrindex.i64 %d, %oa9
+    store %oq9, %ls6 [align(8)]
+    jump lh10(0, %ls6, %od8)
+lh10(%i10: isize, %ls10: i64, %lm10: f32):
+    %lc10 = icmp.ne %i10, 10
+    branch %lc10, lb10, lx10(%ls10, %lm10)
+lb10:
+    %oa11 = and %i10, 63
+    %oc11 = ptrindex.f32 %a, %oa11
+    %ox11 = load.f32 %oc11 [align(4)]
+    %od11 = fminnum %lm10, %ox11
+    %kt10 = and %ls10, 31
+    %kc10 = icmp.eq %kt10, 5
+    branch %kc10, lx10(%ls10, %od11), lk10
+lk10:
+    %in10 = add %i10, 1
+    jump lh10(%in10, %ls10, %od11)
+lx10(%xs10: i64, %xm10: f32):
+    %oa12 = add %i6, 0
+    %ob12 = and %oa12, 63
+    %oc12 = ptrindex.i64 %a, %ob12
+    %ol12 = load.i64 %oc12 [align(8)]
+    %om12 = mul %xs10, 1000003
+    %os12 = xor %om12, %ol12
+    %in6 = add %i6, 1
+    jump lh6(%in6, %os12, %xm10)
+lx6:
+    %oa13 = and %i1, 63
+    %oq13 = ptrindex.i64 %d, %oa13
+    store %oq13, %ls6 [align(8)]
+    %in1 = sub %i1, 1
+    jump lh1(%in1, %ls6, %lm6)
+lx1:
+    store %d, %lm1 [align(4)]
+    ret %ls1
+}
+func @tl_27(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(%n, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 3
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    %oa3 = and %i1, 63
+    %oq3 = ptrindex.i64 %d, %oa3
+    store %oq3, %os2 [align(8)]
+    %oa4 = and %i1, 63
+    %oc4 = ptrindex.f64 %a, %oa4
+    %ox4 = load.f64 %oc4 [align(8)]
+    %od4 = fmax %ox4, %lm1
+    jump lh5(0, %os2, %od4)
+lh5(%i5: isize, %ls5: i64, %lm5: f64):
+    %lc5 = icmp.ne %i5, 0
+    branch %lc5, lb5, lx5
+lb5:
+    %oa6 = and %i5, 63
+    %oc6 = ptrindex.f64 %a, %oa6
+    %ox6 = load.f64 %oc6 [align(8)]
+    %od6 = fmaxnum %ox6, %lm5
+    %oa7 = and %i5, 63
+    %oc7 = ptrindex.f64 %a, %oa7
+    %ox7 = load.f64 %oc7 [align(8)]
+    %od7 = fmax %ox7, %od6
+    %oa8 = and %i5, 63
+    %oc8 = ptrindex.f64 %a, %oa8
+    %ox8 = load.f64 %oc8 [align(8)]
+    %od8 = fminnum %od7, %ox8
+    jump lh9(4, %ls5, %od8)
+lh9(%i9: isize, %ls9: i64, %lm9: f64):
+    %lc9 = icmp.sge %i9, 1
+    branch %lc9, lb9, lx9
+lb9:
+    %oa10 = and %i9, 63
+    %oc10 = ptrindex.f64 %a, %oa10
+    %ox10 = load.f64 %oc10 [align(8)]
+    %od10 = fmaxnum %ox10, %lm9
+    %in9 = sub %i9, 1
+    jump lh9(%in9, %ls9, %od10)
+lx9:
+    jump lh11(0, %ls9, %lm9)
+lh11(%i11: isize, %ls11: i64, %lm11: f64):
+    %lc11 = icmp.slt %i11, 7
+    branch %lc11, lb11, lx11(%ls11, %lm11)
+lb11:
+    %oa12 = and %i11, 63
+    %oc12 = ptrindex.f64 %a, %oa12
+    %ox12 = load.f64 %oc12 [align(8)]
+    %od12 = fmax %ox12, %lm11
+    %oa13 = add %i11, 2
+    %ob13 = and %oa13, 63
+    %oc13 = ptrindex.i64 %a, %ob13
+    %ol13 = load.i64 %oc13 [align(8)]
+    %om13 = mul %ls11, 1000003
+    %os13 = xor %om13, %ol13
+    %kt11 = and %os13, 31
+    %kc11 = icmp.eq %kt11, 5
+    branch %kc11, lx11(%os13, %od12), lk11
+lk11:
+    %in11 = add %i11, 3
+    jump lh11(%in11, %os13, %od12)
+lx11(%xs11: i64, %xm11: f64):
+    %oa14 = and %i5, 63
+    %oc14 = ptrindex.f64 %a, %oa14
+    %ox14 = load.f64 %oc14 [align(8)]
+    %od14 = fmaxnum %ox14, %xm11
+    %oa15 = and %i5, 63
+    %oc15 = ptrindex.f64 %a, %oa15
+    %ox15 = load.f64 %oc15 [align(8)]
+    %od15 = fminnum %od14, %ox15
+    %oa16 = add %i5, 1
+    %ob16 = and %oa16, 63
+    %oc16 = ptrindex.i64 %a, %ob16
+    %ol16 = load.i64 %oc16 [align(8)]
+    %om16 = mul %xs11, 1000003
+    %os16 = xor %om16, %ol16
+    %in5 = add %i5, 1
+    jump lh5(%in5, %os16, %od15)
+lx5:
+    %oa17 = and %i1, 63
+    %oc17 = ptrindex.f64 %a, %oa17
+    %ox17 = load.f64 %oc17 [align(8)]
+    %od17 = fminnum %ox17, %lm5
+    %oq17 = ptrindex.f64 %d, %oa17
+    store %oq17, %od17 [align(8)]
+    jump lh18(0, %ls5, %od17)
+lh18(%i18: isize, %ls18: i64, %lm18: f64):
+    %lc18 = icmp.slt %i18, %n
+    branch %lc18, lb18, lx18
+lb18:
+    %oa19 = and %i18, 63
+    %oc19 = ptrindex.f64 %a, %oa19
+    %ox19 = load.f64 %oc19 [align(8)]
+    %od19 = fmin %lm18, %ox19
+    %oa20 = and %i18, 63
+    %oq20 = ptrindex.i64 %d, %oa20
+    store %oq20, %ls18 [align(8)]
+    %wi21 = and %ls18, 255
+    jump wh21(%wi21, %ls18, %od19)
+wh21(%w21: i64, %ws21: i64, %wm21: f64):
+    %wc21 = icmp.ne %w21, 0
+    branch %wc21, wb21, wx21
+wb21:
+    %oa22 = and %i18, 63
+    %oc22 = ptrindex.f64 %a, %oa22
+    %ox22 = load.f64 %oc22 [align(8)]
+    %od22 = fmax %wm21, %ox22
+    %oa23 = and %i18, 63
+    %oc23 = ptrindex.f64 %a, %oa23
+    %ox23 = load.f64 %oc23 [align(8)]
+    %od23 = fmax %ox23, %od22
+    %oa24 = add %i18, 1
+    %ob24 = and %oa24, 63
+    %oc24 = ptrindex.i64 %a, %ob24
+    %ol24 = load.i64 %oc24 [align(8)]
+    %om24 = mul %ws21, 1000003
+    %os24 = xor %om24, %ol24
+    %wn21 = lshr %w21, 1
+    jump wh21(%wn21, %os24, %od23)
+wx21:
+    %oa25 = and %i18, 63
+    %oc25 = ptrindex.f64 %a, %oa25
+    %ox25 = load.f64 %oc25 [align(8)]
+    %od25 = fminnum %ox25, %wm21
+    %oa26 = and %i18, 63
+    %oc26 = ptrindex.f64 %a, %oa26
+    %ox26 = load.f64 %oc26 [align(8)]
+    %od26 = fmaxnum %od25, %ox26
+    %oa27 = add %i18, 3
+    %ob27 = and %oa27, 63
+    %oc27 = ptrindex.i64 %a, %ob27
+    %ol27 = load.i64 %oc27 [align(8)]
+    %om27 = mul %ws21, 1000003
+    %os27 = xor %om27, %ol27
+    %in18 = add %i18, 1
+    jump lh18(%in18, %os27, %od26)
+lx18:
+    %in1 = sub %i1, 1
+    jump lh1(%in1, %ls18, %lm18)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @tl_28(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.ne %i1, 1
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fmin %ox2, %lm1
+    %oa3 = and %i1, 63
+    %oq3 = ptrindex.i64 %d, %oa3
+    store %oq3, %ls1 [align(8)]
+    %oa4 = and %i1, 63
+    %oq4 = ptrindex.i64 %d, %oa4
+    store %oq4, %ls1 [align(8)]
+    %in1 = add %i1, 1
+    jump lh1(%in1, %ls1, %od2)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @tl_29(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(1, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sle %i1, %n
+    branch %lc1, lb1, lx1(%ls1, %lm1)
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fminnum %ox2, %lm1
+    jump lh3(%n, %ls1, %od2)
+lh3(%i3: isize, %ls3: i64, %lm3: f64):
+    %lc3 = icmp.sge %i3, 1
+    branch %lc3, lb3, lx3
+lb3:
+    %oa4 = and %i3, 63
+    %oc4 = ptrindex.f64 %a, %oa4
+    %ox4 = load.f64 %oc4 [align(8)]
+    %od4 = fmin %ox4, %lm3
+    jump lh5(7, %ls3, %od4)
+lh5(%i5: isize, %ls5: i64, %lm5: f64):
+    %lc5 = icmp.sgt %i5, 0
+    branch %lc5, lb5, lx5(%ls5, %lm5)
+lb5:
+    %oa6 = add %i5, 1
+    %ob6 = and %oa6, 63
+    %oc6 = ptrindex.i64 %a, %ob6
+    %ol6 = load.i64 %oc6 [align(8)]
+    %om6 = mul %ls5, 1000003
+    %os6 = xor %om6, %ol6
+    %kt5 = and %os6, 31
+    %kc5 = icmp.eq %kt5, 5
+    branch %kc5, lx5(%os6, %lm5), lk5
+lk5:
+    %in5 = sub %i5, 1
+    jump lh5(%in5, %os6, %lm5)
+lx5(%xs5: i64, %xm5: f64):
+    %oa7 = and %i3, 63
+    %oc7 = ptrindex.f64 %a, %oa7
+    %ox7 = load.f64 %oc7 [align(8)]
+    %od7 = fmax %ox7, %xm5
+    %oq7 = ptrindex.f64 %d, %oa7
+    store %oq7, %od7 [align(8)]
+    %in3 = add %i3, -1
+    jump lh3(%in3, %xs5, %od7)
+lx3:
+    %kt1 = and %ls3, 31
+    %kc1 = icmp.eq %kt1, 5
+    branch %kc1, lx1(%ls3, %lm3), lk1
+lk1:
+    %in1 = add %i1, 2
+    jump lh1(%in1, %ls3, %lm3)
+lx1(%xs1: i64, %xm1: f64):
+    store %d, %xm1 [align(8)]
+    ret %xs1
+}
+func @tl_30(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(4, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.sge %i1, 1
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oq2 = ptrindex.i64 %d, %oa2
+    store %oq2, %ls1 [align(8)]
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f32 %a, %oa3
+    %ox3 = load.f32 %oc3 [align(4)]
+    %od3 = fmax %ox3, %lm1
+    %oa4 = add %i1, 0
+    %ob4 = and %oa4, 63
+    %oc4 = ptrindex.i64 %a, %ob4
+    %ol4 = load.i64 %oc4 [align(8)]
+    %om4 = mul %ls1, 1000003
+    %os4 = xor %om4, %ol4
+    %wi5 = and %os4, 255
+    jump wh5(%wi5, %os4, %od3)
+wh5(%w5: i64, %ws5: i64, %wm5: f32):
+    %wc5 = icmp.ne %w5, 0
+    branch %wc5, wb5, wx5
+wb5:
+    %oa6 = and %i1, 63
+    %oc6 = ptrindex.f32 %a, %oa6
+    %ox6 = load.f32 %oc6 [align(4)]
+    %od6 = fmaxnum %ox6, %wm5
+    %oq6 = ptrindex.f32 %d, %oa6
+    store %oq6, %od6 [align(4)]
+    %wn5 = lshr %w5, 1
+    jump wh5(%wn5, %ws5, %od6)
+wx5:
+    %oa7 = and %i1, 63
+    %oc7 = ptrindex.f32 %a, %oa7
+    %ox7 = load.f32 %oc7 [align(4)]
+    %od7 = fminnum %wm5, %ox7
+    %oa8 = add %i1, 1
+    %ob8 = and %oa8, 63
+    %oc8 = ptrindex.i64 %a, %ob8
+    %ol8 = load.i64 %oc8 [align(8)]
+    %om8 = mul %ws5, 1000003
+    %os8 = xor %om8, %ol8
+    %oa9 = add %i1, 2
+    %ob9 = and %oa9, 63
+    %oc9 = ptrindex.i64 %a, %ob9
+    %ol9 = load.i64 %oc9 [align(8)]
+    %om9 = mul %os8, 1000003
+    %os9 = xor %om9, %ol9
+    %in1 = add %i1, -1
+    jump lh1(%in1, %os9, %od7)
+lx1:
+    store %d, %lm1 [align(4)]
+    ret %ls1
+}
+func @tl_31(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.ne %i1, %n
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oq2 = ptrindex.i64 %d, %oa2
+    store %oq2, %ls1 [align(8)]
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f64 %a, %oa3
+    %ox3 = load.f64 %oc3 [align(8)]
+    %od3 = fmin %lm1, %ox3
+    jump lh4(0, %ls1, %od3)
+lh4(%i4: isize, %ls4: i64, %lm4: f64):
+    %lc4 = icmp.slt %i4, 7
+    branch %lc4, lb4, lx4
+lb4:
+    %oa5 = and %i4, 63
+    %oc5 = ptrindex.f64 %a, %oa5
+    %ox5 = load.f64 %oc5 [align(8)]
+    %od5 = fmin %lm4, %ox5
+    %oq5 = ptrindex.f64 %d, %oa5
+    store %oq5, %od5 [align(8)]
+    %bt6 = and %ls4, 7
+    %bc6 = icmp.eq %bt6, 0
+    branch %bc6, by6, bj6(%ls4, %od5)
+by6:
+    %oa7 = and %i4, 63
+    %oc7 = ptrindex.f64 %a, %oa7
+    %ox7 = load.f64 %oc7 [align(8)]
+    %od7 = fmaxnum %ox7, %od5
+    jump bj6(%ls4, %od7)
+bj6(%bs6: i64, %bm6: f64):
+    jump lh8(0, %bs6, %bm6)
+lh8(%i8: isize, %ls8: i64, %lm8: f64):
+    %lc8 = icmp.slt %i8, 0
+    branch %lc8, lb8, lx8
+lb8:
+    %oa9 = add %i8, 1
+    %ob9 = and %oa9, 63
+    %oc9 = ptrindex.i64 %a, %ob9
+    %ol9 = load.i64 %oc9 [align(8)]
+    %om9 = mul %ls8, 1000003
+    %os9 = xor %om9, %ol9
+    %in8 = add %i8, 1
+    jump lh8(%in8, %os9, %lm8)
+lx8:
+    %in4 = add %i4, 1
+    jump lh4(%in4, %ls8, %lm8)
+lx4:
+    %oa10 = and %i1, 63
+    %oq10 = ptrindex.i64 %d, %oa10
+    store %oq10, %ls4 [align(8)]
+    %in1 = add %i1, 1
+    jump lh1(%in1, %ls4, %lm4)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @tl_32(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.ne %i1, %n
+    branch %lc1, lb1, lx1(%ls1, %lm1)
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fmin %ox2, %lm1
+    %kt1 = and %ls1, 31
+    %kc1 = icmp.eq %kt1, 5
+    branch %kc1, lx1(%ls1, %od2), lk1
+lk1:
+    %in1 = add %i1, 1
+    jump lh1(%in1, %ls1, %od2)
+lx1(%xs1: i64, %xm1: f64):
+    store %d, %xm1 [align(8)]
+    ret %xs1
+}
+func @wl_33(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %x0
+    %v1 = load.i64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i64 %a, %x1
+    %v2 = load.i64 %p1 [align(8)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i64 %a, %x2
+    %v3 = load.i64 %p2 [align(8)]
+    %m4 = icmp.ule %v1, %v1
+    %v5 = select %m4, %v2, %v3
+    %v6 = xor %v5, %v5
+    %m7 = icmp.slt %v3, %v3
+    %v8 = select %m4, %v1, %v1
+    %m9 = icmp.sgt %v3, 0
+    %v10 = select %m9, %v3, %v3
+    %m11 = icmp.ugt %v6, %v5
+    %v12 = select %m9, %v3, %v3
+    %a1 = xor %acc, 0
+    %po = ptrindex.i64 %d, %i
+    store %po, %v12 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @wl_34(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f32 %a, %x0
+    %v1 = load.f32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f32 %a, %x1
+    %v2 = load.f32 %p1 [align(4)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.f32 %a, %x2
+    %v3 = load.f32 %p2 [align(4)]
+    %m4 = fcmp.olt %v3, %v1
+    %v5 = select %m4, %v3, %v3
+    %a1 = xor %acc, 0
+    %po = ptrindex.f32 %d, %i
+    store %po, %v5 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @tl_35(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.ne %i1, 7
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fmax %lm1, %ox2
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f64 %a, %oa3
+    %ox3 = load.f64 %oc3 [align(8)]
+    %od3 = fmax %ox3, %od2
+    %oa4 = and %i1, 63
+    %oc4 = ptrindex.f64 %a, %oa4
+    %ox4 = load.f64 %oc4 [align(8)]
+    %od4 = fmaxnum %od3, %od3
+    jump lh5(0, %ls1, %od4)
+lh5(%i5: isize, %ls5: i64, %lm5: f64):
+    %lc5 = icmp.slt %i5, 10
+    branch %lc5, lb5, lx5(%ls5, %lm5)
+lb5:
+    %oa6 = and %i5, 63
+    %oc6 = ptrindex.f64 %a, %oa6
+    %ox6 = load.f64 %oc6 [align(8)]
+    %od6 = fminnum %ox6, %lm5
+    jump lh7(7, %ls5, %od6)
+lh7(%i7: isize, %ls7: i64, %lm7: f64):
+    %lc7 = icmp.sge %i7, 1
+    branch %lc7, lb7, lx7(%ls7, %lm7)
+lb7:
+    %oa8 = add %i7, 1
+    %ob8 = and %oa8, 63
+    %oc8 = ptrindex.i64 %a, %ob8
+    %ol8 = load.i64 %oc8 [align(8)]
+    %om8 = mul %ls7, 1000003
+    %os8 = xor %om8, %ol8
+    %oa9 = and %i7, 63
+    %oc9 = ptrindex.f64 %a, %oa9
+    %ox9 = load.f64 %oc9 [align(8)]
+    %od9 = fmin %lm7, %ox9
+    %oq9 = ptrindex.f64 %d, %oa9
+    store %oq9, %od9 [align(8)]
+    %kt7 = and %os8, 31
+    %kc7 = icmp.eq %kt7, 5
+    branch %kc7, lx7(%os8, %od9), lk7
+lk7:
+    %in7 = sub %i7, 1
+    jump lh7(%in7, %os8, %od9)
+lx7(%xs7: i64, %xm7: f64):
+    %kt5 = and %xs7, 31
+    %kc5 = icmp.eq %kt5, 5
+    branch %kc5, lx5(%xs7, %xm7), lk5
+lk5:
+    %in5 = add %i5, 2
+    jump lh5(%in5, %xs7, %xm7)
+lx5(%xs5: i64, %xm5: f64):
+    %oa10 = add %i1, 0
+    %ob10 = and %oa10, 63
+    %oc10 = ptrindex.i64 %a, %ob10
+    %ol10 = load.i64 %oc10 [align(8)]
+    %om10 = mul %xs5, 1000003
+    %os10 = xor %om10, %ol10
+    %oa11 = and %i1, 63
+    %oc11 = ptrindex.f64 %a, %oa11
+    %ox11 = load.f64 %oc11 [align(8)]
+    %od11 = fmaxnum %ox11, %xm5
+    %oq11 = ptrindex.f64 %d, %oa11
+    store %oq11, %od11 [align(8)]
+    %oa12 = and %i1, 63
+    %oc12 = ptrindex.f64 %a, %oa12
+    %ox12 = load.f64 %oc12 [align(8)]
+    %od12 = fmax %od11, %ox12
+    %oq12 = ptrindex.f64 %d, %oa12
+    store %oq12, %od12 [align(8)]
+    %in1 = add %i1, 1
+    jump lh1(%in1, %os10, %od12)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @wl_36(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %m3 = icmp.uge %v1, %v2
+    %v4 = select %m3, %v2, %v1
+    %m5 = icmp.ugt %v2, %v4
+    %v6 = select %m3, %v1, %v1
+    %v7 = xor %v6, %v4
+    %m8 = icmp.ule %v6, %v6
+    %v9 = select %m5, %v6, %v4
+    %ac = icmp.slt %v9, %acc
+    %a1 = select %ac, %v9, %acc
+    %po = ptrindex.i32 %d, %i
+    store %po, %v9 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @tl_37(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(1, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sle %i1, %n
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fmax %lm1, %ox2
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f64 %a, %oa3
+    %ox3 = load.f64 %oc3 [align(8)]
+    %od3 = fmaxnum %ox3, %od2
+    %oa4 = and %i1, 63
+    %oq4 = ptrindex.i64 %d, %oa4
+    store %oq4, %ls1 [align(8)]
+    %wi5 = and %ls1, 255
+    jump wh5(%wi5, %ls1, %od3)
+wh5(%w5: i64, %ws5: i64, %wm5: f64):
+    %wc5 = icmp.ne %w5, 0
+    branch %wc5, wb5, wx5
+wb5:
+    %oa6 = add %i1, 1
+    %ob6 = and %oa6, 63
+    %oc6 = ptrindex.i64 %a, %ob6
+    %ol6 = load.i64 %oc6 [align(8)]
+    %om6 = mul %ws5, 1000003
+    %os6 = xor %om6, %ol6
+    %oa7 = and %i1, 63
+    %oc7 = ptrindex.f64 %a, %oa7
+    %ox7 = load.f64 %oc7 [align(8)]
+    %od7 = fmin %wm5, %ox7
+    %wn5 = lshr %w5, 1
+    jump wh5(%wn5, %os6, %od7)
+wx5:
+    %in1 = add %i1, 1
+    jump lh1(%in1, %ws5, %wm5)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @wl_38(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %m3 = icmp.ult %v1, 1
+    %v4 = select %m3, %v1, %v1
+    %v5 = sub %v4, %v1
+    %m6 = icmp.sge %v4, 5
+    %v7 = select %m6, %v1, %v1
+    %v8 = xor %v7, %v5
+    %m9 = icmp.sle %v4, 0
+    %v10 = select %m6, %v4, %v4
+    %m11 = icmp.ugt %v5, 100
+    %v12 = select %m9, %v5, %v2
+    %a1 = xor %acc, 0
+    %po = ptrindex.i32 %d, %i
+    store %po, %v12 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @tl_39(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(1, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oq2 = ptrindex.i64 %d, %oa2
+    store %oq2, %ls1 [align(8)]
+    %oa3 = add %i1, 3
+    %ob3 = and %oa3, 63
+    %oc3 = ptrindex.i64 %a, %ob3
+    %ol3 = load.i64 %oc3 [align(8)]
+    %om3 = mul %ls1, 1000003
+    %os3 = xor %om3, %ol3
+    %in1 = sub %i1, 1
+    jump lh1(%in1, %os3, %lm1)
+lx1:
+    jump lh4(%n, %ls1, %lm1)
+lh4(%i4: isize, %ls4: i64, %lm4: f64):
+    %lc4 = icmp.sge %i4, 1
+    branch %lc4, lb4, lx4
+lb4:
+    %oa5 = and %i4, 63
+    %oc5 = ptrindex.f64 %a, %oa5
+    %ox5 = load.f64 %oc5 [align(8)]
+    %od5 = fminnum %lm4, %ox5
+    %oq5 = ptrindex.f64 %d, %oa5
+    store %oq5, %od5 [align(8)]
+    %in4 = add %i4, -1
+    jump lh4(%in4, %ls4, %od5)
+lx4:
+    store %d, %lm4 [align(8)]
+    ret %ls4
+}
+func @wl_40(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %x0
+    %v1 = load.i64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i64 %a, %x1
+    %v2 = load.i64 %p1 [align(8)]
+    %m3 = icmp.ule %v1, %v2
+    %v4 = select %m3, %v2, %v2
+    %m5 = icmp.sgt %v2, 100
+    %v6 = select %m3, %v4, %v1
+    %m7 = icmp.ult %v2, 1
+    %v8 = select %m7, %v4, %v2
+    %m9 = icmp.ult %v2, %v8
+    %v10 = select %m7, %v4, %v2
+    %ac = icmp.sgt %v10, %acc
+    %a1 = select %ac, %v10, %acc
+    %po = ptrindex.i64 %d, %i
+    store %po, %v10 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @tl_41(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(%n, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.sge %i1, 1
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f32 %a, %oa2
+    %ox2 = load.f32 %oc2 [align(4)]
+    %od2 = fmax %ox2, %lm1
+    %oq2 = ptrindex.f32 %d, %oa2
+    store %oq2, %od2 [align(4)]
+    %in1 = sub %i1, 1
+    jump lh1(%in1, %ls1, %od2)
+lx1:
+    store %d, %lm1 [align(4)]
+    ret %ls1
+}
+func @wl_42(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f64 %a, %x0
+    %v1 = load.f64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f64 %a, %x1
+    %v2 = load.f64 %p1 [align(8)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.f64 %a, %x2
+    %v3 = load.f64 %p2 [align(8)]
+    %m4 = fcmp.une %v1, %v1
+    %v5 = select %m4, %v1, %v1
+    %m6 = fcmp.olt %v1, %v5
+    %v7 = select %m6, %v5, %v1
+    %a1 = xor %acc, 0
+    %po = ptrindex.f64 %d, %i
+    store %po, %v7 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @tl_43(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(%n, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sgt %i1, 0
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 2
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f64 %a, %oa3
+    %ox3 = load.f64 %oc3 [align(8)]
+    %od3 = fmin %lm1, %ox3
+    %in1 = add %i1, -2
+    jump lh1(%in1, %os2, %od3)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @tl_44(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(4, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sge %i1, 1
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = and %i1, 63
+    %oc2 = ptrindex.f64 %a, %oa2
+    %ox2 = load.f64 %oc2 [align(8)]
+    %od2 = fmin %ox2, %lm1
+    %oa3 = add %i1, 0
+    %ob3 = and %oa3, 63
+    %oc3 = ptrindex.i64 %a, %ob3
+    %ol3 = load.i64 %oc3 [align(8)]
+    %om3 = mul %ls1, 1000003
+    %os3 = xor %om3, %ol3
+    %oa4 = add %i1, 1
+    %ob4 = and %oa4, 63
+    %oc4 = ptrindex.i64 %a, %ob4
+    %ol4 = load.i64 %oc4 [align(8)]
+    %om4 = mul %os3, 1000003
+    %os4 = xor %om4, %ol4
+    jump lh5(0, %os4, %od2)
+lh5(%i5: isize, %ls5: i64, %lm5: f64):
+    %lc5 = icmp.ne %i5, %n
+    branch %lc5, lb5, lx5
+lb5:
+    %oa6 = add %i5, 3
+    %ob6 = and %oa6, 63
+    %oc6 = ptrindex.i64 %a, %ob6
+    %ol6 = load.i64 %oc6 [align(8)]
+    %om6 = mul %ls5, 1000003
+    %os6 = xor %om6, %ol6
+    %bt7 = and %os6, 1
+    %bc7 = icmp.eq %bt7, 0
+    branch %bc7, by7, bj7(%os6, %lm5)
+by7:
+    %oa8 = and %i5, 63
+    %oq8 = ptrindex.i64 %d, %oa8
+    store %oq8, %os6 [align(8)]
+    %oa9 = and %i5, 63
+    %oc9 = ptrindex.f64 %a, %oa9
+    %ox9 = load.f64 %oc9 [align(8)]
+    %od9 = fmin %lm5, %ox9
+    jump bj7(%os6, %od9)
+bj7(%bs7: i64, %bm7: f64):
+    %in5 = add %i5, 1
+    jump lh5(%in5, %bs7, %bm7)
+lx5:
+    %in1 = add %i1, -1
+    jump lh1(%in1, %ls5, %lm5)
+lx1:
+    jump lh10(0, %ls1, %lm1)
+lh10(%i10: isize, %ls10: i64, %lm10: f64):
+    %lc10 = icmp.slt %i10, %n
+    branch %lc10, lb10, lx10
+lb10:
+    %oa11 = add %i10, 3
+    %ob11 = and %oa11, 63
+    %oc11 = ptrindex.i64 %a, %ob11
+    %ol11 = load.i64 %oc11 [align(8)]
+    %om11 = mul %ls10, 1000003
+    %os11 = xor %om11, %ol11
+    jump lh12(0, %os11, %lm10)
+lh12(%i12: isize, %ls12: i64, %lm12: f64):
+    %lc12 = icmp.slt %i12, %n
+    branch %lc12, lb12, lx12
+lb12:
+    %oa13 = and %i12, 63
+    %oc13 = ptrindex.f64 %a, %oa13
+    %ox13 = load.f64 %oc13 [align(8)]
+    %od13 = fmin %ox13, %lm12
+    %wi14 = and %ls12, 255
+    jump wh14(%wi14, %ls12, %od13)
+wh14(%w14: i64, %ws14: i64, %wm14: f64):
+    %wc14 = icmp.ne %w14, 0
+    branch %wc14, wb14, wx14
+wb14:
+    %oa15 = and %i12, 63
+    %oc15 = ptrindex.f64 %a, %oa15
+    %ox15 = load.f64 %oc15 [align(8)]
+    %od15 = fminnum %ox15, %wm14
+    %oa16 = add %i12, 1
+    %ob16 = and %oa16, 63
+    %oc16 = ptrindex.i64 %a, %ob16
+    %ol16 = load.i64 %oc16 [align(8)]
+    %om16 = mul %ws14, 1000003
+    %os16 = xor %om16, %ol16
+    %oa17 = and %i12, 63
+    %oq17 = ptrindex.i64 %d, %oa17
+    store %oq17, %os16 [align(8)]
+    %wn14 = lshr %w14, 1
+    jump wh14(%wn14, %os16, %od15)
+wx14:
+    %in12 = add %i12, 3
+    jump lh12(%in12, %ws14, %wm14)
+lx12:
+    %oa18 = and %i10, 63
+    %oc18 = ptrindex.f64 %a, %oa18
+    %ox18 = load.f64 %oc18 [align(8)]
+    %od18 = fmin %lm12, %ox18
+    %oa19 = add %i10, 3
+    %ob19 = and %oa19, 63
+    %oc19 = ptrindex.i64 %a, %ob19
+    %ol19 = load.i64 %oc19 [align(8)]
+    %om19 = mul %ls12, 1000003
+    %os19 = xor %om19, %ol19
+    %oa20 = add %i10, 0
+    %ob20 = and %oa20, 63
+    %oc20 = ptrindex.i64 %a, %ob20
+    %ol20 = load.i64 %oc20 [align(8)]
+    %om20 = mul %os19, 1000003
+    %os20 = xor %om20, %ol20
+    jump lh21(7, %os20, %od18)
+lh21(%i21: isize, %ls21: i64, %lm21: f64):
+    %lc21 = icmp.sge %i21, 1
+    branch %lc21, lb21, lx21
+lb21:
+    %oa22 = add %i21, 2
+    %ob22 = and %oa22, 63
+    %oc22 = ptrindex.i64 %a, %ob22
+    %ol22 = load.i64 %oc22 [align(8)]
+    %om22 = mul %ls21, 1000003
+    %os22 = xor %om22, %ol22
+    %bt23 = and %os22, 1
+    %bc23 = icmp.eq %bt23, 0
+    branch %bc23, by23, bj23(%os22, %lm21)
+by23:
+    %oa24 = add %i21, 0
+    %ob24 = and %oa24, 63
+    %oc24 = ptrindex.i64 %a, %ob24
+    %ol24 = load.i64 %oc24 [align(8)]
+    %om24 = mul %os22, 1000003
+    %os24 = xor %om24, %ol24
+    jump bj23(%os24, %lm21)
+bj23(%bs23: i64, %bm23: f64):
+    %oa25 = add %i21, 2
+    %ob25 = and %oa25, 63
+    %oc25 = ptrindex.i64 %a, %ob25
+    %ol25 = load.i64 %oc25 [align(8)]
+    %om25 = mul %bs23, 1000003
+    %os25 = xor %om25, %ol25
+    %in21 = add %i21, -1
+    jump lh21(%in21, %os25, %bm23)
+lx21:
+    %oa26 = and %i10, 63
+    %oc26 = ptrindex.f64 %a, %oa26
+    %ox26 = load.f64 %oc26 [align(8)]
+    %od26 = fminnum %lm21, %ox26
+    %in10 = add %i10, 3
+    jump lh10(%in10, %ls21, %od26)
+lx10:
+    store %d, %lm10 [align(8)]
+    ret %ls10
+}
+func @tl_45(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f64 %a [align(8)]
+    jump lh1(1, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f64):
+    %lc1 = icmp.sle %i1, 4
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 0
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    %oa3 = and %i1, 63
+    %oc3 = ptrindex.f64 %a, %oa3
+    %ox3 = load.f64 %oc3 [align(8)]
+    %od3 = fminnum %ox3, %lm1
+    %bt4 = and %os2, 1
+    %bc4 = icmp.eq %bt4, 0
+    branch %bc4, by4, bj4(%os2, %od3)
+by4:
+    %oa5 = and %i1, 63
+    %oc5 = ptrindex.f64 %a, %oa5
+    %ox5 = load.f64 %oc5 [align(8)]
+    %od5 = fminnum %ox5, %od3
+    %oa6 = add %i1, 1
+    %ob6 = and %oa6, 63
+    %oc6 = ptrindex.i64 %a, %ob6
+    %ol6 = load.i64 %oc6 [align(8)]
+    %om6 = mul %os2, 1000003
+    %os6 = xor %om6, %ol6
+    jump bj4(%os6, %od5)
+bj4(%bs4: i64, %bm4: f64):
+    %oa7 = and %i1, 63
+    %oc7 = ptrindex.f64 %a, %oa7
+    %ox7 = load.f64 %oc7 [align(8)]
+    %od7 = fmaxnum %bm4, %bm4
+    %in1 = add %i1, 1
+    jump lh1(%in1, %bs4, %od7)
+lx1:
+    store %d, %lm1 [align(8)]
+    ret %ls1
+}
+func @tl_46(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %s0 = load.i64 %a [align(8)]
+    %m0 = load.f32 %a [align(4)]
+    jump lh1(0, %s0, %m0)
+lh1(%i1: isize, %ls1: i64, %lm1: f32):
+    %lc1 = icmp.ne %i1, %n
+    branch %lc1, lb1, lx1
+lb1:
+    %oa2 = add %i1, 0
+    %ob2 = and %oa2, 63
+    %oc2 = ptrindex.i64 %a, %ob2
+    %ol2 = load.i64 %oc2 [align(8)]
+    %om2 = mul %ls1, 1000003
+    %os2 = xor %om2, %ol2
+    jump lh3(1, %os2, %lm1)
+lh3(%i3: isize, %ls3: i64, %lm3: f32):
+    %lc3 = icmp.sle %i3, 7
+    branch %lc3, lb3, lx3
+lb3:
+    %oa4 = and %i3, 63
+    %oc4 = ptrindex.f32 %a, %oa4
+    %ox4 = load.f32 %oc4 [align(4)]
+    %od4 = fmin %ox4, %lm3
+    %oa5 = and %i3, 63
+    %oc5 = ptrindex.f32 %a, %oa5
+    %ox5 = load.f32 %oc5 [align(4)]
+    %od5 = fmax %od4, %ox5
+    %oa6 = add %i3, 1
+    %ob6 = and %oa6, 63
+    %oc6 = ptrindex.i64 %a, %ob6
+    %ol6 = load.i64 %oc6 [align(8)]
+    %om6 = mul %ls3, 1000003
+    %os6 = xor %om6, %ol6
+    %wi7 = and %os6, 255
+    jump wh7(%wi7, %os6, %od5)
+wh7(%w7: i64, %ws7: i64, %wm7: f32):
+    %wc7 = icmp.ne %w7, 0
+    branch %wc7, wb7, wx7
+wb7:
+    %oa8 = and %i3, 63
+    %oc8 = ptrindex.f32 %a, %oa8
+    %ox8 = load.f32 %oc8 [align(4)]
+    %od8 = fmaxnum %wm7, %ox8
+    %wn7 = lshr %w7, 1
+    jump wh7(%wn7, %ws7, %od8)
+wx7:
+    %in3 = add %i3, 2
+    jump lh3(%in3, %ws7, %wm7)
+lx3:
+    %in1 = add %i1, 1
+    jump lh1(%in1, %ls3, %lm3)
+lx1:
+    store %d, %lm1 [align(4)]
+    ret %ls1
+}
+func @wl_47(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f64 %a, %x0
+    %v1 = load.f64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f64 %a, %x1
+    %v2 = load.f64 %p1 [align(8)]
+    %m3 = fcmp.ole %v2, %v1
+    %v4 = select %m3, %v2, %v1
+    %a1 = xor %acc, 0
+    %po = ptrindex.f64 %d, %i
+    store %po, %v4 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}

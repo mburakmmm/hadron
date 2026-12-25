@@ -25,6 +25,7 @@ const pair_fold = @import("../../target/pair_fold.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const features_mod = @import("../../target/features.zig");
 const mir = @import("../../mir/mir.zig");
+const jump_thread = @import("../../mir/jump_thread.zig");
 const switch_lower = @import("../../mir/switch_lower.zig");
 const RegInfo = @import("../../mir/reginfo.zig").RegInfo;
 const abi = @import("abi.zig");
@@ -100,7 +101,7 @@ pub const X86Op = enum(u16) {
     fbin,
     /// [early_clobber_def dst, use a, early_clobber_def t(gpr64), early_clobber_def tx(fp), imm FUnaryKind, imm is64]
     funary,
-    /// [early_clobber_def dst, use a, use b, early_clobber_def g1, early_clobber_def g2, imm FMinMaxKind, imm is64]
+    /// [def dst, use a, use b, early_clobber_def g, imm FMinMaxKind, imm is64]
     fminmax,
     /// [def dst, use a, imm SSE4.1 rounding immediate, imm is64]
     fround,
@@ -130,7 +131,8 @@ pub const X86Op = enum(u16) {
     vmul64,
     /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2, early_clobber_def g(gpr64)]: i8 lanes
     vmul8,
-    /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2]: i32 lanes without SSE4.1
+    /// [early_clobber_def dst, use a, use b, early_clobber_def t1, t2]: i32 lanes without SSE4.1; without
+    /// `t2`, all lanes of `b` are equal
     vmul32,
     /// [early_clobber_def dst, use a, use b, early_clobber_def t1, early_clobber_def t2,
     ///  early_clobber_def t3, imm signed, imm sub, imm lane bytes (4 or 8)]: saturating add/subtract
@@ -1700,10 +1702,9 @@ pub fn selectFunction(
                     const a = try ctx.fpOperand(blk, ops[0], is64);
                     const b = try ctx.fpOperand(blk, ops[1], is64);
                     const g1 = try mf.newVReg(.gpr64);
-                    const g2 = try mf.newVReg(.gpr64);
                     var mi = targetInst(.fminmax);
                     mi.clobbers_flags = true;
-                    _ = try mf.appendInst(blk, mi, &.{ ecDef(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(b, rc), ecDef(g1, .gpr64), ecDef(g2, .gpr64), imm(@backingInt(kind)), imm(@intFromBool(is64)) });
+                    _ = try mf.appendInst(blk, mi, &.{ def(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(b, rc), ecDef(g1, .gpr64), imm(@backingInt(kind)), imm(@intFromBool(is64)) });
                 },
                 .ffloor, .fceil, .ftrunc, .froundeven => {
                     const rc = mf.vregs.items[val_to_vreg[results[0].toIndex().?].toIndex().?];
@@ -2218,6 +2219,7 @@ pub fn selectFunction(
                 .jump => {
                     try ctx.edgeArgs(blk, extra.jump, &edge_a);
                     const dst = block_map[extra.jump.target.toIndex().?];
+                    if (jump_thread.isCounted(func, extra.jump)) mf.blocks.items[dst.toIndex().?].counted_loop = true;
                     _ = try mf.appendInst(blk, .{ .op = .jump, .is_terminator = true }, &.{
                         .{ .kind = .{ .block = dst }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
                     });
@@ -2557,6 +2559,11 @@ fn selectVectorOrGap(
                 },
                 4 => {
                     const t1 = try mf.newVReg(.vec128);
+                    const splat_a = addr_fold.isSplat(ctx.func, ops[0]);
+                    if (splat_a or addr_fold.isSplat(ctx.func, ops[1])) {
+                        _ = try mf.appendInst(blk, targetInst(.vmul32), &.{ ecDef(dst, .vec128), use(if (splat_a) b else a, .vec128), use(if (splat_a) a else b, .vec128), ecDef(t1, .vec128) });
+                        return true;
+                    }
                     const t2 = try mf.newVReg(.vec128);
                     _ = try mf.appendInst(blk, targetInst(.vmul32), &.{ ecDef(dst, .vec128), use(a, .vec128), use(b, .vec128), ecDef(t1, .vec128), ecDef(t2, .vec128) });
                 },

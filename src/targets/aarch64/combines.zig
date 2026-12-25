@@ -200,7 +200,7 @@ pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflo
     combined += try fuseVecMinMax(mfunc, def_counts, use_counts);
     combined += try cseSameBlockDiv(mfunc);
     combined += try fuseAddImmChain(mfunc, def_counts, use_counts);
-    combined += try mir_dce.removeDeadConstDefs(allocator, mfunc, @backingInt(selector.AArch64Op.shift_imm));
+    combined += try mir_dce.removeDeadConstDefs(allocator, mfunc, &.{@backingInt(selector.AArch64Op.shift_imm)});
     return combined;
 }
 

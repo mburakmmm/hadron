@@ -144,6 +144,12 @@ const xcheck = @import("xcheck.zig");
 const profile_mod = @import("../core/profile.zig");
 const code_align = @import("../target/code_align.zig");
 
+/// P6.S3: at O2 and O3 the loops worth it were rotated before (P6.R4); moving the tests of the others
+/// changed no geomean there and slowed `stencil` by 3 % on Windows.
+fn testsLast(opt_level: u8) bool {
+    return opt_level != 2 and opt_level != 3;
+}
+
 pub const AotOptions = struct {
     opt_level: u8 = 0,
     /// Forces the x86-64 per-value stack-slot backend (measurement/differential baseline only).
@@ -512,7 +518,7 @@ pub fn compileModuleToImageWithOptions(
             if (opts.opt_level >= 1) {
                 const m_pp = profile_mod.begin(opts.profile);
                 _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-                _ = try jump_thread.run(allocator, &mf);
+                _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level));
                 // ip0 (x16) and ip1 may be needed by the epilogue, x30 is restored by it.
                 _ = try tail_call.run(allocator, &mf, a64_abi.caller_saved_gpr_mask & ~@as(u32, 7 << 16 | 1 << 30));
                 m_pp.end(.mir_combine);
@@ -688,7 +694,7 @@ fn compileX86Mir(
     if (opts.opt_level >= 1) {
         const m_comb = profile_mod.begin(opts.profile);
         _ = try x64_vec_combines.run(allocator, &mf, features);
-        _ = try mir_dce.removeDeadConstDefs(allocator, &mf, null);
+        _ = try mir_dce.removeDeadConstDefs(allocator, &mf, &.{ @backingInt(x64_isel.X86Op.vsplat), @backingInt(x64_isel.X86Op.ysplat) });
         if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf);
         m_comb.end(.mir_combine);
     }
@@ -706,7 +712,7 @@ fn compileX86Mir(
     if (opts.opt_level >= 1) {
         const m_pp = profile_mod.begin(opts.profile);
         _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-        _ = try jump_thread.run(allocator, &mf);
+        _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level));
         _ = try tail_call.run(allocator, &mf, ri.caller_saved_gpr);
         m_pp.end(.mir_combine);
     }
@@ -3404,6 +3410,11 @@ test "M05P/P3.7 code alignment: x86-64 functions and loop back-edge targets on 6
         var cold: std.AutoHashMapUnmanaged(u64, u64) = .empty;
         defer cold.deinit(alloc);
         var cond_target: ?u64 = null;
+        // The same for `fmin`/`fmax` (P6.S3): a forward je to the rare cases, which jump back behind
+        // the move and the MINSS that follow it, at most 24 bytes after its start.
+        const Rare = struct { from: u64, to: u64 };
+        var rare: std.ArrayList(Rare) = .empty;
+        defer rare.deinit(alloc);
         var last_call: u64 = 0;
         // P6.R4: true while a block entered by jumps only (behind jmp/ret) has nothing but moves: the
         // copies of a split forward edge, whose jump back to the exit block is no loop.
@@ -3431,6 +3442,11 @@ test "M05P/P3.7 code alignment: x86-64 functions and loop back-edge targets on 6
                 const e = std.mem.indexOfScalar(u8, insn, ' ') orelse insn.len;
                 cond_target = try std.fmt.parseInt(u64, insn[std.mem.indexOfScalar(u8, insn, '\t').? + 3 .. e], 16);
             }
+            if (std.mem.startsWith(u8, insn, "je\t0x")) {
+                const e = std.mem.indexOfScalar(u8, insn, ' ') orelse insn.len;
+                const to = try std.fmt.parseInt(u64, insn[5..e], 16);
+                if (to > here) try rare.append(alloc, .{ .from = here, .to = to });
+            }
             // Back edges. Rotated loops (P6.R4, x86-64 at O2/O3) end in the loop test, nearly always
             // `jl`; the other levels jump back unconditionally ("jmp 0x... <f+0x..>" / "b 0x...").
             // Emitter-internal loops (bit reversal, cmpxchg retry, stack probes) use `jne`. At O2/O3 a
@@ -3443,6 +3459,10 @@ test "M05P/P3.7 code alignment: x86-64 functions and loop back-edge targets on 6
             const target = try std.fmt.parseInt(u64, insn[sp + 3 .. end], 16);
             if (target >= here or split_copies) continue;
             if (cold.get(target)) |start| if (start < here and here - start < 80) continue;
+            const from_rare = for (rare.items) |q| {
+                if (q.to < here and here - q.to < 80 and target > q.from and target - q.from <= 24) break true;
+            } else false;
+            if (from_rare) continue;
             if (c.aligned and last_call >= target) continue; // P6.R3: loops with calls are not padded
             back_edges += 1;
             if (c.aligned) try std.testing.expectEqual(@as(u64, 0), target % 64);
@@ -4251,7 +4271,7 @@ test "P6.R3 sibling calls: jumps on all targets at O1, calls where the frame or 
             };
             defer mf.deinit();
             _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-            _ = try jump_thread.run(alloc, &mf);
+            _ = try jump_thread.run(alloc, &mf, false);
             const n = try tail_call.run(alloc, &mf, if (t.arch == .aarch64) a64_abi.caller_saved_gpr_mask else regs.caller_saved_gpr);
             var calls: u32 = 0;
             for (mf.block_order.items) |b| for (mf.blocks.items[b.toIndex().?].insts.items) |iid| {
@@ -4299,7 +4319,7 @@ test "P6.R3 early returns: the prologue moves behind them unless they need the f
             };
             defer mf.deinit();
             _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-            _ = try jump_thread.run(alloc, &mf);
+            _ = try jump_thread.run(alloc, &mf, false);
             const stack_op: u16 = if (t.arch == .aarch64) @intCast(@backingInt(selector.AArch64Op.load_in_stack)) else @intCast(@backingInt(x64_isel.X86Op.load_in_stack));
             const early = try shrink_wrap.check(alloc, &mf, regs.callee_gpr, regs.callee_fp, stack_op);
             errdefer std.debug.print("{s} {t} {t} O{d}\n", .{ name, t.arch, t.abi, level });

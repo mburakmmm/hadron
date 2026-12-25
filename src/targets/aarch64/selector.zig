@@ -13,6 +13,7 @@ const pair_fold = @import("../../target/pair_fold.zig");
 const features_mod = @import("../../target/features.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const mir = @import("../../mir/mir.zig");
+const jump_thread = @import("../../mir/jump_thread.zig");
 const switch_lower = @import("../../mir/switch_lower.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
@@ -3416,6 +3417,7 @@ pub fn selectFunction(
                 .jump => {
                     const edge = extra.jump;
                     const dst_mblk = block_map[edge.target.toIndex().?];
+                    if (jump_thread.isCounted(func, edge)) mfunc.blocks.items[dst_mblk.toIndex().?].counted_loop = true;
                     const dst_hir_blk = &func.blocks.items[edge.target.toIndex().?];
                     const edge_ops = edge.args.slice(module_mod.Operand, func.edge_arg_pool.items);
 

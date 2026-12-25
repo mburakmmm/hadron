@@ -92,9 +92,11 @@ pub const LevelPolicy = struct {
     /// M05P/P6.R3: inline the partner of a mutually tail-recursive pair so that both become loops.
     mutual_recursion: bool = false,
     /// M05P/P6.R4: loops of at most this many instructions get their test at the bottom (0 = none).
-    /// It copies the test, so not at the size levels. Not at O1 either: +1.5 % run time for +8 %
+    /// It copies the test, so not at the size levels, which only move tests with a known first answer
+    /// (`rotate_moves`, P6.S3). Not at O1 either: +1.5 % run time for +8 %
     /// compile time (P6.R4).
     rotate_max_insts: u32 = 0,
+    rotate_moves: bool = false,
 
     pub fn forLevel(level: OptLevel) LevelPolicy {
         return switch (level) {
@@ -167,6 +169,7 @@ pub const LevelPolicy = struct {
                 .full_unroll_insts = 256,
             },
             .os => .{
+                .rotate_moves = true,
                 .o1_rounds = 2,
                 .budget_level = 2,
                 .enable_inline = true,
@@ -186,6 +189,7 @@ pub const LevelPolicy = struct {
                 .max_loop_body_insts = 0,
             },
             .oz => .{
+                .rotate_moves = true,
                 .o1_rounds = 3,
                 .budget_level = 3,
                 .enable_inline = true,
@@ -481,6 +485,19 @@ pub fn runProfiled(
         if (lsr_changed) metrics.any_changed = true;
     }
 
+    if (policy.rotate_moves) {
+        const m_rot = profile_mod.begin(profile);
+        for (0..mod.functions.items.len) |f_idx| {
+            if (mod.functions.items[f_idx].is_declaration) continue;
+            var rb = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+            defer metrics.total_rewrites += rb.rewrites;
+            if (try rotate_mod.run(allocator, mod, f_idx, target, .{ .max_loop_insts = 0, .max_latches = 1, .moves_only = true }, &rb, remarks) == 0) continue;
+            changed[f_idx] = true;
+            metrics.any_changed = true;
+            try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
+        }
+        m_rot.end(.opt_scalar);
+    }
     if (policy.rotate_max_insts > 0) {
         const m_rot = profile_mod.begin(profile);
         for (0..mod.functions.items.len) |f_idx| {

@@ -545,6 +545,14 @@ pub const X64Buffer = struct {
         for (0..4) |k| try self.emitByte(@truncate(raw >> @intCast(8 * k)));
     }
 
+    /// `inc dst` or `dec dst`: `add` or `sub` of 1 that keeps CF.
+    pub fn stepGpr(self: *X64Buffer, w: Width, dst: abi.Gpr, up: bool) !void {
+        const d = @backingInt(dst);
+        try self.emitRex(w == .w64, 0, 0, d, false);
+        try self.emitByte(0xff);
+        try self.emitModRmReg(if (up) 0 else 1, d);
+    }
+
     pub fn negGpr(self: *X64Buffer, w: Width, dst: abi.Gpr) !void {
         const d = @backingInt(dst);
         try self.emitRex(w == .w64, 0, 0, d, false);
@@ -2189,6 +2197,16 @@ test "256-bit packed word and byte operations match clang" {
     try xb.vpint256(0xd5, .xmm1, .xmm2, .xmm3); // vpmullw
     try xb.vpint256(0xf5, .xmm1, .xmm2, .xmm3); // vpmaddwd
     try std.testing.expectEqualSlices(u8, &.{ 0xc5, 0xed, 0xfc, 0xcb, 0xc5, 0xed, 0xf9, 0xcb, 0xc5, 0xed, 0xd5, 0xcb, 0xc5, 0xed, 0xf5, 0xcb }, xb.bytes.items);
+}
+
+test "P6.S3 steps of one by inc and dec match clang" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.stepGpr(.w64, .rax, true); // 48 ff c0
+    try xb.stepGpr(.w64, .r9, false); // 49 ff c9
+    try xb.stepGpr(.w32, .rdi, true); // ff c7
+    try xb.stepGpr(.w32, .r12, false); // 41 ff cc
+    try std.testing.expectEqualSlices(u8, &.{ 0x48, 0xff, 0xc0, 0x49, 0xff, 0xc9, 0xff, 0xc7, 0x41, 0xff, 0xcc }, xb.bytes.items);
 }
 
 test "imul with an immediate" {

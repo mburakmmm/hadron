@@ -178,6 +178,13 @@ pub fn splatIntConstOf(func: *const module_mod.Function, op: module_mod.Operand)
     return intConstOf(func, ops[0]);
 }
 
+/// Whether `op` is a vector made of one repeated lane.
+pub fn isSplat(func: *const module_mod.Function, op: module_mod.Operand) bool {
+    if (op != .value) return false;
+    const def = func.values.items[op.value.toIndex() orelse return false].def;
+    return def == .inst_result and opcodes.fromId(func.insts.items[def.inst_result.inst.toIndex().?].opcode) == .splat;
+}
+
 /// `c` modulo 2^bits (bits <= 64) as 2^amount + adjust with adjust 0, 1 or -1 (`x * c` is then
 /// `x << amount` plus or minus `x`); null for every other constant.
 pub fn shiftAddConst(c: i128, bits: u32) ?struct { amount: u8, adjust: i2 } {
