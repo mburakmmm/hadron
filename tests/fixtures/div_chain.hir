@@ -1,0 +1,1673 @@
+; P6.R5: chains of divisions and remainders by constants over values of known size (generated file).
+hir 0.1
+module @div_chain
+
+
+func @dc_0(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = ashr %x, 7
+    %v1 = add %v0, 946919
+    %v2 = srem %x, 3
+    %v3 = mul %v1, -7
+    %v4 = udiv %v1, 60
+    %v5 = mul 60, %v4
+    %v6 = sub %v1, %v5
+    %v7 = mul %v5, 1000003
+    %v8 = srem %v5, 5
+    %u9 = zext.i64 %v5
+    %m9 = mul %z, 1000003
+    %y9 = xor %m9, %u9
+    %u10 = zext.i64 %v6
+    %m10 = mul %y9, 1000003
+    %y10 = xor %m10, %u10
+    %u11 = zext.i64 %v7
+    %m11 = mul %y10, 1000003
+    %y11 = xor %m11, %u11
+    %u12 = zext.i64 %v8
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %u12
+    %i1 = add %i, 1
+    jump lp(%i1, %y12)
+done:
+    ret %z
+}
+func @dc_1(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = ashr %x, 1
+    %v1 = add %v0, 719468
+    %v2 = srem %v1, 100
+    %v3 = sdiv %v1, 97
+    %v4 = sdiv %v1, 36524
+    %v5 = mul %v4, 5
+    %v6 = sub %v1, %v5
+    %v7 = sdiv %v5, 153
+    %v8 = udiv %v5, 5
+    %v9 = sdiv %v6, 153
+    %v10 = sdiv %v7, 400
+    %v11 = sdiv %v8, 7
+    %v12 = mul %v11, 7
+    %v13 = sub %v8, %v12
+    %v14 = sdiv %v13, 1000
+    %v15 = srem %v14, 100
+    %v16 = udiv %v15, 1048576
+    %v17 = sdiv %v14, 4
+    %u18 = zext.i64 %v14
+    %m18 = mul %z, 1000003
+    %y18 = xor %m18, %u18
+    %u19 = zext.i64 %v15
+    %m19 = mul %y18, 1000003
+    %y19 = xor %m19, %u19
+    %u20 = zext.i64 %v16
+    %m20 = mul %y19, 1000003
+    %y20 = xor %m20, %u20
+    %u21 = zext.i64 %v17
+    %m21 = mul %y20, 1000003
+    %y21 = xor %m21, %u21
+    %i1 = add %i, 1
+    jump lp(%i1, %y21)
+done:
+    ret %z
+}
+func @dc_2(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483648
+    %v1 = add %v0, 1
+    %v2 = ashr %v1, 45
+    %g3 = icmp.sle %v2, 0
+    %v3 = select %g3, %v2, %x
+    %v4 = mul %v2, -7
+    %v5 = mul %v4, 365
+    %v6 = sub %v4, %x
+    %v7 = sdiv %v5, 100
+    %v8 = mul 100, %v7
+    %v9 = sub %v5, %v8
+    %v10 = sdiv %v9, -34359738368
+    %v11 = mul -34359738368, %v10
+    %v12 = sub %v9, %v11
+    %v13 = lshr %v10, 1
+    %m14 = mul %z, 1000003
+    %y14 = xor %m14, %v10
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %v11
+    %m16 = mul %y15, 1000003
+    %y16 = xor %m16, %v12
+    %m17 = mul %y16, 1000003
+    %y17 = xor %m17, %v13
+    %i1 = add %i, 1
+    jump lp(%i1, %y17)
+done:
+    ret %z
+}
+func @dc_3(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 200000
+    %g1 = icmp.sge %v0, 2
+    %v1 = select %g1, %v0, %v0
+    %v2 = sdiv %v0, 400
+    %v3 = mul %v2, 400
+    %v4 = sub %v0, %v3
+    %v5 = sdiv %v3, 1460
+    %v6 = mul %v5, 1000003
+    %v7 = add %v4, %v3
+    %v8 = srem %v7, 7
+    %v9 = srem %v8, 4
+    %v10 = udiv %v7, 3
+    %m11 = mul %z, 1000003
+    %y11 = xor %m11, %v7
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %i1 = add %i, 1
+    jump lp(%i1, %y14)
+done:
+    ret %z
+}
+func @dc_4(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483647
+    %v1 = udiv %v0, 36524
+    %v2 = udiv %v0, 33554432
+    %v3 = mul 33554432, %v2
+    %v4 = sub %v0, %v3
+    %v5 = mul %v3, 5
+    %v6 = udiv %v3, 2
+    %v7 = mul %v6, 2
+    %v8 = sub %v3, %v7
+    %v9 = srem %v6, 60
+    %m10 = mul %z, 1000003
+    %y10 = xor %m10, %v6
+    %m11 = mul %y10, 1000003
+    %y11 = xor %m11, %v7
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %i1 = add %i, 1
+    jump lp(%i1, %y13)
+done:
+    ret %z
+}
+func @dc_5(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = urem %x, 100
+    %v1 = add %v0, 719468
+    %v2 = sdiv %v1, 4
+    %v3 = mul 4, %v2
+    %v4 = sub %v1, %v3
+    %v5 = sdiv %v4, 153
+    %v6 = mul %v5, 5
+    %v7 = sub %v4, %v6
+    %v8 = ashr %v6, 17
+    %v9 = udiv %v8, 5
+    %v10 = mul %v8, 5
+    %u11 = zext.i64 %v7
+    %m11 = mul %z, 1000003
+    %y11 = xor %m11, %u11
+    %u12 = zext.i64 %v8
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %u12
+    %u13 = zext.i64 %v9
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %u13
+    %u14 = zext.i64 %v10
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %u14
+    %i1 = add %i, 1
+    jump lp(%i1, %y14)
+done:
+    ret %z
+}
+func @dc_6(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483648
+    %v1 = add %v0, -1073741824
+    %v2 = mul %v0, -7
+    %v3 = srem %v2, 5
+    %v4 = mul %v3, 365
+    %m5 = mul %z, 1000003
+    %y5 = xor %m5, %v1
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %v2
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %v3
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %v4
+    %i1 = add %i, 1
+    jump lp(%i1, %y8)
+done:
+    ret %z
+}
+func @dc_7(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = srem %x, 1884023548851676870
+    %v1 = add %v0, -1
+    %v2 = udiv %x, 60
+    %v3 = mul %v2, 5
+    %v4 = sub %x, %v3
+    %v5 = mul %v2, 365
+    %v6 = srem %v3, 400
+    %v7 = mul %v5, 5
+    %v8 = sdiv %v5, 7
+    %v9 = sdiv %v6, 3
+    %v10 = sdiv %v9, 67108864
+    %v11 = srem %v8, 1460
+    %m12 = mul %z, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %v11
+    %i1 = add %i, 1
+    jump lp(%i1, %y15)
+done:
+    ret %z
+}
+func @dc_8(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = srem %x, 200000
+    %v1 = add %v0, 1
+    %g2 = icmp.slt %v1, 10
+    %v2 = select %g2, %v1, %v1
+    %v3 = sub %v0, %v0
+    %v4 = sdiv %v1, 146097
+    %u5 = zext.i64 %v1
+    %m5 = mul %z, 1000003
+    %y5 = xor %m5, %u5
+    %u6 = zext.i64 %v2
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %u6
+    %u7 = zext.i64 %v3
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %u7
+    %u8 = zext.i64 %v4
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %u8
+    %i1 = add %i, 1
+    jump lp(%i1, %y8)
+done:
+    ret %z
+}
+func @dc_9(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483647
+    %v1 = sdiv %x, 1000
+    %v2 = mul %v1, 1000
+    %v3 = sub %x, %v2
+    %v4 = sdiv %v3, -1000
+    %v5 = sdiv %v3, 34359738368
+    %v6 = srem %v3, 3
+    %v7 = sdiv %v4, 3
+    %v8 = mul 3, %v7
+    %v9 = sub %v4, %v8
+    %m10 = mul %z, 1000003
+    %y10 = xor %m10, %v6
+    %m11 = mul %y10, 1000003
+    %y11 = xor %m11, %v7
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %i1 = add %i, 1
+    jump lp(%i1, %y13)
+done:
+    ret %z
+}
+func @dc_10(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483647
+    %v1 = add %v0, 140628
+    %v2 = sub %x, %x
+    %v3 = udiv %v2, 97
+    %v4 = udiv %v2, 36524
+    %v5 = sdiv %v2, 5
+    %v6 = mul %v5, 5
+    %v7 = sub %v2, %v6
+    %v8 = srem %v5, 1460
+    %v9 = sub %v8, %v7
+    %v10 = add %v9, %v8
+    %v11 = sdiv %v8, -3
+    %v12 = mul %v11, -3
+    %v13 = sub %v8, %v12
+    %m14 = mul %z, 1000003
+    %y14 = xor %m14, %v10
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %v11
+    %m16 = mul %y15, 1000003
+    %y16 = xor %m16, %v12
+    %m17 = mul %y16, 1000003
+    %y17 = xor %m17, %v13
+    %i1 = add %i, 1
+    jump lp(%i1, %y17)
+done:
+    ret %z
+}
+func @dc_11(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483647
+    %v1 = add %v0, -1073741824
+    %v2 = sdiv %v1, 7
+    %v3 = mul %v2, 7
+    %v4 = sub %v1, %v3
+    %v5 = sub %v3, %v3
+    %v6 = udiv %v3, 1220063
+    %v7 = srem %v6, -365
+    %v8 = sdiv %v5, -2
+    %v9 = mul %v8, -2
+    %v10 = sub %v5, %v9
+    %m11 = mul %z, 1000003
+    %y11 = xor %m11, %v7
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %i1 = add %i, 1
+    jump lp(%i1, %y14)
+done:
+    ret %z
+}
+func @dc_12(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = urem %x, 2147483647
+    %v1 = add %v0, 452152
+    %v2 = srem %v0, 100
+    %v3 = srem %v1, 1073741824
+    %v4 = sdiv %v2, 60
+    %v5 = udiv %v3, 4
+    %v6 = mul 4, %v5
+    %v7 = sub %v3, %v6
+    %v8 = sdiv %v5, 2
+    %v9 = mul %v8, 2
+    %v10 = sub %v5, %v9
+    %v11 = srem %v10, 5
+    %v12 = sdiv %v9, 1460
+    %v13 = mul 1460, %v12
+    %v14 = sub %v9, %v13
+    %v15 = urem %v13, 146097
+    %u16 = zext.i64 %v12
+    %m16 = mul %z, 1000003
+    %y16 = xor %m16, %u16
+    %u17 = zext.i64 %v13
+    %m17 = mul %y16, 1000003
+    %y17 = xor %m17, %u17
+    %u18 = zext.i64 %v14
+    %m18 = mul %y17, 1000003
+    %y18 = xor %m18, %u18
+    %u19 = zext.i64 %v15
+    %m19 = mul %y18, 1000003
+    %y19 = xor %m19, %u19
+    %i1 = add %i, 1
+    jump lp(%i1, %y19)
+done:
+    ret %z
+}
+func @dc_13(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 100
+    %v1 = sub %x, %v0
+    %v2 = sub %v1, %x
+    %v3 = srem %v2, 3
+    %v4 = srem %v3, 3
+    %v5 = udiv %v2, 10
+    %v6 = mul %v5, 10
+    %v7 = sub %v2, %v6
+    %v8 = sdiv %v7, 10
+    %v9 = mul 5, %v8
+    %v10 = sub %v7, %v9
+    %g11 = icmp.slt %v9, 2
+    %v11 = select %g11, %v9, %v6
+    %v12 = sdiv %v10, 4503599627370496
+    %m13 = mul %z, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %v11
+    %m16 = mul %y15, 1000003
+    %y16 = xor %m16, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %y16)
+done:
+    ret %z
+}
+func @dc_14(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = ashr %x, 56
+    %v1 = add %v0, 719468
+    %v2 = sdiv %v1, 100
+    %v3 = mul %v2, 100
+    %v4 = sub %v1, %v3
+    %v5 = ashr %v4, 53
+    %v6 = srem %v3, 146097
+    %v7 = sdiv %v4, 36524
+    %v8 = sdiv %v7, 153
+    %v9 = mul 153, %v8
+    %v10 = sub %v7, %v9
+    %m11 = mul %z, 1000003
+    %y11 = xor %m11, %v7
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %i1 = add %i, 1
+    jump lp(%i1, %y14)
+done:
+    ret %z
+}
+func @dc_15(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 200000
+    %v1 = add %v0, 888180
+    %v2 = sdiv %v1, 153
+    %v3 = sub %v1, %x
+    %g4 = icmp.sle %v3, 0
+    %v4 = select %g4, %v3, %v2
+    %m5 = mul %z, 1000003
+    %y5 = xor %m5, %v1
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %v2
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %v3
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %v4
+    %i1 = add %i, 1
+    jump lp(%i1, %y8)
+done:
+    ret %z
+}
+func @dc_16(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 100
+    %v1 = sub %v0, %v0
+    %v2 = sdiv %x, 5
+    %v3 = mul 5, %v2
+    %v4 = sub %x, %v3
+    %v5 = sdiv %v3, 146097
+    %v6 = sdiv %v4, 97
+    %v7 = sdiv %v6, 933902986176
+    %v8 = sub %v7, %v4
+    %v9 = srem %v8, 1024
+    %v10 = sdiv %v9, 4
+    %v11 = mul 4, %v10
+    %v12 = sub %v9, %v11
+    %v13 = urem %v12, 5
+    %v14 = udiv %v12, 6703275617
+    %g15 = icmp.sge %v13, 0
+    %v15 = select %g15, %v13, %v4
+    %v16 = sdiv %v14, 761
+    %m17 = mul %z, 1000003
+    %y17 = xor %m17, %v13
+    %m18 = mul %y17, 1000003
+    %y18 = xor %m18, %v14
+    %m19 = mul %y18, 1000003
+    %y19 = xor %m19, %v15
+    %m20 = mul %y19, 1000003
+    %y20 = xor %m20, %v16
+    %i1 = add %i, 1
+    jump lp(%i1, %y20)
+done:
+    ret %z
+}
+func @dc_17(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 200000
+    %v1 = sdiv %x, 1000
+    %v2 = sdiv %v1, 3
+    %v3 = lshr %v0, 32
+    %v4 = sub %v3, %v2
+    %v5 = srem %v3, 1000
+    %v6 = add %v4, %v3
+    %v7 = sdiv %v5, 97
+    %v8 = mul 5, %v7
+    %v9 = sub %v5, %v8
+    %v10 = sdiv %v9, 5
+    %v11 = mul %v10, 5
+    %v12 = sub %v9, %v11
+    %v13 = sdiv %v10, -153
+    %v14 = mul -153, %v13
+    %v15 = sub %v10, %v14
+    %v16 = srem %v14, -153
+    %v17 = srem %v15, 60
+    %v18 = udiv %v17, 10
+    %m19 = mul %z, 1000003
+    %y19 = xor %m19, %v15
+    %m20 = mul %y19, 1000003
+    %y20 = xor %m20, %v16
+    %m21 = mul %y20, 1000003
+    %y21 = xor %m21, %v17
+    %m22 = mul %y21, 1000003
+    %y22 = xor %m22, %v18
+    %i1 = add %i, 1
+    jump lp(%i1, %y22)
+done:
+    ret %z
+}
+func @dc_18(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = srem %x, 100
+    %v1 = add %v0, 1
+    %v2 = urem %v1, 4
+    %v3 = sub %v0, %v0
+    %v4 = add %v2, %v1
+    %v5 = sdiv %v4, 4
+    %v6 = sdiv %v5, 100
+    %v7 = mul %v6, 100
+    %v8 = sub %v5, %v7
+    %v9 = sdiv %v7, 7
+    %v10 = udiv %v7, 3
+    %v11 = mul 3, %v10
+    %v12 = sub %v7, %v11
+    %v13 = sdiv %v11, 524288
+    %v14 = mul %v13, 524288
+    %v15 = sub %v11, %v14
+    %v16 = sdiv %v13, 97
+    %v17 = add %v16, %v6
+    %v18 = sdiv %v16, 36524
+    %v19 = mul %v18, 5
+    %v20 = sub %v16, %v19
+    %g21 = icmp.sge %v18, 10
+    %v21 = select %g21, %v18, %v2
+    %m22 = mul %z, 1000003
+    %y22 = xor %m22, %v18
+    %m23 = mul %y22, 1000003
+    %y23 = xor %m23, %v19
+    %m24 = mul %y23, 1000003
+    %y24 = xor %m24, %v20
+    %m25 = mul %y24, 1000003
+    %y25 = xor %m25, %v21
+    %i1 = add %i, 1
+    jump lp(%i1, %y25)
+done:
+    ret %z
+}
+func @dc_19(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = srem %x, 2899413462513216179
+    %v1 = srem %x, -36524
+    %v2 = srem %v0, 146097
+    %v3 = sdiv %v2, 97
+    %v4 = sdiv %v3, 4
+    %v5 = add %v4, %v4
+    %v6 = sdiv %v4, -60
+    %v7 = mul %v5, 5
+    %v8 = srem %v5, 10
+    %v9 = sdiv %v6, 36524
+    %v10 = sdiv %v9, -4
+    %v11 = ashr %v9, 37
+    %v12 = srem %v10, 97
+    %m13 = mul %z, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %v11
+    %m16 = mul %y15, 1000003
+    %y16 = xor %m16, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %y16)
+done:
+    ret %z
+}
+func @dc_20(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483648
+    %v1 = add %v0, %v0
+    %v2 = sdiv %x, 146097
+    %v3 = mul 146097, %v2
+    %v4 = sub %x, %v3
+    %v5 = sdiv %v3, 100
+    %v6 = mul %v5, 100
+    %v7 = sub %v3, %v6
+    %v8 = add %v6, %v7
+    %v9 = udiv %v8, 4
+    %v10 = mul %v9, 5
+    %v11 = sub %v8, %v10
+    %v12 = srem %v11, -100
+    %v13 = srem %v11, 146097
+    %g14 = icmp.sle %v11, 10
+    %v14 = select %g14, %v11, %v1
+    %v15 = sdiv %v13, 2
+    %v16 = mul %v15, 2
+    %v17 = sub %v13, %v16
+    %v18 = sdiv %v16, 365
+    %v19 = sdiv %v16, 10
+    %v20 = urem %v18, 60
+    %m21 = mul %z, 1000003
+    %y21 = xor %m21, %v17
+    %m22 = mul %y21, 1000003
+    %y22 = xor %m22, %v18
+    %m23 = mul %y22, 1000003
+    %y23 = xor %m23, %v19
+    %m24 = mul %y23, 1000003
+    %y24 = xor %m24, %v20
+    %i1 = add %i, 1
+    jump lp(%i1, %y24)
+done:
+    ret %z
+}
+func @dc_21(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = srem %x, 2147483648
+    %v1 = add %v0, 719468
+    %v2 = sdiv %v0, 146097
+    %v3 = sdiv %v0, -131072
+    %v4 = mul -131072, %v3
+    %v5 = sub %v0, %v4
+    %v6 = udiv %v3, 81943862965
+    %v7 = mul 5, %v6
+    %v8 = sub %v3, %v7
+    %v9 = sdiv %v7, 1000
+    %v10 = sdiv %v7, 400
+    %v11 = mul %v9, 153
+    %v12 = add %v11, %v1
+    %v13 = sub %v11, %v7
+    %v14 = mul %v12, 2
+    %v15 = add %v12, %v9
+    %v16 = add %v15, %v7
+    %v17 = sdiv %v15, 1000
+    %m18 = mul %z, 1000003
+    %y18 = xor %m18, %v14
+    %m19 = mul %y18, 1000003
+    %y19 = xor %m19, %v15
+    %m20 = mul %y19, 1000003
+    %y20 = xor %m20, %v16
+    %m21 = mul %y20, 1000003
+    %y21 = xor %m21, %v17
+    %i1 = add %i, 1
+    jump lp(%i1, %y21)
+done:
+    ret %z
+}
+func @dc_22(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = ashr %x, 13
+    %v1 = add %v0, 719468
+    %v2 = sub %x, %v1
+    %v3 = mul %v0, -7
+    %g4 = icmp.sle %v3, 2
+    %v4 = select %g4, %v3, %v1
+    %v5 = srem %v3, 400
+    %v6 = sdiv %v5, -4
+    %v7 = udiv %v5, 3
+    %v8 = sub %v6, %v4
+    %v9 = udiv %v6, 2
+    %v10 = mul %v9, 5
+    %v11 = sub %v6, %v10
+    %m12 = mul %z, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %v11
+    %i1 = add %i, 1
+    jump lp(%i1, %y15)
+done:
+    ret %z
+}
+func @dc_23(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 221281243527033080
+    %v1 = add %v0, -1
+    %v2 = add %v0, %x
+    %v3 = add %v1, %v2
+    %v4 = mul %v2, 2
+    %m5 = mul %z, 1000003
+    %y5 = xor %m5, %v1
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %v2
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %v3
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %v4
+    %i1 = add %i, 1
+    jump lp(%i1, %y8)
+done:
+    ret %z
+}
+func @dc_24(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483647
+    %v1 = sdiv %x, 7
+    %v2 = mul 7, %v1
+    %v3 = sub %x, %v2
+    %v4 = srem %v1, 3987191
+    %g5 = icmp.sge %v2, -1
+    %v5 = select %g5, %v2, %x
+    %v6 = mul %v4, 2
+    %v7 = sdiv %v4, 3
+    %v8 = mul 3, %v7
+    %v9 = sub %v4, %v8
+    %m10 = mul %z, 1000003
+    %y10 = xor %m10, %v6
+    %m11 = mul %y10, 1000003
+    %y11 = xor %m11, %v7
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %i1 = add %i, 1
+    jump lp(%i1, %y13)
+done:
+    ret %z
+}
+func @dc_25(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483648
+    %v1 = add %v0, -1073741824
+    %v2 = sdiv %v0, 36524
+    %v3 = mul %v2, 36524
+    %v4 = sub %v0, %v3
+    %v5 = sdiv %v3, 60
+    %v6 = mul 5, %v5
+    %v7 = sub %v3, %v6
+    %v8 = add %v5, %v1
+    %v9 = sdiv %v6, 365
+    %v10 = sdiv %v8, 100
+    %m11 = mul %z, 1000003
+    %y11 = xor %m11, %v7
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %i1 = add %i, 1
+    jump lp(%i1, %y14)
+done:
+    ret %z
+}
+func @dc_26(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = srem %x, 2147483648
+    %v1 = add %v0, -40000
+    %v2 = ashr %x, 22
+    %v3 = add %v1, %v0
+    %v4 = sdiv %v1, 55469374527942
+    %v5 = mul %v4, 55469374527942
+    %v6 = sub %v1, %v5
+    %v7 = add %v5, %v4
+    %v8 = mul %v5, 153
+    %v9 = srem %v8, 400
+    %v10 = sdiv %v8, 1460
+    %v11 = sdiv %v8, 146097
+    %v12 = sub %v10, %v0
+    %v13 = mul %v11, 153
+    %v14 = ashr %v12, 24
+    %v15 = srem %v14, 5
+    %m16 = mul %z, 1000003
+    %y16 = xor %m16, %v12
+    %m17 = mul %y16, 1000003
+    %y17 = xor %m17, %v13
+    %m18 = mul %y17, 1000003
+    %y18 = xor %m18, %v14
+    %m19 = mul %y18, 1000003
+    %y19 = xor %m19, %v15
+    %i1 = add %i, 1
+    jump lp(%i1, %y19)
+done:
+    ret %z
+}
+func @dc_27(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = urem %x, 200000
+    %v1 = add %v0, -40000
+    %v2 = sdiv %x, 4096
+    %v3 = mul %v2, 4096
+    %v4 = sub %x, %v3
+    %v5 = ashr %v2, 2
+    %v6 = srem %v4, 60
+    %v7 = udiv %v4, 100
+    %v8 = add %v7, %v6
+    %v9 = srem %v6, 5
+    %v10 = sdiv %v9, 32
+    %v11 = add %v9, %v4
+    %u12 = zext.i64 %v8
+    %m12 = mul %z, 1000003
+    %y12 = xor %m12, %u12
+    %u13 = zext.i64 %v9
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %u13
+    %u14 = zext.i64 %v10
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %u14
+    %u15 = zext.i64 %v11
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %u15
+    %i1 = add %i, 1
+    jump lp(%i1, %y15)
+done:
+    ret %z
+}
+func @dc_28(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = ashr %x, 17
+    %v1 = add %v0, 719468
+    %v2 = udiv %v0, 1000
+    %v3 = sdiv %v0, 39421
+    %v4 = mul %v3, 39421
+    %v5 = sub %v0, %v4
+    %v6 = sdiv %v4, 1460
+    %u7 = zext.i64 %v3
+    %m7 = mul %z, 1000003
+    %y7 = xor %m7, %u7
+    %u8 = zext.i64 %v4
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %u8
+    %u9 = zext.i64 %v5
+    %m9 = mul %y8, 1000003
+    %y9 = xor %m9, %u9
+    %u10 = zext.i64 %v6
+    %m10 = mul %y9, 1000003
+    %y10 = xor %m10, %u10
+    %i1 = add %i, 1
+    jump lp(%i1, %y10)
+done:
+    ret %z
+}
+func @dc_29(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = add %x, 719468
+    %v1 = sdiv %v0, 400
+    %v2 = sdiv %v0, 17179869184
+    %v3 = add %v1, %v2
+    %v4 = sdiv %v3, 2
+    %v5 = mul %v4, 2
+    %v6 = sub %v3, %v5
+    %v7 = sub %v5, %v4
+    %v8 = sdiv %v5, 400
+    %v9 = mul %v7, 1000003
+    %v10 = sdiv %v7, 4
+    %v11 = mul %v10, 5
+    %v12 = sub %v7, %v11
+    %m13 = mul %z, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %v11
+    %m16 = mul %y15, 1000003
+    %y16 = xor %m16, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %y16)
+done:
+    ret %z
+}
+func @dc_30(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483648
+    %v1 = urem %x, 1460
+    %v2 = urem %x, 400
+    %v3 = mul %v2, 2
+    %m4 = mul %z, 1000003
+    %y4 = xor %m4, %v0
+    %m5 = mul %y4, 1000003
+    %y5 = xor %m5, %v1
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %v2
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %v3
+    %i1 = add %i, 1
+    jump lp(%i1, %y7)
+done:
+    ret %z
+}
+func @dc_31(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483647
+    %v1 = add %v0, 719468
+    %g2 = icmp.sle %v1, 2
+    %v2 = select %g2, %v1, %v1
+    %v3 = sdiv %v2, 2048
+    %v4 = sdiv %v2, 1000
+    %v5 = mul %v4, 1000
+    %v6 = sub %v2, %v5
+    %v7 = srem %v6, 4
+    %v8 = sdiv %v6, 10
+    %m9 = mul %z, 1000003
+    %y9 = xor %m9, %v5
+    %m10 = mul %y9, 1000003
+    %y10 = xor %m10, %v6
+    %m11 = mul %y10, 1000003
+    %y11 = xor %m11, %v7
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %v8
+    %i1 = add %i, 1
+    jump lp(%i1, %y12)
+done:
+    ret %z
+}
+func @dc_32(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = urem %x, 100
+    %v1 = sdiv %v0, 146097
+    %v2 = ashr %x, 26
+    %v3 = add %v0, %v0
+    %u4 = zext.i64 %v0
+    %m4 = mul %z, 1000003
+    %y4 = xor %m4, %u4
+    %u5 = zext.i64 %v1
+    %m5 = mul %y4, 1000003
+    %y5 = xor %m5, %u5
+    %u6 = zext.i64 %v2
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %u6
+    %u7 = zext.i64 %v3
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %u7
+    %i1 = add %i, 1
+    jump lp(%i1, %y7)
+done:
+    ret %z
+}
+func @dc_33(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = srem %x, 2147483647
+    %v1 = srem %x, 153
+    %v2 = sdiv %v1, 100
+    %v3 = udiv %v0, 4
+    %v4 = sdiv %v3, 100
+    %v5 = mul 100, %v4
+    %v6 = sub %v3, %v5
+    %v7 = sdiv %v6, 8388608
+    %v8 = mul %v7, 8388608
+    %v9 = sub %v6, %v8
+    %v10 = udiv %v7, 2
+    %v11 = ashr %v8, 43
+    %v12 = srem %v9, 288230376151711744
+    %m13 = mul %z, 1000003
+    %y13 = xor %m13, %v9
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %v10
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %v11
+    %m16 = mul %y15, 1000003
+    %y16 = xor %m16, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %y16)
+done:
+    ret %z
+}
+func @dc_34(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = srem %x, 2147483647
+    %v1 = sdiv %v0, -5
+    %v2 = mul 5, %v1
+    %v3 = sub %v0, %v2
+    %v4 = mul %v2, 1000003
+    %v5 = udiv %v3, 365
+    %v6 = mul %v5, 5
+    %v7 = sub %v3, %v6
+    %m8 = mul %z, 1000003
+    %y8 = xor %m8, %v4
+    %m9 = mul %y8, 1000003
+    %y9 = xor %m9, %v5
+    %m10 = mul %y9, 1000003
+    %y10 = xor %m10, %v6
+    %m11 = mul %y10, 1000003
+    %y11 = xor %m11, %v7
+    %i1 = add %i, 1
+    jump lp(%i1, %y11)
+done:
+    ret %z
+}
+func @dc_35(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = ashr %x, 62
+    %v1 = add %x, %x
+    %v2 = add %x, %v0
+    %v3 = sdiv %v1, 36524
+    %v4 = mul 5, %v3
+    %v5 = sub %v1, %v4
+    %v6 = sdiv %v3, 365
+    %v7 = sdiv %v6, 153
+    %v8 = mul 153, %v7
+    %v9 = sub %v6, %v8
+    %v10 = mul %v9, -1
+    %v11 = sdiv %v9, -400
+    %v12 = ashr %v9, 19
+    %g13 = icmp.sge %v11, 2
+    %v13 = select %g13, %v11, %v12
+    %v14 = sdiv %v11, 7
+    %v15 = ashr %v12, 47
+    %g16 = icmp.slt %v14, 2
+    %v16 = select %g16, %v14, %v3
+    %m17 = mul %z, 1000003
+    %y17 = xor %m17, %v13
+    %m18 = mul %y17, 1000003
+    %y18 = xor %m18, %v14
+    %m19 = mul %y18, 1000003
+    %y19 = xor %m19, %v15
+    %m20 = mul %y19, 1000003
+    %y20 = xor %m20, %v16
+    %i1 = add %i, 1
+    jump lp(%i1, %y20)
+done:
+    ret %z
+}
+func @dc_36(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = ashr %x, 29
+    %v1 = mul %x, 2
+    %v2 = sdiv %v1, 146097
+    %v3 = ashr %v0, 35
+    %v4 = sdiv %v2, -2
+    %v5 = sdiv %v3, 2
+    %v6 = mul 5, %v5
+    %v7 = sub %v3, %v6
+    %v8 = srem %v6, 400
+    %v9 = sdiv %v8, 365
+    %v10 = mul %v9, 365
+    %v11 = sub %v8, %v10
+    %v12 = udiv %v10, 365
+    %v13 = mul 365, %v12
+    %v14 = sub %v10, %v13
+    %m15 = mul %z, 1000003
+    %y15 = xor %m15, %v11
+    %m16 = mul %y15, 1000003
+    %y16 = xor %m16, %v12
+    %m17 = mul %y16, 1000003
+    %y17 = xor %m17, %v13
+    %m18 = mul %y17, 1000003
+    %y18 = xor %m18, %v14
+    %i1 = add %i, 1
+    jump lp(%i1, %y18)
+done:
+    ret %z
+}
+func @dc_37(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = srem %x, 100
+    %v1 = add %v0, -1073741824
+    %g2 = icmp.slt %v0, -1
+    %v2 = select %g2, %v0, %v1
+    %v3 = srem %v0, 2
+    %v4 = udiv %v2, 3
+    %m5 = mul %z, 1000003
+    %y5 = xor %m5, %v1
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %v2
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %v3
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %v4
+    %i1 = add %i, 1
+    jump lp(%i1, %y8)
+done:
+    ret %z
+}
+func @dc_38(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 5840104058314017525
+    %v1 = add %v0, -40000
+    %v2 = udiv %v0, 60
+    %v3 = mul %v2, 365
+    %v4 = add %v2, %v1
+    %v5 = urem %v4, 4
+    %v6 = udiv %v5, 100
+    %v7 = lshr %v4, 27
+    %v8 = ashr %v5, 57
+    %v9 = sdiv %v7, 1460
+    %v10 = sdiv %v8, 365
+    %v11 = sdiv %v8, 3
+    %v12 = mul 3, %v11
+    %v13 = sub %v8, %v12
+    %v14 = udiv %v11, 16
+    %v15 = sdiv %v12, -1000
+    %m16 = mul %z, 1000003
+    %y16 = xor %m16, %v12
+    %m17 = mul %y16, 1000003
+    %y17 = xor %m17, %v13
+    %m18 = mul %y17, 1000003
+    %y18 = xor %m18, %v14
+    %m19 = mul %y18, 1000003
+    %y19 = xor %m19, %v15
+    %i1 = add %i, 1
+    jump lp(%i1, %y19)
+done:
+    ret %z
+}
+func @dc_39(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 4859916424823235570
+    %v1 = add %v0, 719468
+    %v2 = srem %x, 562949953421312
+    %v3 = lshr %v1, 12
+    %v4 = mul %v3, 5
+    %m5 = mul %z, 1000003
+    %y5 = xor %m5, %v1
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %v2
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %v3
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %v4
+    %i1 = add %i, 1
+    jump lp(%i1, %y8)
+done:
+    ret %z
+}
+func @dc_40(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = ashr %x, 2
+    %v1 = add %v0, 1
+    %v2 = srem %v1, 97
+    %v3 = mul %v2, 153
+    %v4 = sdiv %v2, 5
+    %v5 = sdiv %v2, 365
+    %v6 = mul 365, %v5
+    %v7 = sub %v2, %v6
+    %v8 = sub %v7, %v5
+    %v9 = sdiv %v8, 1460
+    %v10 = sdiv %v9, 1000
+    %v11 = mul 1000, %v10
+    %v12 = sub %v9, %v11
+    %v13 = mul %v12, 365
+    %v14 = sdiv %v12, -1000
+    %v15 = mul -1000, %v14
+    %v16 = sub %v12, %v15
+    %v17 = sdiv %v15, 60
+    %v18 = mul 60, %v17
+    %v19 = sub %v15, %v18
+    %v20 = sub %v19, %v0
+    %v21 = udiv %v20, 10
+    %u22 = zext.i64 %v18
+    %m22 = mul %z, 1000003
+    %y22 = xor %m22, %u22
+    %u23 = zext.i64 %v19
+    %m23 = mul %y22, 1000003
+    %y23 = xor %m23, %u23
+    %u24 = zext.i64 %v20
+    %m24 = mul %y23, 1000003
+    %y24 = xor %m24, %u24
+    %u25 = zext.i64 %v21
+    %m25 = mul %y24, 1000003
+    %y25 = xor %m25, %u25
+    %i1 = add %i, 1
+    jump lp(%i1, %y25)
+done:
+    ret %z
+}
+func @dc_41(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 7200254985529116554
+    %v1 = sdiv %v0, 146097
+    %v2 = mul 146097, %v1
+    %v3 = sub %v0, %v2
+    %v4 = sdiv %v3, 36524
+    %v5 = srem %v3, 10
+    %m6 = mul %z, 1000003
+    %y6 = xor %m6, %v2
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %v3
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %v4
+    %m9 = mul %y8, 1000003
+    %y9 = xor %m9, %v5
+    %i1 = add %i, 1
+    jump lp(%i1, %y9)
+done:
+    ret %z
+}
+func @dc_42(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %v0 = urem %x, 2147483647
+    %v1 = add %v0, -1073741824
+    %v2 = urem %v0, 97
+    %v3 = udiv %v0, 60
+    %v4 = sdiv %v2, 153
+    %v5 = mul 153, %v4
+    %v6 = sub %v2, %v5
+    %v7 = urem %v6, 365
+    %g8 = icmp.sge %v5, 2
+    %v8 = select %g8, %v5, %v6
+    %v9 = srem %v8, 36524
+    %g10 = icmp.slt %v7, 2
+    %v10 = select %g10, %v7, %v1
+    %v11 = sdiv %v9, 4
+    %u12 = zext.i64 %v8
+    %m12 = mul %z, 1000003
+    %y12 = xor %m12, %u12
+    %u13 = zext.i64 %v9
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %u13
+    %u14 = zext.i64 %v10
+    %m14 = mul %y13, 1000003
+    %y14 = xor %m14, %u14
+    %u15 = zext.i64 %v11
+    %m15 = mul %y14, 1000003
+    %y15 = xor %m15, %u15
+    %i1 = add %i, 1
+    jump lp(%i1, %y15)
+done:
+    ret %z
+}
+func @dc_43(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 408116869123630051
+    %v1 = urem %x, 100
+    %v2 = sdiv %x, 153
+    %v3 = sdiv %v0, -100
+    %v4 = srem %v2, 5
+    %v5 = urem %v4, 36524
+    %v6 = sdiv %v5, 100
+    %v7 = mul %v6, 100
+    %v8 = sub %v5, %v7
+    %v9 = sdiv %v7, 36524
+    %v10 = sub %v7, %v4
+    %v11 = sdiv %v8, -60
+    %v12 = mul -60, %v11
+    %v13 = sub %v8, %v12
+    %v14 = sdiv %v13, 400
+    %v15 = mul %v14, 400
+    %v16 = sub %v13, %v15
+    %v17 = sub %v14, %v3
+    %v18 = sdiv %v17, 97
+    %v19 = mul 97, %v18
+    %v20 = sub %v17, %v19
+    %m21 = mul %z, 1000003
+    %y21 = xor %m21, %v17
+    %m22 = mul %y21, 1000003
+    %y22 = xor %m22, %v18
+    %m23 = mul %y22, 1000003
+    %y23 = xor %m23, %v19
+    %m24 = mul %y23, 1000003
+    %y24 = xor %m24, %v20
+    %i1 = add %i, 1
+    jump lp(%i1, %y24)
+done:
+    ret %z
+}
+func @dc_44(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = srem %x, 200000
+    %v1 = add %v0, 1
+    %v2 = sdiv %v1, 97
+    %v3 = udiv %v0, 2
+    %g4 = icmp.sge %v3, 0
+    %v4 = select %g4, %v3, %v0
+    %v5 = add %v4, %x
+    %v6 = mul %v4, -7
+    %m7 = mul %z, 1000003
+    %y7 = xor %m7, %v3
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %v4
+    %m9 = mul %y8, 1000003
+    %y9 = xor %m9, %v5
+    %m10 = mul %y9, 1000003
+    %y10 = xor %m10, %v6
+    %i1 = add %i, 1
+    jump lp(%i1, %y10)
+done:
+    ret %z
+}
+func @dc_45(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483648
+    %v1 = sdiv %v0, 4294967296
+    %v2 = mul 4294967296, %v1
+    %v3 = sub %v0, %v2
+    %v4 = sdiv %v3, 10
+    %v5 = mul %v4, 10
+    %v6 = sub %v3, %v5
+    %v7 = sdiv %v5, 7
+    %v8 = mul 7, %v7
+    %v9 = sub %v5, %v8
+    %m10 = mul %z, 1000003
+    %y10 = xor %m10, %v6
+    %m11 = mul %y10, 1000003
+    %y11 = xor %m11, %v7
+    %m12 = mul %y11, 1000003
+    %y12 = xor %m12, %v8
+    %m13 = mul %y12, 1000003
+    %y13 = xor %m13, %v9
+    %i1 = add %i, 1
+    jump lp(%i1, %y13)
+done:
+    ret %z
+}
+func @dc_46(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 100
+    %v1 = add %v0, -1
+    %v2 = add %x, %x
+    %v3 = sdiv %v2, -60
+    %v4 = udiv %v3, 7
+    %m5 = mul %z, 1000003
+    %y5 = xor %m5, %v1
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %v2
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %v3
+    %m8 = mul %y7, 1000003
+    %y8 = xor %m8, %v4
+    %i1 = add %i, 1
+    jump lp(%i1, %y8)
+done:
+    ret %z
+}
+func @dc_47(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %v0 = urem %x, 2147483648
+    %g1 = icmp.sle %x, 2
+    %v1 = select %g1, %x, %v0
+    %v2 = sub %x, %v0
+    %v3 = udiv %v1, 10
+    %m4 = mul %z, 1000003
+    %y4 = xor %m4, %v0
+    %m5 = mul %y4, 1000003
+    %y5 = xor %m5, %v1
+    %m6 = mul %y5, 1000003
+    %y6 = xor %m6, %v2
+    %m7 = mul %y6, 1000003
+    %y7 = xor %m7, %v3
+    %i1 = add %i, 1
+    jump lp(%i1, %y7)
+done:
+    ret %z
+}

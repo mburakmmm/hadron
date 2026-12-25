@@ -1,0 +1,1494 @@
+; P6.R5: vector compares and selects of 128 and 256 bits, alone and in loops (generated file).
+hir 0.1
+module @vec_select
+
+func @wv_0(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 1
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<2, i64> %p0 [align(8)]
+    %o1 = add %n, 3
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<2, i64> %p1 [align(8)]
+    %o2 = add %n, 4
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<2, f64> %p2 [align(8)]
+    %g4 = const.i64 -100
+    %v5 = splat.vec<2, i64> %g4
+    %m6 = icmp.eq %v2, %v5
+    %v7 = vselect %m6, %v2, %v1
+    %v8 = vselect %m6, %v5, %v7
+    %v9 = vselect %m6, %v2, %v5
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v7 [align(8)]
+    %q1 = ptrindex.i64 %d, 2
+    store %q1, %v8 [align(8)]
+    %q2 = ptrindex.i64 %d, 4
+    store %q2, %v9 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_1(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 1
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<4, i32> %p0 [align(8)]
+    %o1 = add %n, 2
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<4, f32> %p1 [align(8)]
+    %o2 = add %n, 4
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<4, f32> %p2 [align(8)]
+    %o3 = add %n, 6
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<4, f32> %p3 [align(8)]
+    %o4 = add %n, 9
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<4, f32> %p4 [align(8)]
+    %g6 = const.i32 1
+    %v7 = splat.vec<4, i32> %g6
+    %m8 = fcmp.one %v4, %v5
+    %v9 = vselect %m8, %v2, %v5
+    jump b10
+b10:
+    jump b11
+b11:
+    %r12 = reduce.all %m8
+    %m13 = fcmp.ueq %v4, %v3
+    %v14 = vselect %m8, %v5, %v4
+    %m15 = fcmp.uno %v9, %v4
+    %m16 = fcmp.uge %v4, %v3
+    jump b17
+b17:
+    %m18 = fcmp.ule %v14, %v5
+    %v19 = or %v7, %v1
+    %v20 = vselect %m15, %v4, %v9
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v14 [align(8)]
+    %q1 = ptrindex.i64 %d, 2
+    store %q1, %v19 [align(8)]
+    %q2 = ptrindex.i64 %d, 4
+    store %q2, %v20 [align(8)]
+    %z0 = const.i64 0
+    %e0 = booltoint.i64 %r12
+    %z1 = add %z0, %e0
+    ret %z1
+}
+func @wv_2(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<16, i16> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<16, i16> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<16, i16> %p2 [align(8)]
+    %m4 = icmp.ugt %v3, %v1
+    %v5 = vselect %m4, %v2, %v1
+    %v6 = vselect %m4, %v3, %v2
+    %v7 = and %v6, %v2
+    %v8 = vselect %m4, %v1, %v3
+    %v9 = vselect %m4, %v3, %v1
+    %v10 = vselect %m4, %v7, %v8
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v8 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v9 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v10 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_3(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<32, i8> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<32, i8> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<32, i8> %p2 [align(8)]
+    %m4 = icmp.ult %v2, %v2
+    %m5 = icmp.slt %v1, %v2
+    %v6 = vselect %m5, %v3, %v1
+    %v7 = vselect %m4, %v2, %v3
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v3 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v6 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v7 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_4(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, f32> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, f32> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, i32> %p2 [align(8)]
+    %g4 = const.i32 -1
+    %v5 = splat.vec<8, i32> %g4
+    %m6 = fcmp.ugt %v2, %v2
+    %m7 = icmp.ule %v3, %v3
+    %m8 = fcmp.une %v2, %v2
+    %v9 = vselect %m6, %v3, %v3
+    %v10 = vselect %m6, %v2, %v2
+    %v11 = vselect %m6, %v2, %v2
+    %m12 = icmp.ugt %v9, %v5
+    %v13 = vselect %m8, %v2, %v2
+    %m14 = fcmp.uno %v2, %v1
+    %m15 = icmp.ne %v3, %v5
+    %m16 = fcmp.uge %v1, %v13
+    %m17 = icmp.ugt %v5, %v3
+    %v18 = vselect %m15, %v9, %v9
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v11 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v13 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v18 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_5(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %x0
+    %v1 = load.i64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i64 %a, %x1
+    %v2 = load.i64 %p1 [align(8)]
+    %m3 = icmp.sgt %v1, %v2
+    %v4 = select %m3, %v2, %v1
+    %v5 = add %v4, %v2
+    %m6 = icmp.sge %v5, %v2
+    %v7 = select %m6, %v5, %v5
+    %v8 = sub %v7, %v4
+    %a1 = xor %acc, 0
+    %po = ptrindex.i64 %d, %i
+    store %po, %v8 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @wv_6(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, f32> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, f32> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, f32> %p2 [align(8)]
+    %o3 = add %n, 12
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<8, i32> %p3 [align(8)]
+    %o4 = add %n, 16
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<8, f32> %p4 [align(8)]
+    %g6 = const.i32 0
+    %v7 = splat.vec<8, i32> %g6
+    %m8 = fcmp.one %v2, %v1
+    %v9 = vselect %m8, %v2, %v1
+    %v10 = vselect %m8, %v2, %v1
+    %m11 = icmp.sle %v4, %v4
+    %m12 = fcmp.une %v5, %v3
+    %v13 = vselect %m11, %v4, %v4
+    %m14 = icmp.sge %v13, %v13
+    %v15 = vselect %m11, %v10, %v2
+    %m16 = fcmp.uge %v15, %v9
+    %v17 = xor %v4, %v13
+    %m18 = fcmp.ule %v3, %v3
+    %v19 = sub %v13, %v13
+    %v20 = vselect %m14, %v19, %v7
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v17 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v19 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v20 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_7(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f64 %a, %x0
+    %v1 = load.f64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f64 %a, %x1
+    %v2 = load.f64 %p1 [align(8)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.f64 %a, %x2
+    %v3 = load.f64 %p2 [align(8)]
+    %m4 = fcmp.oeq %v3, %v1
+    %v5 = select %m4, %v1, %v3
+    %a1 = xor %acc, 0
+    %po = ptrindex.f64 %d, %i
+    store %po, %v5 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @wv_8(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, i32> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, f32> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, f32> %p2 [align(8)]
+    %o3 = add %n, 12
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<8, i32> %p3 [align(8)]
+    %g5 = const.i32 -100
+    %v6 = splat.vec<8, i32> %g5
+    %m7 = icmp.ugt %v6, %v4
+    %v8 = or %v4, %v6
+    %v9 = vselect %m7, %v6, %v4
+    %m10 = icmp.slt %v4, %v6
+    %v11 = vselect %m7, %v4, %v6
+    %v12 = vselect %m7, %v9, %v11
+    %v13 = vselect %m10, %v6, %v4
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v11 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v12 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v13 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_9(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<4, f64> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<4, i64> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<4, f64> %p2 [align(8)]
+    %o3 = add %n, 12
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<4, f64> %p3 [align(8)]
+    %m5 = fcmp.une %v1, %v3
+    %m6 = fcmp.oeq %v3, %v1
+    %v7 = vselect %m5, %v3, %v1
+    %m8 = fcmp.oeq %v7, %v1
+    %v9 = vselect %m8, %v7, %v1
+    %v10 = vselect %m5, %v9, %v7
+    %m11 = icmp.ult %v2, %v2
+    %v12 = vselect %m6, %v1, %v3
+    jump b13
+b13:
+    %v14 = vselect %m11, %v2, %v2
+    %v15 = vselect %m11, %v2, %v2
+    %m16 = fcmp.oeq %v10, %v10
+    %v17 = vselect %m11, %v2, %v2
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v14 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v15 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v17 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_10(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %x0
+    %v1 = load.i64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i64 %a, %x1
+    %v2 = load.i64 %p1 [align(8)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i64 %a, %x2
+    %v3 = load.i64 %p2 [align(8)]
+    %m4 = icmp.ugt %v3, %v3
+    %v5 = select %m4, %v1, %v1
+    %m6 = icmp.slt %v3, %v5
+    %v7 = select %m6, %v3, %v3
+    %v8 = sub %v7, %v3
+    %a1 = xor %acc, 0
+    %po = ptrindex.i64 %d, %i
+    store %po, %v8 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @wl_11(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f64 %a, %x0
+    %v1 = load.f64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f64 %a, %x1
+    %v2 = load.f64 %p1 [align(8)]
+    %m3 = fcmp.oeq %v2, %v2
+    %v4 = select %m3, %v2, %v1
+    %m5 = fcmp.olt %v2, %v4
+    %v6 = select %m5, %v1, %v4
+    %m7 = fcmp.ole %v4, %v1
+    %v8 = select %m5, %v4, %v4
+    %a1 = xor %acc, 0
+    %po = ptrindex.f64 %d, %i
+    store %po, %v8 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @wv_12(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<2, f64> %p0 [align(8)]
+    %o1 = add %n, 2
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<2, i64> %p1 [align(8)]
+    %o2 = add %n, 4
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<2, i64> %p2 [align(8)]
+    %g4 = const.i64 -100
+    %v5 = splat.vec<2, i64> %g4
+    %m6 = icmp.ugt %v2, %v3
+    %v7 = vselect %m6, %v2, %v3
+    %v8 = vselect %m6, %v7, %v5
+    %m9 = fcmp.ole %v1, %v1
+    %v10 = vselect %m6, %v3, %v2
+    %m11 = fcmp.ule %v1, %v1
+    %v12 = vselect %m11, %v1, %v1
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v8 [align(8)]
+    %q1 = ptrindex.i64 %d, 2
+    store %q1, %v10 [align(8)]
+    %q2 = ptrindex.i64 %d, 4
+    store %q2, %v12 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_13(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f64 %a, %x0
+    %v1 = load.f64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f64 %a, %x1
+    %v2 = load.f64 %p1 [align(8)]
+    %m3 = fcmp.ogt %v2, %v1
+    %v4 = select %m3, %v2, %v1
+    %a1 = xor %acc, 0
+    %po = ptrindex.f64 %d, %i
+    store %po, %v4 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @wv_14(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<16, i16> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<16, i16> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<16, i16> %p2 [align(8)]
+    %g4 = const.i16 1
+    %v5 = splat.vec<16, i16> %g4
+    %m6 = icmp.sle %v3, %v3
+    %v7 = vselect %m6, %v2, %v3
+    %m8 = icmp.ule %v1, %v1
+    %m9 = icmp.sge %v2, %v1
+    %m10 = icmp.sgt %v7, %v7
+    %v11 = vselect %m10, %v7, %v1
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v5 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v7 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v11 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_15(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i16 %a, %x0
+    %v1 = load.i16 %p0 [align(2)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i16 %a, %x1
+    %v2 = load.i16 %p1 [align(2)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i16 %a, %x2
+    %v3 = load.i16 %p2 [align(2)]
+    %m4 = icmp.sge %v3, %v1
+    %v5 = select %m4, %v1, %v1
+    %v6 = xor %v5, %v5
+    %m7 = icmp.slt %v2, %v6
+    %v8 = select %m4, %v3, %v1
+    %m9 = icmp.ule %v6, %v3
+    %v10 = select %m9, %v6, %v1
+    %a1 = add %acc, %v10
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wl_16(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i32 %a, %x2
+    %v3 = load.i32 %p2 [align(4)]
+    %m4 = icmp.ule %v3, %v3
+    %v5 = select %m4, %v3, %v3
+    %m6 = icmp.ne %v2, 5
+    %v7 = select %m6, %v1, %v2
+    %a1 = xor %acc, 0
+    %po = ptrindex.i32 %d, %i
+    store %po, %v7 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wl_17(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.f32 %a, %x0
+    %v1 = load.f32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.f32 %a, %x1
+    %v2 = load.f32 %p1 [align(4)]
+    %m3 = fcmp.ole %v2, %v2
+    %v4 = select %m3, %v2, %v2
+    %m5 = fcmp.ole %v2, %v4
+    %v6 = select %m3, %v2, %v2
+    %a1 = xor %acc, 0
+    %po = ptrindex.f32 %d, %i
+    store %po, %v6 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @wv_18(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 1
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<32, i8> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<32, i8> %p1 [align(8)]
+    %o2 = add %n, 9
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<32, i8> %p2 [align(8)]
+    %g4 = const.i8 0
+    %v5 = splat.vec<32, i8> %g4
+    %m6 = icmp.ne %v1, %v2
+    %m7 = icmp.ne %v5, %v2
+    %v8 = and %v1, %v5
+    %v9 = vselect %m6, %v1, %v2
+    %v10 = vselect %m6, %v3, %v2
+    %v11 = vselect %m7, %v5, %v2
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v9 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v10 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v11 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_19(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<16, i16> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<16, i16> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<16, i16> %p2 [align(8)]
+    %o3 = add %n, 12
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<16, i16> %p3 [align(8)]
+    %o4 = add %n, 17
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<16, i16> %p4 [align(8)]
+    %g6 = const.i16 -100
+    %v7 = splat.vec<16, i16> %g6
+    %m8 = icmp.sgt %v7, %v7
+    %v9 = vselect %m8, %v2, %v2
+    %m10 = icmp.sge %v5, %v7
+    %v11 = vselect %m10, %v7, %v5
+    %v12 = xor %v5, %v5
+    %v13 = xor %v9, %v5
+    %m14 = icmp.ult %v9, %v11
+    %v15 = sub %v12, %v12
+    jump b16
+b16:
+    %v17 = vselect %m8, %v11, %v13
+    %v18 = vselect %m14, %v12, %v15
+    %m19 = icmp.ne %v15, %v17
+    %v20 = vselect %m19, %v12, %v12
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v17 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v18 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v20 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_20(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<4, f64> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<4, f64> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<4, i64> %p2 [align(8)]
+    %o3 = add %n, 13
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<4, f64> %p3 [align(8)]
+    %o4 = add %n, 17
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<4, f64> %p4 [align(8)]
+    %m6 = icmp.ult %v3, %v3
+    %v7 = vselect %m6, %v5, %v1
+    %m8 = fcmp.ult %v7, %v5
+    jump b9
+b9:
+    %v10 = vselect %m8, %v5, %v7
+    %v11 = vselect %m8, %v7, %v5
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v7 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v10 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v11 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_21(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, i32> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, i32> %p1 [align(8)]
+    %o2 = add %n, 9
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, f32> %p2 [align(8)]
+    %m4 = icmp.ugt %v2, %v2
+    %m5 = icmp.uge %v1, %v2
+    %m6 = icmp.sge %v1, %v1
+    %v7 = vselect %m5, %v3, %v3
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v2 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v3 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v7 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_22(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, i32> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, f32> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, i32> %p2 [align(8)]
+    %o3 = add %n, 13
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<8, i32> %p3 [align(8)]
+    %g5 = const.i32 -1
+    %v6 = splat.vec<8, i32> %g5
+    %m7 = icmp.ult %v4, %v3
+    %v8 = vselect %m7, %v3, %v6
+    %m9 = icmp.slt %v1, %v8
+    jump b10
+b10:
+    %v11 = vselect %m7, %v2, %v2
+    %v12 = vselect %m9, %v8, %v1
+    %v13 = vselect %m7, %v3, %v4
+    %v14 = vselect %m7, %v6, %v12
+    %m15 = icmp.ugt %v12, %v6
+    %m16 = icmp.sge %v12, %v8
+    %v17 = vselect %m15, %v8, %v8
+    %v18 = vselect %m16, %v12, %v8
+    %v19 = vselect %m15, %v12, %v6
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v17 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v18 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v19 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_23(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %m3 = icmp.ugt %v1, %v1
+    %v4 = select %m3, %v1, %v1
+    %v5 = add %v4, %v2
+    %m6 = icmp.ule %v4, %v5
+    %v7 = select %m6, %v5, %v4
+    %m8 = icmp.ugt %v4, %v7
+    %v9 = select %m6, %v4, %v5
+    %v10 = sub %v9, %v5
+    %m11 = icmp.ult %v7, 0
+    %v12 = select %m11, %v4, %v7
+    %v13 = add %v12, %v4
+    %a1 = xor %acc, 0
+    %po = ptrindex.i32 %d, %i
+    store %po, %v13 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wl_24(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i16 %a, %x0
+    %v1 = load.i16 %p0 [align(2)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i16 %a, %x1
+    %v2 = load.i16 %p1 [align(2)]
+    %m3 = icmp.ult %v1, 0
+    %v4 = select %m3, %v2, %v1
+    %m5 = icmp.sgt %v1, 100
+    %v6 = select %m3, %v1, %v1
+    %v7 = sub %v6, %v4
+    %m8 = icmp.uge %v7, %v4
+    %v9 = select %m8, %v4, %v1
+    %m10 = icmp.ugt %v7, %v6
+    %v11 = select %m10, %v2, %v4
+    %a1 = add %acc, %v11
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wl_25(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %x0
+    %v1 = load.i64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i64 %a, %x1
+    %v2 = load.i64 %p1 [align(8)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i64 %a, %x2
+    %v3 = load.i64 %p2 [align(8)]
+    %m4 = icmp.ult %v1, 1
+    %v5 = select %m4, %v2, %v2
+    %m6 = icmp.ugt %v2, 0
+    %v7 = select %m6, %v2, %v3
+    %v8 = add %v7, %v5
+    %ac = icmp.ult %v8, %acc
+    %a1 = select %ac, %v8, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @wl_26(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i32 %a, %x2
+    %v3 = load.i32 %p2 [align(4)]
+    %m4 = icmp.ne %v3, %v3
+    %v5 = select %m4, %v3, %v3
+    %m6 = icmp.sge %v3, %v2
+    %v7 = select %m4, %v3, %v3
+    %v8 = sub %v7, %v3
+    %a1 = add %acc, %v8
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wl_27(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i16 %a, %x0
+    %v1 = load.i16 %p0 [align(2)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i16 %a, %x1
+    %v2 = load.i16 %p1 [align(2)]
+    %m3 = icmp.ugt %v2, %v1
+    %v4 = select %m3, %v2, %v1
+    %ac = icmp.ugt %v4, %acc
+    %a1 = select %ac, %v4, %acc
+    %po = ptrindex.i16 %d, %i
+    store %po, %v4 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wv_28(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, i32> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, i32> %p1 [align(8)]
+    %o2 = add %n, 9
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, f32> %p2 [align(8)]
+    %o3 = add %n, 13
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<8, f32> %p3 [align(8)]
+    %g5 = const.i32 127
+    %v6 = splat.vec<8, i32> %g5
+    %m7 = icmp.ule %v6, %v1
+    %v8 = vselect %m7, %v6, %v1
+    %v9 = vselect %m7, %v1, %v6
+    %m10 = fcmp.ult %v3, %v3
+    %v11 = add %v2, %v8
+    %v12 = vselect %m10, %v2, %v9
+    %m13 = icmp.ult %v9, %v8
+    %v14 = vselect %m10, %v8, %v9
+    %v15 = vselect %m7, %v1, %v6
+    %v16 = vselect %m7, %v6, %v1
+    %v17 = vselect %m7, %v6, %v1
+    %v18 = vselect %m10, %v3, %v4
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v16 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v17 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v18 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_29(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, i32> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, i32> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, i32> %p2 [align(8)]
+    %m4 = icmp.sle %v1, %v2
+    %v5 = vselect %m4, %v1, %v2
+    %v6 = vselect %m4, %v1, %v2
+    %m7 = icmp.sgt %v2, %v1
+    %m8 = icmp.sle %v1, %v5
+    %m9 = icmp.ult %v5, %v5
+    %v10 = and %v5, %v3
+    %v11 = vselect %m8, %v5, %v1
+    %v12 = vselect %m8, %v3, %v5
+    %v13 = vselect %m7, %v10, %v12
+    %m14 = icmp.eq %v12, %v6
+    %v15 = vselect %m8, %v1, %v5
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v12 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v13 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v15 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_30(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i32 %a, %x2
+    %v3 = load.i32 %p2 [align(4)]
+    %m4 = icmp.sle %v1, %v1
+    %v5 = select %m4, %v2, %v3
+    %m6 = icmp.eq %v3, 5
+    %v7 = select %m4, %v1, %v1
+    %m8 = icmp.slt %v7, 0
+    %v9 = select %m6, %v3, %v3
+    %m10 = icmp.sgt %v9, 100
+    %v11 = select %m10, %v9, %v9
+    %v12 = sub %v11, %v9
+    %a1 = add %acc, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wv_31(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<16, i16> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<16, i16> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<16, i16> %p2 [align(8)]
+    %o3 = add %n, 12
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<16, i16> %p3 [align(8)]
+    %o4 = add %n, 16
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<16, i16> %p4 [align(8)]
+    %m6 = icmp.ugt %v5, %v2
+    %m7 = icmp.ne %v5, %v5
+    %v8 = vselect %m7, %v1, %v2
+    %m9 = icmp.ule %v4, %v2
+    %m10 = icmp.sge %v3, %v8
+    %v11 = vselect %m10, %v8, %v3
+    %v12 = vselect %m7, %v11, %v11
+    %v13 = vselect %m10, %v8, %v3
+    %m14 = icmp.sgt %v12, %v13
+    %v15 = vselect %m10, %v8, %v3
+    %v16 = vselect %m14, %v12, %v13
+    %v17 = vselect %m9, %v15, %v15
+    %v18 = vselect %m14, %v12, %v13
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v16 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v17 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v18 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_32(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<4, f64> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<4, f64> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<4, f64> %p2 [align(8)]
+    %o3 = add %n, 12
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<4, f64> %p3 [align(8)]
+    %o4 = add %n, 16
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<4, i64> %p4 [align(8)]
+    %m6 = fcmp.oeq %v4, %v2
+    %m7 = icmp.ugt %v5, %v5
+    %m8 = icmp.uge %v5, %v5
+    %m9 = fcmp.ogt %v3, %v3
+    %m10 = fcmp.ugt %v3, %v1
+    %m11 = icmp.ugt %v5, %v5
+    %v12 = vselect %m10, %v3, %v1
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v4 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v5 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v12 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_33(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<4, i32> %p0 [align(8)]
+    %o1 = add %n, 2
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<4, f32> %p1 [align(8)]
+    %o2 = add %n, 4
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<4, f32> %p2 [align(8)]
+    %o3 = add %n, 6
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<4, f32> %p3 [align(8)]
+    %m5 = fcmp.one %v3, %v2
+    %v6 = vselect %m5, %v2, %v3
+    %m7 = fcmp.olt %v4, %v3
+    %v8 = vselect %m7, %v6, %v3
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v4 [align(8)]
+    %q1 = ptrindex.i64 %d, 2
+    store %q1, %v6 [align(8)]
+    %q2 = ptrindex.i64 %d, 4
+    store %q2, %v8 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_34(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<4, f64> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<4, i64> %p1 [align(8)]
+    %o2 = add %n, 9
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<4, f64> %p2 [align(8)]
+    %g4 = const.i64 7
+    %v5 = splat.vec<4, i64> %g4
+    %m6 = icmp.ule %v2, %v2
+    %v7 = vselect %m6, %v5, %v2
+    %v8 = vselect %m6, %v2, %v2
+    %m9 = icmp.ult %v5, %v7
+    %v10 = vselect %m6, %v2, %v2
+    %v11 = vselect %m6, %v5, %v7
+    %v12 = vselect %m9, %v5, %v7
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v10 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v11 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v12 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_35(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 1
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<16, i16> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<16, i16> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<16, i16> %p2 [align(8)]
+    %o3 = add %n, 13
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<16, i16> %p3 [align(8)]
+    %o4 = add %n, 17
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<16, i16> %p4 [align(8)]
+    %g6 = const.i16 1
+    %v7 = splat.vec<16, i16> %g6
+    %m8 = icmp.sgt %v4, %v3
+    %v9 = vselect %m8, %v2, %v4
+    %v10 = vselect %m8, %v4, %v3
+    %v11 = vselect %m8, %v4, %v3
+    jump b12
+b12:
+    %v13 = vselect %m8, %v7, %v11
+    %v14 = vselect %m8, %v3, %v4
+    %m15 = icmp.sle %v13, %v13
+    %v16 = vselect %m8, %v4, %v3
+    %m17 = icmp.slt %v14, %v16
+    %v18 = vselect %m17, %v16, %v14
+    %m19 = icmp.sgt %v13, %v16
+    %v20 = vselect %m17, %v16, %v14
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v16 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v18 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v20 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_36(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<4, f32> %p0 [align(8)]
+    %o1 = add %n, 3
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<4, i32> %p1 [align(8)]
+    %o2 = add %n, 4
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<4, i32> %p2 [align(8)]
+    %g4 = const.i32 100
+    %v5 = splat.vec<4, i32> %g4
+    %m6 = icmp.ult %v3, %v2
+    %m7 = icmp.ule %v2, %v3
+    %v8 = vselect %m7, %v3, %v2
+    %v9 = or %v8, %v2
+    %v10 = or %v9, %v8
+    %m11 = icmp.eq %v10, %v5
+    %v12 = vselect %m7, %v5, %v5
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v9 [align(8)]
+    %q1 = ptrindex.i64 %d, 2
+    store %q1, %v10 [align(8)]
+    %q2 = ptrindex.i64 %d, 4
+    store %q2, %v12 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_37(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, i16> %p0 [align(8)]
+    %o1 = add %n, 2
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, i16> %p1 [align(8)]
+    %o2 = add %n, 5
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, i16> %p2 [align(8)]
+    %m4 = icmp.ne %v2, %v3
+    %v5 = vselect %m4, %v3, %v2
+    jump b6
+b6:
+    %v7 = vselect %m4, %v3, %v2
+    %v8 = vselect %m4, %v2, %v3
+    %m9 = icmp.sgt %v3, %v8
+    %v10 = vselect %m9, %v3, %v8
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v7 [align(8)]
+    %q1 = ptrindex.i64 %d, 2
+    store %q1, %v8 [align(8)]
+    %q2 = ptrindex.i64 %d, 4
+    store %q2, %v10 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_38(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, i32> %p0 [align(8)]
+    %o1 = add %n, 5
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, i32> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, f32> %p2 [align(8)]
+    %o3 = add %n, 13
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<8, f32> %p3 [align(8)]
+    %m5 = fcmp.olt %v3, %v3
+    %v6 = vselect %m5, %v3, %v3
+    %v7 = vselect %m5, %v3, %v3
+    %v8 = vselect %m5, %v1, %v2
+    %m9 = icmp.ule %v8, %v2
+    %v10 = vselect %m9, %v1, %v2
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v7 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v8 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v10 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_39(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %x0
+    %v1 = load.i64 %p0 [align(8)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i64 %a, %x1
+    %v2 = load.i64 %p1 [align(8)]
+    %m3 = icmp.ule %v2, 0
+    %v4 = select %m3, %v2, %v2
+    %m5 = icmp.ule %v4, 100
+    %v6 = select %m3, %v2, %v1
+    %v7 = sub %v6, %v2
+    %m8 = icmp.ugt %v2, %v6
+    %v9 = select %m5, %v4, %v4
+    %v10 = xor %v9, %v2
+    %a1 = xor %acc, 0
+    %po = ptrindex.i64 %d, %i
+    store %po, %v10 [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    ret %acc
+}
+func @wl_40(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i32 %a, %x0
+    %v1 = load.i32 %p0 [align(4)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i32 %a, %x1
+    %v2 = load.i32 %p1 [align(4)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i32 %a, %x2
+    %v3 = load.i32 %p2 [align(4)]
+    %m4 = icmp.sge %v3, 127
+    %v5 = select %m4, %v1, %v2
+    %m6 = icmp.slt %v2, %v1
+    %v7 = select %m4, %v3, %v3
+    %a1 = xor %acc, 0
+    %po = ptrindex.i32 %d, %i
+    store %po, %v7 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wv_41(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 1
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<4, f32> %p0 [align(8)]
+    %o1 = add %n, 2
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<4, i32> %p1 [align(8)]
+    %o2 = add %n, 4
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<4, i32> %p2 [align(8)]
+    %o3 = add %n, 6
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<4, i32> %p3 [align(8)]
+    %m5 = fcmp.ole %v1, %v1
+    %m6 = icmp.uge %v3, %v3
+    %v7 = vselect %m6, %v1, %v1
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v3 [align(8)]
+    %q1 = ptrindex.i64 %d, 2
+    store %q1, %v4 [align(8)]
+    %q2 = ptrindex.i64 %d, 4
+    store %q2, %v7 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_42(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i8 %a, %x0
+    %v1 = load.i8 %p0 [align(1)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i8 %a, %x1
+    %v2 = load.i8 %p1 [align(1)]
+    %x2 = add %i, 200
+    %p2 = ptrindex.i8 %a, %x2
+    %v3 = load.i8 %p2 [align(1)]
+    %m4 = icmp.ne %v3, %v3
+    %v5 = select %m4, %v1, %v3
+    %v6 = sub %v5, %v5
+    %m7 = icmp.ult %v3, %v6
+    %v8 = select %m7, %v3, %v2
+    %v9 = add %v8, %v8
+    %a1 = xor %acc, 0
+    %po = ptrindex.i8 %d, %i
+    store %po, %v9 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wv_43(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<8, f32> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<8, i32> %p1 [align(8)]
+    %o2 = add %n, 8
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<8, f32> %p2 [align(8)]
+    %o3 = add %n, 13
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<8, f32> %p3 [align(8)]
+    %o4 = add %n, 16
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<8, i32> %p4 [align(8)]
+    %m6 = fcmp.ule %v3, %v1
+    %v7 = vselect %m6, %v2, %v5
+    %v8 = vselect %m6, %v3, %v1
+    %m9 = icmp.sge %v7, %v7
+    %m10 = fcmp.olt %v3, %v1
+    %v11 = vselect %m9, %v8, %v3
+    %v12 = vselect %m6, %v1, %v3
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v8 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v11 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v12 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_44(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i16 %a, %x0
+    %v1 = load.i16 %p0 [align(2)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i16 %a, %x1
+    %v2 = load.i16 %p1 [align(2)]
+    %m3 = icmp.sge %v2, %v1
+    %v4 = select %m3, %v2, %v2
+    %v5 = add %v4, %v2
+    %m6 = icmp.sge %v4, 0
+    %v7 = select %m6, %v4, %v1
+    %m8 = icmp.sge %v2, %v7
+    %v9 = select %m6, %v4, %v4
+    %v10 = sub %v9, %v5
+    %ac = icmp.ult %v10, %acc
+    %a1 = select %ac, %v10, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}
+func @wv_45(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 1
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<4, i32> %p0 [align(8)]
+    %o1 = add %n, 2
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<4, f32> %p1 [align(8)]
+    %o2 = add %n, 4
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<4, i32> %p2 [align(8)]
+    %o3 = add %n, 6
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<4, i32> %p3 [align(8)]
+    %o4 = add %n, 9
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<4, f32> %p4 [align(8)]
+    %g6 = const.i32 -1
+    %v7 = splat.vec<4, i32> %g6
+    %m8 = icmp.sgt %v3, %v1
+    %v9 = vselect %m8, %v1, %v3
+    %v10 = vselect %m8, %v1, %v3
+    %m11 = fcmp.ugt %v2, %v5
+    %v12 = vselect %m11, %v2, %v5
+    %v13 = vselect %m8, %v7, %v3
+    %m14 = icmp.eq %v7, %v4
+    %v15 = vselect %m11, %v2, %v5
+    %m16 = icmp.slt %v13, %v10
+    %v17 = sub %v9, %v7
+    %m18 = icmp.sgt %v13, %v7
+    %v19 = vselect %m18, %v7, %v13
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v15 [align(8)]
+    %q1 = ptrindex.i64 %d, 2
+    store %q1, %v17 [align(8)]
+    %q2 = ptrindex.i64 %d, 4
+    store %q2, %v19 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wv_46(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %v1 = load.vec<32, i8> %p0 [align(8)]
+    %o1 = add %n, 4
+    %p1 = ptrindex.i64 %a, %o1
+    %v2 = load.vec<32, i8> %p1 [align(8)]
+    %o2 = add %n, 9
+    %p2 = ptrindex.i64 %a, %o2
+    %v3 = load.vec<32, i8> %p2 [align(8)]
+    %o3 = add %n, 13
+    %p3 = ptrindex.i64 %a, %o3
+    %v4 = load.vec<32, i8> %p3 [align(8)]
+    %o4 = add %n, 16
+    %p4 = ptrindex.i64 %a, %o4
+    %v5 = load.vec<32, i8> %p4 [align(8)]
+    %g6 = const.i8 100
+    %v7 = splat.vec<32, i8> %g6
+    %m8 = icmp.sgt %v5, %v4
+    %v9 = add %v7, %v2
+    %v10 = vselect %m8, %v4, %v5
+    %m11 = icmp.slt %v7, %v10
+    %v12 = vselect %m8, %v5, %v4
+    %v13 = vselect %m11, %v7, %v7
+    %v14 = vselect %m8, %v5, %v4
+    %v15 = vselect %m8, %v14, %v14
+    %v16 = vselect %m11, %v7, %v10
+    %v17 = vselect %m8, %v5, %v4
+    %v18 = vselect %m11, %v7, %v10
+    %m19 = icmp.ugt %v14, %v17
+    %v20 = vselect %m19, %v18, %v14
+    %q0 = ptrindex.i64 %d, 0
+    store %q0, %v17 [align(8)]
+    %q1 = ptrindex.i64 %d, 4
+    store %q1, %v18 [align(8)]
+    %q2 = ptrindex.i64 %d, 8
+    store %q2, %v20 [align(8)]
+    %z0 = const.i64 0
+    ret %z0
+}
+func @wl_47(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: isize, %acc: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x0 = add %i, 0
+    %p0 = ptrindex.i8 %a, %x0
+    %v1 = load.i8 %p0 [align(1)]
+    %x1 = add %i, 100
+    %p1 = ptrindex.i8 %a, %x1
+    %v2 = load.i8 %p1 [align(1)]
+    %m3 = icmp.uge %v1, 0
+    %v4 = select %m3, %v1, %v1
+    %m5 = icmp.sgt %v4, %v4
+    %v6 = select %m5, %v4, %v4
+    %ac = icmp.ult %v6, %acc
+    %a1 = select %ac, %v6, %acc
+    %i1 = add %i, 1
+    jump lp(%i1, %a1)
+done:
+    %re = zext.i64 %acc
+    ret %re
+}

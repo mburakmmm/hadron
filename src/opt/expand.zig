@@ -19,6 +19,7 @@ const opcodes = @import("../hir/opcodes.zig");
 const target_mod = @import("../target/target.zig");
 const features_mod = @import("../target/features.zig");
 const layout_mod = @import("../target/layout.zig");
+const wide_mask = @import("../target/wide_mask.zig");
 const addr_fold = @import("../target/addr_fold.zig");
 const cfg_mod = @import("cfg.zig");
 const Builder = @import("vec_analysis.zig").Builder;
@@ -116,14 +117,7 @@ const Native = struct {
     }
 };
 
-fn isCompare(op: Op) bool {
-    return switch (op) {
-        .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => true,
-        .fcmp_oeq, .fcmp_one, .fcmp_olt, .fcmp_ole, .fcmp_ogt, .fcmp_oge, .fcmp_ord => true,
-        .fcmp_ueq, .fcmp_une, .fcmp_ult, .fcmp_ule, .fcmp_ugt, .fcmp_uge, .fcmp_uno => true,
-        else => false,
-    };
-}
+const isCompare = wide_mask.isCompare;
 
 fn isConversion(op: Op) bool {
     return switch (op) {
@@ -195,7 +189,7 @@ fn needs(mod: *const module_mod.Module, func: *const module_mod.Function, target
     if (n.wide) n.wide = for (func.blocks.items) |b| {
         const split_here = for (if (b.alive) b.insts.items else &.{}) |iid| {
             if (!func.insts.items[iid.toIndex().?].alive) continue;
-            if (!instNative(mod, func, n, iid) and touchesWide(pool, func, iid)) break true;
+            if (!instNative(mod, func, n, iid) and (touchesWide(pool, func, iid) or readsWideMask(pool, func, iid))) break true;
         } else false;
         if (split_here) break false;
     } else true;
@@ -220,6 +214,24 @@ fn touchesWide(pool: *const types.TypePool, func: *const module_mod.Function, ii
     return false;
 }
 
+/// P6.R5: whether `iid` reads the mask of a 256-bit compare, as an operand or on an edge.
+fn readsWideMask(pool: *const types.TypePool, func: *const module_mod.Function, iid: ids.InstId) bool {
+    for (func.instRichOperands(iid) orelse &.{}) |o| if (o == .value and wide_mask.is(pool, func, o.value)) return true;
+    return switch (func.instExtra(iid) orelse return false) {
+        .jump => |e| edgeWideMask(pool, func, e),
+        .branch => |br| edgeWideMask(pool, func, br.then_edge) or edgeWideMask(pool, func, br.else_edge),
+        .switch_data => |sw| edgeWideMask(pool, func, sw.default_edge) or for (sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items)) |c| {
+            if (edgeWideMask(pool, func, c.edge)) break true;
+        } else false,
+        else => false,
+    };
+}
+
+fn edgeWideMask(pool: *const types.TypePool, func: *const module_mod.Function, e: module_mod.Edge) bool {
+    for (e.args.slice(Operand, func.edge_arg_pool.items)) |a| if (a == .value and wide_mask.is(pool, func, a.value)) return true;
+    return false;
+}
+
 fn allNative(mod: *const module_mod.Module, func: *const module_mod.Function, n: Native, folds: ?*const pair_fold.Folds) bool {
     for (func.values.items) |v| if (v.def != .inst_result) if (shapeOf(&mod.types, v.ty)) |s| if (!n.holds(s)) return false;
     for (func.blocks.items) |b| if (b.alive) for (b.insts.items) |iid| {
@@ -239,6 +251,10 @@ fn instNative(mod: *const module_mod.Module, func: *const module_mod.Function, n
     const rs: ?Shape = if (results.len > 0) shapeOf(pool, valueTy(func, results[0])) else null;
     var first: ?Shape = null;
     var masks = false;
+    // 256-bit compares keep their mask in one `ymm`, which only a 256-bit `vselect` reads.
+    const ymm = n.avx2 and n.wide;
+    if (ymm and readsWideMask(pool, func, iid)) return op == .vselect and rs.?.plain() and rs.?.total() == 256;
+    if (ymm and isCompare(op) and results.len == 1 and wide_mask.is(pool, func, results[0])) return true;
     for (ops) |o| if (o == .value) if (shapeOf(pool, valueTy(func, o.value))) |s| {
         if (!n.holds(s)) return false;
         if (first == null) first = s;

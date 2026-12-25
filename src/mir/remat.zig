@@ -175,6 +175,7 @@ pub fn analyze(
                             }
                             break :blk null;
                         },
+                        .vzero => break :blk if (cls == .vec128 or cls == .vec256) .{ .x64_fconst = .{ .bits = 0, .is64 = true } } else null,
                         .vsplat => {
                             // Zero-initialized vec128 splat rematerializes as a single `pxor`/`vpxor`.
                             if (ops.len != 4 or cls != .vec128) break :blk null;

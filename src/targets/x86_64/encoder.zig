@@ -76,6 +76,8 @@ pub const X64Buffer = struct {
     /// P6.R8: first source of the next two-operand operation in place of its destination
     /// (`copyForOp`): VEX forms need no copy.
     first: ?abi.Xmm = null,
+    /// P6.R5: register forms of `emitSse` and `psImm` work on both 128-bit columns of a ymm register.
+    l256: bool = false,
     /// P6.R8: prefer the shorter of two equivalent forms (`Os`, `Oz`) to the faster one.
     size: bool = false,
     /// See `noteFlags`.
@@ -802,7 +804,7 @@ pub const X64Buffer = struct {
             const first: u4 = if (self.first) |f| @backingInt(f) else reg;
             self.first = null;
             const vvvv: u4 = if (sseVexNds(pp, map2, opcode, rm == .mem)) first else 0;
-            try self.emitVexX(w, false, vpp, map_sel, reg, x, vvvv, rm_base);
+            try self.emitVexX(w, self.l256, vpp, map_sel, reg, x, vvvv, rm_base);
         } else {
             if (pp) |p| try self.emitByte(p);
             try self.emitRex(w, reg, x, rm_base, false);
@@ -1133,7 +1135,7 @@ pub const X64Buffer = struct {
             // VEX.128.66.0F 71/72/73 /n ib: destination in vvvv, source in r/m.
             const src = self.first orelse dst;
             self.first = null;
-            try self.emitVex(false, false, 1, 1, sub, @backingInt(dst), @backingInt(src));
+            try self.emitVex(false, self.l256, 1, 1, sub, @backingInt(dst), @backingInt(src));
             try self.emitByte(op);
             try self.emitModRmReg(sub, @backingInt(src));
         } else {
@@ -1434,6 +1436,35 @@ pub const X64Buffer = struct {
     /// `66 0F opc` packed-integer operation on ymm registers (`vpaddb`, `vpmaddwd`, ...).
     pub fn vpint256(self: *X64Buffer, opcode: u8, dst: abi.Xmm, s1: abi.Xmm, s2: abi.Xmm) !void {
         try self.emitVexReg3(false, true, 1, 1, opcode, dst, s1, s2);
+    }
+    /// Packed integer operation of the 0F38 map.
+    pub fn vpint256Map2(self: *X64Buffer, opcode: u8, dst: abi.Xmm, s1: abi.Xmm, s2: abi.Xmm) !void {
+        try self.emitVexReg3(false, true, 1, 2, opcode, dst, s1, s2);
+    }
+    /// `vpbroadcastb/w/d/q ymm, xmm`: the low `eb` bytes of `src` in every lane.
+    pub fn vpbroadcast256(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm, eb: u8) !void {
+        const opc: u8 = switch (eb) {
+            1 => 0x78,
+            2 => 0x79,
+            4 => 0x58,
+            else => 0x59,
+        };
+        try self.emitVexReg3(false, true, 1, 2, opc, dst, .xmm0, src);
+    }
+    /// `vperm2i128 dst, a, b, imm8`: each half of `dst` is one of the four halves of `a` and `b`.
+    pub fn vperm2i128(self: *X64Buffer, dst: abi.Xmm, a: abi.Xmm, b: abi.Xmm, imm8: u8) !void {
+        try self.emitVexReg3(false, true, 1, 3, 0x46, dst, a, b);
+        try self.emitByte(imm8);
+    }
+    /// `vcmpps/vcmppd dst, s1, s2, pred` (VEX predicates 0..31).
+    pub fn vcmpfp256(self: *X64Buffer, is64: bool, pred: u8, dst: abi.Xmm, s1: abi.Xmm, s2: abi.Xmm) !void {
+        try self.emitVexReg3(false, true, if (is64) 1 else 0, 1, 0xc2, dst, s1, s2);
+        try self.emitByte(pred);
+    }
+    /// `vpblendvb dst, f, t, mask`: bytes of `t` where the mask byte is negative, else of `f`.
+    pub fn vpblendvb256(self: *X64Buffer, dst: abi.Xmm, f: abi.Xmm, t: abi.Xmm, mask: abi.Xmm) !void {
+        try self.emitVexReg3(false, true, 1, 3, 0x4c, dst, f, t);
+        try self.emitByte(@as(u8, @backingInt(mask)) << 4);
     }
     pub fn vpaddd256(self: *X64Buffer, dst: abi.Xmm, s1: abi.Xmm, s2: abi.Xmm) !void {
         try self.emitVexReg3(false, true, 1, 1, 0xfe, dst, s1, s2);
@@ -2238,4 +2269,39 @@ test "P6.R8 VEX operations read the first source without a copy" {
     try xb.psImm(.slld, .xmm3, 4); // vpslld xmm3, xmm9, 4
     try xb.sse66(null, 0xfe, .xmm3, .xmm1); // vpaddd xmm3, xmm3, xmm1
     try std.testing.expectEqualSlices(u8, &.{ 0xc5, 0xeb, 0x59, 0xd9, 0xc4, 0xc1, 0x61, 0x72, 0xf1, 0x04, 0xc5, 0xe1, 0xfe, 0xd9 }, xb.bytes.items);
+}
+
+test "P6.R5 256-bit broadcasts and column shuffles" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    xb.vex128 = true;
+    try xb.vpbroadcast256(.xmm11, .xmm2, 2); // vpbroadcastw ymm11, xmm2
+    try xb.vpbroadcast256(.xmm1, .xmm2, 8); // vpbroadcastq ymm1, xmm2
+    try xb.vperm2i128(.xmm1, .xmm2, .xmm9, 0x31); // vperm2i128 ymm1, ymm2, ymm9, 0x31
+    xb.l256 = true;
+    try xb.copyForOp(.xmm8, .xmm2);
+    try xb.sse66(null, 0x60, .xmm8, .xmm3); // vpunpcklbw ymm8, ymm2, ymm3
+    try xb.copyForOp(.xmm1, .xmm9);
+    try xb.psImm(.srlw, .xmm1, 8); // vpsrlw ymm1, ymm9, 8
+    try xb.copyForOp(.xmm1, .xmm2);
+    try xb.sse66(null, 0x67, .xmm1, .xmm3); // vpackuswb ymm1, ymm2, ymm3
+    try std.testing.expectEqualSlices(u8, &.{
+        0xc4, 0x62, 0x7d, 0x79, 0xda, 0xc4, 0xe2, 0x7d, 0x59, 0xca,
+        0xc4, 0xc3, 0x6d, 0x46, 0xc9, 0x31, 0xc5, 0x6d, 0x60, 0xc3,
+        0xc4, 0xc1, 0x75, 0x71, 0xd1, 0x08, 0xc5, 0xed, 0x67, 0xcb,
+    }, xb.bytes.items);
+}
+
+test "P6.R5 256-bit compares and blends" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.vpint256Map2(0x37, .xmm1, .xmm2, .xmm9); // vpcmpgtq ymm1, ymm2, ymm9
+    try xb.vcmpfp256(false, 0x11, .xmm8, .xmm2, .xmm3); // vcmpltps ymm8, ymm2, ymm3 (0x11: quiet)
+    try xb.vcmpfp256(true, 0x04, .xmm1, .xmm2, .xmm3); // vcmpneqpd ymm1, ymm2, ymm3
+    try xb.vpblendvb256(.xmm1, .xmm2, .xmm3, .xmm12); // vpblendvb ymm1, ymm2, ymm3, ymm12
+    try std.testing.expectEqualSlices(u8, &.{
+        0xc4, 0xc2, 0x6d, 0x37, 0xc9, 0xc5, 0x6c, 0xc2, 0xc3, 0x11,
+        0xc5, 0xed, 0xc2, 0xcb, 0x04, 0xc4, 0xe3, 0x6d, 0x4c, 0xcb,
+        0xc0,
+    }, xb.bytes.items);
 }

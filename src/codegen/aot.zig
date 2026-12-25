@@ -113,7 +113,7 @@ const X64SchedPolicy = struct {
                 .{ .latency = cpu.fp_alu_lat },
             .fma => .{ .latency = cpu.fp_fma_lat },
             .yfma => .{ .latency = cpu.fp_fma_lat },
-            .vfwide, .vfnarrow, .yfcvt => .{ .latency = cpu.vec_fp_lat },
+            .vfwide, .vfnarrow, .yfcvt, .yfcmp, .ysplat, .yperm => .{ .latency = cpu.vec_fp_lat },
             .vsqrt, .ysqrt => .{ .latency = cpu.fp_div_lat },
             .vmul8, .vmul32, .vmul64, .vsat => .{ .latency = cpu.vec_mul_lat },
             .ybin => if (ops.len > 3 and ops[3].kind == .imm_u64) switch (@as(x64_isel.YBinKind, @fromBackingInt(@intCast(ops[3].kind.imm_u64)))) {
@@ -122,7 +122,7 @@ const X64SchedPolicy = struct {
                 .addps, .subps, .addpd, .subpd => .{ .latency = cpu.vec_fp_lat },
                 else => .{ .latency = cpu.vec_alu_lat },
             } else .{ .latency = cpu.vec_alu_lat },
-            .vbin, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsat_imm, .vsplat, .vextract, .vinsert, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16 => .{ .latency = cpu.vec_alu_lat },
+            .vbin, .yblend, .vzero, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsat_imm, .vsplat, .vextract, .vinsert, .yshuffle, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16 => .{ .latency = cpu.vec_alu_lat },
             .mul_wide, .mul_high => .{ .latency = cpu.int_mul_lat },
             .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .ovf, .sat, .sat_imm, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
             else => .{ .latency = cpu.int_alu_lat },

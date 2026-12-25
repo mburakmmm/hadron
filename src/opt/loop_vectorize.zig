@@ -515,7 +515,7 @@ pub const Plan = struct {
 
     /// Lanes of the accumulator vector of `r`.
     fn accLanes(self: *const Plan, r: Reduction) u32 {
-        if (self.int != null) return 128 / @as(u32, if (r.acc) |a| a.bits else r.elem.bits);
+        if (self.int) |i| return i.vec_bits / @as(u32, if (r.acc) |a| a.bits else r.elem.bits);
         return if (r.wide) |w| self.vf * w.bits / r.elem.bits else self.vf;
     }
 
@@ -660,7 +660,8 @@ fn condReduction(ctx: *Ctx, p: ids.ValueId, k: usize, sel_inst: ids.InstId, dops
     if (ei.is_float) return null;
     // The mask is a compare of this iteration's data, computed before the reduction op.
     const md = va.defInst(func, m) orelse return null;
-    if (!isCompare(va.opcodeOf(func, md) orelse return null) or !inBlock(func, m, b)) return null;
+    var leaves: u32 = 0;
+    if (!maskTree(func, m, b, max_mask_depth, &leaves)) return null;
     if (instPosIn(func, b, md) > instPosIn(func, b, rd)) return null;
     if (ctx.ud.useCount(r_val) != 1 or ctx.ud.useCount(sel) != 1) return null;
     for (ctx.ud.usesOf(p)) |site| {
@@ -703,6 +704,84 @@ fn isFpResize(func: *const module_mod.Function, iid: ids.InstId) bool {
 
 fn isUnary(op: opcodes.Opcode) bool {
     return op == .neg or op == .bit_not or op == .fneg or op == .fabs or op == .fsqrt;
+}
+
+/// P6.R5: `and`, `or` and `not` of conditions. No vector form of its own: `emitMaskSelect` turns a select
+/// by such a condition into selects by its compares.
+pub const MaskOp = enum { both, either, not };
+pub const max_mask_depth = 4;
+
+pub fn maskOp(func: *const module_mod.Function, iid: ids.InstId) ?MaskOp {
+    const op = va.opcodeOf(func, iid) orelse return null;
+    if (op != .bit_and and op != .bit_or and op != .bit_xor and op != .bit_not) return null;
+    const res = func.instResults(iid) orelse return null;
+    if (res.len != 1 or !ids.TypeId.eql(va.valueType(func, res[0]), types.TypePool.bool_id)) return null;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, iid, &os) orelse return null;
+    if (ops[0] != .value) return null;
+    switch (op) {
+        .bit_and, .bit_or => return if (ops[1] != .value) null else if (op == .bit_and) .both else .either,
+        .bit_not => return .not,
+        else => {
+            if (ops[1] == .literal) return if (ops[1].literal == .boolean and ops[1].literal.boolean) .not else null;
+            const d = va.defInst(func, ops[1].value) orelse return null;
+            var cs: [4]Operand = undefined;
+            const c = va.instOps(func, d, &cs) orelse return null;
+            return if (va.opcodeOf(func, d) == .const_op and c.len == 1 and c[0] == .literal and c[0].literal == .boolean and c[0].literal.boolean) .not else null;
+        },
+    }
+}
+
+/// Whether condition `m` is built in block `b` from compares, at most `depth` operations deep;
+/// `n` counts the selects that `emitMaskSelect` needs.
+pub fn maskTree(func: *const module_mod.Function, m: ids.ValueId, b: ids.BlockId, depth: u32, n: *u32) bool {
+    const d = va.defInst(func, m) orelse return false;
+    if (!inBlock(func, m, b)) return false;
+    if (isCompare(va.opcodeOf(func, d) orelse return false)) {
+        n.* += 1;
+        return true;
+    }
+    const k = maskOp(func, d) orelse return false;
+    if (depth == 0) return false;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, d, &os) orelse return false;
+    return maskTree(func, ops[0].value, b, depth - 1, n) and (k == .not or maskTree(func, ops[1].value, b, depth - 1, n));
+}
+
+/// Whether every use of condition `v` is the condition of a select in `b` or an operand of a `maskOp` there.
+pub fn feedsSelects(func: *const module_mod.Function, ud: *const use_def_mod.UseDefAnalysis, v: ids.ValueId, b: ids.BlockId) bool {
+    for (ud.usesOf(v)) |site| {
+        if (!ids.BlockId.eql(func.insts.items[site.inst.toIndex().?].block, b)) return false;
+        if (va.opcodeOf(func, site.inst) == .select and site.slot == 0) continue;
+        if (maskOp(func, site.inst) == null) return false;
+    }
+    return true;
+}
+
+/// `select(m, x, y)` lane by lane, where `lookup` gives the vector mask of a compare.
+pub fn emitMaskSelect(vb: *va.Builder, m: ids.ValueId, x: Operand, y: Operand, vt: ids.TypeId, ctx: anytype, lookup: fn (@TypeOf(ctx), ids.ValueId) ?ids.ValueId) Error!ids.ValueId {
+    if (lookup(ctx, m)) |mask| return vb.value(.vselect, types.TypePool.void_id, &.{ .{ .value = mask }, x, y }, vt, .none);
+    const d = va.defInst(vb.func, m).?;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(vb.func, d, &os).?;
+    const l = ops[0].value;
+    switch (maskOp(vb.func, d).?) {
+        .not => return emitMaskSelect(vb, l, y, x, vt, ctx, lookup),
+        .both => {
+            const r = ops[1].value;
+            const inner = try emitMaskSelect(vb, r, x, y, vt, ctx, lookup);
+            return emitMaskSelect(vb, l, .{ .value = inner }, y, vt, ctx, lookup);
+        },
+        .either => {
+            const r = ops[1].value;
+            const inner = try emitMaskSelect(vb, r, x, y, vt, ctx, lookup);
+            return emitMaskSelect(vb, l, x, .{ .value = inner }, vt, ctx, lookup);
+        },
+    }
+}
+
+fn laneMask(vmap: *const std.AutoHashMapUnmanaged(u32, ids.ValueId), m: ids.ValueId) ?ids.ValueId {
+    return vmap.get(@intCast(m.toIndex().?));
 }
 
 fn isCompare(op: opcodes.Opcode) bool {
@@ -1196,6 +1275,19 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
                     try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
                     continue;
                 }
+                if (maskOp(func, iid) != null) {
+                    if (!feedsSelects(func, ctx.ud, results[0], b)) return .unsupported_inst;
+                    var leaves: u32 = 0;
+                    if (!maskTree(func, results[0], b, max_mask_depth, &leaves)) return .unsupported_inst;
+                    // Every select by it, among them that of a conditional reduction, needs one per compare.
+                    for (ctx.ud.usesOf(results[0])) |site| {
+                        if (va.opcodeOf(func, site.inst) != .select) continue;
+                        const ei = va.elemInfo(&mod.types, ctx.target, va.valueType(func, func.instResults(site.inst).?[0])) orelse return .unsupported_inst;
+                        for (1..leaves) |_| try classes.append(ctx.allocator, .{ .class = .vselect, .is_float = ei.is_float });
+                    }
+                    try masks.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
+                    continue;
+                }
                 if (isCompare(op) or op == .select) {
                     if (plan.mixed) return .mixed_element_width;
                     if (results.len != 1) return .unsupported_inst;
@@ -1215,10 +1307,7 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
                         // unswitching.
                         if (ops[0] != .value or !masks.contains(@intCast(ops[0].value.toIndex().?))) return .unsupported_inst;
                     } else {
-                        for (ctx.ud.usesOf(results[0])) |site| {
-                            if (va.opcodeOf(func, site.inst) != .select or site.slot != 0) return .unsupported_inst;
-                            if (!ids.BlockId.eql(func.insts.items[site.inst.toIndex().?].block, b)) return .unsupported_inst;
-                        }
+                        if (!feedsSelects(func, ctx.ud, results[0], b)) return .unsupported_inst;
                     }
                     for (data) |o| {
                         if (o != .value) continue;
@@ -1955,6 +2044,7 @@ fn emitBodyCopies(
                         try vmap.put(allocator, @intCast(res.toIndex().?), try vb.value(op, types.TypePool.void_id, &.{.{ .value = src }}, vt, .none));
                         continue;
                     }
+                    if (maskOp(func, iid) != null) continue;
                     if (isCompare(op) or op == .select) {
                         const res = func.instResults(iid).?[0];
                         const data = if (op == .select) ops[1..] else ops;
@@ -1969,7 +2059,7 @@ fn emitBodyCopies(
                             dv[oi] = .{ .value = mapped orelse try invariantVector(ctx, vpre, inv_cache, liftBodyConst(func, o, b), data_ty, vt) };
                         }
                         const vres = if (op == .select)
-                            try vb.value(.vselect, types.TypePool.void_id, &.{ .{ .value = vmap.get(@intCast(ops[0].value.toIndex().?)).? }, dv[0], dv[1] }, vt, .none)
+                            try emitMaskSelect(vb, ops[0].value, dv[0], dv[1], vt, &vmap, laneMask)
                         else
                             try vb.binop(op, dv[0], dv[1], try mod.types.internVec(vf, types.TypePool.bool_id));
                         try vmap.put(allocator, @intCast(res.toIndex().?), vres);
@@ -1999,8 +2089,7 @@ fn emitBodyCopies(
                             const x = if (p_first) vops[1] else vops[0];
                             const acc = if (p_first) vops[0] else vops[1];
                             const idv: Operand = .{ .value = try invariantVector(ctx, vpre, inv_cache, .{ .literal = va.reductionIdentity(lane_op).? }, res_ty, vt) };
-                            const mask: Operand = .{ .value = vmap.get(@intCast(r.cond_mask.toIndex().?)).? };
-                            const masked: Operand = .{ .value = try vb.value(.vselect, types.TypePool.void_id, &.{ mask, if (r.cond_true) x else idv, if (r.cond_true) idv else x }, vt, .none) };
+                            const masked: Operand = .{ .value = try emitMaskSelect(vb, r.cond_mask, if (r.cond_true) x else idv, if (r.cond_true) idv else x, vt, &vmap, laneMask) };
                             acc_next.items[ri * n_copies + u] = .{ .value = if (p_first) try vb.binop(lane_op.opcode(), acc, masked, vt) else try vb.binop(lane_op.opcode(), masked, acc, vt) };
                         } else {
                             acc_next.items[ri * n_copies + u] = .{ .value = try vb.binop(lane_op.opcode(), vops[0], vops[1], vt) };

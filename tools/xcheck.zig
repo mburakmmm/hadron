@@ -69,7 +69,11 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "sibling_calls")) return "sibling_calls_driver.c";
     if (std.mem.eql(u8, fixture, "stencil")) return "stencil_driver.c";
     if (std.mem.eql(u8, fixture, "narrow_const")) return "narrow_const_driver.c";
+    if (std.mem.eql(u8, fixture, "vec_select")) return "vec_select_driver.c";
     if (std.mem.eql(u8, fixture, "known_trip")) return "known_trip_driver.c";
+    if (std.mem.eql(u8, fixture, "mixed_width")) return "mixed_width_driver.c";
+    if (std.mem.eql(u8, fixture, "mask_tree")) return "mask_tree_driver.c";
+    if (std.mem.eql(u8, fixture, "div_chain")) return "div_chain_driver.c";
     if (std.mem.eql(u8, fixture, "branch_select")) return "branch_select_driver.c";
     if (std.mem.eql(u8, fixture, "early_return")) return "early_return_driver.c";
     if (std.mem.eql(u8, fixture, "rotate_const")) return "rotate_const_driver.c";
@@ -223,11 +227,31 @@ pub fn main(init: std.process.Init) !void {
     const nrw_driver = try cwd.readFileAlloc(io, "tests/fixtures/narrow_const_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(nrw_driver);
     try out.writeFile(io, .{ .sub_path = "narrow_const_driver.c", .data = nrw_driver });
+    const vs_src = try cwd.readFileAlloc(io, "tests/fixtures/vec_select.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(vs_src);
+    const vs_driver = try cwd.readFileAlloc(io, "tests/fixtures/vec_select_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(vs_driver);
+    try out.writeFile(io, .{ .sub_path = "vec_select_driver.c", .data = vs_driver });
     const kt_src = try cwd.readFileAlloc(io, "tests/fixtures/known_trip.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(kt_src);
     const kt_driver = try cwd.readFileAlloc(io, "tests/fixtures/known_trip_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(kt_driver);
     try out.writeFile(io, .{ .sub_path = "known_trip_driver.c", .data = kt_driver });
+    const mw_src = try cwd.readFileAlloc(io, "tests/fixtures/mixed_width.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(mw_src);
+    const mw_driver = try cwd.readFileAlloc(io, "tests/fixtures/mixed_width_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(mw_driver);
+    try out.writeFile(io, .{ .sub_path = "mixed_width_driver.c", .data = mw_driver });
+    const mt_src = try cwd.readFileAlloc(io, "tests/fixtures/mask_tree.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(mt_src);
+    const mt_driver = try cwd.readFileAlloc(io, "tests/fixtures/mask_tree_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(mt_driver);
+    try out.writeFile(io, .{ .sub_path = "mask_tree_driver.c", .data = mt_driver });
+    const dvc_src = try cwd.readFileAlloc(io, "tests/fixtures/div_chain.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(dvc_src);
+    const dvc_driver = try cwd.readFileAlloc(io, "tests/fixtures/div_chain_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(dvc_driver);
+    try out.writeFile(io, .{ .sub_path = "div_chain_driver.c", .data = dvc_driver });
     const bs_src = try cwd.readFileAlloc(io, "tests/fixtures/branch_select.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(bs_src);
     const er_src = try cwd.readFileAlloc(io, "tests/fixtures/early_return.hir", allocator, .limited(limits.max_input_bytes));
@@ -391,7 +415,11 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "sibling_calls", .src = sc_src },
                     .{ .name = "stencil", .src = stn_src },
                     .{ .name = "narrow_const", .src = nrw_src },
+                    .{ .name = "vec_select", .src = vs_src },
                     .{ .name = "known_trip", .src = kt_src },
+                    .{ .name = "mixed_width", .src = mw_src },
+                    .{ .name = "mask_tree", .src = mt_src },
+                    .{ .name = "div_chain", .src = dvc_src },
                     .{ .name = "branch_select", .src = bs_src },
                     .{ .name = "early_return", .src = er_src },
                     // P6.R1a rotates by a constant.

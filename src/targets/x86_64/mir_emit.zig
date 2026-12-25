@@ -222,6 +222,21 @@ fn shufImm(l: [4]u8) u8 {
     return (l[0] & 3) | ((l[1] & 3) << 2) | ((l[2] & 3) << 4) | ((l[3] & 3) << 6);
 }
 
+/// Immediate with `bits` bits for one column, repeated for the second one of a ymm register.
+fn columnImm(xb: *const encoder.X64Buffer, v: u8, bits: u3) u8 {
+    return if (xb.l256) v | v << bits else v;
+}
+
+/// Whether `emitShuffle` can shuffle both columns of a ymm register by the 128-bit mask `idx`.
+pub fn columnsShuffle(idx: [2]u64, eb: u8, same: bool) bool {
+    var buf: [512]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    var xb = encoder.X64Buffer.init(fba.allocator());
+    xb.vex128 = true;
+    xb.l256 = true;
+    return emitShuffle(&xb, &.{ .dst = .xmm0, .a = .xmm1, .b = if (same) .xmm1 else .xmm2, .tx = .xmm3, .g = .rax }, idx, eb, 16 / eb, true) catch false;
+}
+
 /// Registers of `emitShuffle`. A struct because the x86-64 backend of Zig 0.17.1, the default for Debug
 /// builds on Linux, fails on the function when `tx` and `g` are parameters of their own, passed on the
 /// stack ("emit MIR failed: CannotEncode").
@@ -276,7 +291,7 @@ fn emitShuffle(xb: *encoder.X64Buffer, regs: *const ShuffleRegs, idx: [2]u64, eb
                 return true;
             }
         }
-        if (!ssse3) return false;
+        if (!ssse3 or xb.l256) return false;
         var ctl = [2]u64{ 0, 0 };
         for (0..16) |i| ctl[i / 8] |= @as(u64, m[i / eb] * eb + @as(u8, @intCast(i % eb))) << @intCast(8 * (i % 8));
         try xb.movImm64(g, ctl[0]);
@@ -284,7 +299,7 @@ fn emitShuffle(xb: *encoder.X64Buffer, regs: *const ShuffleRegs, idx: [2]u64, eb
         try xb.movImm64(g, ctl[1]);
         try xb.movGprToXmm(.w64, dst, g);
         try xb.punpcklqdq(tx, dst);
-        try xb.movdqaReg(dst, src);
+        try xb.copyForOp(dst, src);
         try xb.sse66(0x38, 0x00, dst, tx); // pshufb
         return true;
     }
@@ -292,14 +307,14 @@ fn emitShuffle(xb: *encoder.X64Buffer, regs: *const ShuffleRegs, idx: [2]u64, eb
     if (eb == 8) {
         const x = if (m[0] < 2) a else b;
         const y = if (m[1] < 2) a else b;
-        try xb.movdqaReg(dst, x);
-        try xb.shufpd(dst, y, (m[0] & 1) | ((m[1] & 1) << 1));
+        try xb.copyForOp(dst, x);
+        try xb.shufpd(dst, y, columnImm(xb, (m[0] & 1) | ((m[1] & 1) << 1), 2));
         return true;
     }
     if (eb != 4) return false;
     const hi = [4]bool{ m[0] >= 4, m[1] >= 4, m[2] >= 4, m[3] >= 4 };
     if (hi[0] == hi[1] and hi[2] == hi[3]) {
-        try xb.movdqaReg(dst, if (hi[0]) b else a);
+        try xb.copyForOp(dst, if (hi[0]) b else a);
         try xb.shufps(dst, if (hi[2]) b else a, shufImm(m[0..4].*));
         return true;
     }
@@ -311,7 +326,7 @@ fn emitShuffle(xb: *encoder.X64Buffer, regs: *const ShuffleRegs, idx: [2]u64, eb
     }
     if (in_place) {
         try xb.movdqaReg(dst, a);
-        try xb.blendps(dst, b, blend);
+        try xb.blendps(dst, b, columnImm(xb, blend, 4));
         return true;
     }
     if (from_b == 2) {
@@ -361,7 +376,7 @@ fn emitUnzip(xb: *encoder.X64Buffer, dst: abi.Xmm, a: abi.Xmm, b: abi.Xmm, tx: a
     }
     for ([_]abi.Xmm{ dst, tx }, [_]abi.Xmm{ a, b }) |r, src| {
         if (r == tx and a == b) break;
-        try xb.movdqaReg(r, src);
+        try xb.copyForOp(r, src);
         if (!odd) try xb.psImm(if (eb == 1) .sllw else .slld, r, 8 * eb);
         try xb.psImm(if (eb == 1) .srlw else .srad, r, 8 * eb);
     }
@@ -381,7 +396,7 @@ fn emitInterleave(xb: *encoder.X64Buffer, dst: abi.Xmm, a: abi.Xmm, b: abi.Xmm, 
         }
         if (!ok) continue;
         const opc = ([_]u8{ 0x60, 0x61, 0x62, 0x6c })[log2Bytes(eb)] + @as(u8, if (!high) 0 else if (eb == 8) 1 else 8);
-        try xb.movdqaReg(dst, if (swap) b else a);
+        try xb.copyForOp(dst, if (swap) b else a);
         try xb.sse66(null, opc, dst, if (swap) a else b);
         return true;
     };
@@ -1937,6 +1952,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 .paddq => try xb.vpaddq256(d, a, b),
                 .psubq => try xb.vpsubq256(d, a, b),
                 .pand => try xb.vpand256(d, a, b),
+                .pandn => try xb.vpint256(0xdf, d, a, b),
                 .por => try xb.vpor256(d, a, b),
                 .pxor => try xb.vpxor256(d, a, b),
                 .paddb => try xb.vpint256(0xfc, d, a, b),
@@ -1945,6 +1961,26 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 .psubw => try xb.vpint256(0xf9, d, a, b),
                 .pmullw => try xb.vpint256(0xd5, d, a, b),
                 .pmaddwd => try xb.vpint256(0xf5, d, a, b),
+                .pcmpeqb => try xb.vpint256(0x74, d, a, b),
+                .pcmpeqw => try xb.vpint256(0x75, d, a, b),
+                .pcmpeqd => try xb.vpint256(0x76, d, a, b),
+                .pcmpeqq => try xb.vpint256Map2(0x29, d, a, b),
+                .pcmpgtb => try xb.vpint256(0x64, d, a, b),
+                .pcmpgtw => try xb.vpint256(0x65, d, a, b),
+                .pcmpgtd => try xb.vpint256(0x66, d, a, b),
+                .pcmpgtq => try xb.vpint256Map2(0x37, d, a, b),
+                .pminsb => try xb.vpint256Map2(0x38, d, a, b),
+                .pminsw => try xb.vpint256(0xea, d, a, b),
+                .pminsd => try xb.vpint256Map2(0x39, d, a, b),
+                .pminub => try xb.vpint256(0xda, d, a, b),
+                .pminuw => try xb.vpint256Map2(0x3a, d, a, b),
+                .pminud => try xb.vpint256Map2(0x3b, d, a, b),
+                .pmaxsb => try xb.vpint256Map2(0x3c, d, a, b),
+                .pmaxsw => try xb.vpint256(0xee, d, a, b),
+                .pmaxsd => try xb.vpint256Map2(0x3d, d, a, b),
+                .pmaxub => try xb.vpint256(0xde, d, a, b),
+                .pmaxuw => try xb.vpint256Map2(0x3e, d, a, b),
+                .pmaxud => try xb.vpint256Map2(0x3f, d, a, b),
             }
         },
         .vones16 => {
@@ -1975,6 +2011,27 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
         },
         .yfcvt => try xb.vcvtPacked256(immOf(ops[2]) != 0, try xmm(ops[0]), try xmm(ops[1])),
         .ysqrt => if (immOf(ops[2]) != 0) try xb.vsqrtpd256(try xmm(ops[0]), try xmm(ops[1])) else try xb.vsqrtps256(try xmm(ops[0]), try xmm(ops[1])),
+        .vzero => {
+            const dst = try xmm(ops[0]);
+            try xb.pxor(dst, dst); // the VEX form clears the whole ymm register
+        },
+        .ysplat => {
+            const dst = try xmm(ops[0]);
+            const eb: u8 = @intCast(immOf(ops[2]));
+            if (immOf(ops[3]) != 0) return xb.vpbroadcast256(dst, try xmm(ops[1]), eb);
+            try xb.movGprToXmm(if (eb == 8) .w64 else .w32, dst, try gpr(ops[1]));
+            try xb.vpbroadcast256(dst, dst, eb);
+        },
+        .yperm => try xb.vperm2i128(try xmm(ops[0]), try xmm(ops[1]), try xmm(ops[2]), @intCast(immOf(ops[3]))),
+        .yshuffle => {
+            xb.l256 = true;
+            defer xb.l256 = false;
+            const eb: u8 = @intCast(immOf(ops[6]));
+            const regs: ShuffleRegs = .{ .dst = try xmm(ops[0]), .a = try xmm(ops[1]), .b = try xmm(ops[2]), .tx = try xmm(ops[3]), .g = .rax };
+            if (!try emitShuffle(xb, &regs, .{ immOf(ops[4]), immOf(ops[5]) }, eb, 16 / eb, true)) return error.UnsupportedInstruction;
+        },
+        .yfcmp => try xb.vcmpfp256(immOf(ops[3]) != 0, @intCast(immOf(ops[4])), try xmm(ops[0]), try xmm(ops[1]), try xmm(ops[2])),
+        .yblend => try xb.vpblendvb256(try xmm(ops[0]), try xmm(ops[3]), try xmm(ops[2]), try xmm(ops[1])),
         .yfma => {
             // Same aliasing cases as the 128-bit form, with VEX.L = 1.
             const dst = try xmm(ops[0]);

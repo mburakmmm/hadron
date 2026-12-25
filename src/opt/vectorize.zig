@@ -833,8 +833,8 @@ test "H05 VectorCostModel: 256-bit AVX2 pricing follows the ymm lowering" {
     try testing.expectEqual(v3.vectorCost(.fp_alu, 32, true, 4).?, v3.vectorCost(.fp_alu, 32, true, 8).?);
     try testing.expectEqual(v3.vectorCost(.int_alu, 32, false, 4).?, v3.vectorCost(.int_alu, 32, false, 8).?);
     try testing.expectEqual(v3.vectorCost(.int_mul, 32, false, 4).?, v3.vectorCost(.int_mul, 32, false, 8).?);
-    // i8/i16 lane arithmetic has no VEX.256 form in the backend: split + join costs more than twice.
-    try testing.expect(v3.vectorCost(.int_alu, 16, false, 16).? > 2 * v3.vectorCost(.int_alu, 16, false, 8).?);
+    try testing.expectEqual(v3.vectorCost(.int_alu, 16, false, 8).?, v3.vectorCost(.int_alu, 16, false, 16).?);
+    // i64 multiplication has no VEX.256 form in the backend: split + join costs more than twice.
     try testing.expect(v3.vectorCost(.int_mul, 64, false, 4).? > 2 * v3.vectorCost(.int_mul, 64, false, 2).?);
     // Widths other than 128/256 and FP reductions stay unsupported.
     try testing.expectEqual(@as(?u32, null), v3.vectorCost(.int_alu, 32, false, 16));
@@ -1206,9 +1206,9 @@ test "M05P/P4.2 min/max reductions: integer icmp+select and fmin/fmax vectorize 
         }
     }
 
-    // The 256-bit form is never priced for min/max (no ymm mask lowering); 128-bit always is.
+    // P6.R5: integer min/max has a 256-bit form; `fmin`/`fmax` with its fix-up has only a 128-bit one.
     const v3 = cost_mod.VectorCostModel.init(.x86_64_linux, try features_mod.parseCpuAndFeatures(.x86_64_linux, "x86-64-v3", null));
-    try testing.expectEqual(@as(?u32, null), v3.vectorCost(.int_minmax, 32, false, 8));
+    try testing.expect(v3.vectorCost(.int_minmax, 32, false, 8) != null);
     try testing.expectEqual(@as(?u32, null), v3.vectorCost(.fp_minmax, 32, true, 8));
     try testing.expect(v3.vectorCost(.int_minmax, 32, false, 4) != null);
     try testing.expect(v3.vectorCost(.fp_minmax, 64, true, 2) != null);

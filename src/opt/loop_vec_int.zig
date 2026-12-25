@@ -1,8 +1,8 @@
 //! P6.R11: loop vectorization of integer bodies whose values have different widths (`Plan.int`):
 //! pixels, samples and packed records that are extended, computed with and stored narrow again.
 //!
-//! One trip runs `vf` iterations, the lanes of the narrowest value in one 128-bit vector; a wider
-//! value is held in 2 or 4 vectors (`parts`). Lanes need not be as wide as the type of the value:
+//! One trip runs `vf` iterations, the lanes of the narrowest value in one vector; a wider value is
+//! held in 2 or 4 vectors (`parts`). Lanes need not be as wide as the type of the value:
 //!
 //! - every value gets the interval of an integer `x` that it equals modulo 2^T (T = the type's
 //!   width), from extensions, constants, masks and shifts. `add`, `sub`, `mul`, `and`, `or`,
@@ -11,6 +11,11 @@
 //! - right shifts, compares and min/max reductions depend on the value itself: they run in lanes
 //!   that hold the intervals of the operands under the signedness of the operation, else in T bits;
 //! - a compare and the selects it controls share one lane width.
+//!
+//! A 256-bit trip is two 128-bit trips side by side: the lower halves (column 0) of all vectors hold
+//! the first `vf / 2` iterations as a 128-bit trip would, the upper halves the others. Shuffles then
+//! stay inside a column, as the AVX2 ones do; only loads and stores of values held in several parts
+//! exchange halves.
 //!
 //! `a[s*i + k]` with s = 2 to 4 is accepted for loads when the body reads all s elements of a group,
 //! so the vector loads touch no byte that the scalar loop would not.
@@ -106,6 +111,7 @@ const Step = struct {
 pub const IntPlan = struct {
     vals: std.AutoHashMapUnmanaged(u32, Val) = .empty,
     steps: std.AutoHashMapUnmanaged(u32, Step) = .empty,
+    vec_bits: u16 = 128,
 
     pub fn deinit(self: *IntPlan, a: std.mem.Allocator) void {
         self.vals.deinit(a);
@@ -166,6 +172,37 @@ fn valueLanes(a: Val, b: Val, signed: bool) ?Lanes {
         if (x.fits(false, w)) return .{ .bits = w, .signed = false };
     }
     return null;
+}
+
+/// Lanes and predicate of compare `iid`: wide enough for its operands and for the selects by it.
+fn cmpStep(a: *A, iid: ids.InstId) ?Step {
+    const func = a.ctx.func;
+    const op = va.opcodeOf(func, iid).?;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, iid, &os).?;
+    const cty = va.valueType(func, (if (ops[0] == .value) ops[0] else ops[1]).value);
+    const x = a.val(ops[0], cty) orelse return null;
+    const y = a.val(ops[1], cty) orelse return null;
+    const eq = op == .icmp_eq or op == .icmp_ne;
+    const l = valueLanes(x, y, isSignedCmp(op)) orelse if (eq) valueLanes(x, y, true) else null;
+    var step: Step = .{ .bits = x.bits, .op = op };
+    if (l) |n| step = .{ .bits = n.bits, .op = cmpAs(op, n.signed) };
+    return if (selectBits(a, func.instResults(iid).?[0], &step.bits)) step else null;
+}
+
+/// Raises `bits` to the lanes of every select by condition `v`.
+fn selectBits(a: *A, v: ids.ValueId, bits: *u16) bool {
+    const func = a.ctx.func;
+    for (a.ctx.ud.usesOf(v)) |site| {
+        const r = func.instResults(site.inst).?[0];
+        if (lv.maskOp(func, site.inst) != null) {
+            if (!selectBits(a, r, bits)) return false;
+            continue;
+        }
+        const s = a.plan.int.?.vals.get(key(r)) orelse return false;
+        bits.* = @max(bits.*, lowBits(s.r, s.bits));
+    }
+    return true;
 }
 
 const A = struct {
@@ -302,14 +339,15 @@ fn binRange(op: opcodes.Opcode, x: Val, y: Val) ?Range {
 pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
     const func = ctx.func;
     // The bitcasts between lane widths assume that lane 0 is at the lowest address.
-    if (ctx.vec_bits != 128 or ctx.target.endian != .little) return .mixed_element_width;
+    if (ctx.target.endian != .little) return .mixed_element_width;
+    const vb: u32 = ctx.vec_bits;
     if (plan.iv_direct_ty != null) return .iv_used_as_data;
     for (plan.reductions.items) |*r| {
         if (r.elem.is_float or r.cond_sel != null) return .mixed_element_width;
         r.wide = null;
     }
     plan.wide_insts.clearRetainingCapacity();
-    plan.int = .{};
+    plan.int = .{ .vec_bits = ctx.vec_bits };
     const ip = &plan.int.?;
     const alloc = ctx.allocator;
     const b = plan.body;
@@ -372,11 +410,14 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
         }
         if (res.len != 1) return .unsupported_inst;
         for (ops) |o| if (o == .value and ids.ValueId.eql(o.value, plan.iv.param)) return .iv_used_as_data;
+        if (lv.maskOp(func, iid) != null) {
+            var leaves: u32 = 0;
+            if (!lv.feedsSelects(func, ctx.ud, res[0], b) or !lv.maskTree(func, res[0], b, lv.max_mask_depth, &leaves)) return .unsupported_inst;
+            try ip.vals.put(alloc, key(res[0]), .{ .bits = 1 });
+            continue;
+        }
         if (isIntCmp(op)) {
-            for (ctx.ud.usesOf(res[0])) |site| {
-                if (va.opcodeOf(func, site.inst) != .select or site.slot != 0) return .unsupported_inst;
-                if (!ids.BlockId.eql(func.insts.items[site.inst.toIndex().?].block, b)) return .unsupported_inst;
-            }
+            if (!lv.feedsSelects(func, ctx.ud, res[0], b)) return .unsupported_inst;
             const ty = va.valueType(func, (if (ops[0] == .value) ops[0] else if (ops[1] == .value) ops[1] else return .unsupported_inst).value);
             for (ops) |o| _ = a.val(o, ty) orelse return .unsupported_inst;
             try ip.vals.put(alloc, key(res[0]), .{ .bits = 1 });
@@ -414,6 +455,16 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
             else => return .unsupported_inst,
         }
         try ip.vals.put(alloc, key(res[0]), out);
+    }
+
+    // Compares that are combined give their masks in lanes of one width.
+    var joined: u16 = 0;
+    for (body) |iid| {
+        if (skip(ctx, plan, iid) or redOf(plan, iid) != null or !isIntCmp(va.opcodeOf(func, iid).?)) continue;
+        const combined = for (ctx.ud.usesOf(func.instResults(iid).?[0])) |site| {
+            if (lv.maskOp(func, site.inst) != null) break true;
+        } else false;
+        if (combined) joined = @max(joined, (cmpStep(&a, iid) orelse return .unsupported_inst).bits);
     }
 
     // Lane widths.
@@ -461,23 +512,20 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
             else => {},
         }
         const out = ip.vals.getPtr(key(res[0])).?;
+        if (lv.maskOp(func, iid) != null) {
+            out.lanes = joined;
+            scalar_cost += s.alu_cost;
+            continue;
+        }
         const ty = va.valueType(func, res[0]);
         var step: Step = .{ .bits = lowBits(out.r, out.bits), .op = op };
         if (isIntCmp(op)) {
             const cty = va.valueType(func, (if (ops[0] == .value) ops[0] else ops[1]).value);
-            const x = a.val(ops[0], cty).?;
-            const y = a.val(ops[1], cty).?;
-            const signed = isSignedCmp(op);
-            const eq = op == .icmp_eq or op == .icmp_ne;
-            const l = valueLanes(x, y, signed) orelse if (eq) valueLanes(x, y, true) else null;
-            step.bits = x.bits;
-            if (l) |n| step = .{ .bits = n.bits, .op = cmpAs(op, n.signed) };
-            for (ctx.ud.usesOf(res[0])) |site| {
-                const sr = func.instResults(site.inst).?[0];
-                const sv = ip.vals.get(key(sr)) orelse return .unsupported_inst;
-                step.bits = @max(step.bits, lowBits(sv.r, sv.bits));
-            }
-            for ([_]Val{ x, y }) |v| try a.read(v, step.bits, signed);
+            step = cmpStep(&a, iid) orelse return .unsupported_inst;
+            for (ctx.ud.usesOf(res[0])) |site| if (lv.maskOp(func, site.inst) != null) {
+                step.bits = joined;
+            };
+            for (ops) |o| try a.read(a.val(o, cty).?, step.bits, isSignedCmp(op));
             try a.op(.vcmp, step.bits);
         } else switch (op) {
             .zext, .sext, .trunc => {
@@ -488,7 +536,9 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
             .select => {
                 step.bits = ip.vals.get(key(ops[0].value)).?.lanes;
                 for (ops[1..]) |o| try a.read(a.val(o, ty).?, step.bits, true);
-                try a.op(.vselect, step.bits);
+                var leaves: u32 = 0;
+                _ = lv.maskTree(func, ops[0].value, b, lv.max_mask_depth, &leaves);
+                for (0..leaves) |_| try a.op(.vselect, step.bits);
             },
             .neg, .bit_not => {
                 try a.read(a.val(ops[0], ty).?, step.bits, true);
@@ -532,7 +582,7 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
     }
     if (plan.accesses.items.len == 0 or a.min_bits > a.max_bits) return .unsupported_inst;
     if (a.max_bits > max_parts * a.min_bits) return .mixed_element_width;
-    const vf: u32 = 128 / a.min_bits;
+    const vf: u32 = vb / a.min_bits;
     plan.vf = vf;
     plan.elem_bits = a.min_bits;
 
@@ -547,29 +597,31 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
             } else return .non_affine_address;
         }
         for (plan.accesses.items) |y| if (sameGroup(x, y) and y.offset >= lo + x.stride) return .non_affine_address;
-        const n: u64 = vf * x.size * 8 / 128;
+        const n: u64 = vf * x.size * 8 / vb;
+        if (vb == 256) vec_cost += n * x.stride * s.alu_cost; // column exchange
         vec_cost += n * @as(u64, if (x.stride != 3) packCost(ctx) * (x.stride / 2) else 2 * std.math.log2_int(u64, 16 / x.size)) * s.alu_cost;
     }
     var n_vec: u32 = 0;
     for (a.ops.items) |o| {
-        const parts = vf * o.bits / 128;
-        vec_cost += @as(u64, parts) * (ctx.cm.vectorCost(o.class, o.bits, false, 128 / o.bits) orelse return .no_native_vector_op);
+        const parts = vf * o.bits / vb;
+        vec_cost += @as(u64, parts) * (ctx.cm.vectorCost(o.class, o.bits, false, vb / o.bits) orelse return .no_native_vector_op);
+        if (vb == 256 and parts > 1 and (o.class == .load or o.class == .store)) vec_cost += parts * s.alu_cost;
         n_vec += parts;
     }
     for (a.convs.items) |c| {
         var w = c.from;
         while (w < c.to) : (w *= 2) {
-            vec_cost += @as(u64, vf * 2 * w / 128) * @as(u64, if (c.signed) 2 else 1) * s.alu_cost;
-            n_vec += vf * 2 * w / 128;
+            vec_cost += @as(u64, vf * 2 * w / vb) * @as(u64, if (c.signed) 2 else 1) * s.alu_cost;
+            n_vec += vf * 2 * w / vb;
         }
         while (w > c.to) : (w /= 2) {
-            vec_cost += @as(u64, vf * w / 2 / 128) * packCost(ctx) * s.alu_cost;
-            n_vec += vf * w / 2 / 128;
+            vec_cost += @as(u64, vf * w / 2 / vb) * packCost(ctx) * s.alu_cost;
+            n_vec += vf * w / 2 / vb;
         }
     }
     for (plan.reductions.items) |r| {
         const w = if (r.acc) |acc| acc.bits else r.elem.bits;
-        if (r.op == .add) _ = ctx.cm.vectorCost(.reduce_add, w, false, 128 / w) orelse return .no_native_vector_op;
+        if (r.op == .add) _ = ctx.cm.vectorCost(.reduce_add, w, false, vb / w) orelse return .no_native_vector_op;
     }
     vec_ops.* = n_vec;
     if (vec_cost >= scalar_cost * vf) return .unprofitable;
@@ -596,6 +648,15 @@ fn groupStart(plan: *const lv.Plan, x: lv.Access) i64 {
 
 const Parts = [max_parts]ids.ValueId;
 
+const MaskPart = struct {
+    masks: *const std.AutoHashMapUnmanaged(u32, Parts),
+    part: usize,
+
+    fn get(self: MaskPart, m: ids.ValueId) ?ids.ValueId {
+        return (self.masks.get(key(m)) orelse return null)[self.part];
+    }
+};
+
 const E = struct {
     ctx: *lv.Ctx,
     plan: *const lv.Plan,
@@ -609,10 +670,47 @@ const E = struct {
     masks: std.AutoHashMapUnmanaged(u32, Parts) = .empty,
 
     fn n(self: *const E, bits: u16) u32 {
-        return self.plan.vf * bits / 128;
+        return self.plan.vf * bits / self.ctx.vec_bits;
     }
     fn vecTy(self: *E, bits: u16) Error!ids.TypeId {
-        return self.ctx.mod.types.internVec(128 / bits, intTy(bits));
+        return self.ctx.mod.types.internVec(self.ctx.vec_bits / bits, intTy(bits));
+    }
+    /// Shuffles each column of `x` and `y` by `lanes`, the mask of a 128-bit vector.
+    fn columns(self: *E, x: ids.ValueId, y: ids.ValueId, ty: ids.TypeId, lanes: []const u32) Error!ids.ValueId {
+        if (self.ctx.vec_bits == 128) return self.shuffle(x, y, ty, lanes);
+        const l: u32 = @intCast(lanes.len);
+        var m: [32]u32 = undefined;
+        for (0..2) |c| for (lanes, 0..) |k, i| {
+            const col = @as(u32, @intCast(c)) * l;
+            m[col + i] = col + if (k < l) k else k + l;
+        };
+        return self.shuffle(x, y, ty, m[0 .. 2 * lanes.len]);
+    }
+    /// The vector of column `cx` of `x` and column `cy` of `y`.
+    fn join(self: *E, x: ids.ValueId, cx: u32, y: ids.ValueId, cy: u32, bits: u16) Error!ids.ValueId {
+        const l: u32 = 128 / @as(u32, bits);
+        var m: [32]u32 = undefined;
+        for (0..l) |i| {
+            m[i] = @as(u32, @intCast(i)) + cx * l;
+            m[l + i] = @as(u32, @intCast(i)) + (2 + cy) * l;
+        }
+        return self.shuffle(x, y, try self.vecTy(bits), m[0 .. 2 * l]);
+    }
+    /// Memory order <-> columns: `in` holds `2 * in.len` consecutive 16-byte pieces. Vector k of the
+    /// result holds pieces k and `in.len + k`.
+    fn toColumns(self: *E, in: []const ids.ValueId, out: []ids.ValueId, bits: u16) Error!void {
+        const l: u32 = @intCast(in.len);
+        for (out[0..l], 0..) |*o, i| {
+            const k: u32 = @intCast(i);
+            o.* = if (l == 1) in[0] else try self.join(in[k / 2], k % 2, in[(l + k) / 2], (l + k) % 2, bits);
+        }
+    }
+    fn fromColumns(self: *E, in: []const ids.ValueId, out: []ids.ValueId, bits: u16) Error!void {
+        const l: u32 = @intCast(in.len);
+        for (out[0..l], 0..) |*o, i| {
+            const p: u32 = @intCast(2 * i);
+            o.* = if (l == 1) in[0] else try self.join(in[p % l], p / l, in[(p + 1) % l], (p + 1) / l, bits);
+        }
     }
     fn shuffle(self: *E, x: ids.ValueId, y: ids.ValueId, ty: ids.TypeId, lanes: []const u32) Error!ids.ValueId {
         const func = self.ctx.func;
@@ -629,14 +727,14 @@ const E = struct {
         const lanes: u32 = 128 / bits;
         var m: [16]u32 = undefined;
         for (0..lanes) |i| m[i] = @as(u32, @intCast(i / 2)) + half * lanes / 2 + @as(u32, @intCast(i % 2)) * lanes;
-        return self.shuffle(x, y, try self.vecTy(bits), m[0..lanes]);
+        return self.columns(x, y, try self.vecTy(bits), m[0..lanes]);
     }
     /// Even (`odd` = 0) or odd lanes of `x`, then of `y`.
     fn unzip(self: *E, x: ids.ValueId, y: ids.ValueId, bits: u16, odd: u32) Error!ids.ValueId {
         const lanes: u32 = 128 / bits;
         var m: [16]u32 = undefined;
         for (0..lanes) |i| m[i] = 2 * @as(u32, @intCast(i)) + odd;
-        return self.shuffle(x, y, try self.vecTy(bits), m[0..lanes]);
+        return self.columns(x, y, try self.vecTy(bits), m[0..lanes]);
     }
     fn widen(self: *E, p: Parts, bits: u16, signed: bool) Error!Parts {
         const wide = try self.vecTy(2 * bits);
@@ -719,13 +817,20 @@ const E = struct {
         const st = x.stride;
         const lo = groupStart(self.plan, x);
         var out: [4]Parts = undefined;
+        const total = self.n(bits) * st;
+        var mem: [4 * max_parts]ids.ValueId = undefined;
+        for (mem[0..total], 0..) |*o, k| {
+            const at = lo + @as(i64, st) * first + @as(i64, self.ctx.vec_bits / bits) * @as(i64, @intCast(k));
+            const addr = try self.address(x, x.elem_ty, x.addr_res_ty, vi, at);
+            o.* = try self.vb.value(.load, ty, &.{.{ .value = addr }}, ty, .{ .mem_attrs = x.mem });
+        }
+        if (self.ctx.vec_bits == 256) {
+            const in = mem;
+            try self.toColumns(in[0..total], mem[0..total], bits);
+        }
         for (0..self.n(bits)) |p| {
             var v: [4]ids.ValueId = undefined;
-            for (v[0..st], 0..) |*o, k| {
-                const at = lo + @as(i64, st) * first + @as(i64, lanes) * @as(i64, @intCast(p * st + k));
-                const addr = try self.address(x, x.elem_ty, x.addr_res_ty, vi, at);
-                o.* = try self.vb.value(.load, ty, &.{.{ .value = addr }}, ty, .{ .mem_attrs = x.mem });
-            }
+            for (v[0..st], 0..) |*o, k| o.* = mem[p * st + k];
             if (st == 2) {
                 for (0..2) |k| out[k][p] = try self.unzip(v[0], v[1], bits, @intCast(k));
                 continue;
@@ -747,13 +852,13 @@ const E = struct {
                 for (&w, pairs, 0..) |*o, q, k| {
                     const upper: usize = if (k == 1) 0 else 1; // which of the two gives its upper half
                     if (lanes == 2) {
-                        o.* = try self.shuffle(v[q[0]], v[q[1]], ty, if (k == 1) &.{ 1, 2 } else &.{ 0, 3 });
+                        o.* = try self.columns(v[q[0]], v[q[1]], ty, if (k == 1) &.{ 1, 2 } else &.{ 0, 3 });
                         continue;
                     }
                     const words = try self.vecTy(64);
                     const u = try self.cast(v[q[upper]], words);
                     var in = [2]ids.ValueId{ v[q[0]], v[q[1]] };
-                    in[upper] = try self.cast(try self.shuffle(u, u, words, &.{ 1, 1 }), ty);
+                    in[upper] = try self.cast(try self.columns(u, u, words, &.{ 1, 1 }), ty);
                     o.* = try self.zip(in[0], in[1], bits, 0);
                 }
                 v[0..3].* = w;
@@ -781,6 +886,7 @@ pub fn emitCopies(
     const func = ctx.func;
     const alloc = ctx.allocator;
     const ip = &plan.int.?;
+    const vbits: u32 = ctx.vec_bits;
     var e: E = .{ .ctx = ctx, .plan = plan, .vpre = vpre, .vb = vb, .inv = inv_cache };
     defer e.map.deinit(alloc);
     defer e.masks.deinit(alloc);
@@ -809,10 +915,10 @@ pub fn emitCopies(
                 var p = try e.get(r.other, r.elem.ty, bits, true);
                 var n = e.n(bits);
                 while (n > 1) : (n /= 2) for (0..n / 2) |i| {
-                    p[i] = try lv.emitCombine(vb, rop, .{ .value = p[2 * i] }, .{ .value = p[2 * i + 1] }, vt, 128 / bits);
+                    p[i] = try lv.emitCombine(vb, rop, .{ .value = p[2 * i] }, .{ .value = p[2 * i + 1] }, vt, vbits / bits);
                 };
                 const slot = ri * copies + u;
-                acc_next.items[slot] = .{ .value = try lv.emitCombine(vb, rop, .{ .value = cur_vaccs[slot] }, .{ .value = p[0] }, vt, 128 / bits) };
+                acc_next.items[slot] = .{ .value = try lv.emitCombine(vb, rop, .{ .value = cur_vaccs[slot] }, .{ .value = p[0] }, vt, vbits / bits) };
                 continue :body;
             }
             switch (op) {
@@ -827,12 +933,21 @@ pub fn emitCopies(
                         continue;
                     }
                     const vt = try e.vecTy(bits);
+                    const np = e.n(bits);
                     var p: Parts = if (op == .store) try e.get(ops[1], x.elem_ty, bits, false) else undefined;
-                    for (p[0..e.n(bits)], 0..) |*v, i| {
-                        const addr = try e.address(x, x.elem_ty, x.addr_res_ty, cur_vi, x.offset + first + @as(i64, @intCast(i)) * (128 / bits));
+                    if (op == .store and vbits == 256) {
+                        const in = p;
+                        try e.fromColumns(in[0..np], p[0..np], bits);
+                    }
+                    for (p[0..np], 0..) |*v, i| {
+                        const addr = try e.address(x, x.elem_ty, x.addr_res_ty, cur_vi, x.offset + first + @as(i64, @intCast(i)) * (vbits / bits));
                         if (op == .load) {
                             v.* = try vb.value(.load, vt, &.{.{ .value = addr }}, vt, .{ .mem_attrs = x.mem });
                         } else _ = try vb.emit(.store, T.void_id, &.{ .{ .value = addr }, .{ .value = v.* } }, null, .{ .mem_attrs = x.mem });
+                    }
+                    if (op == .load and vbits == 256) {
+                        const in = p;
+                        try e.toColumns(in[0..np], p[0..np], bits);
                     }
                     if (op == .load) try e.set(func.instResults(iid).?[0], bits, p);
                     continue;
@@ -840,6 +955,7 @@ pub fn emitCopies(
                 else => {},
             }
             const res = func.instResults(iid).?[0];
+            if (lv.maskOp(func, iid) != null) continue;
             const step = ip.steps.get(ii).?;
             const bits = step.bits;
             const n = e.n(bits);
@@ -851,7 +967,7 @@ pub fn emitCopies(
                 const signed = isSignedCmp(op);
                 const x = try e.get(ops[0], cty, bits, signed);
                 const y = try e.get(ops[1], cty, bits, signed);
-                const mt = try ctx.mod.types.internVec(128 / bits, T.bool_id);
+                const mt = try ctx.mod.types.internVec(vbits / bits, T.bool_id);
                 for (0..n) |i| out[i] = try vb.binop(step.op, .{ .value = x[i] }, .{ .value = y[i] }, mt);
                 try e.masks.put(alloc, key(res), out);
                 continue;
@@ -859,10 +975,9 @@ pub fn emitCopies(
             switch (op) {
                 .zext, .sext, .trunc => out = try e.get(ops[0], va.valueType(func, ops[0].value), bits, op == .sext),
                 .select => {
-                    const m = e.masks.get(key(ops[0].value)).?;
                     const x = try e.get(ops[1], ty, bits, true);
                     const y = try e.get(ops[2], ty, bits, true);
-                    for (0..n) |i| out[i] = try vb.value(.vselect, T.void_id, &.{ .{ .value = m[i] }, .{ .value = x[i] }, .{ .value = y[i] } }, vt, .none);
+                    for (0..n) |i| out[i] = try lv.emitMaskSelect(vb, ops[0].value, .{ .value = x[i] }, .{ .value = y[i] }, vt, MaskPart{ .masks = &e.masks, .part = i }, MaskPart.get);
                 },
                 .neg, .bit_not => {
                     const x = try e.get(ops[0], ty, bits, true);

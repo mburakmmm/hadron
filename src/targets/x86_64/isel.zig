@@ -19,6 +19,8 @@ const fp_canon = @import("../../target/fp_canon.zig");
 const div_facts_mod = @import("../../opt/div_facts.zig");
 const addr_fold = @import("../../target/addr_fold.zig");
 const wide_int = @import("../../target/wide_int.zig");
+const mir_emit = @import("mir_emit.zig");
+const wide_mask = @import("../../target/wide_mask.zig");
 const pair_fold = @import("../../target/pair_fold.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const features_mod = @import("../../target/features.zig");
@@ -210,6 +212,19 @@ pub const X86Op = enum(u16) {
     ysqrt,
     /// [def dst(vec256), use a, use b, use c, imm is64]: VEX.256 FMA (dst = a * b + c)
     yfma,
+    /// [def dst(vec128 or vec256), imm 0]: all bits zero
+    vzero,
+    /// [def dst(vec256), use src(gpr or xmm), imm lane bytes, imm is_fp]: broadcast (AVX2)
+    ysplat,
+    /// P6.R5: [def dst(vec256), use a, use b, imm8 of `vperm2i128`]
+    yperm,
+    /// Both columns shuffled alike: [ec_def dst(vec256), use a, use b, ec_def tx(vec256), imm idx0-7,
+    /// imm idx8-15 (as `vshuffle`), imm eb]
+    yshuffle,
+    /// P6.R5, 256-bit masks (`target/wide_mask.zig`): [def dst(vec256), use a, use b, imm is64, imm predicate]
+    yfcmp,
+    /// [def dst(vec256), use mask, use t, use f]
+    yblend,
     /// [def lo(vec128), def hi(vec128), use src(vec256)]: split a ymm value into its halves
     ysplit,
     /// [def dst(vec256), use lo(vec128), use hi(vec128)]: VINSERTF128 join
@@ -404,7 +419,7 @@ fn halfLiteralBits(pool: *const types.TypePool, lit: module_mod.Literal, ty: ids
     };
 }
 
-pub const YBinKind = enum(u8) { addps, subps, mulps, divps, addpd, subpd, mulpd, divpd, paddd, psubd, pmulld, paddq, psubq, pand, por, pxor, paddb, psubb, paddw, psubw, pmullw, pmaddwd };
+pub const YBinKind = enum(u8) { addps, subps, mulps, divps, addpd, subpd, mulpd, divpd, paddd, psubd, pmulld, paddq, psubq, pand, pandn, por, pxor, paddb, psubb, paddw, psubw, pmullw, pmaddwd, pcmpeqb, pcmpeqw, pcmpeqd, pcmpeqq, pcmpgtb, pcmpgtw, pcmpgtd, pcmpgtq, pminsb, pminsw, pminsd, pminub, pminuw, pminud, pmaxsb, pmaxsw, pmaxsd, pmaxub, pmaxuw, pmaxud };
 
 /// Values held in two vregs: `i128` as a GPR pair, 256-bit vectors as two xmm halves.
 pub const WideKind = enum { none, int128, vec256 };
@@ -833,6 +848,12 @@ const Ctx = struct {
     /// P6.R11: frame slot of every `stackalloc` selected so far; accesses address it directly.
     slots: std.AutoHashMapUnmanaged(ids.ValueId, u32) = .empty,
     clear: addr_fold.ClearUpper = .{},
+    /// P6.R5: 256-bit masks selected so far.
+    wide_masks: std.AutoHashMapUnmanaged(ids.ValueId, WideMask) = .empty,
+
+    /// `inverted`: the register holds the opposite of the HIR mask, so its selects exchange their
+    /// arms. `insts` compute it and disappear when each of its `uses` became a minimum or maximum.
+    const WideMask = struct { inverted: bool, insts: [4]mir.MInstId, n: u8, uses: u32 };
 
     /// Base (a register or a frame slot) and trailing operands of a `load` or `store` through `o`.
     fn memOperand(self: *Ctx, blk: mir.MBlockId, o: module_mod.Operand, buf: *[3]mir.MOperand) SelectError!struct { mir.MOperand, []const mir.MOperand } {
@@ -1246,8 +1267,14 @@ pub fn selectFunction(
         if (val_to_vreg[v_idx].isValid()) continue;
         switch (wideKind(&mod.types, val.ty)) {
             .none => {
+                if (features.avx2 and wide_mask.is(&mod.types, func, @fromBackingInt(@intCast(v_idx)))) {
+                    val_to_vreg[v_idx] = try mf.newVReg(.vec256);
+                    continue;
+                }
                 const rc = classForType(&mod.types, val.ty, target) orelse {
                     if (pairs.absorbs(val.def)) continue;
+                    // A 32-lane mask whose compare was removed.
+                    if (val.def == .inst_result and !func.insts.items[val.def.inst_result.inst.toIndex().?].alive) continue;
                     return error.MirUnsupported;
                 };
                 val_to_vreg[v_idx] = try mf.newVReg(rc);
@@ -1277,6 +1304,7 @@ pub fn selectFunction(
     };
     defer ctx.slots.deinit(allocator);
     defer ctx.clear.deinit(allocator);
+    defer ctx.wide_masks.deinit(allocator);
 
     // Entry: copy register parameters out of their ABI registers; narrow values are re-zero-extended
     // because callers only define the low 8/16 bits.
@@ -2614,6 +2642,13 @@ fn selectVectorOrGap(
         .vselect => {
             const mi = op_vi orelse return error.MirUnsupported;
             if (!mi.mask or res_vi == null or res_vi.?.mask) return error.MirUnsupported;
+            // An arm of zeros needs one operation: `m & x` or `~m & x`.
+            for ([_]usize{ 2, 1 }) |zero| if (addr_fold.splatIntConstOf(ctx.func, ops[zero]) == 0) {
+                const and_not = zero == 1;
+                const dop = if (and_not) ecDef(dst, .vec128) else def(dst, .vec128);
+                _ = try mf.appendInst(blk, targetInst(.vbin), &.{ dop, use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[3 - zero]), .vec128), imm(1), imm(0), imm(if (and_not) 0xdf else 0xdb), imm(@intFromBool(!and_not)) });
+                return true;
+            };
             const t = try mf.newVReg(.vec128);
             _ = try mf.appendInst(blk, targetInst(.vselect), &.{ def(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), use(try ctx.vreg(ops[2]), .vec128), ecDef(t, .vec128) });
         },
@@ -2626,6 +2661,10 @@ fn selectVectorOrGap(
         },
         .splat => {
             const vi = res_vi orelse return error.MirUnsupported;
+            if (!vi.fp and addr_fold.intConstOf(ctx.func, ops[0]) == 0) {
+                _ = try mf.appendInst(blk, targetInst(.vzero), &.{ def(dst, .vec128), imm(0) });
+                return true;
+            }
             const elem_ty = pool.get(ctx.valTy(results[0])).?.vec.elem;
             const src = try ctx.anyOperand(blk, ops[0], elem_ty);
             const src_rc = mf.vregs.items[src.toIndex().?];
@@ -3413,6 +3452,152 @@ fn selectMaddwd(ctx: *Ctx, blk: mir.MBlockId, m: pair_fold.Match, result: ids.Va
 /// 256-bit vectors on AVX2 targets: native VEX.256 forms for loads, stores, moves and the common
 /// lane-wise arithmetic; every other operation splits its ymm operands into xmm halves, reuses the
 /// 128-bit selection and joins a 256-bit result again.
+/// A 256-bit compare. AVX2 has equal and signed greater-than; the others swap the operands, invert
+/// the mask or compare a value with the unsigned maximum of both.
+fn selectWideCompare(ctx: *Ctx, blk: mir.MBlockId, hop: opcodes.Opcode, ops: []const module_mod.Operand, result: ids.ValueId) SelectError!void {
+    const mf = ctx.mf;
+    const vi = vecInfoHalf(&ctx.mod.types, ctx.valTy(ops[0].value)).?;
+    const dst = ctx.val_to_vreg[result.toIndex().?];
+    var a = ctx.val_to_vreg[ops[0].value.toIndex().?];
+    var b = ctx.val_to_vreg[ops[1].value.toIndex().?];
+    var w: Ctx.WideMask = .{ .inverted = false, .insts = undefined, .n = 0, .uses = 0 };
+    if (fcmpKind(hop)) |k| {
+        const pred: u64 = switch (k) {
+            .oeq => 0x00,
+            .one => 0x0c,
+            .olt => 0x11,
+            .ole => 0x12,
+            .ogt => 0x1e,
+            .oge => 0x1d,
+            .ord => 0x07,
+            .ueq => 0x08,
+            .une => 0x04,
+            .ult => 0x19,
+            .ule => 0x1a,
+            .ugt => 0x16,
+            .uge => 0x15,
+            .uno => 0x03,
+        };
+        w.insts[0] = try mf.appendInst(blk, targetInst(.yfcmp), &.{ def(dst, .vec256), use(a, .vec256), use(b, .vec256), imm(@intFromBool(vi.eb == 8)), imm(pred) });
+        w.n = 1;
+        return ctx.wide_masks.put(ctx.allocator, result, w);
+    }
+    const lg = std.math.log2_int(u8, vi.eb);
+    const eq = ([_]YBinKind{ .pcmpeqb, .pcmpeqw, .pcmpeqd, .pcmpeqq })[lg];
+    const gt = ([_]YBinKind{ .pcmpgtb, .pcmpgtw, .pcmpgtd, .pcmpgtq })[lg];
+    const k = icmpKind(hop).?;
+    var kind = eq;
+    switch (k) {
+        .eq => {},
+        .ne => w.inverted = true,
+        .sgt, .sle => {
+            kind = gt;
+            w.inverted = k == .sle;
+        },
+        .slt, .sge => {
+            kind = gt;
+            std.mem.swap(mir.VReg, &a, &b);
+            w.inverted = k == .sge;
+        },
+        .ult, .ule, .ugt, .uge => if (vi.eb == 8) {
+            // Signed order after flipping the sign bits.
+            kind = gt;
+            if (k == .ult or k == .uge) std.mem.swap(mir.VReg, &a, &b);
+            w.inverted = k == .ule or k == .uge;
+            const g = try mf.newVReg(.gpr64);
+            const x = try mf.newVReg(.vec128);
+            const sign = try mf.newVReg(.vec256);
+            _ = try mf.appendInst(blk, .{ .op = .const_int }, &.{ def(g, .gpr64), imm(@as(u64, 1) << 63) });
+            _ = try mf.appendInst(blk, targetInst(.vsplat), &.{ def(x, .vec128), use(g, .gpr64), imm(8), imm(0) });
+            _ = try mf.appendInst(blk, targetInst(.yjoin), &.{ def(sign, .vec256), use(x, .vec128), use(x, .vec128) });
+            for ([_]*mir.VReg{ &a, &b }) |p| {
+                const f = try mf.newVReg(.vec256);
+                w.insts[w.n] = try mf.appendInst(blk, targetInst(.ybin), &.{ def(f, .vec256), use(p.*, .vec256), use(sign, .vec256), imm(@backingInt(YBinKind.pxor)) });
+                w.n += 1;
+                p.* = f;
+            }
+        } else {
+            // a >= b exactly when max(a, b) == a.
+            if (k == .ule or k == .ugt) std.mem.swap(mir.VReg, &a, &b);
+            w.inverted = k == .ult or k == .ugt;
+            const m = try mf.newVReg(.vec256);
+            const max = ([_]YBinKind{ .pmaxub, .pmaxuw, .pmaxud })[lg];
+            w.insts[w.n] = try mf.appendInst(blk, targetInst(.ybin), &.{ def(m, .vec256), use(a, .vec256), use(b, .vec256), imm(@backingInt(max)) });
+            w.n += 1;
+            b = m;
+        },
+    }
+    w.insts[w.n] = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(a, .vec256), use(b, .vec256), imm(@backingInt(kind)) });
+    w.n += 1;
+    // Only integer orders can turn into minima and maxima.
+    if (k != .eq and k != .ne and vi.eb < 8) w.uses = maskUses(ctx.func, result);
+    try ctx.wide_masks.put(ctx.allocator, result, w);
+}
+
+/// Uses of a mask in its own block, or 0 when it is used elsewhere too.
+fn maskUses(func: *const module_mod.Function, m: ids.ValueId) u32 {
+    const home = func.insts.items[func.values.items[m.toIndex().?].def.inst_result.inst.toIndex().?].block;
+    var n: u32 = 0;
+    for (func.insts.items, 0..) |inst, i| {
+        if (!inst.alive) continue;
+        const iid: ids.InstId = @fromBackingInt(@intCast(i));
+        var buf: [2]module_mod.Operand = undefined;
+        for (addr_fold.instOps(func, iid, &buf) orelse continue) |o| if (o == .value and ids.ValueId.eql(o.value, m)) {
+            if (!ids.BlockId.eql(inst.block, home)) return 0;
+            n += 1;
+        };
+    }
+    return n;
+}
+
+/// `vselect` on a 256-bit mask: `vpmin`/`vpmax` when it selects between the compared values.
+fn selectWideSelect(ctx: *Ctx, blk: mir.MBlockId, ops: []const module_mod.Operand, dst: mir.VReg) SelectError!void {
+    const mf = ctx.mf;
+    const func = ctx.func;
+    const w = ctx.wide_masks.getPtr(ops[0].value) orelse return error.MirUnsupported;
+    const t = ctx.val_to_vreg[ops[1].value.toIndex().?];
+    const f = ctx.val_to_vreg[ops[2].value.toIndex().?];
+    const cmp = func.values.items[ops[0].value.toIndex().?].def.inst_result.inst;
+    if (icmpKind(opcodes.fromId(func.insts.items[cmp.toIndex().?].opcode).?)) |k| minmax: {
+        const vi = vecInfoHalf(&ctx.mod.types, ctx.valTy(ops[1].value)).?;
+        const less = switch (k) {
+            .slt, .sle, .ult, .ule => true,
+            .sgt, .sge, .ugt, .uge => false,
+            .eq, .ne => break :minmax,
+        };
+        var buf: [2]module_mod.Operand = undefined;
+        const c = addr_fold.instOps(func, cmp, &buf).?;
+        const ci = vecInfoHalf(&ctx.mod.types, ctx.valTy(c[0].value)).?;
+        if (vi.eb == 8 or vi.fp or ci.eb != vi.eb) break :minmax;
+        const same = ids.ValueId.eql(c[0].value, ops[1].value) and ids.ValueId.eql(c[1].value, ops[2].value);
+        if (!same and !(ids.ValueId.eql(c[0].value, ops[2].value) and ids.ValueId.eql(c[1].value, ops[1].value))) break :minmax;
+        const unsigned = switch (k) {
+            .ult, .ule, .ugt, .uge => true,
+            else => false,
+        };
+        const lg = std.math.log2_int(u8, vi.eb);
+        const kind = if (less == same)
+            (if (unsigned) [_]YBinKind{ .pminub, .pminuw, .pminud } else [_]YBinKind{ .pminsb, .pminsw, .pminsd })[lg]
+        else
+            (if (unsigned) [_]YBinKind{ .pmaxub, .pmaxuw, .pmaxud } else [_]YBinKind{ .pmaxsb, .pmaxsw, .pmaxsd })[lg];
+        _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(t, .vec256), use(f, .vec256), imm(@backingInt(kind)) });
+        if (w.uses > 0) {
+            w.uses -= 1;
+            if (w.uses == 0) for (w.insts[0..w.n]) |iid| {
+                mf.insts.items[iid.toIndex().?] = .{ .op = .nop };
+            };
+        }
+        return;
+    }
+    for ([_]usize{ 1, 2 }) |zero| if (addr_fold.splatIntConstOf(func, ops[zero]) == 0) {
+        const kind: YBinKind = if ((zero == 1) != w.inverted) .pandn else .pand;
+        _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(ctx.val_to_vreg[ops[0].value.toIndex().?], .vec256), use(if (zero == 1) f else t, .vec256), imm(@backingInt(kind)) });
+        return;
+    };
+    const arms: [2]mir.VReg = if (w.inverted) .{ f, t } else .{ t, f };
+    _ = try mf.appendInst(blk, targetInst(.yblend), &.{ def(dst, .vec256), use(ctx.val_to_vreg[ops[0].value.toIndex().?], .vec256), use(arms[0], .vec256), use(arms[1], .vec256) });
+}
+
 fn selectYmm(
     ctx: *Ctx,
     blk: mir.MBlockId,
@@ -3521,6 +3706,57 @@ fn selectYmm(
                 if (!vi.fp or vi.eb != 4 or res_y != (hop == .fpext)) break :native;
                 const rcs: [2]mir.RegClass = if (res_y) .{ .vec256, .vec128 } else .{ .vec128, .vec256 };
                 _ = try mf.appendInst(blk, targetInst(.yfcvt), &.{ def(ctx.val_to_vreg[results[0].toIndex().?], rcs[0]), use(yv(ctx, ops[0]), rcs[1]), imm(@intFromBool(res_y)) });
+                return true;
+            },
+            .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge, .fcmp_oeq, .fcmp_one, .fcmp_olt, .fcmp_ole, .fcmp_ogt, .fcmp_oge, .fcmp_ord, .fcmp_ueq, .fcmp_une, .fcmp_ult, .fcmp_ule, .fcmp_ugt, .fcmp_uge, .fcmp_uno => {
+                if (!all_values) return error.MirUnsupported;
+                try selectWideCompare(ctx, blk, hop, ops, results[0]);
+                return true;
+            },
+            .splat => {
+                if (!res_y or !features.avx2) break :native;
+                const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
+                if (!vi.fp and addr_fold.intConstOf(ctx.func, ops[0]) == 0) {
+                    _ = try mf.appendInst(blk, targetInst(.vzero), &.{ def(dst, .vec256), imm(0) });
+                    return true;
+                }
+                const src = try ctx.anyOperand(blk, ops[0], pool.get(ctx.valTy(results[0])).?.vec.elem);
+                _ = try mf.appendInst(blk, targetInst(.ysplat), &.{ def(dst, .vec256), use(src, mf.vregs.items[src.toIndex().?]), imm(vi.eb), imm(@intFromBool(vi.fp)) });
+                return true;
+            },
+            .shuffle => {
+                if (!res_y or !all_values or extra != .shuffle_mask) break :native;
+                const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
+                const l: u32 = vi.lanes;
+                const mask = extra.shuffle_mask.slice(u32, ctx.func.shuffle_indices.items);
+                if (mask.len != 2 * l) break :native;
+                const a = yv(ctx, ops[0]);
+                const b = yv(ctx, ops[1]);
+                // Whole halves.
+                halves: {
+                    var sel: u64 = 0;
+                    for (0..2) |h| {
+                        const from = mask[h * l] / l;
+                        for (mask[h * l ..][0..l], 0..) |m, i| if (m != from * l + i) break :halves;
+                        sel |= @as(u64, from) << @intCast(4 * h);
+                    }
+                    _ = try mf.appendInst(blk, targetInst(.yperm), &.{ def(dst, .vec256), use(a, .vec256), use(b, .vec256), imm(sel) });
+                    return true;
+                }
+                // The same 128-bit shuffle in both columns.
+                var idx = [2]u64{ 0, 0 };
+                for (mask[0..l], mask[l..], 0..) |m, up, i| {
+                    if (m / l % 2 != 0 or up != m + l) break :native;
+                    idx[i / 8] |= @as(u64, if (m < l) m else m - l) << @intCast(8 * (i % 8));
+                }
+                if (!mir_emit.columnsShuffle(idx, vi.eb, a.toIndex() == b.toIndex())) break :native;
+                const tx = try mf.newVReg(.vec256);
+                _ = try mf.appendInst(blk, targetInst(.yshuffle), &.{ ecDef(dst, .vec256), use(a, .vec256), use(b, .vec256), ecDef(tx, .vec256), imm(idx[0]), imm(idx[1]), imm(vi.eb) });
+                return true;
+            },
+            .vselect => {
+                if (!res_y or !all_values) return error.MirUnsupported;
+                try selectWideSelect(ctx, blk, ops, dst);
                 return true;
             },
             .fma => {

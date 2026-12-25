@@ -328,16 +328,21 @@ pub const VectorCostModel = struct {
     /// 128-bit operations between a `vextractf128` split and a `vinsertf128` join.
     fn ymmCost(self: VectorCostModel, class: VecOpClass, elem_bits: u16, is_float: bool, lanes: u32) ?u32 {
         const s = self.scalar;
-        // 256-bit lane masks (compare + select) and the ymm `fmin`/`fmax` fix-up sequence are not
-        // lowered; such loops use 128-bit vectors.
-        if (class == .int_minmax or class == .fp_minmax or class == .vcmp or class == .vselect) return null;
+        // The ymm `fmin`/`fmax` fix-up sequence is not lowered; such loops use 128-bit vectors.
+        if (class == .fp_minmax) return null;
         const native: ?u32 = switch (class) {
             .load => s.load_cost,
             .store => s.store_cost,
             .fp_alu => if (is_float) s.fp_alu_cost else null,
             .fp_div => if (is_float) s.fp_div_cost * 2 else null,
-            .int_alu => if (!is_float and elem_bits >= 32) s.alu_cost else null,
-            .int_mul => if (!is_float and elem_bits == 32) s.mul_cost + 1 else null,
+            .int_alu => if (!is_float) s.alu_cost else null,
+            .int_mul => if (!is_float and (elem_bits == 16 or elem_bits == 32)) s.mul_cost + 1 else null,
+            .shift_imm => if (!is_float and elem_bits != 8) s.alu_cost else null,
+            .ashr_imm => if (!is_float and (elem_bits == 16 or elem_bits == 32)) s.alu_cost else null,
+            // P6.R5: `vpcmp*`/`vcmpp*`, `vpblendvb`, `vpmin*`/`vpmax*`; 64-bit lanes compare and blend.
+            .vcmp => s.alu_cost,
+            .vselect => s.alu_cost + 1,
+            .int_minmax => if (is_float) null else if (elem_bits == 64) 2 * s.alu_cost + 1 else s.alu_cost,
             else => null,
         };
         if (native) |c| return c;

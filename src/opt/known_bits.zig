@@ -9,6 +9,7 @@ const cfg_mod = @import("cfg.zig");
 const analysis_mod = @import("analysis_manager.zig");
 const budget_mod = @import("budget.zig");
 const fold_mod = @import("fold.zig");
+const addr_fold = @import("../target/addr_fold.zig");
 
 pub fn widthMask(width: u8) u64 {
     if (width == 0) return 0;
@@ -331,6 +332,15 @@ pub const FactPair = struct {
     pub fn finalize(self: *FactPair) void {
         if (!self.valid) return;
         self.range.tightenWithKnownBits(self.kb);
+        // A non-negative value is the same number read as unsigned.
+        if (self.range.smin >= 0) {
+            const lo = @max(self.range.umin, @as(u64, @intCast(self.range.smin)));
+            const hi = @min(self.range.umax, @as(u64, @intCast(self.range.smax)));
+            if (lo <= hi) {
+                self.range.umin = lo;
+                self.range.umax = hi;
+            }
+        }
         self.range.extractCommonPrefixBits(&self.kb);
         self.range.tightenWithKnownBits(self.kb);
     }
@@ -438,6 +448,49 @@ pub const ValueFacts = struct {
                 break :blk FactPair.constantFor(w, raw);
             },
         };
+    }
+
+    const Remainder = struct { c: i64, signed: bool };
+
+    /// Recognizes the operands of `x - (x / c) * c` with a constant `c > 0`.
+    fn remainderOf(
+        self: *const ValueFacts,
+        mod: *const module_mod.Module,
+        func: *const module_mod.Function,
+        target: target_mod.Target,
+        ops: []const module_mod.Operand,
+        ty: ids.TypeId,
+    ) ?Remainder {
+        if (ops[0] != .value or ops[1] != .value) return null;
+        var mb: [2]module_mod.Operand = undefined;
+        const m = definition(func, ops[1].value, &mb) orelse return null;
+        if (m.op != .mul) return null;
+        for ([_]usize{ 0, 1 }) |k| {
+            if (m.ops[k] != .value) continue;
+            const c = (self.resolveOperandFact(mod, target, m.ops[1 - k], ty) orelse return null).kb.isConstant() orelse continue;
+            const w = bitWidthForType(mod, ty, target.pointer_bits) orelse return null;
+            const cs = signExtendBits(c, w);
+            if (cs <= 0) continue;
+            var db: [2]module_mod.Operand = undefined;
+            const d = definition(func, m.ops[k].value, &db) orelse continue;
+            if (d.op != .sdiv and d.op != .udiv) continue;
+            if (d.ops[0] != .value or !ids.ValueId.eql(d.ops[0].value, ops[0].value)) continue;
+            if ((self.resolveOperandFact(mod, target, d.ops[1], ty) orelse continue).kb.isConstant() != c) continue;
+            return .{ .c = cs, .signed = d.op == .sdiv };
+        }
+        return null;
+    }
+
+    /// The live instruction with two operands that defines `v`.
+    fn definition(func: *const module_mod.Function, v: ids.ValueId, buf: *[2]module_mod.Operand) ?struct { op: opcodes.Opcode, ops: [2]module_mod.Operand } {
+        const def = func.values.items[v.toIndex() orelse return null].def;
+        if (def != .inst_result) return null;
+        const inst = func.insts.items[def.inst_result.inst.toIndex().?];
+        if (!inst.alive) return null;
+        const op = opcodes.fromId(inst.opcode) orelse return null;
+        const ops = addr_fold.instOps(func, def.inst_result.inst, buf) orelse return null;
+        if (ops.len != 2) return null;
+        return .{ .op = op, .ops = .{ ops[0], ops[1] } };
     }
 
     fn edgeIncomingArgForPred(
@@ -708,6 +761,12 @@ pub const ValueFacts = struct {
                             const fa = out.resolveOperandFact(mod, target, ops[0], r0_ty).?;
                             const fb = out.resolveOperandFact(mod, target, ops[1], r0_ty).?;
                             fact = transferAddSub(true, fa, fb);
+                            if (out.remainderOf(mod, func, target, ops, r0_ty)) |m| {
+                                // `x - (x / c) * c` lies strictly between -c and c, on the side of x.
+                                fact.range.smax = @min(fact.range.smax, if (!m.signed or fa.range.smax > 0) m.c - 1 else 0);
+                                fact.range.smin = @max(fact.range.smin, if (!m.signed or fa.range.smin >= 0) 0 else 1 - m.c);
+                                fact.finalize();
+                            }
                         }
                     },
                     .mul, .mul_trap_s, .mul_trap_u => {
@@ -718,6 +777,35 @@ pub const ValueFacts = struct {
                             if (hi <= widthMask(r_width)) {
                                 fact.range.umin = fa.range.umin * fb.range.umin;
                                 fact.range.umax = @intCast(hi);
+                            }
+                            // The extremes of a product are products of extremes.
+                            var lo: i128 = std.math.maxInt(i128);
+                            var up: i128 = std.math.minInt(i128);
+                            for ([_]i64{ fa.range.smin, fa.range.smax }) |x| for ([_]i64{ fb.range.smin, fb.range.smax }) |y| {
+                                lo = @min(lo, @as(i128, x) * y);
+                                up = @max(up, @as(i128, x) * y);
+                            };
+                            if (lo >= signedMinForWidth(r_width) and up <= signedMaxForWidth(r_width)) {
+                                fact.range.smin = @intCast(lo);
+                                fact.range.smax = @intCast(up);
+                            }
+                            fact.finalize();
+                        }
+                    },
+                    .sdiv, .srem => {
+                        // Constant divisors only: they cannot trap or overflow unless 0 or -1.
+                        if (ops.len >= 2) {
+                            const fa = out.resolveOperandFact(mod, target, ops[0], r0_ty).?;
+                            const fb = out.resolveOperandFact(mod, target, ops[1], r0_ty).?;
+                            const d = if (fb.kb.isConstant()) |c| signExtendBits(c, r_width) else 0;
+                            if (d > 0) {
+                                if (hop == .sdiv) {
+                                    fact.range.smin = @divTrunc(fa.range.smin, d);
+                                    fact.range.smax = @divTrunc(fa.range.smax, d);
+                                } else {
+                                    fact.range.smin = @max(@min(fa.range.smin, 0), 1 - d);
+                                    fact.range.smax = @min(@max(fa.range.smax, 0), d - 1);
+                                }
                                 fact.finalize();
                             }
                         }
@@ -1052,4 +1140,63 @@ test "known bits and integer range prove bounded comparisons and stay sound acro
     try std.testing.expect(!changed_loop);
     const f1 = &mod.functions.items[1];
     try std.testing.expectEqual(opcodes.Opcode.icmp_ult, opcodes.fromId(f1.insts.items[1].opcode).?);
+}
+
+test "P6.R5 ranges of signed quotients, remainders and products, also of remainders written out" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const alloc = std.testing.allocator;
+    // %x is in [-40000, 159999]; `%odd` multiplies by another constant and says nothing.
+    const src =
+        \\hir 0.1
+        \\module @m
+        \\func @f(%a: i64) -> i64 {
+        \\entry:
+        \\    %u = urem %a, 200000
+        \\    %x = sub %u, 40000
+        \\    %q = sdiv %x, 7
+        \\    %r = srem %x, 7
+        \\    %p = mul %q, -3
+        \\    %qm = mul %q, 7
+        \\    %w = sub %x, %qm
+        \\    %uq = udiv %a, 10
+        \\    %um = mul 10, %uq
+        \\    %uw = sub %a, %um
+        \\    %pos = sdiv %u, 9
+        \\    %pm = mul %pos, 9
+        \\    %pw = sub %u, %pm
+        \\    %om = mul %q, 6
+        \\    %odd = sub %a, %om
+        \\    %neg = sdiv %x, -7
+        \\    ret %x
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    var am = analysis_mod.AnalysisManager.init(alloc);
+    defer am.deinit();
+    var budget = budget_mod.WorkBudget.forOptLevel(2);
+    const fid: ids.FuncId = @fromBackingInt(0);
+    var facts = try ValueFacts.compute(alloc, &mod, fid, try am.getCfg(&mod, fid), .x86_64_linux, &budget);
+    defer facts.deinit(alloc);
+    const full = IntRange.full(64);
+    const want = [_][2]i64{
+        .{ 0, 199999 }, .{ -40000, 159999 },         .{ -5714, 22857 },         .{ -6, 6 },                .{ -68571, 17142 }, .{ -39998, 159999 },
+        .{ -6, 6 },     .{ 0, 1844674407370955161 }, .{ 0, full.smax },         .{ 0, 9 },                 .{ 0, 22222 },      .{ 0, 199998 },
+        .{ 0, 8 },      .{ -34284, 137142 },         .{ full.smin, full.smax }, .{ full.smin, full.smax },
+    };
+    const insts = mod.functions.items[0].insts.items;
+    for (want, 0..) |w, i| {
+        const v = mod.functions.items[0].instResults(@fromBackingInt(@intCast(i))).?[0];
+        const r = facts.get(v).?.range;
+        if (i == 8) continue; // a multiple of ten below 2^64: no signed bound
+        errdefer std.debug.print("inst {d} of {d}: [{d}, {d}]\n", .{ i, insts.len, r.smin, r.smax });
+        try std.testing.expectEqual(w[0], r.smin);
+        try std.testing.expectEqual(w[1], r.smax);
+    }
 }
