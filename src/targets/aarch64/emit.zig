@@ -1920,6 +1920,10 @@ fn emitTargetOp(
             };
             _ = try cb.emit(try encoder.vecShiftImm(ek, sz, ops[0].kind.reg.preg, ops[1].kind.reg.preg, amt));
         },
+        .vshift_reg => {
+            const imm = ops[3].kind.imm_u64;
+            _ = try cb.emit(try encoder.vecShiftReg(imm >> 8 != 0, @fromBackingInt(@as(u2, @truncate(imm))), ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg));
+        },
         .vminmax => {
             const imm = ops[3].kind.imm_u64;
             const kind: selector.VecMinMax = @fromBackingInt(@as(u8, @truncate(imm)));

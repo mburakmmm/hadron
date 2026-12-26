@@ -320,6 +320,8 @@ pub const AArch64Op = enum(u16) {
     /// M05P/P4.4: vector shift by a splat constant below the lane width: `SHL/USHR/SSHR Vd.T, Vn.T, #n`.
     /// [def dst, use src, imm ShiftImmKind | VecSize << 8 | amount << 16]. Amount 0 is `SHL #0`.
     vshift_imm,
+    /// P6.R15: [def dst, use src, use amounts, imm VecSize | signed << 8]: `USHL/SSHL Vd.T, Vn.T, Vm.T`.
+    vshift_reg,
     // M05P/A64Q: logical bitmask immediates, 32-bit madd, and shifted-register ALU.
     /// `[def, use rn, imm raw_val]`: `and/orr/eor rd, rn, #bitmask`.
     and_imm32,
@@ -1709,9 +1711,19 @@ pub fn selectFunction(
                         const v_td = mod.types.get(res_ty).?.vec;
                         const vec_sz = vecSizeForElemData(mod.types.get(v_td.elem).?) orelse return error.UnsupportedInstruction;
                         if (hir_op == .shl or hir_op == .lshr or hir_op == .ashr) {
-                            // Only splat-constant in-range amounts: a variable or out-of-range amount
-                            // would need per-lane trap checks (HIR: amount >= W traps).
+                            // Only amounts known to be in range: any other would need per-lane trap
+                            // checks (HIR: amount >= W traps).
                             const lane_bits: u32 = @as(u32, 8) << @intCast(@backingInt(vec_sz));
+                            if (addr_fold.lanesBelow(func, ops[1], @intCast(lane_bits))) {
+                                var by = val_to_vreg[ops[1].value.toIndex().?];
+                                if (hir_op != .shl) {
+                                    const left = try mfunc.newVReg(.vec128);
+                                    _ = try mfunc.appendInst(cur_mblk, targetInst(.vneg, false), &.{ vregDef(left, .vec128), vregUse(by, .vec128), immOp(@backingInt(vec_sz)) });
+                                    by = left;
+                                }
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(.vshift_reg, false), &.{ vregDef(dst, .vec128), vregUse(val_to_vreg[ops[0].value.toIndex().?], .vec128), vregUse(by, .vec128), immOp(@as(u64, @backingInt(vec_sz)) | (@as(u64, @intFromBool(hir_op == .ashr)) << 8)) });
+                                continue;
+                            }
                             const cv = addr_fold.splatIntConstOf(func, ops[1]) orelse return error.UnsupportedInstruction;
                             const amt: u128 = @as(u128, @bitCast(cv)) & ((@as(u128, 1) << @intCast(lane_bits)) - 1);
                             if (amt >= lane_bits) return error.UnsupportedInstruction;

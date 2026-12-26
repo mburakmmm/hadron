@@ -2169,3 +2169,33 @@ test "P6.R11 integer loops with values of different widths and interleaved chann
         }
     }
 }
+
+test "P6.R15 loops that shift by masked amounts: vectors where the target shifts every lane by its own" {
+    const context = @import("../core/context.zig");
+    const Case = struct { ty: []const u8, op: []const u8, mask: u32, v3: bool, arm: bool = true };
+    for ([_]Case{
+        .{ .ty = "i64", .op = "lshr", .mask = 63, .v3 = true },
+        .{ .ty = "i64", .op = "shl", .mask = 7, .v3 = true },
+        .{ .ty = "i32", .op = "ashr", .mask = 31, .v3 = true },
+        .{ .ty = "i64", .op = "ashr", .mask = 63, .v3 = false }, // no `vpsravq` before AVX-512
+        .{ .ty = "i16", .op = "lshr", .mask = 15, .v3 = false },
+        .{ .ty = "i32", .op = "shl", .mask = 63, .v3 = false, .arm = false }, // may trap
+    }) |c| for ([_]bool{ true, false }) |varies| {
+        const src = try std.fmt.allocPrint(testing.allocator, "hir 0.1\nmodule @m\nfunc @f(%a: ptr, %d: ptr, %k: {0s}, %n: isize) -> void {{\nentry:\n    %ki = and %k, {2d}\n    jump h(0)\nh(%i: isize):\n    %c = icmp.slt %i, %n\n    branch %c, b, x\nb:\n    %p = ptrindex.{0s} %a, %i\n    %x = load.{0s} %p [align(1)]\n    %m = and %x, {2d}\n    %s = {1s} %x, {3s}\n    %q = ptrindex.{0s} %d, %i\n    store %q, %s [align(1)]\n    %i1 = add %i, 1\n    jump h(%i1)\nx:\n    ret\n}}\n", .{ c.ty, c.op, c.mask, if (varies) "%m" else "%ki" });
+        defer testing.allocator.free(src);
+        for ([_]struct { t: target_mod.Target, cpu: ?[]const u8, want: bool }{
+            .{ .t = .aarch64_macos, .cpu = null, .want = c.arm },
+            .{ .t = .x86_64_linux, .cpu = "x86-64-v3", .want = c.v3 },
+            .{ .t = .x86_64_linux, .cpu = null, .want = false },
+        }) |on| {
+            var ctx = context.Context.init(testing.allocator, .{});
+            defer ctx.deinit() catch unreachable;
+            var m = try parseVerified(&ctx, src);
+            defer m.deinit();
+            var budget = budget_mod.WorkBudget.forOptLevel(2);
+            const stats = try run(testing.allocator, &m, on.t, try features_mod.parseCpuAndFeatures(on.t, on.cpu, null), .{}, &budget, null);
+            errdefer std.debug.print("shift {s} {s} {d} varies={} {t} {?s}\n", .{ c.op, c.ty, c.mask, varies, on.t.arch, on.cpu });
+            try testing.expectEqual(@intFromBool(on.want), stats.loops_vectorized);
+        }
+    };
+}

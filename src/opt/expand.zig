@@ -292,8 +292,10 @@ fn operandTy(func: *const module_mod.Function, ops: []const Operand, other: ids.
     return other;
 }
 
-/// Vector shifts by one constant (`splat` of a literal below the lane width).
+/// Vector shifts by one constant (`splat` of a literal below the lane width), or by amounts that are
+/// masked below it where the target has such shifts.
 fn shiftNative(func: *const module_mod.Function, n: Native, op: Op, s: Shape, amount: Operand) bool {
+    if (addr_fold.laneShiftNative(n.x86, n.avx2, op, s.bits) and s.bits <= 64 and addr_fold.lanesBelow(func, amount, @intCast(s.bits))) return true;
     return shiftConst(n, op, s, addr_fold.splatIntConstOf(func, amount));
 }
 

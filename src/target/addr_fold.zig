@@ -178,6 +178,32 @@ pub fn splatIntConstOf(func: *const module_mod.Function, op: module_mod.Operand)
     return intConstOf(func, ops[0]);
 }
 
+/// Whether every lane of a vector shift amount is below `bits` by construction: `and x, splat(c)`
+/// with `c < bits`, or the splat of such a scalar.
+pub fn lanesBelow(func: *const module_mod.Function, op: module_mod.Operand, bits: u16) bool {
+    if (op != .value) return false;
+    const d = func.values.items[op.value.toIndex() orelse return false].def;
+    if (d != .inst_result) return false;
+    const inst = func.insts.items[d.inst_result.inst.toIndex().?];
+    if (!inst.alive) return false;
+    var buf: [2]module_mod.Operand = undefined;
+    const ops = instOps(func, d.inst_result.inst, &buf) orelse return false;
+    switch (opcodes.fromId(inst.opcode) orelse return false) {
+        .splat => return ops.len == 1 and maskedAmount(func, ops[0], bits) != null,
+        .bit_and => {
+            for (ops) |o| if (splatIntConstOf(func, o)) |c| if (c >= 0 and c < bits) return true;
+            return false;
+        },
+        else => return false,
+    }
+}
+
+/// Whether the target shifts every lane by its own amount (`lanesBelow`): NEON `ushl/sshl` for all
+/// lanes, AVX2 `vpsllv/vpsrlv` for 32- and 64-bit lanes and `vpsravd`.
+pub fn laneShiftNative(x86: bool, avx2: bool, op: opcodes.Opcode, bits: u32) bool {
+    return !x86 or (avx2 and (bits == 32 or (bits == 64 and op != .ashr)));
+}
+
 /// Whether `op` is a vector made of one repeated lane.
 pub fn isSplat(func: *const module_mod.Function, op: module_mod.Operand) bool {
     if (op != .value) return false;

@@ -1357,12 +1357,17 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
                 if (results.len != 1 or ops.len != 2) return .unsupported_inst;
                 const ei = va.elemInfo(&mod.types, ctx.target, va.valueType(func, results[0])) orelse return .unsupported_inst;
                 if (!plan.noteBits(&elem_bits, ei.bits)) return .mixed_element_width;
+                var lane_amounts = false;
                 if (lane_op.isShift()) {
-                    // Only a constant amount below the width can neither trap nor differ per lane;
-                    // it becomes a splat the backends select as an immediate vector shift.
-                    const c = va.constIntOperand(func, ops[1]) orelse return .variable_shift_amount;
-                    const amt = @as(u128, @bitCast(@as(i128, c))) & ((@as(u128, 1) << @intCast(ei.bits)) - 1);
-                    if (amt >= ei.bits) return .variable_shift_amount;
+                    // An amount below the width cannot trap: a constant (the backends select an
+                    // immediate vector shift), or `and x, c`, which may differ per lane.
+                    if (va.constIntOperand(func, ops[1])) |c| {
+                        const amt = @as(u128, @bitCast(@as(i128, c))) & ((@as(u128, 1) << @intCast(ei.bits)) - 1);
+                        if (amt >= ei.bits) return .variable_shift_amount;
+                    } else {
+                        if (addr_fold.maskedAmount(func, ops[1], ei.bits) == null) return .variable_shift_amount;
+                        lane_amounts = true;
+                    }
                 }
                 var is_red = false;
                 for (plan.reductions.items) |r| {
@@ -1394,7 +1399,10 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
                 if (by_const) |shape| {
                     try classes.append(ctx.allocator, .{ .class = .shift_imm, .is_float = false, .bits = ei.bits });
                     if (shape.adjust != 0) try classes.append(ctx.allocator, .{ .class = .int_alu, .is_float = false, .bits = ei.bits });
-                } else try classes.append(ctx.allocator, .{ .class = lane_op.costClass(), .is_float = ei.is_float, .bits = ei.bits });
+                } else {
+                    const class: cost_mod.VecOpClass = if (!lane_amounts) lane_op.costClass() else if (lane_op == .ashr) .ashr_var else .shift_var;
+                    try classes.append(ctx.allocator, .{ .class = class, .is_float = ei.is_float, .bits = ei.bits });
+                }
                 if (!is_red) try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
             },
         }

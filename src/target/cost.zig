@@ -235,6 +235,9 @@ pub const VecOpClass = enum {
     shift_imm,
     /// `ashr` by a constant amount below the element width.
     ashr_imm,
+    /// P6.R15: the same by an amount of each lane, masked below the element width.
+    shift_var,
+    ashr_var,
     /// M05P/P4.4 lane-mask compare (`icmp`/`fcmp` feeding `vselect`).
     vcmp,
     /// M05P/P4.4 lane-wise `vselect` on a compare mask.
@@ -299,7 +302,7 @@ pub const VectorCostModel = struct {
             .splat, .extract_lane => s.alu_cost,
             .reduce_add => s.alu_cost,
             .int_minmax => 2 * s.alu_cost,
-            .shift_imm, .ashr_imm => s.alu_cost,
+            .shift_imm, .ashr_imm, .shift_var, .ashr_var => s.alu_cost,
             .vcmp, .vselect => s.alu_cost,
             .int_sat_s => 5 * s.alu_cost,
             .int_sat_u => 3 * s.alu_cost,
@@ -339,6 +342,8 @@ pub const VectorCostModel = struct {
             .int_mul => if (!is_float and (elem_bits == 16 or elem_bits == 32)) s.mul_cost + 1 else null,
             .shift_imm => if (!is_float and elem_bits != 8) s.alu_cost else null,
             .ashr_imm => if (!is_float and (elem_bits == 16 or elem_bits == 32)) s.alu_cost else null,
+            .shift_var => if (!is_float and elem_bits >= 32) s.alu_cost else null,
+            .ashr_var => if (!is_float and elem_bits == 32) s.alu_cost else null,
             // P6.R5: `vpcmp*`/`vcmpp*`, `vpblendvb`, `vpmin*`/`vpmax*`; 64-bit lanes compare and blend.
             .vcmp => s.alu_cost,
             .vselect => s.alu_cost + 1,
@@ -453,6 +458,11 @@ pub const VectorCostModel = struct {
             .ashr_imm => if (is_float) null else switch (self.target.arch) {
                 .aarch64 => s.alu_cost,
                 .x86_64 => if (elem_bits == 8 or elem_bits == 64) null else s.alu_cost + 1,
+            },
+            // NEON `ushl/sshl` (right shifts negate the amount first); AVX2 `vpsllv/vpsrlv d/q`, `vpsravd`.
+            .shift_var, .ashr_var => if (is_float) null else switch (self.target.arch) {
+                .aarch64 => 2 * s.alu_cost,
+                .x86_64 => if (self.max_vector_bits != 256 or elem_bits < 32 or (class == .ashr_var and elem_bits == 64)) null else s.alu_cost,
             },
             // NEON `cmeq/cmgt/cmhi/fcmgt...` (a second compare + `orr`/`mvn` for ne/one/ueq/ord).
             // SSE2 `pcmpeq/pcmpgt` (unsigned: biased inputs; i64 without SSE4.2: 32-bit halves),

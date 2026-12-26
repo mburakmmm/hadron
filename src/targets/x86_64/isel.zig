@@ -151,6 +151,9 @@ pub const X86Op = enum(u16) {
     /// M05P/P4.4: [def dst, use a, imm X64Buffer.PackedShift, imm amount]: `movdqa dst, a` + SSE2
     /// `psll/psrl/psra{w,d,q} dst, imm8` — vector shift by a splat constant below the lane width.
     vshift_imm,
+    /// P6.R15: [def dst(vec128 or vec256), use a, use amounts, imm opcode, imm is64, imm is256]: AVX2
+    /// `vpsllv/vpsrlv{d,q}` and `vpsravd`, every lane by its own amount.
+    vshift_var,
     /// [early_clobber_def dst, use a, early_clobber_def g(gpr64), imm VMaskKind, imm is64]
     vmask,
     /// [def dst, use a, imm is64]
@@ -457,6 +460,17 @@ fn vecMulConst(func: *const module_mod.Function, vi: VecInfo, ops: []const modul
         }, .amount = shape.amount, .adjust = shape.adjust };
     }
     return null;
+}
+
+/// AVX2 opcode of a shift by amounts that are masked below the lane width, or null.
+fn vecShiftVar(func: *const module_mod.Function, avx2: bool, hop: opcodes.Opcode, eb: u8, amount: module_mod.Operand) ?u8 {
+    const bits: u16 = @as(u16, eb) * 8;
+    if (!addr_fold.laneShiftNative(true, avx2, hop, bits) or !addr_fold.lanesBelow(func, amount, bits)) return null;
+    return switch (hop) {
+        .shl => 0x47,
+        .lshr => 0x45,
+        else => 0x46,
+    };
 }
 
 fn vecShiftImm(func: *const module_mod.Function, hop: opcodes.Opcode, eb: u8, amount: module_mod.Operand) ?struct { kind: encoder.X64Buffer.PackedShift, amount: u8 } {
@@ -2600,6 +2614,10 @@ fn selectVectorOrGap(
         .shl, .lshr, .ashr => {
             const vi = res_vi orelse return error.MirUnsupported;
             if (vi.fp or ops.len != 2) return error.MirUnsupported;
+            if (vecShiftVar(ctx.func, features.avx2, hop, vi.eb, ops[1])) |opc| {
+                _ = try mf.appendInst(blk, targetInst(.vshift_var), &.{ def(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), use(try ctx.vreg(ops[1]), .vec128), imm(opc), imm(@intFromBool(vi.eb == 8)), imm(0) });
+                return true;
+            }
             const sh = vecShiftImm(ctx.func, hop, vi.eb, ops[1]) orelse return error.MirUnsupported;
             _ = try mf.appendInst(blk, targetInst(.vshift_imm), &.{ def(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), imm(@backingInt(sh.kind)), imm(sh.amount) });
         },
@@ -3722,6 +3740,10 @@ fn selectYmm(
                 if (!res_y or !all_values or !features.avx2) break :native;
                 const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
                 if (vi.fp) break :native;
+                if (vecShiftVar(ctx.func, true, hop, vi.eb, ops[1])) |opc| {
+                    _ = try mf.appendInst(blk, targetInst(.vshift_var), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), use(yv(ctx, ops[1]), .vec256), imm(opc), imm(@intFromBool(vi.eb == 8)), imm(1) });
+                    return true;
+                }
                 const sh = vecShiftImm(ctx.func, hop, vi.eb, ops[1]) orelse break :native;
                 _ = try mf.appendInst(blk, targetInst(.yshift_imm), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), imm(@backingInt(sh.kind)), imm(sh.amount) });
                 return true;

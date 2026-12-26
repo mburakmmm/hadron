@@ -1192,6 +1192,12 @@ pub fn vecShiftImm(kind: VecShiftKind, sz: VecSize, rd: abi.PReg, rn: abi.PReg, 
     return base | (immhb << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
 
+/// SSHL/USHL Vd.T, Vn.T, Vm.T: lanes shifted left by the signed low byte of the lanes of Vm.
+pub fn vecShiftReg(signed: bool, sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    const base: u32 = if (signed) 0x4e20_4400 else 0x6e20_4400;
+    return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
 /// SMIN/SMAX/UMIN/UMAX Vd.T, Vn.T, Vm.T (.16b/.8h/.4s; NEON has no 64-bit lane form).
 pub fn minMaxVec(sz: VecSize, unsigned: bool, is_min: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     if (sz == .d2) return error.InvalidRegister;
@@ -1848,6 +1854,9 @@ test "aarch64 NEON vector encoding goldens verified against clang/objdump" {
     try std.testing.expectEqual(@as(u32, 0x6ee23420), try cmhiVec(.d2, v0, v1, v2));
     // M05P/P4.2 integer min/max (goldens: Apple clang assembler).
     try std.testing.expectEqual(@as(u32, 0x4ea26c20), try minMaxVec(.s4, false, true, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ee24420), try vecShiftReg(false, .d2, v0, v1, v2)); // ushl v0.2d, v1.2d, v2.2d
+    try std.testing.expectEqual(@as(u32, 0x4e224420), try vecShiftReg(true, .b16, v0, v1, v2)); // sshl v0.16b, v1.16b, v2.16b
+    try std.testing.expectEqual(@as(u32, 0x6ebf47a3), try vecShiftReg(false, .s4, abi.PReg.fp(3), abi.PReg.fp(29), abi.PReg.fp(31))); // ushl v3.4s, v29.4s, v31.4s
     try std.testing.expectEqual(@as(u32, 0x4e226420), try minMaxVec(.b16, false, false, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6e626c20), try minMaxVec(.h8, true, true, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6ebf67a3), try minMaxVec(.s4, true, false, abi.PReg.fp(3), abi.PReg.fp(29), abi.PReg.fp(31)));

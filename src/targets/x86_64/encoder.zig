@@ -1478,6 +1478,10 @@ pub const X64Buffer = struct {
         try self.emitVexReg3(false, true, if (is64) 1 else 0, 1, 0xc2, dst, s1, s2);
         try self.emitByte(pred);
     }
+    /// `vpsllv/vpsrlv{d,q}` and `vpsravd` (VEX.66.0F38 47/45/46): lanes of `a` shifted by the lanes of `by`.
+    pub fn vpshiftv(self: *X64Buffer, opcode: u8, is64: bool, is256: bool, dst: abi.Xmm, a: abi.Xmm, by: abi.Xmm) !void {
+        try self.emitVexReg3(is64, is256, 1, 2, opcode, dst, a, by);
+    }
     /// `vpblendvb dst, f, t, mask`: bytes of `t` where the mask byte is negative, else of `f`.
     pub fn vpblendvb256(self: *X64Buffer, dst: abi.Xmm, f: abi.Xmm, t: abi.Xmm, mask: abi.Xmm) !void {
         try self.emitVexReg3(false, true, 1, 3, 0x4c, dst, f, t);
@@ -1924,6 +1928,20 @@ test "M05P/P4.4 x86-64 AVX2 packed shift by immediate (VEX.256) and SSE2 word/qw
         0x0f, 0x71, 0xf1, 0x04, 0x66, 0x0f, 0x73, 0xd1, 0x3f,
     }, xb.bytes.items);
     try std.testing.expectError(error.UnsupportedInstruction, xb.psImm256(.srldq, .xmm0, .xmm1, 4));
+}
+
+test "P6.R15 x86-64 AVX2 shifts by the amounts of each lane: goldens verified against clang/objdump" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.vpshiftv(0x47, false, true, .xmm1, .xmm2, .xmm3); // vpsllvd ymm1, ymm2, ymm3
+    try xb.vpshiftv(0x47, true, true, .xmm9, .xmm1, .xmm12); // vpsllvq ymm9, ymm1, ymm12
+    try xb.vpshiftv(0x45, false, false, .xmm0, .xmm15, .xmm8); // vpsrlvd xmm0, xmm15, xmm8
+    try xb.vpshiftv(0x45, true, true, .xmm15, .xmm8, .xmm0); // vpsrlvq ymm15, ymm8, ymm0
+    try xb.vpshiftv(0x46, false, false, .xmm12, .xmm3, .xmm4); // vpsravd xmm12, xmm3, xmm4
+    try std.testing.expectEqualSlices(u8, &.{
+        0xc4, 0xe2, 0x6d, 0x47, 0xcb, 0xc4, 0x42, 0xf5, 0x47, 0xcc, 0xc4, 0xc2, 0x01, 0x45, 0xc0,
+        0xc4, 0x62, 0xbd, 0x45, 0xf8, 0xc4, 0x62, 0x61, 0x46, 0xe4,
+    }, xb.bytes.items);
 }
 
 test "x86-64 SSE2 lane, mask, packed-shift and compare goldens verified against clang/objdump" {

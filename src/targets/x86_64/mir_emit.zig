@@ -1611,6 +1611,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             if (dst != a) try xb.copyForOp(dst, a);
             try xb.psImm(@fromBackingInt(@as(u4, @intCast(immOf(ops[2])))), dst, @intCast(immOf(ops[3])));
         },
+        .vshift_var => try xb.vpshiftv(@intCast(immOf(ops[3])), immOf(ops[4]) != 0, immOf(ops[5]) != 0, try xmm(ops[0]), try xmm(ops[1]), try xmm(ops[2])),
         .vneg => {
             const dst = try xmm(ops[0]);
             try xb.pxor(dst, dst);

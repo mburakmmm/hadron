@@ -79,6 +79,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "callback")) return "callback_driver.c";
     if (std.mem.eql(u8, fixture, "carry_chain")) return "carry_chain_driver.c";
     if (std.mem.eql(u8, fixture, "channels")) return "channels_driver.c";
+    if (std.mem.eql(u8, fixture, "lane_shifts")) return "lane_shifts_driver.c";
     if (std.mem.eql(u8, fixture, "branch_select")) return "branch_select_driver.c";
     if (std.mem.eql(u8, fixture, "early_return")) return "early_return_driver.c";
     if (std.mem.eql(u8, fixture, "rotate_const")) return "rotate_const_driver.c";
@@ -274,6 +275,11 @@ pub fn main(init: std.process.Init) !void {
     const ch_driver = try cwd.readFileAlloc(io, "tests/fixtures/channels_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(ch_driver);
     try out.writeFile(io, .{ .sub_path = "channels_driver.c", .data = ch_driver });
+    const ls_src = try cwd.readFileAlloc(io, "tests/fixtures/lane_shifts.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(ls_src);
+    const ls_driver = try cwd.readFileAlloc(io, "tests/fixtures/lane_shifts_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(ls_driver);
+    try out.writeFile(io, .{ .sub_path = "lane_shifts_driver.c", .data = ls_driver });
     const cc_src = try cwd.readFileAlloc(io, "tests/fixtures/carry_chain.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(cc_src);
     const cc_driver = try cwd.readFileAlloc(io, "tests/fixtures/carry_chain_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -462,6 +468,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "callback", .src = cb_src },
                     .{ .name = "carry_chain", .src = cc_src },
                     .{ .name = "channels", .src = ch_src },
+                    .{ .name = "lane_shifts", .src = ls_src },
                     .{ .name = "branch_select", .src = bs_src },
                     .{ .name = "early_return", .src = er_src },
                     // P6.R1a rotates by a constant.
