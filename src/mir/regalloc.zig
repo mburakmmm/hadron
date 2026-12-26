@@ -1901,8 +1901,19 @@ pub fn allocateWithRegs(
                     }
 
                     // Second pass: resolve defs and early_clobber_defs.
-                    var def_gpr_scratch: usize = next_gpr_scratch;
-                    var def_fp_scratch: usize = next_fp_scratch;
+                    // A plain def may reuse the scratch of an input. An early-clobber def may use neither that nor
+                    // the scratch of a plain def: both results can be live (P6.R14, sum and carry).
+                    var plain_gpr: usize = 0;
+                    var plain_fp: usize = 0;
+                    for (ops) |op| {
+                        if (op.role != .def or op.constraint != .any_in_class or op.kind != .reg or op.kind.reg != .vreg) continue;
+                        const v_idx: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
+                        const loc = effectiveLoc(sp_ptr, b_idx, pos, v_idx, locs) orelse return error.ImpossibleConstraint;
+                        if (loc != .stack) continue;
+                        if (bankOf(canonicalMoveClass(mfunc.vregs.items[v_idx])) == .gpr) plain_gpr += 1 else plain_fp += 1;
+                    }
+                    var def_gpr_scratch: usize = @max(next_gpr_scratch, plain_gpr);
+                    var def_fp_scratch: usize = @max(next_fp_scratch, plain_fp);
                     var normal_def_gpr_idx: usize = 0;
                     var normal_def_fp_idx: usize = 0;
                     for (ops) |*op| {
@@ -2939,5 +2950,38 @@ test "P6.R3 regalloc: a call in a hole of the live range does not count, one at 
         _ = try mf.appendInst(b2, .{ .op = .ret, .is_terminator = true }, &.{});
         const res = try allocateWithStrategy(alloc, target_mod.Target.x86_64_linux, &mf, .priority_backtracking);
         try std.testing.expectEqual(call_in_b2, res.used_callee_saved_gpr_mask != 0 or res.spill_slot_count > 0);
+    }
+}
+
+test "P6.R14 regalloc: two spilled results of one instruction get two scratch registers" {
+    const alloc = std.testing.allocator;
+    const reg = struct {
+        fn op(v: mir.VReg, role: mir.OperandRole) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = role, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    }.op;
+    for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| {
+        for ([_]AllocStrategy{ .linear_scan, .priority_backtracking }) |strategy| {
+            var mf = mir.MFunction.init(alloc, .invalid);
+            defer mf.deinit();
+            const b = try mf.createBlock();
+            // 40 pairs stay live to the end, so most of them are spilled.
+            var sums: [40]mir.VReg = undefined;
+            var carries: [40]mir.VReg = undefined;
+            for (&sums, &carries) |*s, *c| {
+                s.* = try mf.newVReg(.gpr64);
+                c.* = try mf.newVReg(.gpr64);
+                _ = try mf.appendInst(b, .{ .op = .target_op, .target_opcode = 1 }, &.{ reg(s.*, .def), reg(c.*, .early_clobber_def) });
+            }
+            for (sums, carries) |s, c| _ = try mf.appendInst(b, .{ .op = .target_op, .target_opcode = 2 }, &.{ reg(s, .use), reg(c, .use) });
+            _ = try mf.appendInst(b, .{ .op = .ret, .is_terminator = true }, &.{});
+            const res = try allocateWithStrategy(alloc, t, &mf, strategy);
+            try std.testing.expect(res.spill_slot_count > 0);
+            for (mf.blocks.items[0].insts.items) |iid| {
+                if (mf.insts.items[iid.toIndex().?].op != .target_op) continue;
+                const ops = mf.instOperands(iid);
+                try std.testing.expect(!abi.PReg.eql(ops[0].kind.reg.preg, ops[1].kind.reg.preg));
+            }
+        }
     }
 }

@@ -135,6 +135,12 @@ pub fn subsReg(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u
     return encodeAddSubReg(w, 1, 1, rd, rn, rm);
 }
 
+/// `rn + rm + C` (`sub`: `rn - rm - !C`), setting the flags.
+pub fn adcsReg(sub: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    const base: u32 = if (sub) 0xFA000000 else 0xBA000000;
+    return base | (@as(u32, try gprEnc(rm, false, true)) << 16) | (@as(u32, try gprEnc(rn, false, true)) << 5) | try gprEnc(rd, false, true);
+}
+
 pub fn cmpReg(w: Width, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     return subsReg(w, abi.PReg.xzr, rn, rm);
 }
@@ -2161,6 +2167,15 @@ test "M05P/A64Q2 encoder golden encodings for cnt.8b, addv.8b, bit.16b, bif.16b,
     try std.testing.expectEqual(@as(u32, 0x6ea21c20), try bitVec16B(X.v(0), X.v(1), X.v(2)));
     try std.testing.expectEqual(@as(u32, 0x6ee21c20), try bifVec16B(X.v(0), X.v(1), X.v(2)));
     try std.testing.expectEqual(@as(u32, 0x0e013c20), try umovGprFromVec(.b16, X.r(0), X.v(1), 0));
+}
+
+test "P6.R14 additions and subtractions with carry match clang" {
+    const eq = std.testing.expectEqual;
+    const x = abi.PReg.gpr;
+    try eq(@as(u32, 0xba020020), try adcsReg(false, x(0), x(1), x(2)));
+    try eq(@as(u32, 0xba1e03f3), try adcsReg(false, x(19), abi.PReg.xzr, x(30)));
+    try eq(@as(u32, 0xfa050083), try adcsReg(true, x(3), x(4), x(5)));
+    try eq(@as(u32, 0xfa1f00e0), try adcsReg(true, x(0), x(7), abi.PReg.xzr));
 }
 
 test "P6.R9 permutes, sign masks and LSE atomics match clang" {

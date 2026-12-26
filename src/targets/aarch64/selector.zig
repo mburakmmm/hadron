@@ -10,6 +10,7 @@ const layout_mod = @import("../../target/layout.zig");
 const addr_fold = @import("../../target/addr_fold.zig");
 const wide_int = @import("../../target/wide_int.zig");
 const pair_fold = @import("../../target/pair_fold.zig");
+const carry_link = @import("../../mir/carry_link.zig");
 const features_mod = @import("../../target/features.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const mir = @import("../../mir/mir.zig");
@@ -334,6 +335,9 @@ pub const AArch64Op = enum(u16) {
     alu_shift64,
     /// `[def, use n, use m]`: `umulh xd, xn, xm` (high 64 bits of the unsigned 128-bit product).
     umulh64,
+    /// P6.R14 link of a carry chain, `[def sum, early_clobber_def carry | imm 0, use a, use b | imm 0,
+    /// use carry in | imm 0, imm carry_link.Mode]`: `a + b + carry in` or `a - b - carry in`.
+    add_carry,
     /// `[def, use n, use m]`: `smulh xd, xn, xm` (high 64 bits of the signed product).
     smulh64,
     /// `[def, use n, use count, imm ShiftImmKind]`: `lslv/lsrv/asrv xd, xn, xm` without the HIR
@@ -553,6 +557,17 @@ fn const64(mfunc: *mir.MFunction, blk_id: mir.MBlockId, v: u64) !mir.VReg {
 }
 fn op3_64(mfunc: *mir.MFunction, blk_id: mir.MBlockId, aop: AArch64Op, d: mir.VReg, x: mir.VReg, y: mir.VReg) !void {
     _ = try mfunc.appendInst(blk_id, targetInst(aop, false), &.{ vregDef64(d), vregUse64(x), vregUse64(y) });
+}
+fn appendLink(mfunc: *mir.MFunction, blk_id: mir.MBlockId, sub: bool, once: bool, d: mir.VReg, out: ?mir.VReg, a: mir.VReg, b: ?mir.VReg, in: ?mir.VReg) !void {
+    var mi = targetInst(.add_carry, false);
+    mi.clobbers_flags = true;
+    var o: mir.MOperand = immU(0);
+    if (out) |v| {
+        o = vregDef64(v);
+        o.role = .early_clobber_def;
+    }
+    _ = try mfunc.appendInst(blk_id, mi, &.{ vregDef64(d), o, vregUse64(a), if (b) |v| vregUse64(v) else immU(0), if (in) |v| vregUse64(v) else immU(0), immU(@bitCast(carry_link.Mode{ .sub = sub, .once = once })) });
+    mfunc.has_carry_links = true;
 }
 fn copy64(mfunc: *mir.MFunction, blk_id: mir.MBlockId, d: mir.VReg, x: mir.VReg) !void {
     _ = try mfunc.appendInst(blk_id, .{ .op = .copy }, &.{ vregDef64(d), vregUse64(x) });
@@ -1483,6 +1498,11 @@ pub fn selectFunction(
                 pending_canon = null;
             }
             const fold = pairs.roots.get(@intCast(inst_id.toIndex().?));
+            if (fold) |m| if (m.kind == .carry) {
+                const b: ?mir.VReg = if (m.b.isValid()) val_to_vreg[m.b.toIndex().?] else if (m.b_const != 0) try const64(&mfunc, cur_mblk, m.b_const) else null;
+                try appendLink(&mfunc, cur_mblk, m.sub, m.once, val_to_vreg[results[0].toIndex().?], if (m.out.isValid()) val_to_vreg[m.out.toIndex().?] else null, val_to_vreg[m.a.toIndex().?], b, if (m.acc.isValid()) val_to_vreg[m.acc.toIndex().?] else null);
+                continue;
+            };
             if (fold) |m| if (m.kind == .mulhi) {
                 const b = if (m.b.isValid()) val_to_vreg[m.b.toIndex().?] else try const64(&mfunc, cur_mblk, m.b_const);
                 try op3_64(&mfunc, cur_mblk, if (m.signed) .smulh64 else .umulh64, val_to_vreg[results[0].toIndex().?], val_to_vreg[m.a.toIndex().?], b);
@@ -1511,7 +1531,7 @@ pub fn selectFunction(
                         _ = try mfunc.appendInst(cur_mblk, targetInst(.vmulpair, false), &.{ d, vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), t, flags });
                     },
                     .dot8 => _ = try mfunc.appendInst(cur_mblk, targetInst(.vdot, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), vregUse(val_to_vreg[m.acc.toIndex().?], .vec128), immOp(@intFromBool(m.signed)) }),
-                    .fp_wide, .fp_narrow, .mulhi, .masked_shift => unreachable,
+                    .fp_wide, .fp_narrow, .mulhi, .masked_shift, .carry => unreachable,
                 }
                 continue;
             };

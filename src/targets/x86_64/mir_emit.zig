@@ -9,6 +9,7 @@
 const std = @import("std");
 const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
+const carry_link = @import("../../mir/carry_link.zig");
 const mir = @import("../../mir/mir.zig");
 const switch_lower = @import("../../mir/switch_lower.zig");
 const shrink_wrap = @import("../../mir/shrink_wrap.zig");
@@ -852,6 +853,34 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             if (dst == b and !sub) std.mem.swap(abi.Gpr, &a, &b);
             if (dst != a) try xb.movGpr(.w64, dst, a);
             if (sub) try xb.sbbGpr(.w64, dst, b) else try xb.adcGpr(.w64, dst, b);
+        },
+        .add_carry => {
+            const m = carry_link.Mode.of(ops);
+            const dst = try gpr(ops[0]);
+            var a = try gpr(ops[2]);
+            const in = ops[4].kind == .reg;
+            if (in and !m.from_flags) try xb.btBit0(try gpr(ops[4])); // moves keep the flags
+            if (ops[3].kind != .reg) {
+                const k: i32 = @intCast(@as(i64, @bitCast(immOf(ops[3]))));
+                if (dst != a) try xb.movGpr(.w64, dst, a);
+                if (m.sub) {
+                    if (in) try xb.sbbImm32(.w64, dst, k) else try xb.subImm32(.w64, dst, k);
+                } else if (in) try xb.adcImm32(.w64, dst, k) else try xb.addImm32(.w64, dst, k);
+            } else {
+                var b = try gpr(ops[3]);
+                if (dst == b and dst != a) {
+                    if (m.sub) return error.UnsupportedInstruction;
+                    std.mem.swap(abi.Gpr, &a, &b);
+                }
+                if (dst != a) try xb.movGpr(.w64, dst, a);
+                if (m.sub) {
+                    if (in) try xb.sbbGpr(.w64, dst, b) else try xb.subGpr(.w64, dst, b);
+                } else if (in) try xb.adcGpr(.w64, dst, b) else try xb.addGpr(.w64, dst, b);
+            }
+            if (ops[1].kind == .reg and m.to_reg) {
+                try xb.setcc(.b, try gpr(ops[1]));
+                try xb.movzx8(try gpr(ops[1]), try gpr(ops[1]));
+            }
         },
         .cmp128 => {
             const dst = try gpr(ops[0]);

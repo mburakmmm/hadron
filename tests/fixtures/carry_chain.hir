@@ -1,0 +1,2438 @@
+; P6.R14: carries of multi-word sums, small memset/memcpy/memmove, cells a loop updates (generated file).
+hir 0.1
+module @carry_chain
+
+type @S12 = struct<i32, i32, i32>
+type @S16 = struct<i64, i64>
+type @S24 = struct<i64, i64, i32, i32>
+type @S40 = struct<i64, i32, i64, i16, i64>
+
+func @ad_0(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 3
+    jump h(0, %nq)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v1, %v2
+    %v4 = icmp.ult %v3, %v2
+    %v5 = booltoint.i64 %v4
+    %v6 = add %v3, %cr
+    %v7 = icmp.ult %v6, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = add %v5, %v8
+    store %q0, %v6 [align(8)]
+    %j1 = add %i, 1
+    %p1 = ptrindex.i64 %a, %j1
+    %q1 = ptrindex.i64 %d, %j1
+    %v10 = load.i64 %q1 [align(8)]
+    %v11 = load.i64 %p1 [align(8)]
+    %v12 = add %v10, %v11
+    %v13 = icmp.ugt %v11, %v12
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v9, %v12
+    %v16 = icmp.ult %v15, %v9
+    %v17 = booltoint.i64 %v16
+    %v18 = or %v17, %v14
+    store %q1, %v15 [align(8)]
+    %j2 = add %i, 2
+    %p2 = ptrindex.i64 %a, %j2
+    %q2 = ptrindex.i64 %d, %j2
+    %v19 = load.i64 %q2 [align(8)]
+    %v20 = load.i64 %p2 [align(8)]
+    %v21 = add %v19, %v20
+    %v22 = icmp.ult %v21, %v19
+    %v23 = booltoint.i64 %v22
+    %v24 = add %v21, %v18
+    %v25 = icmp.ult %v24, %v21
+    %v26 = booltoint.i64 %v25
+    %v27 = xor %v26, %v23
+    store %q2, %v24 [align(8)]
+    %j3 = add %i, 3
+    %p3 = ptrindex.i64 %a, %j3
+    %q3 = ptrindex.i64 %d, %j3
+    %v28 = load.i64 %q3 [align(8)]
+    %v29 = load.i64 %p3 [align(8)]
+    %v30 = add %v28, %v29
+    %v31 = icmp.ult %v30, %v29
+    %v32 = booltoint.i64 %v31
+    %v33 = add %v27, %v30
+    %v34 = icmp.ult %v33, %v27
+    %v35 = booltoint.i64 %v34
+    %v36 = add %v32, %v35
+    store %q3, %v33 [align(8)]
+    %i1 = add %i, 4
+    jump h(%i1, %v36)
+o:
+    ret %cr
+}
+func @mc_1(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 18
+    %ms1 = ptradd %d, 37
+    memmove %md1, %ms1, 12
+    %k0 = ptrindex.i64 %d, 12
+    %k1 = ptrindex.i64 %d, 18
+    %k2 = ptrindex.i64 %d, 1
+    %k3 = ptrindex.i64 %d, 15
+    %g0 = icmp.slt 0, %n
+    branch %g0, b(0, 1), o(1)
+b(%i: isize, %s: i64):
+    %v1 = add %s, 0
+    %io = add %i, 24
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    %v3 = load.i64 %k2 [align(8)]
+    %v4 = mul %v3, %v1
+    store %k2, %v4 [align(8)]
+    %v5 = load.i64 %k1 [align(8)]
+    %v6 = load.i64 %k3 [align(8)]
+    %v7 = mul %v6, %v1
+    store %k3, %v7 [align(8)]
+    %md2 = ptradd %d, 54
+    %ms2 = ptradd %a, 39
+    memcpy %md2, %ms2, 127
+    %v8 = load.i64 %k1 [align(8)]
+    %v9 = xor %v8, %v2
+    store %k1, %v9 [align(8)]
+    %v10 = mul %s, 31
+    %v11 = add %v10, %v9
+    %i1 = add %i, 1
+    %g = icmp.slt %i1, %n
+    branch %g, b(%i1, %v11), o(%v11)
+o(%z: i64):
+    ret %z
+}
+func @ad_2(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 1
+    jump h(0, %mq)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v1, %v2
+    %v4 = icmp.ult %v3, %v1
+    %v5 = booltoint.i64 %v4
+    %v6 = add %v3, %cr
+    %v7 = icmp.ult %v6, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = or %v5, %v8
+    store %q0, %v6 [align(8)]
+    %j1 = add %i, 1
+    %p1 = ptrindex.i64 %a, %j1
+    %q1 = ptrindex.i64 %d, %j1
+    %v10 = load.i64 %q1 [align(8)]
+    %v11 = load.i64 %p1 [align(8)]
+    %v12 = add %v10, %v11
+    %v13 = icmp.ult %v12, %v10
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v12, %v9
+    %v16 = icmp.ult %v15, %v9
+    %v17 = icmp.ult %v15, %v10
+    %v18 = booltoint.i64 %v17
+    %v19 = xor %v14, %v18
+    store %q1, %v15 [align(8)]
+    %i1 = add %i, 2
+    jump h(%i1, %v19)
+o:
+    ret %cr
+}
+func @mc_3(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 38
+    %ms1 = ptradd %d, 1
+    memmove %md1, %ms1, 31
+    %md2 = ptradd %d, 11
+    %ms2 = ptradd %a, 35
+    memcpy %md2, %ms2, 65
+    %k0 = ptrindex.i8 %d, 8
+    %k1 = ptrindex.i8 %d, 1
+    %k2 = ptrindex.i8 %d, 21
+    %k3 = ptrindex.i8 %d, 2
+    %g0 = icmp.slt 0, %n
+    branch %g0, b(0, 1), o(1)
+b(%i: isize, %s: i64):
+    %v1 = trunc.i8 %s
+    %io = add %i, 0
+    %ap = ptrindex.i8 %a, %i
+    %dp = ptrindex.i8 %d, %io
+    %v2 = load.i8 %ap [align(1)]
+    %v3 = load.i8 %k0 [align(1)]
+    %v4 = load.i8 %k2 [align(1)]
+    %v5 = load.i8 %k1 [align(1)]
+    %v6 = load.i8 %k2 [align(1)]
+    %v7 = sub %v6, %v4
+    store %k2, %v7 [align(1)]
+    %v8 = load.i8 %k2 [align(1)]
+    %v9 = load.i8 %k1 [align(1)]
+    %v10 = add %v9, %v3
+    store %k1, %v10 [align(1)]
+    %v11 = zext.i64 %v10
+    %v12 = mul %s, 31
+    %v13 = add %v12, %v11
+    %i1 = add %i, 1
+    %g = icmp.slt %i1, %n
+    branch %g, b(%i1, %v13), o(%v13)
+o(%z: i64):
+    ret %z
+}
+func @mc_4(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 27
+    %ms1 = ptradd %d, 52
+    memmove %md1, %ms1, 64
+    %k0 = ptrindex.i16 %d, 12
+    %g0 = icmp.slt 0, %n
+    branch %g0, b(0, 1), o(1)
+b(%i: isize, %s: i64):
+    %v1 = trunc.i16 %s
+    %io = add %i, 0
+    %ap = ptrindex.i16 %a, %i
+    %dp = ptrindex.i16 %d, %io
+    %v2 = load.i16 %ap [align(2)]
+    %v3 = load.i16 %k0 [align(2)]
+    %v4 = xor %v3, %v2
+    store %k0, %v4 [align(2)]
+    %v5 = load.i16 %k0 [align(2)]
+    %v6 = load.i16 %k0 [align(2)]
+    %v7 = xor %v6, %v2
+    store %k0, %v7 [align(2)]
+    %v8 = load.i16 %k0 [align(2)]
+    %v9 = xor %v5, %v7
+    %v10 = load.i16 %k0 [align(2)]
+    %v11 = load.i16 %k0 [align(2)]
+    %v12 = load.i16 %dp [align(2)]
+    %v13 = load.i16 %k0 [align(2)]
+    %v14 = zext.i64 %v13
+    %v15 = mul %s, 31
+    %v16 = add %v15, %v14
+    %i1 = add %i, 1
+    %g = icmp.slt %i1, %n
+    branch %g, b(%i1, %v16), o(%v16)
+o(%z: i64):
+    ret %z
+}
+func @ad_5(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 3
+    jump h(0, 0)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v2, %v1
+    %v4 = icmp.ugt %v1, %v3
+    %v5 = booltoint.i64 %v4
+    %v6 = add %v3, %cr
+    %v7 = icmp.ult %v6, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = or %v5, %v8
+    store %q0, %v6 [align(8)]
+    %j1 = add %i, 1
+    %p1 = ptrindex.i64 %a, %j1
+    %q1 = ptrindex.i64 %d, %j1
+    %v10 = load.i64 %q1 [align(8)]
+    %v11 = load.i64 %p1 [align(8)]
+    %v12 = add %v10, %v11
+    %v13 = icmp.ult %v12, %v10
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v9, %v12
+    %v16 = icmp.ult %v15, %v12
+    %v17 = booltoint.i64 %v16
+    %v18 = or %v14, %v17
+    store %q1, %v15 [align(8)]
+    %j2 = add %i, 2
+    %p2 = ptrindex.i64 %a, %j2
+    %q2 = ptrindex.i64 %d, %j2
+    %v19 = load.i64 %q2 [align(8)]
+    %v20 = load.i64 %p2 [align(8)]
+    %v21 = add %v19, 1
+    %v22 = icmp.ult %v21, 1
+    %v23 = booltoint.i64 %v22
+    %v24 = add %v18, %v21
+    %v25 = icmp.ult %v24, %v21
+    %v26 = booltoint.i64 %v25
+    %v27 = xor %v23, %v26
+    store %q2, %v24 [align(8)]
+    %j3 = add %i, 3
+    %p3 = ptrindex.i64 %a, %j3
+    %q3 = ptrindex.i64 %d, %j3
+    %v28 = load.i64 %q3 [align(8)]
+    %v29 = load.i64 %p3 [align(8)]
+    %v30 = add %v28, %v29
+    %v31 = icmp.ult %v30, %v28
+    %v32 = booltoint.i64 %v31
+    %v33 = add %v30, %v27
+    %v34 = icmp.ult %v33, %v30
+    %v35 = booltoint.i64 %v34
+    %v36 = add %v32, %v35
+    store %q3, %v33 [align(8)]
+    %i1 = add %i, 4
+    jump h(%i1, %v36)
+o:
+    ret %cr
+}
+func @ad_6(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 3
+    jump h(0, 0)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v2, %v1
+    %v4 = icmp.ult %v3, %v1
+    %v5 = booltoint.i64 %v4
+    %v6 = add %v3, %cr
+    %v7 = icmp.ult %v6, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = xor %v5, %v8
+    store %q0, %v6 [align(8)]
+    %j1 = add %i, 1
+    %p1 = ptrindex.i64 %a, %j1
+    %q1 = ptrindex.i64 %d, %j1
+    %v10 = load.i64 %q1 [align(8)]
+    %v11 = load.i64 %p1 [align(8)]
+    %v12 = add %v10, -1
+    %v13 = icmp.ugt -1, %v12
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v9, %v12
+    %v16 = icmp.ugt %v9, %v15
+    %v17 = booltoint.i64 %v16
+    %v18 = add %v14, %v17
+    store %q1, %v15 [align(8)]
+    %j2 = add %i, 2
+    %p2 = ptrindex.i64 %a, %j2
+    %q2 = ptrindex.i64 %d, %j2
+    %v19 = load.i64 %q2 [align(8)]
+    %v20 = load.i64 %p2 [align(8)]
+    %v21 = add %v19, %v20
+    %v22 = icmp.ult %v21, %v19
+    %v23 = booltoint.i64 %v22
+    %v24 = add %v18, %v21
+    %v25 = icmp.ult %v24, %v21
+    %v26 = booltoint.i64 %v25
+    %v27 = xor %v23, %v26
+    store %q2, %v24 [align(8)]
+    %j3 = add %i, 3
+    %p3 = ptrindex.i64 %a, %j3
+    %q3 = ptrindex.i64 %d, %j3
+    %v28 = load.i64 %q3 [align(8)]
+    %v29 = load.i64 %p3 [align(8)]
+    %v30 = add %v28, %v29
+    %v31 = icmp.ugt %v29, %v30
+    %v32 = booltoint.i64 %v31
+    %v33 = add %v27, %v30
+    %v34 = icmp.ult %v33, %v30
+    %v35 = booltoint.i64 %v34
+    %v36 = xor %v32, %v35
+    store %q3, %v33 [align(8)]
+    %i1 = add %i, 4
+    jump h(%i1, %v36)
+o:
+    ret %cr
+}
+func @ad_7(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = and %v2, 1
+    %v4 = sub %v1, %v2
+    %v5 = icmp.ult %v1, %v2
+    %v6 = booltoint.i64 %v5
+    %v7 = sub %v4, %v1
+    %v8 = icmp.ult %v4, %v1
+    %v9 = booltoint.i64 %v8
+    %v10 = add %v6, %v9
+    %w0_0 = ptrindex.i64 %d, 0
+    store %w0_0, %v7 [align(8)]
+    %v11 = sub %v7, %v2
+    %v12 = rotl %v10, 7
+    %v13 = xor %v12, %v7
+    %v14 = rotl %v13, 7
+    %v15 = xor %v14, %v11
+    ret %v15
+}
+func @mc_8(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 24
+    memset %md1, 0, 8
+    %md2 = ptradd %d, 50
+    %ms2 = ptradd %a, 54
+    memcpy %md2, %ms2, 15
+    %k0 = ptrindex.i32 %d, 10
+    %g0 = icmp.slt 0, %n
+    branch %g0, b(0, 1), o(1)
+b(%i: isize, %s: i64):
+    %v1 = trunc.i32 %s
+    %io = add %i, 40
+    %ap = ptrindex.i32 %a, %i
+    %dp = ptrindex.i32 %d, %io
+    %v2 = load.i32 %ap [align(4)]
+    %v3 = load.i32 %k0 [align(4)]
+    %v4 = load.i32 %k0 [align(4)]
+    %v5 = add %v4, %v3
+    store %k0, %v5 [align(4)]
+    %v6 = zext.i64 %v5
+    %v7 = mul %s, 31
+    %v8 = add %v7, %v6
+    %i1 = add %i, 1
+    %g = icmp.slt %i1, %n
+    branch %g, b(%i1, %v8), o(%v8)
+o(%z: i64):
+    ret %z
+}
+func @ad_9(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = add %v1, 1
+    %v8 = icmp.ult %v7, 1
+    %v9 = booltoint.i64 %v8
+    %v10 = add %v5, %v2
+    %v11 = icmp.ult %v10, %v2
+    %v12 = booltoint.i64 %v11
+    %v13 = add %v9, %v10
+    %v14 = icmp.ugt %v10, %v13
+    %v15 = booltoint.i64 %v14
+    %v16 = or %v12, %v15
+    %v17 = mul %v13, 7
+    %v18 = add %v3, %v6
+    %v19 = icmp.ult %v18, %v3
+    %v20 = booltoint.i64 %v19
+    %v21 = add %v16, %v18
+    %v22 = icmp.ult %v21, %v16
+    %v23 = booltoint.i64 %v22
+    %v24 = or %v20, %v23
+    %v25 = rotl %v17, 7
+    %v26 = xor %v25, %v24
+    %v27 = rotl %v26, 7
+    %v28 = xor %v27, %v7
+    %v29 = rotl %v28, 7
+    %v30 = xor %v29, %v13
+    %v31 = rotl %v30, 7
+    %v32 = xor %v31, %v21
+    ret %v32
+}
+func @mc_10(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 35
+    %ms1 = ptradd %a, 16
+    memcpy %md1, %ms1, 24
+    %md2 = ptradd %d, 29
+    memset %md2, -1, 48
+    %md3 = ptradd %d, 16
+    memset %md3, -128, 5
+    %k0 = ptrindex.i64 %d, 0
+    %k1 = ptrindex.i64 %d, 1
+    %k2 = ptrindex.i64 %d, 22
+    %k3 = ptrindex.i64 %d, 11
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = add %s, 0
+    %io = add %i, 40
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    %v3 = xor %v2, %v2
+    %v4 = load.i64 %k3 [align(8)]
+    %md4 = ptradd %d, 20
+    %ms4 = ptradd %d, 32
+    memmove %md4, %ms4, 33
+    %v5 = load.i64 %dp [align(8)]
+    %v6 = load.i64 %k3 [align(8)]
+    %v7 = mul %v6, %v2
+    store %k3, %v7 [align(8)]
+    %v8 = load.i64 %k2 [align(8)]
+    %v9 = xor %v8, %v7
+    store %k2, %v9 [align(8)]
+    %md5 = ptradd %d, 48
+    %ms5 = ptradd %a, 32
+    memcpy %md5, %ms5, 2
+    %v10 = load.i64 %k1 [align(8)]
+    %v11 = sub %v10, %v3
+    store %k1, %v11 [align(8)]
+    %v12 = mul %s, 31
+    %v13 = add %v12, %v11
+    %i1 = add %i, 1
+    jump h(%i1, %v13)
+o(%z: i64):
+    ret %z
+}
+func @mc_11(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 44
+    %ms1 = ptradd %d, 44
+    memmove %md1, %ms1, 5
+    %md2 = ptradd %d, 5
+    memset %md2, 127, 64
+    %k0 = ptrindex.i64 %d, 12
+    %k1 = ptrindex.i64 %d, 5
+    %k2 = ptrindex.i64 %d, 4
+    %k3 = ptrindex.i64 %d, 8
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = add %s, 0
+    %io = add %i, 40
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    %v3 = load.i64 %k3 [align(8)]
+    %v4 = mul %v3, %v2
+    store %k3, %v4 [align(8)]
+    %v5 = load.i64 %k0 [align(8)]
+    %v6 = mul %s, 31
+    %v7 = add %v6, %v5
+    %i1 = add %i, 1
+    jump h(%i1, %v7)
+o(%z: i64):
+    ret %z
+}
+func @ad_12(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 0
+    jump h(0, 1)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v1, %v2
+    %v4 = icmp.ugt %v1, %v3
+    %v5 = booltoint.i64 %v4
+    %v6 = add %cr, %v3
+    %v7 = icmp.ult %v6, %cr
+    %v8 = booltoint.i64 %v7
+    %v9 = add %v5, %v8
+    %v10 = xor %v6, %v5
+    store %q0, %v10 [align(8)]
+    %i1 = add %i, 1
+    jump h(%i1, %v9)
+o:
+    ret %cr
+}
+func @ad_13(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %o6 = add %n, 6
+    %p6 = ptrindex.i64 %a, %o6
+    %o7 = add %n, 7
+    %p7 = ptrindex.i64 %a, %o7
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = load.i64 %p6 [align(8)]
+    %v8 = load.i64 %p7 [align(8)]
+    %v9 = sub %v1, %v5
+    %v10 = icmp.ult %v1, %v5
+    %v11 = booltoint.i64 %v10
+    %w0_0 = ptrindex.i64 %d, 0
+    store %w0_0, %v9 [align(8)]
+    %v12 = sub %v2, %v6
+    %v13 = icmp.ult %v2, %v6
+    %v14 = booltoint.i64 %v13
+    %v15 = sub %v12, %v11
+    %v16 = icmp.ult %v12, %v11
+    %v17 = booltoint.i64 %v16
+    %v18 = or %v14, %v17
+    %v19 = xor %v15, %v17
+    %w0_1 = ptrindex.i64 %d, 1
+    store %w0_1, %v19 [align(8)]
+    %v20 = sub %v3, %v7
+    %v21 = icmp.ugt %v7, %v3
+    %v22 = booltoint.i64 %v21
+    %v23 = sub %v20, %v18
+    %v24 = icmp.ult %v20, %v18
+    %v25 = booltoint.i64 %v24
+    %v26 = xor %v25, %v22
+    %v27 = sub %v4, 1
+    %v28 = icmp.ult %v4, 1
+    %v29 = booltoint.i64 %v28
+    %v30 = sub %v27, %v26
+    %v31 = icmp.ult %v27, %v26
+    %v32 = booltoint.i64 %v31
+    %v33 = add %v29, %v32
+    %v34 = rotl %v33, 7
+    %v35 = xor %v34, %v9
+    %v36 = rotl %v35, 7
+    %v37 = xor %v36, %v19
+    %v38 = rotl %v37, 7
+    %v39 = xor %v38, %v23
+    %v40 = rotl %v39, 7
+    %v41 = xor %v40, %v30
+    ret %v41
+}
+func @mc_14(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %k0 = ptrindex.i64 %d, 21
+    %k1 = ptrindex.i64 %d, 23
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = add %s, 0
+    %io = add %i, 0
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    %v3 = load.i64 %k1 [align(8)]
+    %v4 = sub %v3, %v2
+    store %k1, %v4 [align(8)]
+    %v5 = load.i64 %k0 [align(8)]
+    %v6 = load.i64 %k1 [align(8)]
+    %v7 = sub %v6, %v5
+    store %k1, %v7 [align(8)]
+    store %k1, %v1 [align(8)]
+    %v8 = load.i64 %k0 [align(8)]
+    %v9 = add %v8, %v7
+    store %k0, %v9 [align(8)]
+    %v10 = load.i64 %k0 [align(8)]
+    %v11 = mul %v10, %v5
+    store %k0, %v11 [align(8)]
+    %v12 = mul %s, 31
+    %v13 = add %v12, %v11
+    %i1 = add %i, 1
+    jump h(%i1, %v13)
+o(%z: i64):
+    ret %z
+}
+func @mc_15(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 10
+    %ms1 = ptradd %a, 28
+    memcpy %md1, %ms1, 127
+    %md2 = ptradd %d, 12
+    %ms2 = ptradd %a, 23
+    memcpy %md2, %ms2, 33
+    %k0 = ptrindex.i64 %d, 13
+    %k1 = ptrindex.i64 %d, 12
+    %k2 = ptrindex.i64 %d, 10
+    %k3 = ptrindex.i64 %d, 19
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = add %s, 0
+    %io = add %i, 0
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    %v3 = load.i64 %k2 [align(8)]
+    %v4 = mul %v3, %v1
+    store %k2, %v4 [align(8)]
+    %v5 = load.i64 %k3 [align(8)]
+    store %dp, %v1 [align(8)]
+    %v6 = load.i64 %k3 [align(8)]
+    %v7 = mul %s, 31
+    %v8 = add %v7, %v6
+    %i1 = add %i, 1
+    jump h(%i1, %v8)
+o(%z: i64):
+    ret %z
+}
+func @mc_16(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 29
+    memset %md1, 0, 4
+    %md2 = ptradd %d, 32
+    memset %md2, 0, 31
+    %k0 = ptrindex.i64 %d, 2
+    %k1 = ptrindex.i64 %d, 11
+    %k2 = ptrindex.i64 %d, 2
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = add %s, 0
+    %io = add %i, 0
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    store %k1, %v2 [align(8)]
+    %v3 = load.i64 %k0 [align(8)]
+    %v4 = load.i64 %k0 [align(8)]
+    store %dp, %v3 [align(8)]
+    %v5 = mul %s, 31
+    %v6 = add %v5, %v4
+    %i1 = add %i, 1
+    jump h(%i1, %v6)
+o(%z: i64):
+    ret %z
+}
+func @mc_17(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %k0 = ptrindex.i16 %d, 20
+    %k1 = ptrindex.i16 %d, 23
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = trunc.i16 %s
+    %io = add %i, 40
+    %ap = ptrindex.i16 %a, %i
+    %dp = ptrindex.i16 %d, %io
+    %v2 = load.i16 %ap [align(2)]
+    %v3 = load.i16 %k1 [align(2)]
+    %v4 = mul %v3, %v1
+    store %k1, %v4 [align(2)]
+    %v5 = load.i16 %dp [align(2)]
+    %v6 = load.i16 %k0 [align(2)]
+    %v7 = load.i16 %k1 [align(2)]
+    %v8 = zext.i64 %v7
+    %v9 = mul %s, 31
+    %v10 = add %v9, %v8
+    %i1 = add %i, 1
+    jump h(%i1, %v10)
+o(%z: i64):
+    ret %z
+}
+func @ad_18(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = add %v1, %v3
+    %v6 = icmp.ult %v5, %v1
+    %v7 = booltoint.i64 %v6
+    %w0_0 = ptrindex.i64 %d, 0
+    store %w0_0, %v5 [align(8)]
+    %v8 = add %v2, %v4
+    %v9 = add %v8, %v7
+    %v10 = rotl %v5, 7
+    %v11 = xor %v10, %v9
+    ret %v11
+}
+func @ad_19(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 0
+    jump h(0, 0)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v1, 1
+    %v4 = icmp.ugt 1, %v3
+    %v5 = booltoint.i64 %v4
+    %v6 = add %v3, %cr
+    %v7 = icmp.ult %v6, %cr
+    %v8 = booltoint.i64 %v7
+    %v9 = or %v5, %v8
+    store %q0, %v6 [align(8)]
+    %i1 = add %i, 1
+    jump h(%i1, %v9)
+o:
+    ret %cr
+}
+func @ad_20(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %o6 = add %n, 6
+    %p6 = ptrindex.i64 %a, %o6
+    %o7 = add %n, 7
+    %p7 = ptrindex.i64 %a, %o7
+    %o8 = add %n, 8
+    %p8 = ptrindex.i64 %a, %o8
+    %o9 = add %n, 9
+    %p9 = ptrindex.i64 %a, %o9
+    %o10 = add %n, 10
+    %p10 = ptrindex.i64 %a, %o10
+    %o11 = add %n, 11
+    %p11 = ptrindex.i64 %a, %o11
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = load.i64 %p6 [align(8)]
+    %v8 = load.i64 %p7 [align(8)]
+    %v9 = load.i64 %p8 [align(8)]
+    %v10 = load.i64 %p9 [align(8)]
+    %v11 = load.i64 %p10 [align(8)]
+    %v12 = load.i64 %p11 [align(8)]
+    %v13 = add %v7, %v1
+    %v14 = icmp.ugt %v1, %v13
+    %v15 = booltoint.i64 %v14
+    %w0_0 = ptrindex.i64 %d, 0
+    store %w0_0, %v13 [align(8)]
+    %v16 = add %v2, %v8
+    %v17 = icmp.ult %v16, %v8
+    %v18 = booltoint.i64 %v17
+    %v19 = add %v16, %v15
+    %v20 = icmp.ugt %v15, %v19
+    %v21 = booltoint.i64 %v20
+    %v22 = add %v18, %v21
+    %v23 = add %v3, %v9
+    %v24 = icmp.ult %v23, %v9
+    %v25 = booltoint.i64 %v24
+    %v26 = add %v23, %v22
+    %v27 = icmp.ult %v26, %v23
+    %v28 = booltoint.i64 %v27
+    %v29 = or %v28, %v25
+    %w0_2 = ptrindex.i64 %d, 2
+    store %w0_2, %v26 [align(8)]
+    %v30 = add %v4, 777
+    %v31 = icmp.ult %v30, 777
+    %v32 = booltoint.i64 %v31
+    %v33 = add %v29, %v30
+    %v34 = icmp.ugt %v30, %v33
+    %v35 = booltoint.i64 %v34
+    %v36 = or %v32, %v35
+    %w0_3 = ptrindex.i64 %d, 3
+    store %w0_3, %v33 [align(8)]
+    %v37 = add %v5, %v11
+    %v38 = icmp.ugt %v11, %v37
+    %v39 = booltoint.i64 %v38
+    %v40 = add %v37, %v36
+    %v41 = icmp.ugt %v37, %v40
+    %v42 = booltoint.i64 %v41
+    %v43 = add %v39, %v42
+    %v44 = add %v6, %v12
+    %v45 = add %v44, %v43
+    %w0_5 = ptrindex.i64 %d, 5
+    store %w0_5, %v45 [align(8)]
+    %v46 = add %v13, %v7
+    %v47 = icmp.ult %v46, %v7
+    %v48 = booltoint.i64 %v47
+    %v49 = add %v19, -9223372036854775808
+    %v50 = icmp.ult %v49, -9223372036854775808
+    %v51 = booltoint.i64 %v50
+    %v52 = add %v48, %v49
+    %v53 = icmp.ugt %v48, %v52
+    %v54 = icmp.ugt %v19, %v52
+    %v55 = booltoint.i64 %v54
+    %v56 = or %v55, %v51
+    %v57 = add %v9, %v26
+    %v58 = icmp.ult %v57, %v26
+    %v59 = booltoint.i64 %v58
+    %v60 = add %v56, %v57
+    %v61 = icmp.ult %v60, %v56
+    %v62 = booltoint.i64 %v61
+    %v63 = add %v59, %v62
+    %v64 = add %v33, -9223372036854775808
+    %v65 = icmp.ult %v64, -9223372036854775808
+    %v66 = booltoint.i64 %v65
+    %v67 = add %v64, %v63
+    %v68 = icmp.ult %v67, %v63
+    %v69 = booltoint.i64 %v68
+    %v70 = xor %v66, %v69
+    %w1_3 = ptrindex.i64 %d, 3
+    store %w1_3, %v67 [align(8)]
+    %v71 = add %v40, %v11
+    %v72 = icmp.ugt %v11, %v71
+    %v73 = booltoint.i64 %v72
+    %v74 = add %v71, %v70
+    %v75 = icmp.ult %v74, %v70
+    %v76 = booltoint.i64 %v75
+    %v77 = add %v76, %v73
+    %v78 = mul %v74, 7
+    %v79 = add %v45, %v12
+    %v80 = add %v79, %v77
+    %v81 = rotl %v13, 7
+    %v82 = xor %v81, %v19
+    %v83 = rotl %v82, 7
+    %v84 = xor %v83, %v26
+    %v85 = rotl %v84, 7
+    %v86 = xor %v85, %v33
+    %v87 = rotl %v86, 7
+    %v88 = xor %v87, %v40
+    %v89 = rotl %v88, 7
+    %v90 = xor %v89, %v45
+    %v91 = rotl %v90, 7
+    %v92 = xor %v91, %v78
+    %v93 = rotl %v92, 7
+    %v94 = xor %v93, %v46
+    %v95 = rotl %v94, 7
+    %v96 = xor %v95, %v52
+    %v97 = rotl %v96, 7
+    %v98 = xor %v97, %v60
+    %v99 = rotl %v98, 7
+    %v100 = xor %v99, %v67
+    %v101 = rotl %v100, 7
+    %v102 = xor %v101, %v74
+    %v103 = rotl %v102, 7
+    %v104 = xor %v103, %v80
+    ret %v104
+}
+func @mc_21(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %k0 = ptrindex.i32 %d, 5
+    %k1 = ptrindex.i32 %d, 6
+    %k2 = ptrindex.i32 %d, 11
+    %k3 = ptrindex.i32 %d, 12
+    %k4 = ptrindex.i32 %d, 16
+    %g0 = icmp.slt 0, %n
+    branch %g0, b(0, 1), o(1)
+b(%i: isize, %s: i64):
+    %v1 = trunc.i32 %s
+    %io = add %i, 24
+    %ap = ptrindex.i32 %a, %i
+    %dp = ptrindex.i32 %d, %io
+    %v2 = load.i32 %ap [align(4)]
+    %v3 = load.i32 %k4 [align(4)]
+    %v4 = load.i32 %k2 [align(4)]
+    %v5 = zext.i64 %v4
+    %v6 = mul %s, 31
+    %v7 = add %v6, %v5
+    %i1 = add %i, 1
+    %g = icmp.slt %i1, %n
+    branch %g, b(%i1, %v7), o(%v7)
+o(%z: i64):
+    ret %z
+}
+func @mc_22(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %k0 = ptrindex.i64 %d, 4
+    %g0 = icmp.slt 0, %n
+    branch %g0, b(0, 1), o(1)
+b(%i: isize, %s: i64):
+    %v1 = add %s, 0
+    %io = add %i, 8
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    %v3 = load.i64 %k0 [align(8)]
+    %v4 = mul %v3, %v2
+    store %k0, %v4 [align(8)]
+    %v5 = load.i64 %dp [align(8)]
+    %v6 = mul %s, 31
+    %v7 = add %v6, %v5
+    %i1 = add %i, 1
+    %g = icmp.slt %i1, %n
+    branch %g, b(%i1, %v7), o(%v7)
+o(%z: i64):
+    ret %z
+}
+func @ad_23(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 3
+    jump h(0, %mq)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v2, %v1
+    %v4 = icmp.ult %v3, %v2
+    %v5 = booltoint.i64 %v4
+    %v6 = add %cr, %v3
+    %v7 = icmp.ult %v6, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = xor %v5, %v8
+    store %q0, %v6 [align(8)]
+    %j1 = add %i, 1
+    %p1 = ptrindex.i64 %a, %j1
+    %q1 = ptrindex.i64 %d, %j1
+    %v10 = load.i64 %q1 [align(8)]
+    %v11 = load.i64 %p1 [align(8)]
+    %v12 = add %v10, %v11
+    %v13 = icmp.ult %v12, %v11
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v12, %v9
+    %v16 = icmp.ugt %v12, %v15
+    %v17 = booltoint.i64 %v16
+    %v18 = add %v17, %v14
+    store %q1, %v15 [align(8)]
+    %j2 = add %i, 2
+    %p2 = ptrindex.i64 %a, %j2
+    %q2 = ptrindex.i64 %d, %j2
+    %v19 = load.i64 %q2 [align(8)]
+    %v20 = load.i64 %p2 [align(8)]
+    %v21 = add %v19, %v20
+    %v22 = icmp.ult %v21, %v19
+    %v23 = booltoint.i64 %v22
+    %v24 = add %v21, %v18
+    %v25 = icmp.ult %v24, %v18
+    %v26 = booltoint.i64 %v25
+    %v27 = or %v26, %v23
+    %v28 = xor %v24, %v21
+    store %q2, %v28 [align(8)]
+    %j3 = add %i, 3
+    %p3 = ptrindex.i64 %a, %j3
+    %q3 = ptrindex.i64 %d, %j3
+    %v29 = load.i64 %q3 [align(8)]
+    %v30 = load.i64 %p3 [align(8)]
+    %v31 = add %v30, %v29
+    %v32 = icmp.ult %v31, %v29
+    %v33 = booltoint.i64 %v32
+    %v34 = add %v27, %v31
+    %v35 = icmp.ugt %v31, %v34
+    %v36 = booltoint.i64 %v35
+    %v37 = or %v33, %v36
+    store %q3, %v34 [align(8)]
+    %i1 = add %i, 4
+    jump h(%i1, %v37)
+o:
+    ret %cr
+}
+func @ad_24(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 0
+    jump h(0, %nq)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v1, %v2
+    %v4 = icmp.ugt %v2, %v3
+    %v5 = booltoint.i64 %v4
+    %v6 = add %cr, %v3
+    %v7 = icmp.ult %v6, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = add %v5, %v8
+    %v10 = xor %v6, %v8
+    store %q0, %v10 [align(8)]
+    %i1 = add %i, 1
+    jump h(%i1, %v9)
+o:
+    ret %cr
+}
+func @mc_25(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 22
+    %ms1 = ptradd %d, 54
+    memmove %md1, %ms1, 1
+    %md2 = ptradd %d, 12
+    %ms2 = ptradd %a, 19
+    memcpy %md2, %ms2, 0
+    %md3 = ptradd %d, 0
+    memset %md3, -1, 65
+    %k0 = ptrindex.i64 %d, 10
+    %k1 = ptrindex.i64 %d, 17
+    %k2 = ptrindex.i64 %d, 20
+    %k3 = ptrindex.i64 %d, 18
+    %k4 = ptrindex.i64 %d, 17
+    %g0 = icmp.slt 0, %n
+    branch %g0, b(0, 1), o(1)
+b(%i: isize, %s: i64):
+    %v1 = add %s, 0
+    %io = add %i, 24
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    %v3 = load.i64 %k4 [align(8)]
+    %v4 = mul %v3, %v2
+    store %k4, %v4 [align(8)]
+    %v5 = load.i64 %k4 [align(8)]
+    %v6 = xor %v5, %v1
+    store %k4, %v6 [align(8)]
+    %v7 = load.i64 %k3 [align(8)]
+    %v8 = load.i64 %k2 [align(8)]
+    %v9 = mul %v8, %v6
+    store %k2, %v9 [align(8)]
+    store %k0, %v1 [align(8)]
+    store %dp, %v4 [align(8)]
+    store %dp, %v9 [align(8)]
+    %v10 = load.i64 %k2 [align(8)]
+    %v11 = mul %v10, %v6
+    store %k2, %v11 [align(8)]
+    %v12 = load.i64 %k1 [align(8)]
+    %v13 = xor %v12, %v6
+    store %k1, %v13 [align(8)]
+    %md4 = ptradd %d, 52
+    memset %md4, 0, 5
+    %v14 = mul %s, 31
+    %v15 = add %v14, %v13
+    %i1 = add %i, 1
+    %g = icmp.slt %i1, %n
+    branch %g, b(%i1, %v15), o(%v15)
+o(%z: i64):
+    ret %z
+}
+func @mc_26(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 16
+    memset %md1, 1, 24
+    %md2 = ptradd %d, 17
+    memset %md2, 1, 127
+    %k0 = ptrindex.i16 %d, 15
+    %k1 = ptrindex.i16 %d, 12
+    %k2 = ptrindex.i16 %d, 22
+    %k3 = ptrindex.i16 %d, 13
+    %k4 = ptrindex.i16 %d, 2
+    %g0 = icmp.slt 0, %n
+    branch %g0, b(0, 1), o(1)
+b(%i: isize, %s: i64):
+    %v1 = trunc.i16 %s
+    %io = add %i, 0
+    %ap = ptrindex.i16 %a, %i
+    %dp = ptrindex.i16 %d, %io
+    store %k0, %v1 [align(2)]
+    store %dp, %v1 [align(2)]
+    %v2 = load.i16 %k0 [align(2)]
+    %v3 = load.i16 %k0 [align(2)]
+    %v4 = mul %v3, %v1
+    store %k0, %v4 [align(2)]
+    %v5 = zext.i64 %v4
+    %v6 = mul %s, 31
+    %v7 = add %v6, %v5
+    %i1 = add %i, 1
+    %g = icmp.slt %i1, %n
+    branch %g, b(%i1, %v7), o(%v7)
+o(%z: i64):
+    ret %z
+}
+func @mc_27(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %k0 = ptrindex.i64 %d, 13
+    %k1 = ptrindex.i64 %d, 21
+    %k2 = ptrindex.i64 %d, 23
+    %k3 = ptrindex.i64 %d, 3
+    %k4 = ptrindex.i64 %d, 8
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = add %s, 0
+    %io = add %i, 0
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    store %dp, %v2 [align(8)]
+    %v3 = load.i64 %k4 [align(8)]
+    %v4 = mul %v3, %v2
+    store %k4, %v4 [align(8)]
+    %v5 = mul %s, 31
+    %v6 = add %v5, %v4
+    %i1 = add %i, 1
+    jump h(%i1, %v6)
+o(%z: i64):
+    ret %z
+}
+func @ad_28(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %o6 = add %n, 6
+    %p6 = ptrindex.i64 %a, %o6
+    %o7 = add %n, 7
+    %p7 = ptrindex.i64 %a, %o7
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = load.i64 %p6 [align(8)]
+    %v8 = load.i64 %p7 [align(8)]
+    %v9 = sub %v1, %v5
+    %v10 = icmp.ult %v1, %v5
+    %v11 = booltoint.i64 %v10
+    %v12 = sub %v2, %v6
+    %v13 = icmp.ult %v2, %v6
+    %v14 = booltoint.i64 %v13
+    %v15 = sub %v12, %v11
+    %v16 = icmp.ugt %v11, %v12
+    %v17 = booltoint.i64 %v16
+    %v18 = xor %v17, %v14
+    %w0_1 = ptrindex.i64 %d, 1
+    store %w0_1, %v15 [align(8)]
+    %v19 = sub %v3, %v7
+    %v20 = icmp.ult %v3, %v7
+    %v21 = booltoint.i64 %v20
+    %v22 = sub %v19, %v18
+    %v23 = icmp.ult %v19, %v18
+    %v24 = booltoint.i64 %v23
+    %v25 = or %v21, %v24
+    %v26 = sub %v4, %v8
+    %v27 = sub %v26, %v25
+    %w0_3 = ptrindex.i64 %d, 3
+    store %w0_3, %v27 [align(8)]
+    %v28 = sub %v9, %v5
+    %v29 = icmp.ult %v9, %v5
+    %v30 = booltoint.i64 %v29
+    %v31 = sub %v15, %v6
+    %v32 = icmp.ult %v15, %v6
+    %v33 = booltoint.i64 %v32
+    %v34 = sub %v31, %v30
+    %v35 = icmp.ugt %v30, %v31
+    %v36 = booltoint.i64 %v35
+    %v37 = xor %v33, %v36
+    %w1_1 = ptrindex.i64 %d, 1
+    store %w1_1, %v34 [align(8)]
+    %v38 = sub %v22, %v7
+    %v39 = icmp.ult %v22, %v7
+    %v40 = booltoint.i64 %v39
+    %v41 = sub %v38, %v37
+    %v42 = icmp.ugt %v37, %v38
+    %v43 = booltoint.i64 %v42
+    %v44 = add %v40, %v43
+    %w1_2 = ptrindex.i64 %d, 2
+    store %w1_2, %v41 [align(8)]
+    %v45 = sub %v27, %v8
+    %v46 = icmp.ult %v27, %v8
+    %v47 = booltoint.i64 %v46
+    %v48 = sub %v45, %v44
+    %v49 = icmp.ult %v45, %v44
+    %v50 = booltoint.i64 %v49
+    %v51 = add %v47, %v50
+    %w1_3 = ptrindex.i64 %d, 3
+    store %w1_3, %v48 [align(8)]
+    %v52 = rotl %v9, 7
+    %v53 = xor %v52, %v15
+    %v54 = rotl %v53, 7
+    %v55 = xor %v54, %v22
+    %v56 = rotl %v55, 7
+    %v57 = xor %v56, %v27
+    %v58 = rotl %v57, 7
+    %v59 = xor %v58, %v51
+    %v60 = rotl %v59, 7
+    %v61 = xor %v60, %v28
+    %v62 = rotl %v61, 7
+    %v63 = xor %v62, %v34
+    %v64 = rotl %v63, 7
+    %v65 = xor %v64, %v41
+    %v66 = rotl %v65, 7
+    %v67 = xor %v66, %v48
+    ret %v67
+}
+func @ad_29(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %o6 = add %n, 6
+    %p6 = ptrindex.i64 %a, %o6
+    %o7 = add %n, 7
+    %p7 = ptrindex.i64 %a, %o7
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = load.i64 %p6 [align(8)]
+    %v8 = load.i64 %p7 [align(8)]
+    %v9 = sub %v1, %v5
+    %v10 = icmp.ugt %v5, %v1
+    %v11 = booltoint.i64 %v10
+    %v12 = sub %v2, %v6
+    %v13 = icmp.ugt %v6, %v2
+    %v14 = icmp.ult %v6, %v2
+    %v15 = booltoint.i64 %v14
+    %v16 = sub %v12, %v11
+    %v17 = icmp.ult %v12, %v11
+    %v18 = booltoint.i64 %v17
+    %v19 = or %v18, %v15
+    %w0_1 = ptrindex.i64 %d, 1
+    store %w0_1, %v16 [align(8)]
+    %v20 = sub %v3, -1
+    %v21 = icmp.ult %v3, -1
+    %v22 = booltoint.i64 %v21
+    %v23 = sub %v20, %v19
+    %v24 = icmp.ugt %v19, %v20
+    %v25 = booltoint.i64 %v24
+    %v26 = xor %v22, %v25
+    %w0_2 = ptrindex.i64 %d, 2
+    store %w0_2, %v23 [align(8)]
+    %v27 = sub %v4, %v8
+    %v28 = icmp.ugt %v8, %v4
+    %v29 = booltoint.i64 %v28
+    %v30 = sub %v27, %v26
+    %v31 = icmp.ult %v27, %v26
+    %v32 = booltoint.i64 %v31
+    %v33 = xor %v29, %v32
+    %w0_3 = ptrindex.i64 %d, 3
+    store %w0_3, %v30 [align(8)]
+    %v34 = mul %v30, 7
+    %v35 = rotl %v34, 7
+    %v36 = xor %v35, %v33
+    %v37 = rotl %v36, 7
+    %v38 = xor %v37, %v9
+    %v39 = rotl %v38, 7
+    %v40 = xor %v39, %v16
+    %v41 = rotl %v40, 7
+    %v42 = xor %v41, %v23
+    %v43 = rotl %v42, 7
+    %v44 = xor %v43, %v30
+    ret %v44
+}
+func @ad_30(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = add %v1, %v4
+    %v8 = icmp.ult %v7, %v1
+    %v9 = icmp.ugt %v7, %v1
+    %v10 = booltoint.i64 %v9
+    %v11 = add %v5, %v2
+    %v12 = icmp.ugt %v2, %v11
+    %v13 = booltoint.i64 %v12
+    %v14 = add %v11, %v10
+    %v15 = icmp.ult %v14, %v11
+    %v16 = booltoint.i64 %v15
+    %v17 = add %v13, %v16
+    %v18 = add %v6, %v3
+    %v19 = icmp.ugt %v3, %v18
+    %v20 = booltoint.i64 %v19
+    %v21 = add %v18, %v17
+    %v22 = icmp.ugt %v17, %v21
+    %v23 = booltoint.i64 %v22
+    %v24 = xor %v23, %v20
+    %w0_2 = ptrindex.i64 %d, 2
+    store %w0_2, %v21 [align(8)]
+    %v25 = mul %v21, 7
+    %v26 = and %v14, 1
+    %v27 = add %v7, %v4
+    %v28 = icmp.ult %v27, %v7
+    %v29 = booltoint.i64 %v28
+    %v30 = add %v7, %v27
+    %v31 = icmp.ult %v30, %v7
+    %v32 = booltoint.i64 %v31
+    %v33 = or %v29, %v32
+    %v34 = mul %v30, 7
+    %v35 = add %v14, 1
+    %v36 = icmp.ult %v35, %v14
+    %v37 = booltoint.i64 %v36
+    %v38 = add %v35, %v33
+    %v39 = icmp.ult %v38, %v33
+    %v40 = booltoint.i64 %v39
+    %v41 = add %v37, %v40
+    %v42 = mul %v38, 7
+    %v43 = add %v21, %v6
+    %v44 = icmp.ugt %v21, %v43
+    %v45 = booltoint.i64 %v44
+    %v46 = add %v41, %v43
+    %v47 = icmp.ult %v46, %v41
+    %v48 = booltoint.i64 %v47
+    %v49 = or %v45, %v48
+    %v50 = xor %v46, %v45
+    %v51 = rotl %v25, 7
+    %v52 = xor %v51, %v24
+    %v53 = rotl %v52, 7
+    %v54 = xor %v53, %v7
+    %v55 = rotl %v54, 7
+    %v56 = xor %v55, %v14
+    %v57 = rotl %v56, 7
+    %v58 = xor %v57, %v21
+    %v59 = rotl %v58, 7
+    %v60 = xor %v59, %v34
+    %v61 = rotl %v60, 7
+    %v62 = xor %v61, %v42
+    %v63 = rotl %v62, 7
+    %v64 = xor %v63, %v49
+    %v65 = rotl %v64, 7
+    %v66 = xor %v65, %v30
+    %v67 = rotl %v66, 7
+    %v68 = xor %v67, %v38
+    %v69 = rotl %v68, 7
+    %v70 = xor %v69, %v50
+    ret %v70
+}
+func @ad_31(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 3
+    jump h(0, 0)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v1, %v2
+    %v4 = icmp.ult %v3, %v1
+    %v5 = booltoint.i64 %v4
+    %v6 = add %v3, %cr
+    %v7 = icmp.ult %v6, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = xor %v8, %v5
+    store %q0, %v6 [align(8)]
+    %j1 = add %i, 1
+    %p1 = ptrindex.i64 %a, %j1
+    %q1 = ptrindex.i64 %d, %j1
+    %v10 = load.i64 %q1 [align(8)]
+    %v11 = load.i64 %p1 [align(8)]
+    %v12 = add %v11, %v10
+    %v13 = icmp.ult %v12, %v10
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v12, %v9
+    %v16 = icmp.ult %v15, %v9
+    %v17 = booltoint.i64 %v16
+    %v18 = xor %v14, %v17
+    store %q1, %v15 [align(8)]
+    %j2 = add %i, 2
+    %p2 = ptrindex.i64 %a, %j2
+    %q2 = ptrindex.i64 %d, %j2
+    %v19 = load.i64 %q2 [align(8)]
+    %v20 = load.i64 %p2 [align(8)]
+    %v21 = add %v20, %v19
+    %v22 = icmp.ult %v21, %v20
+    %v23 = booltoint.i64 %v22
+    %v24 = add %v18, %v21
+    %v25 = icmp.ult %v24, %v18
+    %v26 = booltoint.i64 %v25
+    %v27 = xor %v23, %v26
+    store %q2, %v24 [align(8)]
+    %j3 = add %i, 3
+    %p3 = ptrindex.i64 %a, %j3
+    %q3 = ptrindex.i64 %d, %j3
+    %v28 = load.i64 %q3 [align(8)]
+    %v29 = load.i64 %p3 [align(8)]
+    %v30 = add %v28, %v29
+    %v31 = icmp.ult %v30, %v29
+    %v32 = booltoint.i64 %v31
+    %v33 = add %v27, %v30
+    %v34 = icmp.ult %v33, %v27
+    %v35 = booltoint.i64 %v34
+    %v36 = add %v35, %v32
+    store %q3, %v33 [align(8)]
+    %i1 = add %i, 4
+    jump h(%i1, %v36)
+o:
+    ret %cr
+}
+func @mc_32(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %k0 = ptrindex.i64 %d, 15
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = add %s, 0
+    %io = add %i, 24
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %ap [align(8)]
+    %v3 = load.i64 %k0 [align(8)]
+    %v4 = xor %v3, %v1
+    store %k0, %v4 [align(8)]
+    %v5 = xor %v4, %v2
+    %v6 = load.i64 %k0 [align(8)]
+    %v7 = mul %v6, %v5
+    store %k0, %v7 [align(8)]
+    %v8 = load.i64 %k0 [align(8)]
+    %v9 = mul %s, 31
+    %v10 = add %v9, %v8
+    %i1 = add %i, 1
+    jump h(%i1, %v10)
+o(%z: i64):
+    ret %z
+}
+func @ad_33(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 0
+    jump h(0, 0)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = sub %v1, %v2
+    %v4 = icmp.ult %v1, %v2
+    %v5 = booltoint.i64 %v4
+    %v6 = sub %v3, %cr
+    %v7 = icmp.ult %v3, %cr
+    %v8 = booltoint.i64 %v7
+    %v9 = xor %v8, %v5
+    store %q0, %v6 [align(8)]
+    %i1 = add %i, 1
+    jump h(%i1, %v9)
+o:
+    ret %cr
+}
+func @ad_34(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = add %v1, %v2
+    %v4 = icmp.ult %v3, %v1
+    %v5 = booltoint.i64 %v4
+    %v6 = rotl %v5, 7
+    %v7 = xor %v6, %v3
+    ret %v7
+}
+func @ad_35(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = and %v2, 1
+    %v8 = add %v1, 1
+    %v9 = icmp.ugt 1, %v8
+    %v10 = icmp.ugt %v8, %v1
+    %v11 = booltoint.i64 %v10
+    %v12 = add %v8, 1
+    %v13 = icmp.ult %v12, 1
+    %v14 = booltoint.i64 %v13
+    %v15 = or %v11, %v14
+    %v16 = mul %v12, 7
+    %v17 = add %v2, %v5
+    %v18 = icmp.ult %v17, %v2
+    %v19 = booltoint.i64 %v18
+    %v20 = add %v15, %v17
+    %v21 = icmp.ugt %v15, %v20
+    %v22 = booltoint.i64 %v21
+    %v23 = xor %v19, %v22
+    %v24 = add %v3, %v6
+    %v25 = icmp.ult %v24, %v3
+    %v26 = booltoint.i64 %v25
+    %v27 = add %v23, %v24
+    %v28 = icmp.ult %v27, %v23
+    %v29 = booltoint.i64 %v28
+    %v30 = add %v29, %v26
+    %v31 = rotl %v16, 7
+    %v32 = xor %v31, %v30
+    %v33 = rotl %v32, 7
+    %v34 = xor %v33, %v12
+    %v35 = rotl %v34, 7
+    %v36 = xor %v35, %v20
+    %v37 = rotl %v36, 7
+    %v38 = xor %v37, %v27
+    ret %v38
+}
+func @ad_36(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = add %v1, %v3
+    %v6 = icmp.ult %v5, %v3
+    %v7 = booltoint.i64 %v6
+    %v8 = mul %v5, 7
+    %v9 = add %v2, -1
+    %v10 = add %v9, %v7
+    %w0_1 = ptrindex.i64 %d, 1
+    store %w0_1, %v10 [align(8)]
+    %v11 = add %v3, %v5
+    %v12 = icmp.ult %v11, %v5
+    %v13 = booltoint.i64 %v12
+    %w1_0 = ptrindex.i64 %d, 0
+    store %w1_0, %v11 [align(8)]
+    %v14 = add %v4, %v10
+    %v15 = icmp.ugt %v10, %v14
+    %v16 = booltoint.i64 %v15
+    %v17 = add %v14, %v13
+    %v18 = icmp.ult %v17, %v14
+    %v19 = booltoint.i64 %v18
+    %v20 = or %v19, %v16
+    %w1_1 = ptrindex.i64 %d, 1
+    store %w1_1, %v17 [align(8)]
+    %v21 = rotl %v8, 7
+    %v22 = xor %v21, %v5
+    %v23 = rotl %v22, 7
+    %v24 = xor %v23, %v10
+    %v25 = rotl %v24, 7
+    %v26 = xor %v25, %v20
+    %v27 = rotl %v26, 7
+    %v28 = xor %v27, %v11
+    %v29 = rotl %v28, 7
+    %v30 = xor %v29, %v17
+    ret %v30
+}
+func @ad_37(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 0
+    jump h(0, 0)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = sub %v1, %v2
+    %v4 = icmp.ult %v1, %v2
+    %v5 = booltoint.i64 %v4
+    %v6 = sub %v3, %cr
+    %v7 = icmp.ugt %cr, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = add %v5, %v8
+    store %q0, %v6 [align(8)]
+    %i1 = add %i, 1
+    jump h(%i1, %v9)
+o:
+    ret %cr
+}
+func @mc_38(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %k0 = ptrindex.i64 %d, 14
+    %k1 = ptrindex.i64 %d, 8
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = add %s, 0
+    %io = add %i, 0
+    %ap = ptrindex.i64 %a, %i
+    %dp = ptrindex.i64 %d, %io
+    %v2 = load.i64 %k0 [align(8)]
+    %v3 = load.i64 %k0 [align(8)]
+    %v4 = mul %v3, %v1
+    store %k0, %v4 [align(8)]
+    %v5 = load.i64 %k0 [align(8)]
+    %v6 = load.i64 %k0 [align(8)]
+    %v7 = xor %v6, %v5
+    store %k0, %v7 [align(8)]
+    %v8 = load.i64 %k0 [align(8)]
+    %v9 = xor %v8, %v1
+    store %k0, %v9 [align(8)]
+    %v10 = load.i64 %k1 [align(8)]
+    %v11 = xor %v10, %v7
+    store %k1, %v11 [align(8)]
+    %v12 = mul %s, 31
+    %v13 = add %v12, %v11
+    %i1 = add %i, 1
+    jump h(%i1, %v13)
+o(%z: i64):
+    ret %z
+}
+func @mc_39(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 42
+    %ms1 = ptradd %a, 58
+    memcpy %md1, %ms1, 100
+    %k0 = ptrindex.i16 %d, 8
+    %k1 = ptrindex.i16 %d, 21
+    %k2 = ptrindex.i16 %d, 13
+    %g0 = icmp.slt 0, %n
+    branch %g0, b(0, 1), o(1)
+b(%i: isize, %s: i64):
+    %v1 = trunc.i16 %s
+    %io = add %i, 24
+    %ap = ptrindex.i16 %a, %i
+    %dp = ptrindex.i16 %d, %io
+    %v2 = load.i16 %ap [align(2)]
+    %v3 = load.i16 %k0 [align(2)]
+    %v4 = load.i16 %k0 [align(2)]
+    store %k1, %v2 [align(2)]
+    store %k0, %v4 [align(2)]
+    %v5 = zext.i64 %v4
+    %v6 = mul %s, 31
+    %v7 = add %v6, %v5
+    %i1 = add %i, 1
+    %g = icmp.slt %i1, %n
+    branch %g, b(%i1, %v7), o(%v7)
+o(%z: i64):
+    ret %z
+}
+func @ad_40(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %o6 = add %n, 6
+    %p6 = ptrindex.i64 %a, %o6
+    %o7 = add %n, 7
+    %p7 = ptrindex.i64 %a, %o7
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = load.i64 %p6 [align(8)]
+    %v8 = load.i64 %p7 [align(8)]
+    %v9 = add %v5, %v1
+    %v10 = icmp.ult %v9, %v5
+    %v11 = booltoint.i64 %v10
+    %v12 = add %v6, %v2
+    %v13 = icmp.ult %v12, %v6
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v11, %v12
+    %v16 = icmp.ult %v15, %v11
+    %v17 = booltoint.i64 %v16
+    %v18 = or %v17, %v14
+    %v19 = add %v3, 777
+    %v20 = icmp.ult %v19, 777
+    %v21 = booltoint.i64 %v20
+    %v22 = add %v19, %v18
+    %v23 = icmp.ult %v22, %v19
+    %v24 = booltoint.i64 %v23
+    %v25 = add %v21, %v24
+    %w0_2 = ptrindex.i64 %d, 2
+    store %w0_2, %v22 [align(8)]
+    %v26 = add %v4, %v8
+    %v27 = icmp.ult %v26, %v8
+    %v28 = booltoint.i64 %v27
+    %v29 = add %v25, %v26
+    %v30 = icmp.ult %v29, %v25
+    %v31 = booltoint.i64 %v30
+    %v32 = or %v28, %v31
+    %v33 = xor %v29, %v26
+    %w0_3 = ptrindex.i64 %d, 3
+    store %w0_3, %v33 [align(8)]
+    %v34 = sub %v9, 777
+    %v35 = icmp.ult %v9, 777
+    %v36 = icmp.ugt %v9, 777
+    %v37 = booltoint.i64 %v36
+    %v38 = mul %v34, 7
+    %v39 = sub %v15, %v6
+    %v40 = icmp.ult %v15, %v6
+    %v41 = booltoint.i64 %v40
+    %v42 = sub %v39, %v37
+    %v43 = icmp.ult %v39, %v37
+    %v44 = booltoint.i64 %v43
+    %v45 = or %v44, %v41
+    %v46 = mul %v42, 7
+    %v47 = sub %v22, %v7
+    %v48 = icmp.ult %v22, %v7
+    %v49 = booltoint.i64 %v48
+    %v50 = sub %v47, %v45
+    %v51 = icmp.ult %v47, %v45
+    %v52 = booltoint.i64 %v51
+    %v53 = add %v52, %v49
+    %v54 = sub %v33, %v8
+    %v55 = sub %v54, %v53
+    %w1_3 = ptrindex.i64 %d, 3
+    store %w1_3, %v55 [align(8)]
+    %v56 = rotl %v32, 7
+    %v57 = xor %v56, %v9
+    %v58 = rotl %v57, 7
+    %v59 = xor %v58, %v15
+    %v60 = rotl %v59, 7
+    %v61 = xor %v60, %v22
+    %v62 = rotl %v61, 7
+    %v63 = xor %v62, %v33
+    %v64 = rotl %v63, 7
+    %v65 = xor %v64, %v38
+    %v66 = rotl %v65, 7
+    %v67 = xor %v66, %v46
+    %v68 = rotl %v67, 7
+    %v69 = xor %v68, %v34
+    %v70 = rotl %v69, 7
+    %v71 = xor %v70, %v42
+    %v72 = rotl %v71, 7
+    %v73 = xor %v72, %v50
+    %v74 = rotl %v73, 7
+    %v75 = xor %v74, %v55
+    ret %v75
+}
+func @ad_41(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %o6 = add %n, 6
+    %p6 = ptrindex.i64 %a, %o6
+    %o7 = add %n, 7
+    %p7 = ptrindex.i64 %a, %o7
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = load.i64 %p6 [align(8)]
+    %v8 = load.i64 %p7 [align(8)]
+    %v9 = and %v2, 1
+    %v10 = add %v5, %v1
+    %v11 = icmp.ugt %v1, %v10
+    %v12 = booltoint.i64 %v11
+    %v13 = add %v10, %v1
+    %v14 = icmp.ugt %v10, %v13
+    %v15 = booltoint.i64 %v14
+    %v16 = or %v12, %v15
+    %v17 = xor %v13, %v15
+    %v18 = add %v2, %v6
+    %v19 = icmp.ugt %v2, %v18
+    %v20 = booltoint.i64 %v19
+    %v21 = add %v18, %v16
+    %v22 = icmp.ult %v21, %v18
+    %v23 = booltoint.i64 %v22
+    %v24 = or %v20, %v23
+    %v25 = xor %v21, %v20
+    %v26 = mul %v25, 7
+    %v27 = add %v3, -9223372036854775808
+    %v28 = icmp.ult %v27, -9223372036854775808
+    %v29 = booltoint.i64 %v28
+    %v30 = add %v24, %v27
+    %v31 = icmp.ult %v30, %v27
+    %v32 = booltoint.i64 %v31
+    %v33 = or %v29, %v32
+    %v34 = add %v4, %v8
+    %v35 = icmp.ult %v34, %v8
+    %v36 = booltoint.i64 %v35
+    %v37 = add %v33, %v34
+    %v38 = icmp.ult %v37, %v34
+    %v39 = booltoint.i64 %v38
+    %v40 = or %v36, %v39
+    %v41 = add %v17, %v5
+    %v42 = icmp.ult %v41, %v5
+    %v43 = booltoint.i64 %v42
+    %w1_0 = ptrindex.i64 %d, 0
+    store %w1_0, %v41 [align(8)]
+    %v44 = add %v25, %v6
+    %v45 = icmp.ugt %v25, %v44
+    %v46 = booltoint.i64 %v45
+    %v47 = add %v44, %v43
+    %v48 = icmp.ult %v47, %v43
+    %v49 = booltoint.i64 %v48
+    %v50 = add %v46, %v49
+    %v51 = add %v30, 777
+    %v52 = icmp.ult %v51, 777
+    %v53 = booltoint.i64 %v52
+    %v54 = add %v51, %v50
+    %v55 = icmp.ult %v54, %v50
+    %v56 = booltoint.i64 %v55
+    %v57 = add %v56, %v53
+    %v58 = xor %v54, %v56
+    %v59 = add %v37, %v8
+    %v60 = add %v59, %v57
+    %v61 = rotl %v26, 7
+    %v62 = xor %v61, %v40
+    %v63 = rotl %v62, 7
+    %v64 = xor %v63, %v17
+    %v65 = rotl %v64, 7
+    %v66 = xor %v65, %v25
+    %v67 = rotl %v66, 7
+    %v68 = xor %v67, %v30
+    %v69 = rotl %v68, 7
+    %v70 = xor %v69, %v37
+    %v71 = rotl %v70, 7
+    %v72 = xor %v71, %v41
+    %v73 = rotl %v72, 7
+    %v74 = xor %v73, %v47
+    %v75 = rotl %v74, 7
+    %v76 = xor %v75, %v58
+    %v77 = rotl %v76, 7
+    %v78 = xor %v77, %v60
+    ret %v78
+}
+func @ad_42(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = and %v2, 1
+    %v6 = add %v1, %v3
+    %v7 = icmp.ult %v6, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = add %v5, %v6
+    %v10 = icmp.ult %v9, %v5
+    %v11 = booltoint.i64 %v10
+    %v12 = xor %v8, %v11
+    %v13 = add %v2, 1
+    %v14 = add %v13, %v12
+    %v15 = and %v14, 1
+    %v16 = add %v9, %v3
+    %v17 = icmp.ult %v16, %v3
+    %v18 = booltoint.i64 %v17
+    %v19 = add %v16, %v9
+    %v20 = icmp.ult %v19, %v16
+    %v21 = icmp.ugt %v9, %v19
+    %v22 = booltoint.i64 %v21
+    %v23 = or %v18, %v22
+    %v24 = add %v4, %v14
+    %v25 = icmp.ugt %v14, %v24
+    %v26 = booltoint.i64 %v25
+    %v27 = add %v23, %v24
+    %v28 = icmp.ult %v27, %v24
+    %v29 = booltoint.i64 %v28
+    %v30 = xor %v26, %v29
+    %v31 = rotl %v9, 7
+    %v32 = xor %v31, %v14
+    %v33 = rotl %v32, 7
+    %v34 = xor %v33, %v30
+    %v35 = rotl %v34, 7
+    %v36 = xor %v35, %v19
+    %v37 = rotl %v36, 7
+    %v38 = xor %v37, %v27
+    ret %v38
+}
+func @ad_43(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %o6 = add %n, 6
+    %p6 = ptrindex.i64 %a, %o6
+    %o7 = add %n, 7
+    %p7 = ptrindex.i64 %a, %o7
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = load.i64 %p6 [align(8)]
+    %v8 = load.i64 %p7 [align(8)]
+    %v9 = add %v5, %v1
+    %v10 = icmp.ult %v9, %v1
+    %v11 = booltoint.i64 %v10
+    %v12 = add %v2, %v6
+    %v13 = icmp.ult %v12, %v2
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v12, %v11
+    %v16 = icmp.ult %v15, %v11
+    %v17 = booltoint.i64 %v16
+    %v18 = add %v14, %v17
+    %v19 = add %v3, %v7
+    %v20 = icmp.ult %v19, %v7
+    %v21 = booltoint.i64 %v20
+    %v22 = add %v19, %v18
+    %v23 = icmp.ult %v22, %v18
+    %v24 = booltoint.i64 %v23
+    %v25 = or %v21, %v24
+    %w0_2 = ptrindex.i64 %d, 2
+    store %w0_2, %v22 [align(8)]
+    %v26 = add %v4, %v8
+    %v27 = icmp.ult %v26, %v8
+    %v28 = booltoint.i64 %v27
+    %v29 = add %v26, %v25
+    %v30 = icmp.ult %v29, %v25
+    %v31 = booltoint.i64 %v30
+    %v32 = or %v28, %v31
+    %v33 = sub %v9, %v5
+    %v34 = icmp.ult %v9, %v5
+    %v35 = booltoint.i64 %v34
+    %w1_0 = ptrindex.i64 %d, 0
+    store %w1_0, %v33 [align(8)]
+    %v36 = mul %v33, 7
+    %v37 = sub %v15, %v6
+    %v38 = icmp.ugt %v6, %v15
+    %v39 = booltoint.i64 %v38
+    %v40 = sub %v37, %v35
+    %v41 = icmp.ugt %v35, %v37
+    %v42 = booltoint.i64 %v41
+    %v43 = or %v39, %v42
+    %w1_1 = ptrindex.i64 %d, 1
+    store %w1_1, %v40 [align(8)]
+    %v44 = sub %v22, %v7
+    %v45 = icmp.ugt %v7, %v22
+    %v46 = booltoint.i64 %v45
+    %v47 = sub %v44, %v43
+    %v48 = icmp.ult %v44, %v43
+    %v49 = booltoint.i64 %v48
+    %v50 = or %v46, %v49
+    %v51 = sub %v29, %v8
+    %v52 = sub %v51, %v50
+    %w1_3 = ptrindex.i64 %d, 3
+    store %w1_3, %v52 [align(8)]
+    %v53 = rotl %v32, 7
+    %v54 = xor %v53, %v9
+    %v55 = rotl %v54, 7
+    %v56 = xor %v55, %v15
+    %v57 = rotl %v56, 7
+    %v58 = xor %v57, %v22
+    %v59 = rotl %v58, 7
+    %v60 = xor %v59, %v29
+    %v61 = rotl %v60, 7
+    %v62 = xor %v61, %v36
+    %v63 = rotl %v62, 7
+    %v64 = xor %v63, %v33
+    %v65 = rotl %v64, 7
+    %v66 = xor %v65, %v40
+    %v67 = rotl %v66, 7
+    %v68 = xor %v67, %v47
+    %v69 = rotl %v68, 7
+    %v70 = xor %v69, %v52
+    ret %v70
+}
+func @ad_44(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 0
+    jump h(0, 0)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = sub %v1, %v2
+    %v4 = icmp.ugt %v2, %v1
+    %v5 = booltoint.i64 %v4
+    %v6 = sub %v3, %cr
+    %v7 = icmp.ult %v3, %cr
+    %v8 = booltoint.i64 %v7
+    %v9 = or %v5, %v8
+    store %q0, %v6 [align(8)]
+    %i1 = add %i, 1
+    jump h(%i1, %v9)
+o:
+    ret %cr
+}
+func @mc_45(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %md1 = ptradd %d, 3
+    memset %md1, 0, 16
+    %md2 = ptradd %d, 42
+    memset %md2, 0, 8
+    %k0 = ptrindex.i8 %d, 23
+    %k1 = ptrindex.i8 %d, 3
+    %k2 = ptrindex.i8 %d, 2
+    %k3 = ptrindex.i8 %d, 23
+    %k4 = ptrindex.i8 %d, 7
+    jump h(0, 1)
+h(%i: isize, %s: i64):
+    %g = icmp.slt %i, %n
+    branch %g, b, o(%s)
+b:
+    %v1 = trunc.i8 %s
+    %io = add %i, 8
+    %ap = ptrindex.i8 %a, %i
+    %dp = ptrindex.i8 %d, %io
+    %v2 = load.i8 %ap [align(1)]
+    store %k2, %v1 [align(1)]
+    %v3 = load.i8 %k4 [align(1)]
+    %v4 = mul %v3, %v2
+    store %k4, %v4 [align(1)]
+    %v5 = xor %v2, %v1
+    %v6 = load.i8 %k0 [align(1)]
+    %v7 = zext.i64 %v6
+    %v8 = mul %s, 31
+    %v9 = add %v8, %v7
+    %i1 = add %i, 1
+    jump h(%i1, %v9)
+o(%z: i64):
+    ret %z
+}
+func @ad_46(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 1
+    jump h(0, 0)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v1, %v2
+    %v4 = icmp.ult %v3, %v1
+    %v5 = booltoint.i64 %v4
+    %v6 = add %v3, %cr
+    %v7 = icmp.ult %v6, %cr
+    %v8 = booltoint.i64 %v7
+    %v9 = or %v8, %v5
+    store %q0, %v6 [align(8)]
+    %j1 = add %i, 1
+    %p1 = ptrindex.i64 %a, %j1
+    %q1 = ptrindex.i64 %d, %j1
+    %v10 = load.i64 %q1 [align(8)]
+    %v11 = load.i64 %p1 [align(8)]
+    %v12 = add %v11, %v10
+    %v13 = icmp.ugt %v11, %v12
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v12, %v9
+    %v16 = icmp.ugt %v12, %v15
+    %v17 = booltoint.i64 %v16
+    %v18 = xor %v14, %v17
+    store %q1, %v15 [align(8)]
+    %i1 = add %i, 2
+    jump h(%i1, %v18)
+o:
+    ret %cr
+}
+func @ad_47(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 1
+    jump h(0, %nq)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = sub %v1, %v2
+    %v4 = icmp.ult %v1, %v2
+    %v5 = booltoint.i64 %v4
+    %v6 = sub %v3, %cr
+    %v7 = icmp.ugt %cr, %v3
+    %v8 = booltoint.i64 %v7
+    %v9 = or %v5, %v8
+    store %q0, %v6 [align(8)]
+    %j1 = add %i, 1
+    %p1 = ptrindex.i64 %a, %j1
+    %q1 = ptrindex.i64 %d, %j1
+    %v10 = load.i64 %q1 [align(8)]
+    %v11 = load.i64 %p1 [align(8)]
+    %v12 = sub %v10, 0
+    %v13 = icmp.ugt 0, %v10
+    %v14 = booltoint.i64 %v13
+    %v15 = sub %v12, %v9
+    %v16 = icmp.ult %v12, %v9
+    %v17 = booltoint.i64 %v16
+    %v18 = xor %v14, %v17
+    store %q1, %v15 [align(8)]
+    %i1 = add %i, 2
+    jump h(%i1, %v18)
+o:
+    ret %cr
+}
+func @ad_48(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %o0 = add %n, 0
+    %p0 = ptrindex.i64 %a, %o0
+    %o1 = add %n, 1
+    %p1 = ptrindex.i64 %a, %o1
+    %o2 = add %n, 2
+    %p2 = ptrindex.i64 %a, %o2
+    %o3 = add %n, 3
+    %p3 = ptrindex.i64 %a, %o3
+    %o4 = add %n, 4
+    %p4 = ptrindex.i64 %a, %o4
+    %o5 = add %n, 5
+    %p5 = ptrindex.i64 %a, %o5
+    %o6 = add %n, 6
+    %p6 = ptrindex.i64 %a, %o6
+    %o7 = add %n, 7
+    %p7 = ptrindex.i64 %a, %o7
+    %v1 = load.i64 %p0 [align(8)]
+    %v2 = load.i64 %p1 [align(8)]
+    %v3 = load.i64 %p2 [align(8)]
+    %v4 = load.i64 %p3 [align(8)]
+    %v5 = load.i64 %p4 [align(8)]
+    %v6 = load.i64 %p5 [align(8)]
+    %v7 = load.i64 %p6 [align(8)]
+    %v8 = load.i64 %p7 [align(8)]
+    %v9 = add %v5, %v1
+    %v10 = icmp.ult %v9, %v5
+    %v11 = booltoint.i64 %v10
+    %v12 = add %v2, %v6
+    %v13 = icmp.ugt %v2, %v12
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v11, %v12
+    %v16 = icmp.ugt %v11, %v15
+    %v17 = booltoint.i64 %v16
+    %v18 = or %v14, %v17
+    %v19 = add %v7, %v3
+    %v20 = icmp.ult %v19, %v3
+    %v21 = booltoint.i64 %v20
+    %v22 = add %v19, %v18
+    %v23 = icmp.ult %v22, %v19
+    %v24 = booltoint.i64 %v23
+    %v25 = add %v24, %v21
+    %v26 = add %v8, %v4
+    %v27 = icmp.ugt %v4, %v26
+    %v28 = booltoint.i64 %v27
+    %v29 = add %v26, %v25
+    %v30 = icmp.ugt %v26, %v29
+    %v31 = booltoint.i64 %v30
+    %v32 = add %v28, %v31
+    %w0_3 = ptrindex.i64 %d, 3
+    store %w0_3, %v29 [align(8)]
+    %v33 = add %v9, 0
+    %v34 = icmp.ugt %v9, %v33
+    %v35 = booltoint.i64 %v34
+    %v36 = add %v15, %v6
+    %v37 = icmp.ult %v36, %v15
+    %v38 = booltoint.i64 %v37
+    %v39 = add %v35, %v36
+    %v40 = icmp.ult %v39, %v36
+    %v41 = booltoint.i64 %v40
+    %v42 = xor %v38, %v41
+    %w1_1 = ptrindex.i64 %d, 1
+    store %w1_1, %v39 [align(8)]
+    %v43 = add %v22, %v7
+    %v44 = icmp.ult %v43, %v22
+    %v45 = booltoint.i64 %v44
+    %v46 = add %v43, %v42
+    %v47 = icmp.ult %v46, %v42
+    %v48 = booltoint.i64 %v47
+    %v49 = or %v45, %v48
+    %v50 = xor %v46, %v48
+    %v51 = add %v29, -1
+    %v52 = add %v51, %v49
+    %w1_3 = ptrindex.i64 %d, 3
+    store %w1_3, %v52 [align(8)]
+    %v53 = rotl %v32, 7
+    %v54 = xor %v53, %v9
+    %v55 = rotl %v54, 7
+    %v56 = xor %v55, %v15
+    %v57 = rotl %v56, 7
+    %v58 = xor %v57, %v22
+    %v59 = rotl %v58, 7
+    %v60 = xor %v59, %v29
+    %v61 = rotl %v60, 7
+    %v62 = xor %v61, %v33
+    %v63 = rotl %v62, 7
+    %v64 = xor %v63, %v39
+    %v65 = rotl %v64, 7
+    %v66 = xor %v65, %v50
+    %v67 = rotl %v66, 7
+    %v68 = xor %v67, %v52
+    ret %v68
+}
+func @ad_49(%a: ptr, %d: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    %nq = load.i64 %a [align(8)]
+    %mq = and %nq, 1
+    %lim = sub %n, 1
+    jump h(0, 0)
+h(%i: isize, %cr: i64):
+    %g = icmp.slt %i, %lim
+    branch %g, b, o
+b:
+    %j0 = add %i, 0
+    %p0 = ptrindex.i64 %a, %j0
+    %q0 = ptrindex.i64 %d, %j0
+    %v1 = load.i64 %q0 [align(8)]
+    %v2 = load.i64 %p0 [align(8)]
+    %v3 = add %v1, 12345
+    %v4 = icmp.ult %v3, 12345
+    %v5 = booltoint.i64 %v4
+    %v6 = add %v3, %cr
+    %v7 = icmp.ult %v6, %cr
+    %v8 = booltoint.i64 %v7
+    %v9 = or %v5, %v8
+    store %q0, %v6 [align(8)]
+    %j1 = add %i, 1
+    %p1 = ptrindex.i64 %a, %j1
+    %q1 = ptrindex.i64 %d, %j1
+    %v10 = load.i64 %q1 [align(8)]
+    %v11 = load.i64 %p1 [align(8)]
+    %v12 = add %v10, %v11
+    %v13 = icmp.ult %v12, %v10
+    %v14 = booltoint.i64 %v13
+    %v15 = add %v12, %v9
+    %v16 = icmp.ult %v15, %v9
+    %v17 = booltoint.i64 %v16
+    %v18 = or %v14, %v17
+    store %q1, %v15 [align(8)]
+    %i1 = add %i, 2
+    jump h(%i1, %v18)
+o:
+    ret %cr
+}

@@ -28,6 +28,7 @@ const types = @import("../hir/types.zig");
 const module_mod = @import("../hir/module.zig");
 const cfg_mod = @import("cfg.zig");
 const loops_mod = @import("loops.zig");
+const alias_mod = @import("alias.zig");
 const use_def_mod = @import("use_def.zig");
 const effects_mod = @import("effects.zig");
 const budget_mod = @import("budget.zig");
@@ -212,6 +213,31 @@ fn makeEdge(st: *State, edge: module_mod.Edge, extra: []const ids.ValueId, map: 
     return .{ .target = edge.target, .args = if (n == 0) .empty else .{ .start = start, .len = @intCast(n) } };
 }
 
+/// Whether every trip, in the header or the block after it (`blocks`), reads a fixed address and writes it afterwards: `loop_carry.zig` keeps such a value in a
+/// register, in rotated loops.
+fn updatesCell(func: *const module_mod.Function, blocks: [2]ids.BlockId, in_loop: []const bool) bool {
+    var seen: [8]ids.ValueId = undefined;
+    var n: usize = 0;
+    for (blocks) |b| for (func.blocks.items[b.toIndex().?].insts.items) |iid| {
+        const op = opOf(func, iid) orelse continue;
+        if (!func.insts.items[iid.toIndex().?].alive or (op != .load and op != .store)) continue;
+        const p = alias_mod.AliasAnalysis.instPtrOperand(func, iid, 0) orelse continue;
+        const fixed = switch (func.values.items[p.toIndex().?].def) {
+            .func_param => true,
+            .block_param => |bp| !in_loop[bp.block.toIndex().?],
+            .inst_result => |ir| !in_loop[func.insts.items[ir.inst.toIndex().?].block.toIndex().?],
+        };
+        if (!fixed) continue;
+        if (op == .store) {
+            for (seen[0..n]) |s| if (ids.ValueId.eql(s, p)) return true;
+        } else if (n < seen.len) {
+            seen[n] = p;
+            n += 1;
+        }
+    };
+    return false;
+}
+
 fn rotate(st: *State, lp: loops_mod.NaturalLoop, in_loop: []const bool, opts: Options) module_mod.ModuleError!bool {
     const func = st.func;
     const allocator = st.allocator;
@@ -264,7 +290,7 @@ fn rotate(st: *State, lp: loops_mod.NaturalLoop, in_loop: []const bool, opts: Op
     }
     const cond: Operand = if (func.instRichOperands(term)) |rich| rich[0] else .{ .value = func.instOperands(term).?[0] };
     const no_guard = try entersBody(st, lp, in_loop, copied.items, cond, then_in);
-    if ((loop_insts > opts.max_loop_insts or opts.moves_only) and !no_guard) return false;
+    if ((loop_insts > opts.max_loop_insts or opts.moves_only) and !no_guard and (opts.moves_only or !updatesCell(func, .{ h, body }, in_loop))) return false;
 
     if (st.ud == null) {
         st.ud = try use_def_mod.UseDefAnalysis.compute(allocator, func);

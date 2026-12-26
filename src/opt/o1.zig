@@ -13,6 +13,7 @@ const dce_mod = @import("dce.zig");
 const gvn_mod = @import("gvn.zig");
 const known_bits_mod = @import("known_bits.zig");
 const mem_opt_mod = @import("mem_opt.zig");
+const mem_expand_mod = @import("mem_expand.zig");
 const inliner_mod = @import("inliner.zig");
 const recursion_mod = @import("recursion.zig");
 const loops_mod = @import("loops.zig");
@@ -31,6 +32,8 @@ pub const O1Options = struct {
     inline_config: inliner_mod.InlineConfig = .{},
     /// M05P/P6.R3: tail recursion to loops, before inlining (a loop is no longer a recursive callee).
     tail_recursion: ?recursion_mod.Config = .{},
+    /// P6.R14: the largest memory operations written out as loads and stores.
+    mem_limits: mem_expand_mod.Limits = .{},
 };
 
 pub const O1Stats = struct {
@@ -45,7 +48,7 @@ pub const O1Error = module_mod.ModuleError || error{
     PostOptVerifyFailed,
 };
 
-/// Runs the bounded O1 scalar optimization pipeline (`TailRec -> Inline -> [SCCP -> CFG Simplify -> Peepholes -> KnownBits -> MemOpt -> IndVar -> LICM -> GVN -> DCE -> CFG Simplify]`)
+/// Runs the bounded O1 scalar optimization pipeline (`TailRec -> Inline -> [SCCP -> CFG Simplify -> Peepholes -> KnownBits -> MemExpand -> MemOpt -> IndVar -> LICM -> GVN -> DCE -> CFG Simplify]`)
 /// on a verified `Module` and re-verifies invariants after mutation.
 pub fn runO1(
     allocator: std.mem.Allocator,
@@ -104,6 +107,7 @@ pub fn runO1(
                 // This may be the last round: a `select` of such a comparison goes away now.
                 _ = try fold_mod.runPeepholes(allocator, mod, fid, target, &own, remarks);
             }
+            if (try mem_expand_mod.run(allocator, mod, fid, opts.mem_limits, &own, remarks)) round_changed = true;
             if (try mem_opt_mod.run(allocator, &am, mod, fid, target, &own, remarks)) round_changed = true;
             if (try loops_mod.runIndVarSimplify(allocator, &am, mod, fid, target, &own, remarks)) round_changed = true;
             if (try loops_mod.runLicm(allocator, &am, mod, fid, &own, remarks)) round_changed = true;

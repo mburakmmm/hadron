@@ -22,6 +22,7 @@ const wide_int = @import("../../target/wide_int.zig");
 const mir_emit = @import("mir_emit.zig");
 const wide_mask = @import("../../target/wide_mask.zig");
 const pair_fold = @import("../../target/pair_fold.zig");
+const carry_link = @import("../../mir/carry_link.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const features_mod = @import("../../target/features.zig");
 const mir = @import("../../mir/mir.zig");
@@ -66,6 +67,10 @@ pub const X86Op = enum(u16) {
     /// P6.R11: high half of an i128 `add` (`sub`: early_clobber_def dst).
     /// [def dst, use a, use b | imm 0, use x, use y, imm sub]: a + b + (x <u y), or a - b - (x <u y).
     carry,
+    /// P6.R14 link of a carry chain. [def sum (`sub` with a register b: early_clobber_def),
+    /// early_clobber_def carry | imm 0, use a, use b | imm, use carry in | imm 0, imm carry_link.Mode]:
+    /// a + b + carry in, or a - b - carry in.
+    add_carry,
     /// [def dst(gpr32), use a_lo, use a_hi, use b_lo, use b_hi, imm Cond (b|ae|l|ge), early_clobber_def t]:
     /// i128 order compare.
     cmp128,
@@ -1477,6 +1482,25 @@ pub fn selectFunction(
             if (fold) |m| if (m.kind != .masked_shift) {
                 const dst = val_to_vreg[results[0].toIndex().?];
                 switch (m.kind) {
+                    .carry => {
+                        const small = std.math.cast(i32, @as(i64, @bitCast(m.b_const)));
+                        const b = if (m.b.isValid()) use(val_to_vreg[m.b.toIndex().?], .gpr64) else if (small) |k| imm(@bitCast(@as(i64, k))) else c: {
+                            const t = try mf.newVReg(.gpr64);
+                            _ = try mf.appendInst(blk, .{ .op = .const_int }, &.{ def(t, .gpr64), .{ .kind = .{ .imm_i64 = @bitCast(m.b_const) }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
+                            break :c use(t, .gpr64);
+                        };
+                        var mi = targetInst(.add_carry);
+                        mi.clobbers_flags = true;
+                        _ = try mf.appendInst(blk, mi, &.{
+                            if (m.sub and b.kind == .reg) ecDef(dst, .gpr64) else def(dst, .gpr64),
+                            if (m.out.isValid()) ecDef(val_to_vreg[m.out.toIndex().?], .gpr64) else imm(0),
+                            use(val_to_vreg[m.a.toIndex().?], .gpr64),
+                            b,
+                            if (m.acc.isValid()) use(val_to_vreg[m.acc.toIndex().?], .gpr64) else imm(0),
+                            imm(@bitCast(carry_link.Mode{ .sub = m.sub, .once = m.once })),
+                        });
+                        mf.has_carry_links = true;
+                    },
                     .mulhi => {
                         const b = if (m.b.isValid()) val_to_vreg[m.b.toIndex().?] else c: {
                             const t = try mf.newVReg(.gpr64);
@@ -2284,6 +2308,7 @@ pub fn annotateTwoAddress(mf: *mir.MFunction) void {
             .alu => .{ 1, ops.len > 3 and ops[3].kind == .imm_u64 and ops[3].kind.imm_u64 != @backingInt(AluKind.sub) },
             .alu_imm, .shift_imm, .mul_imm, .unary => .{ 1, false },
             .carry => .{ 1, ops.len > 5 and ops[2].kind == .reg and immOf0(ops[5]) },
+            .add_carry => .{ 2, ops.len > 5 and ops[3].kind == .reg and !carry_link.Mode.of(ops).sub },
             .ext => .{ 1, false },
             .fbin => .{ 1, ops.len > 3 and ops[3].kind == .imm_u64 and (ops[3].kind.imm_u64 == @backingInt(FBinKind.add) or ops[3].kind.imm_u64 == @backingInt(FBinKind.mul)) },
             .vbin => .{ 1, ops.len > 6 and ops[6].kind == .imm_u64 and ops[6].kind.imm_u64 != 0 },

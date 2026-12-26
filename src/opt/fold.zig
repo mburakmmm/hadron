@@ -701,7 +701,7 @@ pub fn runPeepholes(
                         } else if (k == all_ones) {
                             const_fold = all_ones;
                         },
-                        .sub, .bit_xor, .shl, .lshr, .ashr, .rotl, .rotr => if (k == 0) {
+                        .add, .sub, .bit_xor, .shl, .lshr, .ashr, .rotl, .rotr => if (k == 0) {
                             replace_with = x;
                         },
                         .mul, .sdiv, .udiv => if (k == 1) {

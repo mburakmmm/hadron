@@ -7,9 +7,11 @@
 //! The load and its predecessor in the trace, the store of the previous trip, name the same bytes:
 //! both addresses are the same linear form of values that do not change in the loop and of header
 //! parameters that advance by constants, and their constants differ by exactly one step. No other
-//! write of the loop between the two touches those bytes. The first trip's load moves in front of
-//! the loop. It may do so because the header always runs and nothing in front of the load there can
-//! trap or write; other loads there may trap, but only like this one. The store stays.
+//! write of the loop between the two touches those bytes. A step of 0 is a cell that every trip
+//! updates (P6.R14: `*p += x`). The first trip's load moves in front of the loop. It may do so
+//! because the header always runs, nothing in front of the load there has a defined trap, and the
+//! stores in front of it write other bytes; an access outside its object has no defined behavior
+//! (HIR §6), so the order of plain accesses to different bytes is free. The store stays.
 //!
 //! A load behind a store of the same bytes in the same block takes the stored value directly
 //! (copies of an unrolled body).
@@ -38,7 +40,7 @@ const V = ids.ValueId;
 pub const pass_id = "O2-CARRY";
 
 /// Each carried value occupies a register for the whole loop.
-const max_carried = 3;
+const max_carried = 4;
 const max_accesses = 64;
 
 /// `base + aff` bytes. The terms of `aff` are values from outside the loop or header parameters.
@@ -166,6 +168,10 @@ fn attrsOf(func: *const module_mod.Function, iid: ids.InstId) module_mod.MemAttr
     };
 }
 
+fn known(a: Access) ?u64 {
+    return if (a.size == std.math.maxInt(u32)) null else a.size;
+}
+
 /// Whether the bytes of `q` stay untouched by `w` in the same trip.
 fn disjoint(l: *const Loop, aa: *const alias_mod.AliasAnalysis, q: Access, w: Access) bool {
     if (q.addr != null and w.addr != null and sameBase(q.addr.?, w.addr.?)) {
@@ -173,8 +179,8 @@ fn disjoint(l: *const Loop, aa: *const alias_mod.AliasAnalysis, q: Access, w: Ac
         return if (d >= 0) @as(u64, @intCast(d)) >= q.size else @abs(d) >= w.size;
     }
     // Different forms: only different objects are known to be apart.
-    const a = aa.resolveLocation(l.mod, l.func, alias_mod.AliasAnalysis.instPtrOperand(l.func, q.inst, 0) orelse return false, null);
-    const b = aa.resolveLocation(l.mod, l.func, alias_mod.AliasAnalysis.instPtrOperand(l.func, w.inst, 0) orelse return false, null);
+    const a = aa.resolveLocation(l.mod, l.func, alias_mod.AliasAnalysis.instPtrOperand(l.func, q.inst, 0) orelse return false, known(q));
+    const b = aa.resolveLocation(l.mod, l.func, alias_mod.AliasAnalysis.instPtrOperand(l.func, w.inst, 0) orelse return false, known(w));
     return aa.alias(a, b) == .no_alias;
 }
 
@@ -196,15 +202,19 @@ fn find(l: *Loop, cfg: *const cfg_mod.CfgAnalysis, aa: *const alias_mod.AliasAna
             } else return .{ .load = load.inst, .store = q.inst, .addr = addr, .carried = false };
             continue;
         }
-        if (move == null or move.? == 0 or d != move.?) continue;
+        if (move == null or d != move.?) continue;
         if (!ids.BlockId.eql(load.block, l.header) or !cfg.dominates(q.block, latch)) continue;
-        // A write that runs before `q` in each trip is overwritten by it. Writes in front of the load
-        // are excluded by the caller.
+        // Writes of the same trip in front of the load, on the first trip as well.
         for (stores) |w| {
-            if (ids.InstId.eql(w.inst, q.inst)) continue;
-            const before = if (ids.BlockId.eql(w.block, q.block)) w.pos < q.pos else cfg.strictlyDominates(w.block, q.block);
-            if (!before and !disjoint(l, aa, q, w)) break;
-        } else return .{ .load = load.inst, .store = q.inst, .addr = addr, .carried = true };
+            if (ids.BlockId.eql(w.block, load.block) and w.pos < load.pos and !disjoint(l, aa, load, w)) break;
+        } else {
+            // A write that runs before `q` in each trip is overwritten by it.
+            for (stores) |w| {
+                if (ids.InstId.eql(w.inst, q.inst)) continue;
+                const before = if (ids.BlockId.eql(w.block, q.block)) w.pos < q.pos else cfg.strictlyDominates(w.block, q.block);
+                if (!before and !disjoint(l, aa, q, w)) break;
+            } else return .{ .load = load.inst, .store = q.inst, .addr = addr, .carried = true };
+        }
     }
     return null;
 }
@@ -303,7 +313,7 @@ pub fn run(
             const params = func.blocks.items[hb].params.items;
             if (start.len != params.len or latch_args.len != params.len) continue;
 
-            var early = true; // nothing in the header so far writes or traps, other than by a load
+            var early = true; // nothing in the header so far has a defined trap
             scan: for ([_]bool{ true, false }) |header_pass| for (lp.body_blocks) |bb| {
                 if (ids.BlockId.eql(bb, lp.header) != header_pass) continue;
                 for (func.blocks.items[bb.toIndex().?].insts.items, 0..) |iid, pos| {
@@ -338,7 +348,7 @@ pub fn run(
                         stores[ns] = .{ .inst = iid, .block = bb, .pos = @intCast(pos), .addr = null, .size = if (size) |s| s.size else std.math.maxInt(u32) };
                         ns += 1;
                     }
-                    if (eff.may_trap or eff.writes_memory) early = false;
+                    if (eff.may_trap and op != .store) early = false;
                 }
             };
             if (!ok or nl == 0 or ns == 0) continue;
@@ -379,10 +389,6 @@ pub fn run(
 }
 
 test "P6.R11 loop carry: a value stored for the next trip stays in a register, unless something may change it" {
-    const context = @import("../core/context.zig");
-    const diag = @import("../core/diag.zig");
-    const parser = @import("../hir/parser.zig");
-    const verifier = @import("../hir/verifier.zig");
     // The store of a trip writes `ahead` elements after its load; `extra` runs behind it.
     const T = struct { ahead: []const u8, extra: []const u8, removed: u32 };
     for ([_]T{
@@ -414,6 +420,50 @@ test "P6.R11 loop carry: a value stored for the next trip stays in a register, u
             \\}}
         , .{ t.ahead, t.extra }, 0);
         defer std.testing.allocator.free(src);
+        try expectCarried(src, t.removed);
+    }
+}
+
+test "P6.R14 loop carry: a cell every trip updates stays in a register, also behind stores to other bytes" {
+    const T = struct { before: []const u8, after: []const u8 = "", removed: u32 };
+    for ([_]T{
+        .{ .before = "", .removed = 1 },
+        .{ .before = "    %b = ptradd %p, 8\n    store %b, %i [align(8)]\n", .removed = 1 },
+        .{ .before = "    %b = ptradd %p, 4\n    store %b, %i [align(4)]\n", .removed = 0 }, // overlaps the cell
+        .{ .before = "    store %q, %i [align(8)]\n", .removed = 0 }, // may be the cell
+        .{ .before = "    guard %g, overflow\n", .removed = 0 }, // the load must stay behind the trap
+        .{ .before = "", .after = "    store %q, %i [align(8)]\n", .removed = 0 },
+    }) |t| {
+        const src = try std.fmt.allocPrintSentinel(std.testing.allocator,
+            \\hir 0.1
+            \\module @m
+            \\func @f(%p: ptr<host>, %q: ptr<host>, %n: isize) -> void {{
+            \\entry:
+            \\    %g = icmp.sgt %n, 5
+            \\    jump body(0)
+            \\body(%i: isize):
+            \\{s}    %x = load.i64 %p [align(8)]
+            \\    %y = mul %x, 3
+            \\    store %p, %y [align(8)]
+            \\{s}    %i1 = add %i, 1
+            \\    %c = icmp.slt %i1, %n
+            \\    branch %c, body(%i1), done
+            \\done:
+            \\    ret
+            \\}}
+        , .{ t.before, t.after }, 0);
+        defer std.testing.allocator.free(src);
+        try expectCarried(src, t.removed);
+    }
+}
+
+/// Runs the pass on the function of `src` and expects `removed` of the loop's one load to go.
+fn expectCarried(src: [:0]const u8, removed: u32) !void {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    {
         var ctx = context.Context.init(std.testing.allocator, .{});
         defer ctx.deinit() catch unreachable;
         var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
@@ -427,7 +477,7 @@ test "P6.R11 loop carry: a value stored for the next trip stays in a register, u
         const f: ids.FuncId = for (mod.functions.items, 0..) |*fun, i| {
             if (!fun.is_declaration) break @fromBackingInt(@intCast(i));
         } else unreachable;
-        try std.testing.expectEqual(t.removed, try run(std.testing.allocator, &am, &mod, f, target_mod.Target.x86_64_linux, &budget, null));
+        try std.testing.expectEqual(removed, try run(std.testing.allocator, &am, &mod, f, target_mod.Target.x86_64_linux, &budget, null));
         try verifier.verify(&mod, &diags, .{});
         const func = &mod.functions.items[f.toIndex().?];
         const body = func.blocks.items[func.block_order.items[func.block_order.items.len - 2].toIndex().?];
@@ -435,6 +485,6 @@ test "P6.R11 loop carry: a value stored for the next trip stays in a register, u
         for (body.insts.items) |iid| {
             if (func.insts.items[iid.toIndex().?].alive and va.opcodeOf(func, iid) == .load) loads += 1;
         }
-        try std.testing.expectEqual(1 - t.removed, loads);
+        try std.testing.expectEqual(1 - removed, loads);
     }
 }

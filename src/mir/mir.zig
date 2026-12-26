@@ -156,6 +156,8 @@ pub const MFunction = struct {
     frame_slots: std.ArrayList(FrameSlot) = .empty,
     outgoing_arg_bytes: u32 = 0,
     has_calls: bool = false,
+    /// P6.R14: some instruction is a link of a carry chain (`carry_link.zig`).
+    has_carry_links: bool = false,
     /// The function hands out addresses inside its own frame (`stackalloc`).
     frame_exposed: bool = false,
     /// P6.R3: the block that sets up the frame when the early returns need none (`shrink_wrap.zig`).

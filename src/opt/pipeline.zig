@@ -293,6 +293,7 @@ pub fn runProfiled(
         .enable_inline = policy.enable_inline,
         .inline_config = policy.inline_config,
         .tail_recursion = .{ .mutual = policy.mutual_recursion },
+        .mem_limits = if (policy.inline_config.size_mode) .size else .{},
     }, remarks);
     m_scalar.end(.opt_scalar);
     metrics.rounds_executed += s1.rounds_executed;
@@ -328,6 +329,7 @@ pub fn runProfiled(
                 .budget_level = policy.budget_level,
                 .enable_inline = false,
                 .tail_recursion = null,
+                .mem_limits = if (policy.inline_config.size_mode) .size else .{},
             }, remarks);
             metrics.rounds_executed += s2.rounds_executed;
             metrics.total_rewrites += s2.rewrites;
@@ -431,7 +433,7 @@ pub fn runProfiled(
             metrics.loops_unrolled += n_full;
             const m_clean = profile_mod.begin(profile);
             try verifyOnly(allocator, mod, only);
-            const s3 = try o1_mod.runO1(allocator, mod, target, .{ .only = only, .max_rounds = 1, .budget_level = policy.budget_level, .enable_inline = false, .tail_recursion = null }, remarks);
+            const s3 = try o1_mod.runO1(allocator, mod, target, .{ .only = only, .max_rounds = 2, .budget_level = policy.budget_level, .enable_inline = false, .tail_recursion = null }, remarks);
             m_clean.end(.opt_scalar);
             metrics.rounds_executed += s3.rounds_executed;
             metrics.total_rewrites += s3.rewrites;

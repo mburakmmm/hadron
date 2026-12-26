@@ -25,6 +25,10 @@
 //!                `sext` of 64-bit values: AArch64 `umulh`/`smulh`, x86-64 one-operand `mul`/`imul`
 //! - `masked_shift` (P6.R11): `shl|lshr|ashr x, (and y, c)` of 8 to 64 bits with `c` below the width:
 //!                the amount `a` cannot trap; `y` itself for 32 and 64 bits and `c = width - 1`
+//! - `carry` (P6.R14): 64-bit `a + b + c` or `a - b - c` with `c` 0 or 1, and the carry or borrow out as
+//!                0 or 1. The root is the last `add` or `sub`; the carry is written as
+//!                `or (a + b <u b), (a + b + c <u c)`, or `(a <u b) or (a - b <u c)`; without `c` one
+//!                comparison is enough: AArch64 `adcs`/`sbcs`, x86-64 `adc`/`sbb`
 //! Instructions that only feed a match are not selected. Without a match the plain operations are.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
@@ -35,7 +39,7 @@ const addr_fold = @import("addr_fold.zig");
 
 const Func = module_mod.Function;
 
-pub const Kind = enum { pair, mulpair, dot8, fp_wide, fp_narrow, mulhi, masked_shift };
+pub const Kind = enum { pair, mulpair, dot8, fp_wide, fp_narrow, mulhi, masked_shift, carry };
 
 pub const Match = struct {
     kind: Kind,
@@ -45,14 +49,19 @@ pub const Match = struct {
     a: ids.ValueId,
     /// Second factor; invalid for `pair`.
     b: ids.ValueId = .invalid,
-    /// Value added to the sum; invalid when there is none.
+    /// Value added to the sum; invalid when there is none. `carry`: the carry in.
     acc: ids.ValueId = .invalid,
     /// `fp_wide`: the upper two lanes.
     high: bool = false,
-    /// `mulhi`: the second factor when it is a constant without a 64-bit register; `b` is invalid.
+    /// `mulhi`, `carry`: the second operand when it is a constant without a 64-bit register; `b` is invalid.
     b_const: u64 = 0,
     /// `fp_narrow`: the two converted halves, which have no register of their own.
     halves: [2]ids.ValueId = .{ .invalid, .invalid },
+    /// `carry`: a subtraction; and the value that holds the carry out, invalid when nobody reads it.
+    sub: bool = false,
+    out: ids.ValueId = .invalid,
+    /// `carry`: `out` has one reader.
+    once: bool = false,
 };
 
 pub const Isa = union(enum) {
@@ -93,6 +102,8 @@ const Range = struct { lo: i64, hi: i64 };
 const Matcher = struct {
     func: *const module_mod.Function,
     pool: *const types.TypePool,
+    /// The parameter `isBit` is looking at: inside a loop it may be passed to itself.
+    bit_param: ?ids.ValueId = null,
 
     fn def(self: Matcher, v: ids.ValueId) ?Def {
         const d = self.func.values.items[v.toIndex() orelse return null].def;
@@ -382,6 +393,189 @@ const Matcher = struct {
         return .{ .kind = .masked_shift, .signed = d.op == .ashr, .bits = bits, .a = a, .b = if (d.ops[0] == .value) d.ops[0].value else .invalid };
     }
 
+    fn is64(self: Matcher, v: ids.ValueId) bool {
+        const d = self.pool.get(self.func.values.items[v.toIndex() orelse return false].ty) orelse return false;
+        return d == .i64 or d == .isize;
+    }
+
+    fn blockOf(self: Matcher, v: ids.ValueId) ?ids.BlockId {
+        const d = self.func.values.items[v.toIndex() orelse return null].def;
+        if (d != .inst_result) return null;
+        return self.func.insts.items[d.inst_result.inst.toIndex() orelse return null].block;
+    }
+
+    /// Whether `o` is 0 or 1 in every execution. A block parameter is when everything passed to it is.
+    fn isBit(self: Matcher, o: module_mod.Operand, depth: u8) bool {
+        if (addr_fold.intConstOf(self.func, o)) |c| return c == 0 or c == 1;
+        if (o != .value or depth == 0) return false;
+        const vi = o.value.toIndex() orelse return false;
+        switch (self.func.values.items[vi].def) {
+            .inst_result => {
+                const d = self.def(o.value) orelse return false;
+                return switch (d.op) {
+                    .booltoint => true,
+                    .bit_or, .bit_xor => self.isBit(d.ops[0], depth - 1) and self.isBit(d.ops[1], depth - 1),
+                    .bit_and => self.isBit(d.ops[0], depth - 1) or self.isBit(d.ops[1], depth - 1),
+                    else => false,
+                };
+            },
+            .block_param => |bp| {
+                if (self.bit_param) |p| if (ids.ValueId.eql(p, o.value)) return true;
+                if (self.bit_param != null) return false;
+                var inner = self;
+                inner.bit_param = o.value;
+                var found = false;
+                for (self.func.block_order.items) |bid| {
+                    const blk = &self.func.blocks.items[bid.toIndex().?];
+                    if (!blk.alive or blk.insts.items.len == 0) continue;
+                    const none: module_mod.Edge = .{ .target = .invalid, .args = .empty };
+                    const edges: [2]module_mod.Edge = switch (self.func.instExtra(blk.insts.items[blk.insts.items.len - 1]) orelse continue) {
+                        .jump => |e| .{ e, none },
+                        .branch => |br| .{ br.then_edge, br.else_edge },
+                        .switch_data => return false,
+                        else => continue,
+                    };
+                    for (edges) |e| if (ids.BlockId.eql(e.target, bp.block)) {
+                        const args = e.args.slice(module_mod.Operand, self.func.edge_arg_pool.items);
+                        if (bp.index >= args.len or !inner.isBit(args[bp.index], depth - 1)) return false;
+                        found = true;
+                    };
+                }
+                return found;
+            },
+            else => return false,
+        }
+    }
+
+    /// `x <u y` behind a `booltoint` that nobody else reads the comparison of.
+    fn below(self: Matcher, v: ids.ValueId, uses: []const u32) ?[2]module_mod.Operand {
+        const z = self.def(v) orelse return null;
+        if (z.op != .booltoint or z.n != 1 or z.ops[0] != .value or uses[z.ops[0].value.toIndex().?] != 1) return null;
+        const c = self.def(z.ops[0].value) orelse return null;
+        return switch (c.op) {
+            .icmp_ult => c.ops,
+            .icmp_ugt => .{ c.ops[1], c.ops[0] },
+            else => null,
+        };
+    }
+
+    const Sum = struct { v: ids.ValueId, d: Def };
+    /// The 64-bit `op` that defines `o`.
+    fn sumOf(self: Matcher, o: module_mod.Operand, op: opcodes.Opcode) ?Sum {
+        if (o != .value or !self.is64(o.value)) return null;
+        const d = self.def(o.value) orelse return null;
+        return if (d.op == op and d.n == 2) .{ .v = o.value, .d = d } else null;
+    }
+
+    /// The `sub x, y` in front of `at`, at most a few instructions away.
+    fn subBefore(self: Matcher, at: ids.ValueId, x: module_mod.Operand, y: module_mod.Operand) ?Sum {
+        const bid = self.blockOf(at) orelse return null;
+        const insts = self.func.blocks.items[bid.toIndex().?].insts.items;
+        const from = self.func.values.items[at.toIndex().?].def.inst_result.inst;
+        const pos = std.mem.indexOfScalar(ids.InstId, insts, from) orelse return null;
+        var k = pos;
+        while (k > 0 and pos - k < 16) {
+            k -= 1;
+            const r = self.func.instResults(insts[k]) orelse continue;
+            if (r.len != 1) continue;
+            const s = self.sumOf(.{ .value = r[0] }, .sub) orelse continue;
+            if (sameOperand(s.d.ops[0], x) and sameOperand(s.d.ops[1], y)) return s;
+        }
+        return null;
+    }
+
+    fn carryMatch(sub: bool, a: module_mod.Operand, b: module_mod.Operand, in: ids.ValueId, out: ids.ValueId) ?Match {
+        var x = a;
+        var y = b;
+        if (!sub and x != .value) std.mem.swap(module_mod.Operand, &x, &y);
+        if (x != .value) return null;
+        var m: Match = .{ .kind = .carry, .signed = false, .bits = 64, .a = x.value, .acc = in, .sub = sub, .out = out };
+        switch (y) {
+            .value => |v| m.b = v,
+            .literal => |lit| {
+                if (lit != .int) return null;
+                m.b_const = @truncate(@as(u128, @bitCast(lit.int)));
+            },
+        }
+        return m;
+    }
+
+    const Carry = struct { root: ids.ValueId, m: Match };
+
+    /// The addition or subtraction that `out`, an `or` or a `booltoint`, is the carry of.
+    fn carryOut(self: Matcher, out: ids.ValueId, uses: []const u32) ?Carry {
+        const d = self.def(out) orelse return null;
+        if (!self.is64(out)) return null;
+        const home = self.blockOf(out) orelse return null;
+        const zero: module_mod.Operand = .{ .literal = .{ .int = 0 } };
+        if (d.op == .booltoint) {
+            const c = self.below(out, uses) orelse return null;
+            if (self.sumOf(c[0], .add)) |s| {
+                const here = ids.BlockId.eql(self.blockOf(s.v).?, home);
+                for (0..2) |i| if (here and sameOperand(c[1], s.d.ops[i])) {
+                    // `x + c`, where `c` is a carry itself: it goes in as one.
+                    for (0..2) |j| if (s.d.ops[j] == .value and self.isCarry(s.d.ops[j].value, home))
+                        return .{ .root = s.v, .m = carryMatch(false, s.d.ops[1 - j], zero, s.d.ops[j].value, out) orelse return null };
+                    return .{ .root = s.v, .m = carryMatch(false, s.d.ops[0], s.d.ops[1], .invalid, out) orelse return null };
+                };
+            }
+            for ([_]module_mod.Operand{ c[0], c[1] }) |o| if (o == .value and !self.is64(o.value)) return null;
+            const s = self.subBefore(out, c[0], c[1]) orelse return null;
+            if (c[1] == .value and self.isCarry(c[1].value, home)) return .{ .root = s.v, .m = carryMatch(true, c[0], zero, c[1].value, out) orelse return null };
+            return .{ .root = s.v, .m = carryMatch(true, c[0], c[1], .invalid, out) orelse return null };
+        }
+        if ((d.op != .bit_or and d.op != .bit_xor and d.op != .add) or d.n != 2 or d.ops[0] != .value or d.ops[1] != .value) return null;
+        for (d.ops[0..2]) |o| if (uses[o.value.toIndex().?] != 1) return null;
+        for (0..2) |i| {
+            const first = self.below(d.ops[i].value, uses) orelse return null;
+            const last = self.below(d.ops[1 - i].value, uses) orelse return null;
+            // a + b + c: `first` is `s <u a|b`, `last` is `r <u c` or `r <u s`, `r = s + c`.
+            if (self.sumOf(last[0], .add)) |r| for (0..2) |k| {
+                const s = self.sumOf(r.d.ops[k], .add) orelse continue;
+                const c = r.d.ops[1 - k];
+                if (c != .value or !(sameOperand(last[1], c) or sameOperand(last[1], r.d.ops[k]))) continue;
+                if (!sameOperand(first[0], r.d.ops[k]) or !(sameOperand(first[1], s.d.ops[0]) or sameOperand(first[1], s.d.ops[1]))) continue;
+                if (uses[s.v.toIndex().?] != 2 + @as(u32, @intFromBool(!sameOperand(last[1], c))) or !self.isBit(c, 4)) continue;
+                if (!ids.BlockId.eql(self.blockOf(r.v).?, home) or !ids.BlockId.eql(self.blockOf(s.v).?, home)) continue;
+                return .{ .root = r.v, .m = carryMatch(false, s.d.ops[0], s.d.ops[1], c.value, out) orelse continue };
+            };
+            // a - b - c: `first` is `a <u b`, `last` is `s <u c` with `s = a - b`.
+            const s = self.sumOf(last[0], .sub) orelse continue;
+            if (!sameOperand(first[0], s.d.ops[0]) or !sameOperand(first[1], s.d.ops[1])) continue;
+            if (last[1] != .value or uses[s.v.toIndex().?] != 2 or !self.isBit(last[1], 4)) continue;
+            const r = self.subBefore(out, last[0], last[1]) orelse continue;
+            if (!ids.BlockId.eql(self.blockOf(s.v).?, home)) continue;
+            return .{ .root = r.v, .m = carryMatch(true, s.d.ops[0], s.d.ops[1], last[1].value, out) orelse continue };
+        }
+        return null;
+    }
+
+    /// Whether `v` looks like the carry out of an operation of block `home`.
+    fn isCarry(self: Matcher, v: ids.ValueId, home: ids.BlockId) bool {
+        const b = self.blockOf(v) orelse return false;
+        const d = self.def(v) orelse return false;
+        if (!ids.BlockId.eql(b, home) or (d.op != .booltoint and d.op != .bit_or and d.op != .bit_xor) or !self.isBit(.{ .value = v }, 4)) return false;
+        return d.op != .booltoint or d.ops[0] == .value and if (self.def(d.ops[0].value)) |c| c.op == .icmp_ult or c.op == .icmp_ugt else false;
+    }
+
+    /// The last addition of a chain, whose own carry nobody reads: `(a + b) + c`, `(a - b) - c`, `a + c`.
+    fn carryLast(self: Matcher, v: ids.ValueId, d: Def, uses: []const u32) ?Match {
+        if (!self.is64(v) or d.n != 2) return null;
+        const home = self.blockOf(v) orelse return null;
+        const sub = d.op == .sub;
+        for (0..2) |i| {
+            if (sub and i == 0) continue;
+            const c = d.ops[i];
+            if (c != .value or uses[c.value.toIndex().?] != 1 or !self.isCarry(c.value, home)) continue;
+            const into = self.carryOut(c.value, uses) orelse continue;
+            if (into.m.sub != sub) continue;
+            if (self.sumOf(d.ops[1 - i], d.op)) |s| if (uses[s.v.toIndex().?] == 1 and ids.BlockId.eql(self.blockOf(s.v).?, home) and !ids.ValueId.eql(s.v, into.root))
+                return carryMatch(sub, s.d.ops[0], s.d.ops[1], c.value, .invalid);
+            return carryMatch(sub, d.ops[1 - i], .{ .literal = .{ .int = 0 } }, c.value, .invalid);
+        }
+        return null;
+    }
+
     fn root(self: Matcher, v: ids.ValueId, isa: Isa) ?Match {
         if (self.def(v)) |d| switch (d.op) {
             .trunc => return self.mulHigh(v),
@@ -406,10 +600,17 @@ const Matcher = struct {
     }
 };
 
+fn sameOperand(a: module_mod.Operand, b: module_mod.Operand) bool {
+    return switch (a) {
+        .value => |v| b == .value and ids.ValueId.eql(v, b.value),
+        .literal => |l| l == .int and b == .literal and b.literal == .int and l.int == b.literal.int,
+    };
+}
+
 /// True for the pure operations a match is made of.
 fn removable(op: opcodes.Opcode) bool {
     return switch (op) {
-        .add, .mul, .shl, .ashr, .lshr, .bit_and, .bitcast, .splat, .const_op, .shuffle, .fptrunc, .zext, .sext => true,
+        .add, .mul, .shl, .ashr, .lshr, .bit_and, .bitcast, .splat, .const_op, .shuffle, .fptrunc, .zext, .sext, .sub, .booltoint, .icmp_ult, .icmp_ugt, .bit_or, .bit_xor => true,
         else => false,
     };
 }
@@ -425,6 +626,11 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
     var work: std.ArrayList(ids.ValueId) = .empty;
     defer work.deinit(allocator);
 
+    // Carries start at a `booltoint`: without one there is nothing to look for.
+    const has_bits = for (func.insts.items) |inst| {
+        if (inst.alive and opcodes.fromId(inst.opcode) == .booltoint) break true;
+    } else false;
+
     for (func.block_order.items) |bid| {
         const blk = &func.blocks.items[bid.toIndex().?];
         if (!blk.alive) continue;
@@ -435,12 +641,43 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
             const iid = blk.insts.items[k];
             const ii: u32 = @intCast(iid.toIndex().?);
             const inst = func.insts.items[ii];
-            if (!inst.alive or folds.skip.contains(ii)) continue;
-            switch (opcodes.fromId(inst.opcode) orelse continue) {
-                .add, .fpext, .shuffle, .trunc, .shl, .lshr, .ashr => {},
+            if (!inst.alive or folds.skip.contains(ii) or folds.roots.contains(ii)) continue;
+            const op = opcodes.fromId(inst.opcode) orelse continue;
+            switch (op) {
+                .add, .fpext, .shuffle, .trunc, .shl, .lshr, .ashr, .booltoint => {},
+                .bit_or, .bit_xor, .sub => if (!has_bits) continue,
                 else => continue,
             }
             const res = (func.instResults(iid) orelse continue)[0];
+            if (op == .booltoint or op == .bit_or or op == .bit_xor or op == .sub or op == .add) carry: {
+                if (!has_bits or !m.is64(res)) break :carry;
+                if (uses.len == 0) uses = try addr_fold.countUses(allocator, func);
+                const d = m.def(res) orelse break :carry;
+                var at = ii;
+                const cm = if (op != .sub and uses[res.toIndex().?] > 0) m.carryOut(res, uses) else null;
+                const match = if (cm) |c| blk2: {
+                    at = @intCast(func.values.items[c.root.toIndex().?].def.inst_result.inst.toIndex().?);
+                    if (folds.roots.contains(at) or folds.skip.contains(at)) break :carry;
+                    var cm2 = c.m;
+                    cm2.once = uses[res.toIndex().?] == 1;
+                    break :blk2 cm2;
+                } else if (op == .add or op == .sub) (m.carryLast(res, d, uses) orelse break :carry) else break :carry;
+                try folds.roots.put(allocator, at, match);
+                for ([_]ids.ValueId{ match.a, match.b, match.acc }) |v| if (v.isValid()) {
+                    uses[v.toIndex().?] += 1;
+                };
+                if (at != ii) {
+                    try folds.skip.put(allocator, ii, {});
+                    try release(allocator, func, iid, uses, &work);
+                }
+                try release(allocator, func, @fromBackingInt(at), uses, &work);
+                try drop(allocator, func, &folds, uses, &work);
+                continue;
+            }
+            switch (op) {
+                .booltoint, .bit_or, .bit_xor, .sub => continue,
+                else => {},
+            }
             const match = m.root(res, isa) orelse continue;
             if (uses.len == 0) uses = try addr_fold.countUses(allocator, func);
             if (match.kind == .mulhi) {
@@ -453,19 +690,24 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
                 uses[v.toIndex().?] += 1;
             };
             try release(allocator, func, iid, uses, &work);
-            while (work.pop()) |v| {
-                const vi = v.toIndex().?;
-                if (uses[vi] != 0) continue;
-                const d = func.values.items[vi].def;
-                if (d != .inst_result) continue;
-                const di: u32 = @intCast(d.inst_result.inst.toIndex().?);
-                if (folds.roots.contains(di) or !removable(opcodes.fromId(func.insts.items[di].opcode).?)) continue;
-                const gop = try folds.skip.getOrPut(allocator, di);
-                if (!gop.found_existing) try release(allocator, func, d.inst_result.inst, uses, &work);
-            }
+            try drop(allocator, func, &folds, uses, &work);
         }
     }
     return folds;
+}
+
+/// Skips what nobody reads any more.
+fn drop(allocator: std.mem.Allocator, func: *const module_mod.Function, folds: *Folds, uses: []u32, work: *std.ArrayList(ids.ValueId)) error{OutOfMemory}!void {
+    while (work.pop()) |v| {
+        const vi = v.toIndex().?;
+        if (uses[vi] != 0) continue;
+        const d = func.values.items[vi].def;
+        if (d != .inst_result) continue;
+        const di: u32 = @intCast(d.inst_result.inst.toIndex().?);
+        if (folds.roots.contains(di) or !removable(opcodes.fromId(func.insts.items[di].opcode).?)) continue;
+        const gop = try folds.skip.getOrPut(allocator, di);
+        if (!gop.found_existing) try release(allocator, func, d.inst_result.inst, uses, work);
+    }
 }
 
 /// Drops the operand uses of `iid`.

@@ -17,6 +17,7 @@ const mir_peephole = @import("../mir/peephole.zig");
 const jump_thread = @import("../mir/jump_thread.zig");
 const a64_abi = @import("../targets/aarch64/abi.zig");
 const tail_call = @import("../mir/tail_call.zig");
+const carry_link = @import("../mir/carry_link.zig");
 const shrink_wrap = @import("../mir/shrink_wrap.zig");
 const const_hoist = @import("../mir/const_hoist.zig");
 const mir_sched = @import("../mir/sched.zig");
@@ -68,6 +69,40 @@ const X64FusePolicy = struct {
     }
 };
 
+/// P6.R14: the instructions whose code leaves the flags alone, and only those; what is missing here only costs
+/// a carry a trip through a register.
+const A64LinkPolicy = struct {
+    pub fn isLink(_: A64LinkPolicy, i: @import("../mir/mir.zig").MInst) bool {
+        return i.op == .target_op and i.target_opcode == @backingInt(selector.AArch64Op.add_carry);
+    }
+    pub fn keepsFlags(_: A64LinkPolicy, i: @import("../mir/mir.zig").MInst, _: []const @import("../mir/mir.zig").MOperand) bool {
+        return switch (i.op) {
+            .copy, .const_int, .spill_reload, .spill_store => true,
+            .target_op => switch (@as(selector.AArch64Op, @fromBackingInt(@intCast(i.target_opcode)))) {
+                .ldr8, .ldr16, .ldr32, .ldr64, .str8, .str16, .str32, .str64, .add_imm32, .add_imm64, .sub_imm32, .sub_imm64, .add32, .add64, .sub32, .sub64, .and32, .and64, .orr32, .orr64, .eor32, .eor64, .mul32, .mul64, .madd32, .madd64, .umulh64, .smulh64, .shift_imm => true,
+                else => false,
+            },
+            else => false,
+        };
+    }
+};
+const X64LinkPolicy = struct {
+    pub fn isLink(_: X64LinkPolicy, i: @import("../mir/mir.zig").MInst) bool {
+        return i.op == .target_op and i.target_opcode == @backingInt(x64_isel.X86Op.add_carry);
+    }
+    pub fn keepsFlags(_: X64LinkPolicy, i: @import("../mir/mir.zig").MInst, ops: []const @import("../mir/mir.zig").MOperand) bool {
+        return switch (i.op) {
+            .copy, .spill_reload, .spill_store => true,
+            .const_int => ops[1].kind == .imm_i64 and ops[1].kind.imm_i64 != 0, // zero is an `xor`
+            .target_op => switch (@as(x64_isel.X86Op, @fromBackingInt(@intCast(i.target_opcode)))) {
+                .load, .store, .store_imm => true,
+                else => false,
+            },
+            else => false,
+        };
+    }
+};
+
 const A64SchedPolicy = struct {
     pub fn classifyTargetOp(_: A64SchedPolicy, inst: @import("../mir/mir.zig").MInst, _: []const @import("../mir/mir.zig").MOperand, cpu: cost_mod.CpuModel) mir_sched.InstInfo {
         const a: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
@@ -86,6 +121,7 @@ const A64SchedPolicy = struct {
             .vfmla32, .vfmla64 => .{ .latency = cpu.fp_fma_lat },
             .vfdiv32, .vfdiv64, .vfsqrt32, .vfsqrt64 => .{ .latency = cpu.fp_div_lat },
             .load_in_stack, .store_out_stack, .guard_trap, .add_trap_s32, .add_trap_s64, .add_trap_u32, .add_trap_u64, .sub_trap_s32, .sub_trap_s64, .sub_trap_u32, .sub_trap_u64, .mul_trap_s32, .mul_trap_s64, .mul_trap_u32, .mul_trap_u64, .memcpy_call, .memmove_call, .memset_call, .fence, .atomic_load, .atomic_store, .atomic_rmw, .atomic_cmpxchg => .{ .barrier = true },
+            .add_carry => .{ .latency = cpu.int_alu_lat, .reads_flags = true },
             else => .{ .latency = cpu.int_alu_lat },
         };
     }
@@ -125,6 +161,7 @@ const X64SchedPolicy = struct {
             .vbin, .yblend, .vzero, .vneg, .vshift_imm, .yshift_imm, .vmask, .vicmp, .vfcmp, .vselect, .vsat_imm, .vsplat, .vextract, .vinsert, .yshuffle, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16 => .{ .latency = cpu.vec_alu_lat },
             .mul_wide, .mul_high => .{ .latency = cpu.int_mul_lat },
             .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .ovf, .sat, .sat_imm, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
+            .add_carry => .{ .latency = cpu.int_alu_lat, .reads_flags = true },
             else => .{ .latency = cpu.int_alu_lat },
         };
     }
@@ -529,6 +566,7 @@ pub fn compileModuleToImageWithOptions(
                 _ = mir_sched.run(&mf, &regs, cpu, A64SchedPolicy{});
                 m_sched.end(.mir_combine);
             }
+            _ = carry_link.run(&mf, A64LinkPolicy{});
             const m_emit = profile_mod.begin(opts.profile);
             const flayout = try frame.buildFrameLayout(&mf, alloc_res, false);
             var emitted = try emit.emitFunction(allocator, mod, &mf, &flayout, code_align.forTarget(target, opts.opt_level));
@@ -722,6 +760,7 @@ fn compileX86Mir(
         _ = mir_sched.run(&mf, &res.regs, cpu, X64SchedPolicy{});
         m_sched.end(.mir_combine);
     }
+    _ = carry_link.run(&mf, X64LinkPolicy{});
     if (opts.profile) |p| {
         p.mir_insts += mf.insts.items.len;
         p.spill_stores += res.store_count;
@@ -4196,6 +4235,74 @@ test "M05P/P6.R3 x86-64 rbx: allocated, and reserved again where an instruction 
                 }
             }
         }
+    }
+}
+
+test "P6.R14 multi-word sums use the carry flag, and only where the comparisons are the carries" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    // Three words of `op`; `cmp1` and `cmp2` say what the second word compares.
+    const T = struct { op: []const u8, cmp0: []const u8, cmp1: []const u8, cmp2: []const u8, linked: u32 };
+    for ([_]T{
+        .{ .op = "add", .cmp0 = "%s0, %b0", .cmp1 = "%t1, %a1", .cmp2 = "%s1, %c0", .linked = 2 },
+        .{ .op = "sub", .cmp0 = "%a0, %b0", .cmp1 = "%a1, %b1", .cmp2 = "%t1, %c0", .linked = 2 },
+        .{ .op = "add", .cmp0 = "%s0, %b0", .cmp1 = "%a1, %t1", .cmp2 = "%s1, %c0", .linked = 1 }, // not the carry
+        .{ .op = "sub", .cmp0 = "%a0, %b0", .cmp1 = "%b1, %a1", .cmp2 = "%t1, %c0", .linked = 1 },
+    }) |c| {
+        const src = try std.fmt.allocPrintSentinel(alloc,
+            \\hir 0.1
+            \\module @m
+            \\func @f(%a0: i64, %a1: i64, %a2: i64, %b0: i64, %b1: i64, %b2: i64, %d: ptr) -> void [cc(c), export] {{
+            \\entry:
+            \\    %s0 = {s} %a0, %b0
+            \\    %k0 = icmp.ult {s}
+            \\    %c0 = booltoint.i64 %k0
+            \\    %t1 = {s} %a1, %b1
+            \\    %k1 = icmp.ult {s}
+            \\    %x1 = booltoint.i64 %k1
+            \\    %s1 = {s} %t1, %c0
+            \\    %k2 = icmp.ult {s}
+            \\    %x2 = booltoint.i64 %k2
+            \\    %c1 = or %x1, %x2
+            \\    %t2 = {s} %a2, %b2
+            \\    %s2 = {s} %t2, %c1
+            \\    store %d, %s0 [align(8)]
+            \\    %d1 = ptradd %d, 8
+            \\    store %d1, %s1 [align(8)]
+            \\    %d2 = ptradd %d, 16
+            \\    store %d2, %s2 [align(8)]
+            \\    ret
+            \\}}
+        , .{ c.op, c.cmp0, c.op, c.cmp1, c.op, c.cmp2, c.op, c.op }, 0);
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 8);
+        defer diags.deinit();
+        for ([_]target_mod.Target{ .aarch64_macos, .x86_64_linux }) |t| for ([_]u8{ 1, 2 }) |lvl| {
+            var mod = try parser.parse(&ctx, src, &diags);
+            defer mod.deinit();
+            try @import("../hir/verifier.zig").verify(&mod, &diags, .{});
+            var img = try compileModuleToImageWithOptions(alloc, t, features_mod.TargetFeatures.baselineFor(t), &mod, .{ .opt_level = lvl });
+            defer img.deinit();
+            const text = for (img.sections.items) |sec| {
+                if (sec.kind == .text) break sec.bytes.items;
+            } else unreachable;
+            if (t.arch == .aarch64) {
+                var n: u32 = 0;
+                var i: usize = 0;
+                while (i + 4 <= text.len) : (i += 4) {
+                    if (std.mem.readInt(u32, text[i..][0..4], .little) & 0xbfe0fc00 == 0xba000000) n += 1; // adcs, sbcs
+                }
+                try std.testing.expectEqual(c.linked, n);
+            } else {
+                const setb = std.mem.count(u8, text, &.{ 0x0f, 0x92 }); // a carry that leaves the flags
+                try std.testing.expectEqual(c.linked == 2, setb == 0);
+            }
+        };
     }
 }
 
