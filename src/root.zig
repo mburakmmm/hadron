@@ -124,6 +124,7 @@ pub const opt = struct {
     pub const o1 = @import("opt/o1.zig");
     pub const vec_analysis = @import("opt/vec_analysis.zig");
     pub const loop_vectorize = @import("opt/loop_vectorize.zig");
+    pub const vec_groups = @import("opt/vec_groups.zig");
     pub const slp_vectorize = @import("opt/slp_vectorize.zig");
     pub const loop_unroll = @import("opt/loop_unroll.zig");
     pub const lsr = @import("opt/lsr.zig");

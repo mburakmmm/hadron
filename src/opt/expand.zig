@@ -1048,8 +1048,8 @@ fn rewrite(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_
             r.b.span = func.span;
             const slot = try r.b.value(.stackalloc, TP.i64_id, &.{.{ .literal = .{ .int = 2 } }}, TP.ptr_host_id, .{ .mem_attrs = .{ .align_bytes = 16 } });
             const zero = try r.int(TP.i64_id, 0);
-            _ = try r.b.emit(.store, TP.void_id, &.{ .{ .value = slot }, .{ .value = zero } }, null, .none);
-            _ = try r.b.emit(.store, TP.void_id, &.{ .{ .value = try r.offset(slot, 8) }, .{ .value = zero } }, null, .none);
+            _ = try r.b.emit(.store, TP.void_id, &.{ .{ .value = slot }, .{ .value = zero } }, null, .{ .mem_attrs = .{} });
+            _ = try r.b.emit(.store, TP.void_id, &.{ .{ .value = try r.offset(slot, 8) }, .{ .value = zero } }, null, .{ .mem_attrs = .{} });
             r.slot = slot;
         }
         for (old) |iid| if (func.insts.items[iid.toIndex().?].alive) try r.inst(iid);

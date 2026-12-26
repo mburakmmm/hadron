@@ -30,8 +30,9 @@
 //!   iterations per vector: 32-bit values are one 128-bit vector, 64-bit values one 256-bit vector or
 //!   two 128-bit ones. Reductions, lane masks and the induction variable as data are not combined
 //!   with it;
-//! - P6.R11: integer bodies with values of different widths and loads of all elements of 2 to 4
-//!   interleaved channels are classified and emitted by `loop_vec_int.zig`;
+//! - P6.R11: integer bodies with values of different widths are classified and emitted by
+//!   `loop_vec_int.zig`;
+//! - P6.R15: loads and stores of 2 to 4 interleaved channels (`vec_groups.zig`);
 //! - other floating-point reductions (`fadd`, `fmul`, ...) are never reassociated (HIR §8 strict
 //!   left fold) and are rejected; `fminnum`/`fmaxnum` have no vector lowering and are rejected;
 //! - trapping operations, calls, atomics, volatile accesses and IV-as-data uses are rejected.
@@ -50,6 +51,7 @@ const loops_mod = @import("loops.zig");
 const budget_mod = @import("budget.zig");
 const va = @import("vec_analysis.zig");
 const int_mod = @import("loop_vec_int.zig");
+const groups = @import("vec_groups.zig");
 const if_convert_mod = @import("if_convert.zig");
 const effects_mod = @import("effects.zig");
 const fp_canon = @import("../target/fp_canon.zig");
@@ -79,6 +81,9 @@ pub const Options = struct {
     /// M05P/P4.4: if-convert multi-block bodies of canonical counted loops (`if_convert.zig`)
     /// before analysis.
     if_convert: bool = true,
+    /// P6.R15: the iterations behind the last vector trip run as one more trip that ends with the
+    /// last iteration and repeats some of the previous one (`Plan.repeatable`).
+    overlap_tail: bool = true,
 };
 
 pub const Error = module_mod.ModuleError || error{OutOfMemory};
@@ -392,7 +397,7 @@ pub const Access = struct {
     offset: i64,
     base_off: ?ids.ValueId = null,
     reverse: bool = false,
-    /// Elements between two iterations; above 1 for loads of `Plan.int` only. 0 is a load of the
+    /// Elements between two iterations; above 1 for channels (`vec_groups.zig`). 0 is a load of the
     /// same address in every iteration: a scalar load per vector trip, broadcast to the lanes.
     stride: u8 = 1,
     elem_ty: ids.TypeId,
@@ -407,7 +412,7 @@ pub const Access = struct {
     }
 
     /// They differ by a constant number of elements.
-    fn sameRow(a: Access, b: Access) bool {
+    pub fn sameRow(a: Access, b: Access) bool {
         const same_off = if (a.base_off) |x| (if (b.base_off) |y| ids.ValueId.eql(x, y) else false) else b.base_off == null;
         return ids.ValueId.eql(a.base, b.base) and same_off and a.size == b.size and a.stride == b.stride;
     }
@@ -456,10 +461,14 @@ pub const Plan = struct {
     parts64: u32 = 1,
     /// Integer values of different widths, or strided loads (`loop_vec_int.zig`).
     int: ?int_mod.IntPlan = null,
+    /// Iterations after the last vector trip that the scalar loop must still run (`vec_groups.zig`).
+    reserve: u32 = 0,
     /// Interleave count chosen for this loop (1 = no interleaving).
     ic: u32 = 1,
     /// Dependences allow every store of an interleaved trip to run after all its copies.
     sink_stores: bool = true,
+    /// Running an iteration twice changes nothing: no reduction, and no load reads what a store wrote.
+    repeatable: bool = false,
 
     fn deinit(self: *Plan, allocator: std.mem.Allocator) void {
         self.reductions.deinit(allocator);
@@ -1035,11 +1044,18 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         return .iv_used_as_data;
     }
 
+    // Integer channels go with the values of different widths, FP ones with the other bodies.
+    const fp_data = for (b_insts) |iid| {
+        const op = va.opcodeOf(func, iid) orelse continue;
+        if (!func.insts.items[iid.toIndex().?].alive or (op != .load and op != .store)) continue;
+        const ei = va.elemInfo(&mod.types, ctx.target, accessType(func, iid) orelse continue) orelse continue;
+        if (ei.is_float) break true;
+    } else false;
     var use_int = false;
     for (b_insts) |iid| {
         const ii: u32 = @intCast(iid.toIndex().?);
         if (!func.insts.items[ii].alive) continue;
-        if (plan.index_off.get(ii)) |x| use_int = use_int or x.stride != 1;
+        if (plan.index_off.get(ii)) |x| use_int = use_int or (x.stride != 1 and !fp_data);
         const op = va.opcodeOf(func, iid) orelse continue;
         if (plan.wide_insts.contains(ii) or (op != .zext and op != .sext and op != .trunc)) continue;
         var es: [4]Operand = undefined;
@@ -1056,7 +1072,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     if (va.constIntOperand(func, init_op)) |ic| {
         if (va.constIntOperand(func, plan.iv.bound)) |nc| {
             const trip: i128 = @as(i128, nc) - @as(i128, ic);
-            if (trip < vf) return .trip_count_too_small;
+            if (trip < vf + plan.reserve) return .trip_count_too_small;
         }
     }
     plan.ic = @max(1, @min(ctx.opts.interleave, 4));
@@ -1074,18 +1090,24 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     if (va.constIntOperand(func, init_op)) |ic| {
         if (va.constIntOperand(func, plan.iv.bound)) |nc| {
             // A constant trip count shorter than one interleaved trip keeps a single copy.
-            if (@as(i128, nc) - @as(i128, ic) < @as(i128, vf) * plan.ic) plan.ic = 1;
+            if (@as(i128, nc) - @as(i128, ic) < @as(i128, vf) * plan.ic + plan.reserve) plan.ic = 1;
         }
     }
 
     // Dependence analysis over every pair with at least one store.
     const accs = plan.accesses.items;
+    plan.repeatable = plan.reductions.items.len == 0;
     for (accs, 0..) |x, xi| {
         for (accs[xi + 1 ..], xi + 1..) |y, yi| {
             if (!x.is_store and !y.is_store) continue;
             // x precedes y in body order.
             var same_base = ids.ValueId.eql(x.base, y.base);
             const strided = x.stride != 1 or y.stride != 1;
+            // `groups.check` accepts such a row only when every iteration keeps to its own elements.
+            if (strided and x.sameRow(y)) {
+                if (x.is_store != y.is_store) plan.repeatable = false;
+                continue;
+            }
             if (strided and same_base) return .dependence_distance;
             const ox = x.offset;
             var oy = y.offset;
@@ -1111,6 +1133,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                     }
                 }
             }
+            if (x.is_store != y.is_store) plan.repeatable = false;
             if (x.reverse != y.reverse) return .dependence_distance;
             const same_bo = (x.base_off == null and y.base_off == null) or
                 (x.base_off != null and y.base_off != null and ids.ValueId.eql(x.base_off.?, y.base_off.?));
@@ -1419,6 +1442,8 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
         .x86_64 => @as(u64, vf) * (if (elem_bits == 64) @as(u64, 10) else @as(u64, 4)) * s.alu_cost,
     };
     vec_cost += num_addr * s.alu_cost + num_reverse * rev_cost + 4 * s.alu_cost + s.branch_cost;
+    if (groups.check(plan)) |why| return why;
+    vec_cost += groups.cost(ctx, plan) * s.alu_cost;
     if (vec_cost >= scalar_cost * vf) return .unprofitable;
     n_ops.* = @intCast(classes.items.len);
     return null;
@@ -1597,6 +1622,12 @@ pub fn noteAccess(ctx: *Ctx, plan: *Plan, iid: ids.InstId, ops: []const Operand,
         .addr_res_ty = va.valueType(func, ops[0].value),
     });
     return null;
+}
+
+fn accessOf(plan: *const Plan, iid: ids.InstId) Access {
+    return for (plan.accesses.items) |x| {
+        if (ids.InstId.eql(x.inst, iid)) break x;
+    } else unreachable;
 }
 
 /// Type of the value a `load` or `store` transfers.
@@ -1978,6 +2009,26 @@ fn emitBodyCopies(
                     const info = plan.addr_info.get(@intCast(ai.toIndex().?)).?;
                     const vt = try mod.types.internVec(vf, info.elem_ty);
                     const ma = va.memAlign(func, iid);
+                    if (info.stride > 1) {
+                        const x = accessOf(plan, iid);
+                        if (!groups.leads(plan, x)) continue;
+                        const perm: groups.Perm = .init(ctx, plan, vb, plan.elem_bits);
+                        var ch: [4]groups.Parts = undefined;
+                        if (op == .load) try perm.load(x, cur_vi, @intCast(lane_base), 1, &ch);
+                        for (plan.accesses.items) |y| {
+                            if (!groups.sameWindow(plan, x, y)) continue;
+                            const c = &ch[groups.channel(plan, y)][0];
+                            if (op == .load) {
+                                try vmap.put(allocator, @intCast(func.instResults(y.inst).?[0].toIndex().?), try perm.cast(c.*, vt));
+                                continue;
+                            }
+                            var ys: [4]Operand = undefined;
+                            const v = va.instOps(func, y.inst, &ys).?[1];
+                            c.* = vmap.get(@intCast(v.value.toIndex().?)) orelse try invariantVector(ctx, vpre, inv_cache, liftBodyConst(func, v, b), info.elem_ty, vt);
+                        }
+                        if (op == .store) try perm.store(x, cur_vi, @intCast(lane_base), 1, &ch);
+                        continue;
+                    }
                     if (info.reverse) {
                         const rev_c: i64 = info.offset - lane_base - @as(i64, vf - 1);
                         const idx = try vb.binop(.sub, .{ .literal = .{ .int = rev_c } }, .{ .value = cur_vi }, iv_ty);
@@ -2171,6 +2222,29 @@ fn emitMixedCopies(ctx: *Ctx, plan: *const Plan, vpre: *va.Builder, vb: *va.Buil
                     const ma = va.memAlign(func, iid);
                     const addr_ty = va.valueType(func, ops[0].value);
                     const n = m.parts(info.elem_ty);
+                    if (info.stride > 1) {
+                        const x = accessOf(plan, iid);
+                        if (!groups.leads(plan, x)) continue;
+                        const perm: groups.Perm = .init(ctx, plan, vb, @intCast(8 * x.size));
+                        const first: u32 = @as(u32, @intCast(u)) * plan.vf;
+                        var ch: [4]groups.Parts = undefined;
+                        if (op == .load) try perm.load(x, cur_vi, first, n, &ch);
+                        for (plan.accesses.items) |y| {
+                            if (!groups.sameWindow(plan, x, y)) continue;
+                            const c = &ch[groups.channel(plan, y)];
+                            if (op == .load) {
+                                var v: Parts = undefined;
+                                for (0..n) |p| v[p] = try perm.cast(c[p], vt);
+                                try m.map.put(ctx.allocator, @intCast(func.instResults(y.inst).?[0].toIndex().?), v);
+                                continue;
+                            }
+                            var ys: [4]Operand = undefined;
+                            const v = try m.get(va.instOps(func, y.inst, &ys).?[1], info.elem_ty);
+                            for (0..n) |p| c[p] = v[p];
+                        }
+                        if (op == .store) try perm.store(x, cur_vi, first, n, &ch);
+                        continue;
+                    }
                     const val: Parts = if (op == .store) try m.get(ops[1], info.elem_ty) else undefined;
                     const base = if (info.base_off) |bo| try vb.binop(.add, .{ .value = bo }, .{ .value = cur_vi }, plan.iv.ty) else cur_vi;
                     for (0..n) |p| {
@@ -2265,10 +2339,22 @@ fn tripLimit(func: *const module_mod.Function, vpre: *va.Builder, plan: *const P
     return vpre.binop(sat_op, bound, .{ .literal = .{ .int = k } }, plan.iv.ty);
 }
 
+/// Whether the rest of the loop is worth one overlapping vector trip: long vectors, and a trip count
+/// that is not known to leave nothing or to be below one vector.
+fn hasOverlapTail(func: *const module_mod.Function, plan: *const Plan, pre_args: []const Operand) bool {
+    if (!plan.repeatable or plan.vf < 8) return false;
+    if (func.blocks.items[plan.header.toIndex().?].params.items.len != 1) return false;
+    const init = va.constIntOperand(func, pre_args[plan.iv.param_idx]) orelse return true;
+    const n = va.constIntOperand(func, plan.iv.bound) orelse return true;
+    const trips = @as(i128, n) - init - plan.reserve;
+    return trips >= plan.vf and @rem(trips, @as(i128, plan.vf)) != 0;
+}
+
 /// Whether the trip count is known and the vector trips cover all of it, so that they leave with the
 /// induction variable equal to its bound.
 fn coversTrips(func: *const module_mod.Function, plan: *const Plan) bool {
     const max = std.math.maxInt(i32);
+    if (plan.reserve != 0) return false;
     const init = va.constIntOperand(func, plan.pre_args[plan.iv.param_idx]) orelse return false;
     const n = va.constIntOperand(func, plan.iv.bound) orelse return false;
     return init >= 0 and n >= init and n <= max and @rem(n - init, @as(i64, plan.vf)) == 0;
@@ -2377,7 +2463,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     // guard is a single compare (see `loop_unroll.zig` for the same rewrite).
     const sat_op: opcodes.Opcode = if (plan.iv.signed) .sub_saturating_s else .sub_saturating_u;
     const lt_op: opcodes.Opcode = if (plan.iv.signed) .icmp_slt else .icmp_ult;
-    const lim = try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) * ic - 1);
+    const lim = try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) * ic - 1 + plan.reserve);
     const c_run = try vh.binop(lt_op, .{ .value = vi }, .{ .value = lim }, types.TypePool.bool_id);
     try vh.branch(c_run, vb_id, &.{}, vx_id, &.{});
 
@@ -2430,8 +2516,12 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         }
     }
 
+    const tail = ctx.opts.overlap_tail and hasOverlapTail(func, plan, pre_args);
+    const tail_lim: ids.ValueId = if (!tail) .invalid else try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) - 1 + plan.reserve);
+    var tail_from: va.Builder = vx;
+    var tail_vi = vi;
     if (!need_vec_epilogue) {
-        try emitHorizontalExit(allocator, func, plan, &vx, vi, folded_vaccs.items, pre_args);
+        if (!tail) try emitHorizontalExit(allocator, func, plan, &vx, vi, folded_vaccs.items, pre_args);
     } else {
         // Run an `ic=1` vector epilogue loop on the folded accumulators.
         var eh_args: std.ArrayList(Operand) = .empty;
@@ -2458,7 +2548,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         var ex: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = ex_id };
 
         // Same single-compare guard with `K = vf`; `vpre` dominates the epilogue as well.
-        const ep_lim = try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) - 1);
+        const ep_lim = if (tail) tail_lim else try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) - 1 + plan.reserve);
         const ep_run = try eh.binop(lt_op, .{ .value = ei }, .{ .value = ep_lim }, types.TypePool.bool_id);
         try eh.branch(ep_run, eb_id, &.{}, ex_id, &.{});
 
@@ -2473,7 +2563,27 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         for (ep_next.items) |a| try eb_args.append(allocator, a);
         try eb.jump(eh_id, eb_args.items);
 
-        try emitHorizontalExit(allocator, func, plan, &ex, ei, ep_accs.items, pre_args);
+        if (!tail) try emitHorizontalExit(allocator, func, plan, &ex, ei, ep_accs.items, pre_args);
+        tail_from = ex;
+        tail_vi = ei;
+    }
+    if (tail) {
+        // `tail_lim - 1` starts the last `vf` iterations before the reserve; it is not below the
+        // first iteration exactly when a vector trip was possible at all.
+        const tb_id = try func.createBlock(allocator, limits);
+        var tb: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = tb_id };
+        const one: Operand = .{ .literal = .{ .int = 1 } };
+        const start = try vpre.binop(.sub, .{ .value = tail_lim }, one, iv_ty);
+        const end = try vpre.binop(.add, .{ .value = start }, .{ .literal = .{ .int = vf } }, iv_ty);
+        const ran = try vpre.binop(lt_op, pre_args[plan.iv.param_idx], .{ .value = tail_lim }, types.TypePool.bool_id);
+        const left = try tail_from.binop(lt_op, .{ .value = tail_vi }, .{ .value = end }, types.TypePool.bool_id);
+        const go = try tail_from.binop(.bit_and, .{ .value = ran }, .{ .value = left }, types.TypePool.bool_id);
+        // Without reductions the induction variable is the only parameter of the scalar loop.
+        try tail_from.branch(go, tb_id, &.{}, h, &.{.{ .value = tail_vi }});
+        var none: std.ArrayList(Operand) = .empty;
+        defer none.deinit(allocator);
+        try emitBodyCopies(ctx, plan, &vpre, &tb, &inv_cache, &iv_vec_map, start, &.{}, 1, &none);
+        try tb.jump(h, &.{.{ .value = end }});
     }
 
     // Runtime alias guards: disjoint byte ranges `[base+(init+o)*sz, base+(n+o)*sz)`.
@@ -2760,6 +2870,58 @@ test "P6.R7 stencils: rows above and below, guarded loads between two others; lo
             }
             errdefer std.debug.print("{s} {t}\n", .{ w.name, t.arch });
             try std.testing.expectEqual(w.vector, vector);
+        }
+    }
+}
+
+test "P6.R15 the last vector trip overlaps the one before it only when iterations may run twice" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const printer = @import("../hir/printer.zig");
+    const features_mod = @import("../target/features.zig");
+    const vectorize = @import("vectorize.zig");
+    const alloc = std.testing.allocator;
+    const store = "    %s = add %x, 3\n    %q = ptrindex.i8 {d}, %i\n    store %q, %s [align(1)]\n";
+    const Case = struct { from: []const u8 = "0", to: []const u8 = "%n", dst: []const u8 = "%d", sum: bool = false, tail: bool };
+    for ([_]Case{
+        .{ .tail = true },
+        .{ .from = "5", .tail = true },
+        .{ .dst = "%a", .tail = false }, // in place: the second run would add 3 again
+        .{ .sum = true, .tail = false }, // counted twice
+        .{ .to = "40", .tail = true },
+        .{ .to = "48", .tail = false }, // nothing is left
+    }) |c| {
+        var src: std.Io.Writer.Allocating = .init(alloc);
+        defer src.deinit();
+        const w = &src.writer;
+        try w.print("hir 0.1\nmodule @m\nfunc @f(%a: ptr, %d: ptr, %n: isize) -> i8 {{\nentry:\n    jump h({s}{s})\nh(%i: isize{s}):\n    %c = icmp.slt %i, {s}\n    branch %c, b, x\nb:\n    %p = ptrindex.i8 %a, %i\n    %x = load.i8 %p [align(1)]\n", .{ c.from, if (c.sum) ", 0" else "", if (c.sum) ", %t: i8" else "", c.to });
+        const at = std.mem.indexOf(u8, store, "{d}").?;
+        try w.print("{s}{s}{s}", .{ store[0..at], c.dst, store[at + 3 ..] });
+        if (c.sum) try w.writeAll("    %t1 = add %t, %x\n");
+        try w.print("    %i1 = add %i, 1\n    jump h(%i1{s})\nx:\n    ret {s}\n}}\n", .{ if (c.sum) ", %t1" else "", if (c.sum) "%t" else "0" });
+        for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| {
+            var stores: [2]usize = undefined;
+            for (&stores, [_]bool{ false, true }) |*k, on| {
+                var ctx = context.Context.init(alloc, .{});
+                defer ctx.deinit() catch unreachable;
+                var diags = diag.DiagnosticBag.init(alloc, 16);
+                defer diags.deinit();
+                var m = try parser.parse(&ctx, src.written(), &diags);
+                defer m.deinit();
+                try verifier.verify(&m, &diags, .{});
+                var budget = budget_mod.WorkBudget.forOptLevel(2);
+                const stats = try vectorize.run(alloc, &m, t, features_mod.TargetFeatures.baselineFor(t), .{ .loop = .{ .overlap_tail = on } }, &budget, null);
+                try std.testing.expectEqual(@as(u32, 1), stats.loops_vectorized);
+                try verifier.verify(&m, &diags, .{});
+                var out: std.Io.Writer.Allocating = .init(alloc);
+                defer out.deinit();
+                try printer.printModule(&m, &out.writer);
+                k.* = std.mem.count(u8, out.written(), "load.vec<16, i8>");
+            }
+            errdefer std.debug.print("overlap {s}..{s} {s} {t}: {any}\n", .{ c.from, c.to, c.dst, t.arch, stores });
+            try std.testing.expectEqual(stores[0] + @intFromBool(c.tail), stores[1]);
         }
     }
 }

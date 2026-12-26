@@ -145,6 +145,7 @@ fn plan(st: *State, x: ids.BlockId) error{OutOfMemory}!?Plan {
         cost += switch (op) {
             .const_op => 0,
             .mul, .select => 2,
+            .sdiv, .udiv, .srem, .urem => return null, // also by a constant: several instructions later on
             else => 1,
         };
         for (func.instResults(iid) orelse &.{}) |r| if (!cheapType(st, func.values.items[r.toIndex().?].ty)) return null;

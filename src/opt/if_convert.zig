@@ -548,6 +548,11 @@ fn plan(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp: l
                 continue;
             }
             if (!effects_mod.classifyInst(func, iid).isPure()) return null;
+            // A division has no vector form, not even by a constant.
+            switch (va.opcodeOf(func, iid) orelse return null) {
+                .sdiv, .udiv, .srem, .urem => return null,
+                else => {},
+            }
         }
     }
     return n_steps;

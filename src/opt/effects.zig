@@ -84,6 +84,10 @@ pub fn classifyInst(func: *const module_mod.Function, inst_id: ids.InstId) Effec
         .shl, .lshr, .ashr => if (shiftInRange(func, inst_id)) {
             flags.may_trap = false;
         },
+        // P6.R15: a division traps for a zero divisor and for the overflow of `min / -1` only.
+        .sdiv, .udiv, .srem, .urem => if (safeDivisor(func, inst_id)) {
+            flags.may_trap = false;
+        },
         .call, .call_indirect => {
             flags.reads_memory = true;
             flags.writes_memory = true;
@@ -140,6 +144,52 @@ fn shiftInRange(func: *const module_mod.Function, inst_id: ids.InstId) bool {
     } else return false;
     if (addr_fold.intConstOf(func, amount_op)) |x| return x >= 0 and x < width;
     return addr_fold.maskedAmount(func, amount_op, @intCast(width)) != null;
+}
+
+/// Whether the divisor is a constant other than 0 and -1 (all bits of the type set).
+fn safeDivisor(func: *const module_mod.Function, inst_id: ids.InstId) bool {
+    const res = func.instResults(inst_id) orelse return false;
+    if (res.len != 1) return false;
+    const width = minScalarIntBits(func.values.items[res[0].toIndex() orelse return false].ty) orelse return false;
+    const divisor: module_mod.Operand = if (func.instRichOperands(inst_id)) |rich|
+        (if (rich.len == 2) rich[1] else return false)
+    else if (func.instOperands(inst_id)) |plain|
+        (if (plain.len == 2) .{ .value = plain[1] } else return false)
+    else
+        return false;
+    const c = addr_fold.intConstOf(func, divisor) orelse return false;
+    const mask = (@as(u128, 1) << @intCast(width)) - 1;
+    const low = @as(u128, @bitCast(@as(i128, c))) & mask;
+    return low != 0 and low != mask;
+}
+
+test "P6.R15 effects: a division by a constant other than 0 and -1 cannot trap" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+    defer diags.deinit();
+    var m = try parser.parse(&ctx,
+        \\hir 0.1
+        \\module @m
+        \\func @f(%a: i64, %b: i64, %c: i8) -> i64 {
+        \\entry:
+        \\    %r0 = sdiv %a, 4
+        \\    %r1 = urem %a, 10
+        \\    %r2 = sdiv %a, 0
+        \\    %r3 = srem %a, -1
+        \\    %r4 = udiv %a, %b
+        \\    %r5 = sdiv %c, -3
+        \\    ret %a
+        \\}
+    , &diags);
+    defer m.deinit();
+    const func = &m.functions.items[0];
+    for ([_]bool{ false, false, true, true, true, false }, 0..) |w, k| {
+        try std.testing.expectEqual(w, classifyInst(func, func.blocks.items[0].insts.items[k]).may_trap);
+    }
 }
 
 test "M05P/P4.1 effects: constant in-range shifts cannot trap; out-of-range, variable and i8-wide ones may" {

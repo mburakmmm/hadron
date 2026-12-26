@@ -305,7 +305,7 @@ pub const Scalar = struct {
     fn udiv(s: *Scalar, a: V, b: V) Error!V {
         s.helpers.udiv128 = true;
         const l = try s.call("__hadron_udiv128", &.{ try s.lo(a), try s.hi(a), try s.lo(b), try s.hi(b), s.slot.? }, TP.i64_id);
-        const h = try s.b.value(.load, TP.i64_id, &.{.{ .value = s.slot.? }}, TP.i64_id, .none);
+        const h = try s.b.value(.load, TP.i64_id, &.{.{ .value = s.slot.? }}, TP.i64_id, .{ .mem_attrs = .{} });
         return s.join(h, l);
     }
 
