@@ -316,6 +316,9 @@ pub const AArch64Op = enum(u16) {
     add_lsl64,
     /// `[def, use n, use m, use a]`: `madd rd, n, m, a` (`n * m + a`).
     madd64,
+    /// P6.R16c (produced by `combines.foldChains`): compares joined by `and`/`or`, from the left:
+    /// `[def bool, (use n, use m | imm12) * links, imm ChainLink * 8, imm cond of the last]`.
+    cmp_chain,
     // M05P/P3.1 (produced by `mir/branch_fuse`): select with its compare folded in:
     // [def, use t, use f, imm compare op (cmp_set*/cmp_set_imm*), <compare operands>];
     // the compare may be `fcmp_set*` too.
@@ -417,6 +420,23 @@ fn vecSizeForElemData(data: types.TypeData) ?encoder.VecSize {
 }
 
 /// Compare kinds of `.vcmp` (lane masks); `*_u` FP kinds are the unordered predicates.
+/// One compare of a `cmp_chain`, 8 bits each from the low end.
+pub const ChainLink = packed struct(u8) {
+    cond: u4 = 0,
+    wide: bool = false,
+    fp: bool = false,
+    /// `cmn` with the immediate.
+    negated: bool = false,
+    /// Joined to the links before it by `or`, not `and`.
+    any: bool = false,
+
+    pub const max = 8;
+
+    pub fn at(imms: u64, k: usize) ChainLink {
+        return @bitCast(@as(u8, @truncate(imms >> @intCast(8 * k))));
+    }
+};
+
 pub const VecCmp = enum(u8) { eq, ne, sgt, sge, slt, sle, ugt, uge, ult, ule, oeq, one, ogt, oge, olt, ole, ord, ueq, une, ugt_u, uge_u, ult_u, ule_u, uno };
 /// Saturating kinds of `.vqaddsub`.
 pub const VecSat = enum(u8) { sqadd, uqadd, sqsub, uqsub };

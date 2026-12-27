@@ -83,6 +83,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "branch_select")) return "branch_select_driver.c";
     if (std.mem.eql(u8, fixture, "branch_shape")) return "branch_shape_driver.c";
     if (std.mem.eql(u8, fixture, "select_arms")) return "select_arms_driver.c";
+    if (std.mem.eql(u8, fixture, "loop_chains")) return "loop_chains_driver.c";
     if (std.mem.eql(u8, fixture, "early_return")) return "early_return_driver.c";
     if (std.mem.eql(u8, fixture, "rotate_const")) return "rotate_const_driver.c";
     if (std.mem.eql(u8, fixture, "vec_shift")) return "vec_shift_driver.c";
@@ -295,9 +296,11 @@ pub fn main(init: std.process.Init) !void {
     const bs_src = try cwd.readFileAlloc(io, "tests/fixtures/branch_select.hir", allocator, .limited(limits.max_input_bytes));
     const bsh_src = try cwd.readFileAlloc(io, "tests/fixtures/branch_shape.hir", allocator, .limited(limits.max_input_bytes));
     const sar_src = try cwd.readFileAlloc(io, "tests/fixtures/select_arms.hir", allocator, .limited(limits.max_input_bytes));
+    const lch_src = try cwd.readFileAlloc(io, "tests/fixtures/loop_chains.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(bs_src);
     defer allocator.free(bsh_src);
     defer allocator.free(sar_src);
+    defer allocator.free(lch_src);
     const er_src = try cwd.readFileAlloc(io, "tests/fixtures/early_return.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(er_src);
     defer allocator.free(wc_src);
@@ -311,9 +314,11 @@ pub fn main(init: std.process.Init) !void {
     const bs_driver = try cwd.readFileAlloc(io, "tests/fixtures/branch_select_driver.c", allocator, .limited(limits.max_input_bytes));
     const bsh_driver = try cwd.readFileAlloc(io, "tests/fixtures/branch_shape_driver.c", allocator, .limited(limits.max_input_bytes));
     const sar_driver = try cwd.readFileAlloc(io, "tests/fixtures/select_arms_driver.c", allocator, .limited(limits.max_input_bytes));
+    const lch_driver = try cwd.readFileAlloc(io, "tests/fixtures/loop_chains_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(bs_driver);
     defer allocator.free(bsh_driver);
     defer allocator.free(sar_driver);
+    defer allocator.free(lch_driver);
     const er_driver = try cwd.readFileAlloc(io, "tests/fixtures/early_return_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(er_driver);
     defer allocator.free(wc_driver);
@@ -324,6 +329,7 @@ pub fn main(init: std.process.Init) !void {
     try out.writeFile(io, .{ .sub_path = "branch_select_driver.c", .data = bs_driver });
     try out.writeFile(io, .{ .sub_path = "branch_shape_driver.c", .data = bsh_driver });
     try out.writeFile(io, .{ .sub_path = "select_arms_driver.c", .data = sar_driver });
+    try out.writeFile(io, .{ .sub_path = "loop_chains_driver.c", .data = lch_driver });
     try out.writeFile(io, .{ .sub_path = "early_return_driver.c", .data = er_driver });
     const rc_src = try cwd.readFileAlloc(io, "tests/fixtures/rotate_const.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(rc_src);
@@ -484,6 +490,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "branch_select", .src = bs_src },
                     .{ .name = "branch_shape", .src = bsh_src },
                     .{ .name = "select_arms", .src = sar_src },
+                    .{ .name = "loop_chains", .src = lch_src },
                     .{ .name = "early_return", .src = er_src },
                     // P6.R1a rotates by a constant.
                     .{ .name = "rotate_const", .src = rc_src },

@@ -400,7 +400,7 @@ pub fn runProfiled(
             if (func.is_declaration) continue;
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
             var b = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
-            if (try branch_select_mod.run(allocator, mod, f_idx, target, .{ .compared = cpu.select_compared }, &b) == 0) continue;
+            if (try branch_select_mod.run(allocator, mod, f_idx, target, .{ .compared = cpu.select_compared, .max_chain_tests = if (target.arch == .aarch64) 8 else 3 }, &b) == 0) continue;
             metrics.any_changed = true;
             metrics.total_rewrites += b.rewrites;
             _ = try dce_mod.run(allocator, &am, mod, fid, &b, remarks);
@@ -452,7 +452,7 @@ pub fn runProfiled(
             if (func.is_declaration) continue;
             var own = ub.renewed();
             defer ub.record(own);
-            const unrolled = try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = @min(policy.unroll_max_insts, cpu.unroll_max_insts) }, &vec_headers, &own, remarks);
+            const unrolled = try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = @min(policy.unroll_max_insts, cpu.unroll_max_insts), .max_collect_regs = if (target.arch == .aarch64) 8 else 0 }, &vec_headers, &own, remarks);
             n_unrolled += unrolled;
             only[f_idx] = unrolled > 0;
             if (unrolled > 0) try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);

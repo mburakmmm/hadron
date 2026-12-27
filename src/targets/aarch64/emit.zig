@@ -23,6 +23,8 @@ pub const EmittedFunction = struct {
     allocator: std.mem.Allocator,
     code: []u8,
     fixups: []SymFixup,
+    /// Start of the function in bytes that the code was laid out for.
+    align_bytes: u32 = 4,
 
     pub fn deinit(self: *EmittedFunction) void {
         self.allocator.free(self.code);
@@ -337,6 +339,37 @@ fn emitCompare(cb: *encoder.CodeBuffer, aop: selector.AArch64Op, ops: []const mi
             _ = try cb.emit(try encoder.fcmp(if (aop == .fcmp_set64) .d64 else .s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg));
             return @fromBackingInt(@intCast(@as(u4, @intCast(ops[2].kind.imm_u64))));
         },
+        .cmp_chain => {
+            const n = (ops.len - 2) / 2;
+            var cond: encoder.Cond = .al;
+            for (0..n) |k| {
+                const l = selector.ChainLink.at(ops[ops.len - 2].kind.imm_u64, k);
+                const a = ops[2 * k].kind.reg.preg;
+                const b = ops[2 * k + 1].kind;
+                const w: encoder.Width = if (l.wide) .x64 else .w32;
+                const fw: encoder.FpWidth = if (l.wide) .d64 else .s32;
+                const own: encoder.Cond = @fromBackingInt(l.cond);
+                // `and`: compare while the links before hold, else flags that fail this one; `or`: the
+                // other way round.
+                const go = if (l.any) cond.invert() else cond;
+                const nzcv = (if (l.any) own else own.invert()).flags();
+                _ = try cb.emit(if (k == 0) (if (l.fp)
+                    try encoder.fcmp(fw, a, b.reg.preg)
+                else if (b == .reg)
+                    try encoder.cmpReg(w, a, b.reg.preg)
+                else if (l.negated)
+                    try encoder.cmnImm(w, a, @intCast(b.imm_u64), false)
+                else
+                    try encoder.cmpImmSh(w, a, @intCast(b.imm_u64), false)) else if (l.fp)
+                    try encoder.fccmp(fw, a, b.reg.preg, nzcv, go)
+                else if (b == .reg)
+                    try encoder.ccmpReg(w, a, b.reg.preg, nzcv, go)
+                else
+                    try encoder.ccmpImm(w, l.negated, a, @intCast(b.imm_u64), nzcv, go));
+                cond = own;
+            }
+            return cond;
+        },
         else => return error.UnsupportedOpcode,
     }
 }
@@ -351,7 +384,7 @@ const FlagTest = struct {
         return switch (aop) {
             .csel_cmp32, .csel_cmp64, .fcsel_cmp32, .fcsel_cmp64 => .{ .op = @fromBackingInt(@intCast(ops[3].kind.imm_u64 & 0xffff)), .ops = ops[4..] },
             .csel32, .csel64 => .{ .op = .csel32, .ops = ops[1..2] },
-            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64 => .{ .op = aop, .ops = ops[1..] },
+            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64, .cmp_chain => .{ .op = aop, .ops = ops[1..] },
             else => null,
         };
     }
@@ -441,7 +474,7 @@ const KnownWidths = struct {
             .uxtb32, .ldr8 => @min(8, if (extension(inst) != null) k.get(ops[1]) else 8),
             .uxth32, .ldr16 => @min(16, if (extension(inst) != null) k.get(ops[1]) else 16),
             .uxtw64 => @min(32, k.get(ops[1])),
-            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64 => 1,
+            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64, .cmp_chain => 1,
             .add32, .sub32, .mul32, .neg32, .mvn32, .msub32, .add_imm32, .sub_imm32, .ldr32 => 32,
             .and32, .and64 => @min(k.get(ops[1]), k.get(ops[2])),
             .orr32, .orr64, .eor32, .eor64 => @max(k.get(ops[1]), k.get(ops[2])),
@@ -1028,6 +1061,11 @@ fn emitTargetOp(
             const w: encoder.Width = if (aop == .cmp_set64) .x64 else .w32;
             const cond: encoder.Cond = @fromBackingInt(@intCast(@as(u4, @intCast(ops[3].kind.imm_u64))));
             _ = try cb.emit(try encoder.cmpReg(w, ops[1].kind.reg.preg, ops[2].kind.reg.preg));
+            _ = try cb.emit(try encoder.cset(.w32, ops[0].kind.reg.preg, cond));
+        },
+
+        .cmp_chain => {
+            const cond = try emitCompare(cb, aop, ops[1..]);
             _ = try cb.emit(try encoder.cset(.w32, ops[0].kind.reg.preg, cond));
         },
 
@@ -2588,6 +2626,23 @@ fn isSkippedIdx(skip_buf: []const usize, idx: usize) bool {
     return false;
 }
 
+/// A compare and select that Apple cores execute as one operation (`code_align`).
+fn isPair(inst: mir.MInst, ops: []const mir.MOperand) bool {
+    if (inst.op != .target_op) return false;
+    return switch (@as(selector.AArch64Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+        .csel_cmp32, .fcsel_cmp32, .fcsel_cmp64 => true,
+        .fcanon32, .fcanon64 => ops.len > 2, // the canonical NaN is in a register: compare and select alone
+        else => false,
+    };
+}
+
+fn hasPairs(mfunc: *const mir.MFunction) bool {
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        if (isPair(mfunc.insts.items[iid.toIndex().?], mfunc.instOperands(iid))) return true;
+    };
+    return false;
+}
+
 /// Emits AArch64 machine code and symbolic fixups from allocated MIR and finalized `FrameLayout`.
 pub fn emitFunction(
     allocator: std.mem.Allocator,
@@ -2617,6 +2672,9 @@ pub fn emitFunction(
 
     const loop_heads: []bool = if (calign.loop_align > 1) try code_align.loopHeaders(allocator, mfunc) else &.{};
     defer if (loop_heads.len > 0) allocator.free(loop_heads);
+    var align_bytes = calign.function_align;
+    const in_loop: []bool = if (calign.pair_line > 0 and hasPairs(mfunc)) try code_align.loopBlocks(allocator, mfunc) else &.{};
+    defer allocator.free(in_loop);
     for (mfunc.block_order.items, 0..) |bid, order_idx| {
         const b_idx = bid.toIndex().?;
         // M05P/P3.7: loop headers start on `loop_align` (the function starts on a multiple).
@@ -2666,6 +2724,11 @@ pub fn emitFunction(
                     _ = try cb.emit(try encoder.cset(.w32, ops[0].kind.reg.preg, asks.?.cond()));
                 } else try emitSelect(&cb, @fromBackingInt(@intCast(inst.target_opcode)), ops, true);
                 continue;
+            }
+
+            if (in_loop.len > 0 and in_loop[b_idx] and isPair(inst, ops)) {
+                align_bytes = @max(align_bytes, calign.pair_line);
+                if (cb.currentOffset() % calign.pair_line == calign.pair_line - 4) _ = try cb.emit(encoder.nop_word);
             }
 
             // M05P/P3.3: pair adjacent compatible loads/stores into `ldp`/`stp`,
@@ -2895,6 +2958,7 @@ pub fn emitFunction(
         .allocator = allocator,
         .code = code,
         .fixups = fixups_owned,
+        .align_bytes = align_bytes,
     };
 }
 

@@ -12,9 +12,16 @@
 //! suite geomean at every speed level, while 16 and 32 bytes only reshuffled which kernels won.
 //! AArch64 keeps 4-byte functions and no loop padding: on Apple M4 none of 16/32/64 changed the
 //! geomean, they only moved individual kernels both ways. Os/Oz never pad.
+//!
+//! P6.R16c, Apple M: a compare and the select behind it (`fcmp`+`fcsel`, 32-bit `cmp`+`csel`) execute
+//! as one operation, but not when the select starts a new 64-byte line. Measured on an M4 with the
+//! pair at every position of a line: 6.5 cycles a trip at 15 of them, 12.1 at the last; a loop of
+//! `wild` ran 1.7 times as long there. In loops one NOP moves such a pair to the next line, and a
+//! function that has one starts on a line.
 const std = @import("std");
 const mir = @import("../mir/mir.zig");
 const target_mod = @import("target.zig");
+const features_mod = @import("features.zig");
 
 pub const CodeAlign = struct {
     /// Function start alignment in bytes (power of two, >= the instruction alignment).
@@ -26,6 +33,8 @@ pub const CodeAlign = struct {
     /// P6.S2: x86-64 branches take the 8-bit form where the target is near. At the speed levels this
     /// changes no geomean and moves single kernels up to 14 % both ways, so only Os/Oz do it.
     short_branches: bool = false,
+    /// Line that a compare and its select in a loop must not straddle; 0 leaves them alone.
+    pair_line: u32 = 0,
 
     /// Bytes of padding needed so `offset` (relative to a `function_align`-aligned start) reaches
     /// the loop alignment, or 0 when loop alignment is off or the budget would be exceeded.
@@ -40,6 +49,12 @@ pub const CodeAlign = struct {
 
 /// Default policy for `target` at `opt_level` (`pipeline.OptLevel` backing value: 0..3 = O0..O3,
 /// 4 = Os, 5 = Oz).
+pub fn forTune(target: target_mod.Target, tune: features_mod.Tune, opt_level: u8) CodeAlign {
+    var a = forTarget(target, opt_level);
+    if (tune == .apple_m and opt_level >= 1 and opt_level <= 3) a.pair_line = 64;
+    return a;
+}
+
 pub fn forTarget(target: target_mod.Target, opt_level: u8) CodeAlign {
     const speed = opt_level <= 3;
     return switch (target.arch) {
@@ -49,6 +64,29 @@ pub fn forTarget(target: target_mod.Target, opt_level: u8) CodeAlign {
             .{ .function_align = 16, .short_branches = true },
         .aarch64 => .{ .function_align = 4 },
     };
+}
+
+/// Marks the blocks between a branch to an earlier or the same block and its target, in layout order.
+/// Indexed by block index; caller frees.
+pub fn loopBlocks(allocator: std.mem.Allocator, mf: *const mir.MFunction) ![]bool {
+    const order = mf.block_order.items;
+    const inside = try allocator.alloc(bool, mf.blocks.items.len);
+    errdefer allocator.free(inside);
+    @memset(inside, false);
+    const pos = try allocator.alloc(u32, mf.blocks.items.len);
+    defer allocator.free(pos);
+    for (order, 0..) |b, i| pos[b.toIndex().?] = @intCast(i);
+    var i = order.len;
+    var first: usize = std.math.maxInt(usize); // the earliest target of a branch back from here or later
+    while (i > 0) {
+        i -= 1;
+        for (mf.blocks.items[order[i].toIndex().?].succ_edges.items) |e| {
+            const t = pos[e.target.toIndex().?];
+            if (t <= i) first = @min(first, t);
+        }
+        inside[order[i].toIndex().?] = first <= i;
+    }
+    return inside;
 }
 
 /// Marks blocks that start a loop in layout order: some block at the same or a later position in

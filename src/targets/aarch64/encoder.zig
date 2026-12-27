@@ -46,6 +46,17 @@ pub const Cond = enum(u4) {
     pub fn invert(self: Cond) Cond {
         return @fromBackingInt(@intCast(@backingInt(self) ^ 1));
     }
+
+    /// Flags (N Z C V) for which the condition holds.
+    pub fn flags(self: Cond) u4 {
+        return switch (self) {
+            .eq, .le => 0b0100,
+            .cs, .hi => 0b0010,
+            .mi, .lt => 0b1000,
+            .vs => 0b0001,
+            .ne, .cc, .pl, .vc, .ls, .ge, .gt, .al, .nv => 0,
+        };
+    }
 };
 
 pub const EncodeError = error{
@@ -540,6 +551,25 @@ pub fn csinc(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, cond: Cond) Enc
 
 pub fn cset(w: Width, rd: abi.PReg, cond: Cond) EncodeError!u32 {
     return csinc(w, rd, abi.PReg.xzr, abi.PReg.xzr, cond.invert());
+}
+
+/// `CCMP rn, rm, #nzcv, cond` (`negated`: `CCMN`): when `cond` holds the flags become those of
+/// `rn - rm` (`rn + rm`), otherwise `nzcv`.
+pub fn ccmpReg(w: Width, rn: abi.PReg, rm: abi.PReg, nzcv: u4, cond: Cond) EncodeError!u32 {
+    return (@as(u32, @backingInt(w)) << 31) | 0x7a40_0000 | (@as(u32, try gprEnc(rm, false, true)) << 16) |
+        (@as(u32, @backingInt(cond)) << 12) | (@as(u32, try gprEnc(rn, false, true)) << 5) | nzcv;
+}
+
+pub fn ccmpImm(w: Width, negated: bool, rn: abi.PReg, imm5: u5, nzcv: u4, cond: Cond) EncodeError!u32 {
+    const base: u32 = if (negated) 0x3a40_0800 else 0x7a40_0800;
+    return (@as(u32, @backingInt(w)) << 31) | base | (@as(u32, imm5) << 16) |
+        (@as(u32, @backingInt(cond)) << 12) | (@as(u32, try gprEnc(rn, false, true)) << 5) | nzcv;
+}
+
+/// `FCCMP vn, vm, #nzcv, cond`.
+pub fn fccmp(fw: FpWidth, vn: abi.PReg, vm: abi.PReg, nzcv: u4, cond: Cond) EncodeError!u32 {
+    return 0x1e20_0400 | (@as(u32, @backingInt(fw)) << 22) | (@as(u32, try fpEnc(vm)) << 16) |
+        (@as(u32, @backingInt(cond)) << 12) | (@as(u32, try fpEnc(vn)) << 5) | nzcv;
 }
 
 fn encodeBitfield(sf: Width, opc: u2, n_bit: u1, rd: abi.PReg, rn: abi.PReg, immr: u6, imms: u6) EncodeError!u32 {
@@ -2217,4 +2247,15 @@ test "P6.R9 permutes, sign masks and LSE atomics match clang" {
     try eq(@as(u32, 0x08a27c20), try cas(.b8, false, false, x2, x0, x1));
     try eq(@as(u32, 0x6b21801f), try cmpExt(.b8, true, x0, x1));
     try eq(@as(u32, 0x6b21201f), try cmpExt(.h16, false, x0, x1));
+}
+
+test "P6.R16c conditional compares match clang" {
+    const eq = std.testing.expectEqual;
+    const gpr = abi.PReg.gpr;
+    const fp = abi.PReg.fp;
+    try eq(@as(u32, 0x7a421024), try ccmpReg(.w32, gpr(1), gpr(2), 4, .ne));
+    try eq(@as(u32, 0xfa5f8862), try ccmpImm(.x64, false, gpr(3), 31, 2, .hi));
+    try eq(@as(u32, 0x3a47b8a8), try ccmpImm(.w32, true, gpr(5), 7, 8, .lt));
+    try eq(@as(u32, 0x1e22c420), try fccmp(.s32, fp(1), fp(2), 0, .gt));
+    try eq(@as(u32, 0x1e64446d), try fccmp(.d64, fp(3), fp(4), 13, .mi));
 }

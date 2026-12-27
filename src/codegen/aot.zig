@@ -34,7 +34,7 @@ const A64FusePolicy = struct {
     pub fn fusable(_: A64FusePolicy, op: u16) bool {
         const a: selector.AArch64Op = @fromBackingInt(@intCast(op));
         return switch (a) {
-            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64 => true,
+            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64, .cmp_chain => true,
             else => false,
         };
     }
@@ -570,7 +570,7 @@ pub fn compileModuleToImageWithOptions(
             _ = carry_link.run(&mf, A64LinkPolicy{});
             const m_emit = profile_mod.begin(opts.profile);
             const flayout = try frame.buildFrameLayout(&mf, alloc_res, false);
-            var emitted = try emit.emitFunction(allocator, mod, &mf, &flayout, code_align.forTarget(target, opts.opt_level));
+            var emitted = try emit.emitFunction(allocator, mod, &mf, &flayout, code_align.forTune(target, features.aarch64.tune, opts.opt_level));
             defer emitted.deinit();
             m_emit.end(.emit);
             if (opts.profile) |p| {
@@ -582,6 +582,8 @@ pub fn compileModuleToImageWithOptions(
                 p.moves_left += alloc_res.moves_left;
             }
 
+            const sec = &img.sections.items[sec_idx];
+            sec.align_bytes = @max(sec.align_bytes, emitted.align_bytes);
             try appendCompiledFunction(
                 allocator,
                 &img,
@@ -590,7 +592,7 @@ pub fn compileModuleToImageWithOptions(
                 sec_idx,
                 name,
                 func.attrs.is_export,
-                text_align,
+                emitted.align_bytes,
                 emitted.code,
                 emitted.fixups,
             );
@@ -695,6 +697,8 @@ fn selectA64(
     if (opts.opt_level >= 1) {
         const m_comb = profile_mod.begin(opts.profile);
         _ = try aarch64_combines.run(allocator, &mf);
+        // A chain reads up to eight registers: not in a function that ran out of spill scratches.
+        if (regs.n_gpr_scratch < 5) _ = try aarch64_combines.foldChains(allocator, &mf);
         if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf);
         m_comb.end(.mir_combine);
     }
@@ -4548,4 +4552,67 @@ test "P6.R16b AArch64: select arms without a register, one compare for its neigh
             return error.TestUnexpectedResult;
         }
     }
+}
+
+test "P6.R16c Apple M: a compare and its select in a loop share a 64-byte line" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const t = target_mod.Target.aarch64_macos;
+    var split: [2]u32 = .{ 0, 0 };
+    var pairs: [2]u32 = .{ 0, 0 };
+    // One more instruction in front of the pair each time: every position of a line.
+    for (0..16) |fill| for (&split, &pairs, [_]features_mod.Tune{ .apple_m, .generic }) |*n_split, *n_pairs, tune| {
+        var src: std.ArrayList(u8) = .empty;
+        defer src.deinit(alloc);
+        try src.appendSlice(alloc,
+            \\hir 0.1
+            \\module @t
+            \\func @f(%x: f64, %y: f64, %n: i64) -> f64 [cc(c), export] {
+            \\entry:
+            \\    jump lp(0, %x)
+            \\lp(%i: i64, %v0: f64):
+            \\
+        );
+        for (0..fill) |i| {
+            var line: [64]u8 = undefined;
+            try src.appendSlice(alloc, try std.fmt.bufPrint(&line, "    %v{d} = fadd %v{d}, %y\n", .{ i + 1, i }));
+        }
+        var line: [128]u8 = undefined;
+        try src.appendSlice(alloc, try std.fmt.bufPrint(&line, "    %c = fcmp.olt %v{d}, %y\n    %m = select %c, %y, %v{d}\n", .{ fill, fill }));
+        try src.appendSlice(alloc,
+            \\    %i1 = add %i, 1
+            \\    %go = icmp.slt %i1, %n
+            \\    branch %go, lp(%i1, %m), done
+            \\done:
+            \\    ret %m
+            \\}
+            \\
+        );
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 32);
+        defer diags.deinit();
+        var m = try parser.parse(&ctx, src.items, &diags);
+        defer m.deinit();
+        try verifier.verify(&m, &diags, .{});
+        var feats = features_mod.TargetFeatures.baselineFor(t);
+        feats.aarch64.tune = tune;
+        var img = try compileModuleToImageWithOptions(alloc, t, feats, &m, .{ .opt_level = 2 });
+        defer img.deinit();
+        const text = &img.sections.items[0];
+        if (tune == .apple_m) try std.testing.expectEqual(@as(u32, 64), text.align_bytes);
+        const words = std.mem.bytesAsSlice(u32, text.bytes.items);
+        for (words[1..], 1..) |w, i| {
+            // fcsel d, d, d, cond behind fcmp d, d
+            if (w & 0xffe0_0c00 != 0x1e60_0c00 or words[i - 1] & 0xffe0_fc1f != 0x1e60_2000) continue;
+            n_pairs.* += 1;
+            if (i % 16 == 0) n_split.* += 1;
+        }
+    };
+    try std.testing.expect(pairs[0] >= 16 and pairs[1] >= 16);
+    try std.testing.expectEqual(@as(u32, 0), split[0]);
+    try std.testing.expect(split[1] > 0);
 }

@@ -354,7 +354,7 @@ pub fn foldSelectArms(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error
             const wide = op == .csel64 or op == .csel_cmp64;
             const fused = op == .csel_cmp32 or op == .csel_cmp64;
             const old = mfunc.instOperands(iid);
-            var ops: [12]mir.MOperand = undefined;
+            var ops: [16]mir.MOperand = undefined;
             if (old.len + 1 > ops.len or old[0].kind.reg != .vreg) continue;
             var len = old.len;
             @memcpy(ops[0..len], old);
@@ -435,6 +435,170 @@ pub fn foldSelectArms(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error
         }
     }
     return folded;
+}
+
+/// P6.R16c: `and`/`or` of two compares nobody else reads becomes one `cmp_chain`: `cmp` and a `ccmp`
+/// per further link. Returns the number of joined pairs.
+pub fn foldChains(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflow, OutOfMemory }!u32 {
+    const Op = selector.AArch64Op;
+    const Link = selector.ChainLink;
+    const opOf = struct {
+        fn f(inst: mir.MInst) ?Op {
+            return if (inst.op == .target_op) @fromBackingInt(@intCast(inst.target_opcode)) else null;
+        }
+    }.f;
+    const isTest = struct {
+        fn f(o: ?Op) bool {
+            return switch (o orelse return false) {
+                .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64, .cmp_chain => true,
+                else => false,
+            };
+        }
+    }.f;
+    const n = mfunc.vregs.items.len;
+    var defs: []u8 = &.{};
+    var uses: []u8 = &.{};
+    defer allocator.free(defs);
+    defer allocator.free(uses);
+    var folded: u32 = 0;
+    for (mfunc.block_order.items) |bid| {
+        const insts = &mfunc.blocks.items[bid.toIndex().?].insts;
+        var tests: u32 = 0;
+        var pos: usize = 0;
+        while (pos < insts.items.len) : (pos += 1) {
+            const iid = insts.items[pos];
+            const op = opOf(mfunc.insts.items[iid.toIndex().?]) orelse continue;
+            if (isTest(op)) {
+                tests += 1;
+                continue;
+            }
+            if (tests < 2 or (op != .and32 and op != .orr32)) continue;
+            if (defs.len == 0) {
+                defs = try allocator.alloc(u8, n);
+                uses = try allocator.alloc(u8, n);
+                countUses(mfunc, defs, uses);
+            }
+            // The two compares, in this block and read here alone.
+            const old = mfunc.instOperands(iid);
+            var at: [2]usize = undefined;
+            const both = for (old[1..3], &at) |o, *p| {
+                if (o.kind != .reg or o.kind.reg != .vreg) break false;
+                const v = o.kind.reg.vreg;
+                if (defs[v.toIndex().?] != 1 or uses[v.toIndex().?] != 1) break false;
+                p.* = for (0..@min(pos, 32)) |back| {
+                    if (instDefsVReg(mfunc, insts.items[pos - 1 - back], v)) break pos - 1 - back;
+                } else break false;
+                if (!isTest(opOf(mfunc.insts.items[insts.items[p.*].toIndex().?]))) break false;
+            } else true;
+            if (!both) continue;
+            // A chain first, then the compare with the larger constant: `ccmp` takes 0 to 31.
+            const Parts = struct {
+                shift12: bool = false,
+                links: [Link.max]Link = @splat(.{}),
+                ops: [2 * Link.max]mir.MOperand = undefined,
+                n: usize = 0,
+
+                fn read(q: *@This(), o: Op, x: []const mir.MOperand) void {
+                    if (o == .cmp_chain) {
+                        q.n = (x.len - 3) / 2;
+                        @memcpy(q.ops[0 .. 2 * q.n], x[1..][0 .. 2 * q.n]);
+                        for (0..q.n) |k| q.links[k] = Link.at(x[x.len - 2].kind.imm_u64, k);
+                        return;
+                    }
+                    q.n = 1;
+                    q.ops[0] = x[1];
+                    q.ops[1] = x[2];
+                    q.links[0] = .{
+                        .cond = @intCast(x[x.len - 1].kind.imm_u64),
+                        .wide = o == .cmp_set64 or o == .cmp_set_imm64 or o == .fcmp_set64,
+                        .fp = o == .fcmp_set32 or o == .fcmp_set64,
+                    };
+                    if (o == .cmp_set_imm32 or o == .cmp_set_imm64) {
+                        q.shift12 = x[3].kind.imm_u64 != 0;
+                        q.links[0].negated = x[4].kind.imm_u64 != 0;
+                    }
+                }
+
+                fn small(q: *const @This()) bool {
+                    return q.ops[1].kind == .reg or (!q.shift12 and q.ops[1].kind.imm_u64 < 32);
+                }
+            };
+            var a: Parts = .{};
+            var b: Parts = .{};
+            a.read(opOf(mfunc.insts.items[insts.items[at[0]].toIndex().?]).?, mfunc.instOperands(insts.items[at[0]]));
+            b.read(opOf(mfunc.insts.items[insts.items[at[1]].toIndex().?]).?, mfunc.instOperands(insts.items[at[1]]));
+            if (b.n > 1 and a.n > 1) continue;
+            if (b.n > 1 or (a.n == 1 and !b.small() and a.small())) std.mem.swap(Parts, &a, &b);
+            if (a.n == Link.max) continue;
+            const fixed = for ([_][]const mir.MOperand{ a.ops[0 .. 2 * a.n], b.ops[0..2] }) |side| {
+                const bad = for (side) |o| {
+                    if (o.kind != .reg) continue;
+                    if (o.kind.reg != .vreg) break true;
+                    const v = o.kind.reg.vreg.toIndex().?;
+                    if (v < n and defs[v] != 1) break true; // from `n` on: constants made here
+                } else false;
+                if (bad) break true;
+            } else a.shift12;
+            if (fixed) continue;
+
+            var made: ?mir.MInstId = null;
+            if (!b.small()) {
+                const l = &b.links[0];
+                const raw: i64 = @intCast(b.ops[1].kind.imm_u64 << (if (b.shift12) 12 else 0));
+                const v = try mfunc.newVReg(.gpr64);
+                made = try mfunc.createInst(.{ .op = .const_int }, &.{
+                    .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                    .{ .kind = .{ .imm_i64 = if (l.negated) -raw else raw }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                });
+                b.ops[1] = .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+                l.negated = false;
+            }
+            b.links[0].any = op == .orr32;
+            var ops: [2 * Link.max + 3]mir.MOperand = undefined;
+            ops[0] = mfunc.instOperands(iid)[0];
+            @memcpy(ops[1..][0 .. 2 * a.n], a.ops[0 .. 2 * a.n]);
+            ops[1 + 2 * a.n] = b.ops[0];
+            ops[2 + 2 * a.n] = b.ops[1];
+            const len = 3 + 2 * a.n;
+            var imms: u64 = 0;
+            for (0..a.n) |k| imms |= @as(u64, @as(u8, @bitCast(a.links[k]))) << @intCast(8 * k);
+            imms |= @as(u64, @as(u8, @bitCast(b.links[0]))) << @intCast(8 * a.n);
+            const imm: mir.MOperand = .{ .kind = .{ .imm_u64 = imms }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+            ops[len] = imm;
+            ops[len + 1] = imm;
+            ops[len + 1].kind = .{ .imm_u64 = b.links[0].cond };
+            var ni = mfunc.insts.items[iid.toIndex().?];
+            ni.target_opcode = @backingInt(Op.cmp_chain);
+            ni.clobbers_flags = true;
+            insts.items[pos] = try mfunc.createInst(ni, ops[0 .. len + 2]);
+            const lo = @min(at[0], at[1]);
+            const hi = @max(at[0], at[1]);
+            _ = insts.orderedRemove(hi);
+            if (made) |m| insts.items[lo] = m else _ = insts.orderedRemove(lo);
+            pos -= if (made != null) 1 else 2;
+            folded += 1;
+        }
+    }
+    return folded;
+}
+
+/// Definitions and reads of every virtual register, saturating.
+fn countUses(mfunc: *const mir.MFunction, defs: []u8, uses: []u8) void {
+    @memset(defs, 0);
+    @memset(uses, 0);
+    for (mfunc.block_order.items) |bid| {
+        const blk = &mfunc.blocks.items[bid.toIndex().?];
+        for (blk.params.items) |v| defs[v.toIndex().?] +|= 1;
+        for (blk.insts.items) |iid| for (mfunc.instOperands(iid)) |o| {
+            if (o.kind != .reg or o.kind.reg != .vreg) continue;
+            const v = o.kind.reg.vreg.toIndex().?;
+            if (o.role != .use) defs[v] +|= 1;
+            if (o.role == .use or o.role == .tied_def_use) uses[v] +|= 1;
+        };
+        for (blk.succ_edges.items) |e| for (mfunc.edgeArgs(e)) |v| {
+            uses[v.toIndex().?] +|= 1;
+        };
+    }
 }
 
 /// Pass 2c (M05P/A64Q2): Same-block deduplication of `sdiv32/64` and `udiv32/64` (turns

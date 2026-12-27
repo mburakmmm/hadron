@@ -15,6 +15,18 @@
 //!     avoids (searches, interpreters, list walks; see `select_branch.zig`);
 //!   * a test of a loop value alone counts only with work on both sides: `if (state == 0) ...` in a
 //!     scanner is mostly predicted. Tests of overflow flags stay branches too: overflow is rare.
+//!
+//! P6.R16c: a chain of branches that share a target tests once.
+//!
+//!     x: branch %a, t, y        y: ...; branch %b, t, f        =>    x: ...; branch (%a or %b), t, f
+//!
+//! `y` has no other way in and only cheap operations. Two compares of one value with constants become
+//! one: every such compare holds on one range of the numbers modulo 2^N, and the union of two ranges
+//! that touch is a range, `x - lo <=u len`.
+//!
+//! A longer chain that tests one value for equality with constants, each test leading somewhere of its
+//! own (the commands of an interpreter), becomes a `switch`, which the back ends turn into a search or
+//! a table (`mir/switch_lower.zig`).
 const std = @import("std");
 const ids = @import("../core/ids.zig");
 const opcodes = @import("../hir/opcodes.zig");
@@ -38,6 +50,11 @@ pub const Options = struct {
     max_loop_insts: u32 = 128,
     /// Whether merged values that go around the loop may be compared in it (`CpuModel.select_compared`).
     compared: bool = true,
+    /// Operations other than tests of a block that joins the branch in front of it, and its tests.
+    max_chain_cost: u32 = 3,
+    max_chain_tests: u32 = 3,
+    /// Tests of one value that make a `switch` (0: never).
+    min_switch_cases: u32 = 4,
 };
 
 const State = struct {
@@ -89,13 +106,24 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, func_idx: usiz
     var st: State = .{ .allocator = allocator, .func = func, .pool = &mod.types, .arch = target.arch, .opts = opts, .preds = preds, .loop_of = loop_of, .loops = li.loops };
     defer allocator.free(st.marked);
 
-    // Inner branches first: the arms of an outer one are then straight-line code.
     var n: u32 = 0;
+    // From the first test of a chain to the last.
+    for (cfg.rpo) |b| {
+        if (!budget.consumeVisit(1)) break;
+        if (!try toSwitch(mod, &st, @fromBackingInt(b))) continue;
+        n += 1;
+        if (!budget.consumeRewrite(1)) break;
+    }
+    // Inner branches first: the arms of an outer one are then straight-line code.
     var k = cfg.rpo.len;
     while (k > 0) {
         k -= 1;
         const x: ids.BlockId = @fromBackingInt(cfg.rpo[k]);
         if (!budget.consumeVisit(1)) break;
+        while (try joinNext(mod, &st, x)) {
+            n += 1;
+            if (!budget.consumeRewrite(1)) break;
+        }
         const p = try plan(&st, x) orelse continue;
         if (!budget.consumeRewrite(1)) break;
         try apply(allocator, mod, &st, x, p);
@@ -104,6 +132,353 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, func_idx: usiz
     if (n > 0) _ = mod.bumpRevision();
     return n;
 }
+
+/// Joins the branch of `x` with the one of the block it alone leads to. True when it did.
+fn joinNext(mod: *module_mod.Module, st: *State, x: ids.BlockId) module_mod.ModuleError!bool {
+    const func = st.func;
+    const gpa = mod.ctx.allocator;
+    const lp = st.loop_of[x.toIndex().?];
+    if (lp == no_loop or !func.blocks.items[x.toIndex().?].alive) return false;
+    const term = ifc.lastLive(func, x) orelse return false;
+    const extra = func.instExtra(term) orelse return false;
+    if (extra != .branch) return false;
+    for ([_]bool{ false, true }) |taken| {
+        // `y` on the edge `taken`; the other one goes to `t`.
+        const y = (if (taken) extra.branch.then_edge else extra.branch.else_edge).target;
+        const t = (if (taken) extra.branch.else_edge else extra.branch.then_edge).target;
+        const yi = y.toIndex().?;
+        if (st.preds[yi] != 1 or st.loop_of[yi] != lp or ids.BlockId.eql(x, y) or func.blocks.items[yi].params.items.len != 0) continue;
+        const yterm = ifc.lastLive(func, y) orelse continue;
+        const yextra = func.instExtra(yterm) orelse continue;
+        if (yextra != .branch) continue;
+        const ye = yextra.branch;
+        if (ids.BlockId.eql(ye.then_edge.target, ye.else_edge.target)) continue;
+        const y_then = ids.BlockId.eql(ye.then_edge.target, t);
+        if (!y_then and !ids.BlockId.eql(ye.else_edge.target, t)) continue;
+        const same = for (ifc.edgeArgs(func, term, !taken), ifc.edgeArgs(func, yterm, y_then)) |a, b| {
+            if (!va.operandsIdentical(a, b)) break false;
+        } else true;
+        if (!same) continue;
+
+        var cost: u32 = 0;
+        var tests: u32 = 0;
+        const cheap = for (func.blocks.items[yi].insts.items) |iid| {
+            const inst = func.insts.items[iid.toIndex().?];
+            if (!inst.alive or iid == yterm) continue;
+            const op = opcodes.fromId(inst.opcode) orelse break false;
+            if (!effects_mod.classifyInst(func, iid).isSafeToSpeculate()) break false;
+            switch (op) {
+                .const_op => {},
+                .mul, .sdiv, .udiv, .srem, .urem => break false,
+                else => if (isTest(func, iid)) {
+                    tests += 1;
+                } else {
+                    cost += 1;
+                },
+            }
+        } else true;
+        if (!cheap or cost > 2 * st.opts.max_chain_cost or tests > 8) continue;
+
+        var buf: [4]Operand = undefined;
+        const a = (va.instOps(func, term, &buf) orelse continue)[0];
+        const b = (va.instOps(func, yterm, &buf) orelse continue)[0];
+        if (a != .value or b != .value) continue;
+        var w: Walk = .{ .st = st, .lp = st.loops[lp] };
+        w.visit(b, 8);
+        if (w.overflow or !(w.loaded or w.varying)) continue;
+        // Each condition as a range when it holds for `t`.
+        const ra = Range.of(func, st.pool, a.value, !taken);
+        const rb = Range.of(func, st.pool, b.value, y_then);
+        const joined: ?Range = if (ra != null and rb != null) ra.?.join(rb.?) else null;
+        // Tests that joined before are still there, but nothing reads them any more.
+        if (joined == null and (cost > st.opts.max_chain_cost or tests > st.opts.max_chain_tests)) continue;
+        if (joined == null and !(st.arch == .aarch64 and simpleTest(st, a.value) and simpleTest(st, b.value))) continue;
+
+        ifc.killTerm(func, x);
+        ifc.killTerm(func, y);
+        try ifc.rehome(gpa, func, x, y);
+        var bld: va.Builder = .{ .allocator = gpa, .mod = mod, .func = func, .block = x };
+        var cond: ids.ValueId = undefined;
+        var to_t = true;
+        if (joined) |r| {
+            cond = try r.build(&bld);
+        } else {
+            // `a or b` leads to `t`; when both lead there by failing, `a and b` leads away from it.
+            to_t = !taken or y_then;
+            const pa = if (!taken == to_t) a.value else try inverted(func, &bld, a.value);
+            const pb = if (y_then == to_t) b.value else try inverted(func, &bld, b.value);
+            cond = try bld.binop(if (to_t) .bit_or else .bit_and, .{ .value = pa }, .{ .value = pb }, types.TypePool.bool_id);
+        }
+        const te = if (y_then) ye.then_edge else ye.else_edge;
+        const fe = if (y_then) ye.else_edge else ye.then_edge;
+        const edges: module_mod.InstExtra = .{ .branch = if (to_t) .{ .then_edge = te, .else_edge = fe } else .{ .then_edge = fe, .else_edge = te } };
+        _ = try func.appendRichInst(gpa, x, opcodes.info(.branch).id, types.TypePool.void_id, &.{.{ .value = cond }}, &.{}, &.{}, edges, func.span, false, &mod.types, mod.ctx.limits);
+        st.preds[t.toIndex().?] -= 1;
+        return true;
+    }
+    return false;
+}
+
+const max_switch_cases = 64;
+
+/// A test of a value for equality with a constant that ends block `b`.
+const EqualTest = struct { x: ids.ValueId, cmp: ids.InstId, value: i64, yes: module_mod.Edge, no: module_mod.Edge };
+
+fn equalTest(func: *const module_mod.Function, pool: *const types.TypePool, b: ids.BlockId) ?EqualTest {
+    const term = ifc.lastLive(func, b) orelse return null;
+    const extra = func.instExtra(term) orelse return null;
+    if (extra != .branch) return null;
+    var buf: [4]Operand = undefined;
+    const cond = (va.instOps(func, term, &buf) orelse return null)[0];
+    if (cond != .value) return null;
+    const cmp = va.defInst(func, cond.value) orelse return null;
+    const op = va.opcodeOf(func, cmp) orelse return null;
+    if (op != .icmp_eq and op != .icmp_ne) return null;
+    const ops = va.instOps(func, cmp, &buf) orelse return null;
+    if (ops.len != 2 or ops[0] != .value) return null;
+    switch (pool.get(va.valueType(func, ops[0].value)) orelse return null) {
+        .i8, .i16, .i32, .i64 => {},
+        else => return null,
+    }
+    const value = va.constIntOperand(func, ops[1]) orelse return null;
+    const e = extra.branch;
+    return if (op == .icmp_eq)
+        .{ .x = ops[0].value, .cmp = cmp, .value = value, .yes = e.then_edge, .no = e.else_edge }
+    else
+        .{ .x = ops[0].value, .cmp = cmp, .value = value, .yes = e.else_edge, .no = e.then_edge };
+}
+
+fn sameEdge(func: *const module_mod.Function, a: module_mod.Edge, b: module_mod.Edge) bool {
+    if (!ids.BlockId.eql(a.target, b.target)) return false;
+    for (a.args.slice(Operand, func.edge_arg_pool.items), b.args.slice(Operand, func.edge_arg_pool.items)) |p, q| if (!va.operandsIdentical(p, q)) return false;
+    return true;
+}
+
+/// Replaces the chain of equality tests that starts at the end of `x` by a `switch`.
+fn toSwitch(mod: *module_mod.Module, st: *State, x: ids.BlockId) module_mod.ModuleError!bool {
+    const func = st.func;
+    const gpa = mod.ctx.allocator;
+    const lp = st.loop_of[x.toIndex().?];
+    if (st.opts.min_switch_cases == 0 or lp == no_loop or !func.blocks.items[x.toIndex().?].alive) return false;
+    const first = equalTest(func, st.pool, x) orelse return false;
+    var cases: [max_switch_cases]module_mod.SwitchCase = undefined;
+    var links: [max_switch_cases]ids.BlockId = undefined;
+    cases[0] = .{ .value = .{ .int = first.value }, .edge = first.yes };
+    var n: usize = 1;
+    var rest = first.no;
+    chain: while (n < cases.len) {
+        const y = rest.target;
+        const yb = &func.blocks.items[y.toIndex().?];
+        if (st.preds[y.toIndex().?] != 1 or st.loop_of[y.toIndex().?] != lp or ids.BlockId.eql(x, y) or yb.params.items.len != 0) break;
+        const t = equalTest(func, st.pool, y) orelse break;
+        if (!ids.ValueId.eql(t.x, first.x)) break;
+        const term = ifc.lastLive(func, y).?;
+        for (yb.insts.items) |iid| {
+            const inst = func.insts.items[iid.toIndex().?];
+            if (inst.alive and iid != term and iid != t.cmp and opcodes.fromId(inst.opcode) != .const_op) break :chain;
+        }
+        // Two tests that do the same are for `joinNext`.
+        for (cases[0..n]) |c| if (c.value.int == t.value or sameEdge(func, c.edge, t.yes)) break :chain;
+        cases[n] = .{ .value = .{ .int = t.value }, .edge = t.yes };
+        links[n] = y;
+        n += 1;
+        rest = t.no;
+    }
+    if (n < st.opts.min_switch_cases) return false;
+    ifc.killTerm(func, x);
+    for (links[1..n]) |y| {
+        ifc.killTerm(func, y);
+        try ifc.rehome(gpa, func, x, y);
+    }
+    const list = try func.appendSwitchCases(gpa, cases[0..n]);
+    _ = try func.appendRichInst(gpa, x, opcodes.info(.switch_term).id, types.TypePool.void_id, &.{.{ .value = first.x }}, &.{}, &.{}, .{ .switch_data = .{ .default_edge = rest, .cases = list } }, func.span, false, &mod.types, mod.ctx.limits);
+    return true;
+}
+
+fn isTest(func: *const module_mod.Function, iid: ids.InstId) bool {
+    const res = func.instResults(iid) orelse return false;
+    return res.len == 1 and res[0].isValid() and va.valueType(func, res[0]).raw() == types.TypePool.bool_id.raw();
+}
+
+/// A test whose combination with another one is cheaper than a branch: an integer compare, a bool made
+/// of two of them, and a floating-point compare where flags combine.
+fn simpleTest(st: *const State, v: ids.ValueId) bool {
+    const d = va.defInst(st.func, v) orelse return false;
+    return switch (va.opcodeOf(st.func, d) orelse return false) {
+        .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => true,
+        .bit_and, .bit_or => true,
+        .fcmp_oeq, .fcmp_ogt, .fcmp_oge, .fcmp_olt, .fcmp_ole => st.arch == .aarch64,
+        else => false,
+    };
+}
+
+fn inverted(func: *const module_mod.Function, b: *va.Builder, v: ids.ValueId) module_mod.ModuleError!ids.ValueId {
+    if (va.defInst(func, v)) |d| {
+        const op: ?opcodes.Opcode = switch (va.opcodeOf(func, d) orelse .trap) {
+            .icmp_eq => .icmp_ne,
+            .icmp_ne => .icmp_eq,
+            .icmp_slt => .icmp_sge,
+            .icmp_sge => .icmp_slt,
+            .icmp_sgt => .icmp_sle,
+            .icmp_sle => .icmp_sgt,
+            .icmp_ult => .icmp_uge,
+            .icmp_uge => .icmp_ult,
+            .icmp_ugt => .icmp_ule,
+            .icmp_ule => .icmp_ugt,
+            else => null,
+        };
+        var buf: [4]Operand = undefined;
+        if (op) |o| if (va.instOps(func, d, &buf)) |ops| {
+            const p: [2]Operand = .{ ops[0], ops[1] };
+            return b.binop(o, p[0], p[1], types.TypePool.bool_id);
+        };
+    }
+    return b.binop(.bit_xor, .{ .value = v }, .{ .literal = .{ .boolean = true } }, types.TypePool.bool_id);
+}
+
+/// The numbers `lo, lo + 1, ... lo + len` modulo 2^bits.
+const Range = struct {
+    x: ids.ValueId,
+    ty: ids.TypeId,
+    bits: u7,
+    lo: u64,
+    len: u64,
+
+    fn mask(r: Range) u64 {
+        return if (r.bits == 64) std.math.maxInt(u64) else (@as(u64, 1) << @intCast(r.bits)) - 1;
+    }
+
+    /// The numbers for which `cond == holds`, when `cond` compares an integer with a constant.
+    fn of(func: *const module_mod.Function, pool: *const types.TypePool, cond: ids.ValueId, holds: bool) ?Range {
+        const d = va.defInst(func, cond) orelse return null;
+        const op = va.opcodeOf(func, d) orelse return null;
+        var buf: [4]Operand = undefined;
+        const ops = va.instOps(func, d, &buf) orelse return null;
+        if (ops.len != 2 or ops[0] != .value) return null;
+        var r: Range = .{ .x = ops[0].value, .ty = va.valueType(func, ops[0].value), .bits = 0, .lo = 0, .len = 0 };
+        r.bits = switch (pool.get(r.ty) orelse return null) {
+            .i8 => 8,
+            .i16 => 16,
+            .i32 => 32,
+            .i64 => 64,
+            else => return null,
+        };
+        const m = r.mask();
+        const min = @as(u64, 1) << @intCast(r.bits - 1); // the smallest signed number
+        const c = @as(u64, @bitCast(va.constIntOperand(func, ops[1]) orelse return null)) & m;
+        // `[lo, hi]`; the compares that hold nowhere are left to the folder.
+        const hi: u64 = switch (op) {
+            .icmp_eq, .icmp_ne => blk: {
+                r.lo = c;
+                break :blk c;
+            },
+            .icmp_ult, .icmp_uge => if (c == 0) return null else c - 1,
+            .icmp_ule, .icmp_ugt => if (c == m) return null else c,
+            .icmp_slt, .icmp_sge => blk: {
+                if (c == min) return null;
+                r.lo = min;
+                break :blk (c -% 1) & m;
+            },
+            .icmp_sle, .icmp_sgt => blk: {
+                if (c == min - 1) return null;
+                r.lo = min;
+                break :blk c;
+            },
+            else => return null,
+        };
+        r.len = (hi -% r.lo) & m;
+        r = r.source(func, pool);
+        const straight = switch (op) {
+            .icmp_eq, .icmp_ult, .icmp_ule, .icmp_slt, .icmp_sle => true,
+            else => false,
+        };
+        if (straight != holds) r = r.others();
+        return r;
+    }
+
+    /// The same numbers told of the value behind `x - k` and behind a widening.
+    fn source(start: Range, func: *const module_mod.Function, pool: *const types.TypePool) Range {
+        var r = start;
+        var buf: [4]Operand = undefined;
+        for (0..2) |_| {
+            const d = va.defInst(func, r.x) orelse break;
+            const op = va.opcodeOf(func, d) orelse break;
+            const ops = va.instOps(func, d, &buf) orelse break;
+            if (ops[0] != .value) break;
+            switch (op) {
+                .add, .sub => {
+                    const k: u64 = @bitCast(va.constIntOperand(func, ops[1]) orelse break);
+                    r.lo = (if (op == .sub) r.lo +% k else r.lo -% k) & r.mask();
+                },
+                .zext => {
+                    const ty = va.valueType(func, ops[0].value);
+                    const bits: u7 = switch (pool.get(ty) orelse break) {
+                        .i8 => 8,
+                        .i16 => 16,
+                        .i32 => 32,
+                        else => break,
+                    };
+                    const top = (@as(u64, 1) << @intCast(bits)) - 1;
+                    if (r.lo > top or r.len > top - r.lo) break;
+                    r.bits = bits;
+                    r.ty = ty;
+                },
+                else => break,
+            }
+            r.x = ops[0].value;
+        }
+        return r;
+    }
+
+    fn others(r: Range) Range {
+        var o = r;
+        o.lo = (r.lo +% r.len +% 1) & r.mask();
+        o.len = (r.mask() - r.len) -% 1;
+        return o;
+    }
+
+    /// The union, when it is a range and not everything.
+    fn join(a: Range, b: Range) ?Range {
+        if (!ids.ValueId.eql(a.x, b.x) or a.bits != b.bits) return null;
+        for ([_][2]Range{ .{ a, b }, .{ b, a } }) |p| {
+            const gap = (p[1].lo -% p[0].lo) & a.mask();
+            if (gap > @as(u128, p[0].len) + 1) continue;
+            const end = @as(u128, gap) + p[1].len;
+            if (@max(end, p[0].len) >= a.mask()) return null;
+            var r = p[0];
+            r.len = @intCast(@max(end, p[0].len));
+            return r;
+        }
+        return null;
+    }
+
+    fn build(own: Range, b: *va.Builder) module_mod.ModuleError!ids.ValueId {
+        // The range or what is left of it does not pass the largest number.
+        const out = own.len > own.mask() - own.lo;
+        const r = if (out) own.others() else own;
+        const x: Operand = .{ .value = r.x };
+        const bool_id = types.TypePool.bool_id;
+        if (r.len == 0) return b.binop(if (out) .icmp_ne else .icmp_eq, x, r.literal(r.lo), bool_id);
+        if (r.lo == 0) return b.binop(if (out) .icmp_ugt else .icmp_ule, x, r.literal(r.len), bool_id);
+        if (r.lo + r.len == r.mask()) return b.binop(if (out) .icmp_ult else .icmp_uge, x, r.literal(r.lo), bool_id);
+        var w = r;
+        if (r.bits < 32) {
+            // In 32 bits nothing has to be cut off after the subtraction.
+            w.bits = 32;
+            w.ty = types.TypePool.i32_id;
+            w.x = try b.value(.zext, w.ty, &.{x}, w.ty, .none);
+        }
+        const d = try b.binop(.sub, .{ .value = w.x }, w.literal(w.lo), w.ty);
+        return b.binop(if (out) .icmp_ugt else .icmp_ule, .{ .value = d }, w.literal(w.len), bool_id);
+    }
+
+    fn literal(r: Range, v: u64) Operand {
+        const w = v & r.mask();
+        const top = @as(u64, 1) << @intCast(r.bits - 1);
+        const s: i128 = if (w & top != 0) @as(i128, w) - (@as(i128, r.mask()) + 1) else w;
+        return .{ .literal = .{ .int = s } };
+    }
+};
 
 const Plan = struct { t: ?ids.BlockId, f: ?ids.BlockId, m: ids.BlockId };
 
@@ -464,5 +839,92 @@ test "P6.R16a branch_select: a compared value may be merged when no later trip c
         var b = budget_mod.WorkBudget.forOptLevel(2);
         try std.testing.expectEqual(c.selects, try run(alloc, &mod, 0, .aarch64_macos, .{ .compared = false }, &b));
         try verifier.verify(&mod, &diags, .{});
+    }
+}
+
+test "P6.R16c branch_select: tests with one target join, a chain of equality tests becomes a switch from its first test on" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const diag = @import("../core/diag.zig");
+    const alloc = std.testing.allocator;
+    const head =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: ptr, %n: isize) -> i64 {
+        \\entry:
+        \\    jump lp(0, 0)
+        \\lp(%i: isize, %s: i64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p = ptrindex.i32 %a, %i
+        \\    %x = load.i32 %p [align(4)]
+        \\    %i1 = add %i, 1
+        \\
+    ;
+    const arms =
+        \\a:
+        \\    %s1 = mul %s, 3
+        \\    jump lp(%i1, %s1)
+        \\b:
+        \\    %s2 = xor %s, 77
+        \\    jump lp(%i1, %s2)
+        \\c:
+        \\    %s3 = add %s, 5
+        \\    jump lp(%i1, %s3)
+        \\d:
+        \\    jump lp(%i1, 0)
+        \\e:
+        \\    jump lp(%i1, %s)
+        \\done:
+        \\    ret %s
+        \\}
+        \\
+    ;
+    const Case = struct { body: []const u8, arch: target_mod.Target, branches: u32, cases: u32 };
+    const cases = [_]Case{
+        // '0' to '9' and the two characters behind them are one range.
+        .{ .arch = .x86_64_linux, .branches = 2, .cases = 0, .body = "    %c0 = icmp.ult %x, 48\n    branch %c0, b, k1\nk1:\n    %c1 = icmp.ule %x, 57\n    branch %c1, a, k2\nk2:\n    %c2 = icmp.eq %x, 58\n    branch %c2, a, k3\nk3:\n    %c3 = icmp.eq %x, 59\n    branch %c3, a, b\n" },
+        // No range: joined only where flags combine.
+        .{ .arch = .x86_64_linux, .branches = 3, .cases = 0, .body = "    %c0 = icmp.eq %x, 10\n    branch %c0, a, k1\nk1:\n    %c1 = icmp.eq %x, 32\n    branch %c1, a, b\n" },
+        .{ .arch = .aarch64_macos, .branches = 2, .cases = 0, .body = "    %c0 = icmp.eq %x, 10\n    branch %c0, a, k1\nk1:\n    %c1 = icmp.eq %x, 32\n    branch %c1, a, b\n" },
+        .{ .arch = .x86_64_linux, .branches = 1, .cases = 4, .body = "    %c0 = icmp.eq %x, 0\n    branch %c0, a, k1\nk1:\n    %c1 = icmp.ne %x, 1\n    branch %c1, k2, b\nk2:\n    %c2 = icmp.eq %x, -2\n    branch %c2, c, k3\nk3:\n    %c3 = icmp.eq %x, 3\n    branch %c3, d, e\n" },
+        // A value tested twice ends the chain.
+        .{ .arch = .x86_64_linux, .branches = 5, .cases = 0, .body = "    %c0 = icmp.eq %x, 0\n    branch %c0, a, k1\nk1:\n    %c1 = icmp.eq %x, 9\n    branch %c1, b, k2\nk2:\n    %c2 = icmp.eq %x, 0\n    branch %c2, c, k3\nk3:\n    %c3 = icmp.eq %x, 3\n    branch %c3, d, e\n" },
+    };
+    for (cases, 0..) |c, k| {
+        errdefer std.debug.print("case {d}\n", .{k});
+        // The checker refuses blocks nothing reaches: keep the arms this body uses.
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(alloc);
+        try text.appendSlice(alloc, head);
+        try text.appendSlice(alloc, c.body);
+        var rest: []const u8 = arms;
+        for ("abcde") |name| {
+            const next = if (name == 'e') std.mem.indexOf(u8, rest, "done:").? else std.mem.indexOf(u8, rest, &.{ '\n', name + 1, ':', '\n' }).? + 1;
+            if (std.mem.indexOf(u8, c.body, &.{ ',', ' ', name, ',' }) != null or std.mem.indexOf(u8, c.body, &.{ ',', ' ', name, '\n' }) != null) try text.appendSlice(alloc, rest[0..next]);
+            rest = rest[next..];
+        }
+        try text.appendSlice(alloc, rest);
+
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, text.items, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var b = budget_mod.WorkBudget.forOptLevel(2);
+        _ = try run(alloc, &mod, 0, c.arch, .{ .max_selects = 0 }, &b);
+        try verifier.verify(&mod, &diags, .{});
+        var branches: u32 = 0;
+        var n_cases: u32 = 0;
+        for (mod.functions.items[0].insts.items, mod.functions.items[0].inst_extras.items) |inst, extra| {
+            if (!inst.alive) continue;
+            if (extra == .branch) branches += 1;
+            if (extra == .switch_data) n_cases += extra.switch_data.cases.len;
+        }
+        try std.testing.expectEqual([2]u32{ c.branches, c.cases }, .{ branches, n_cases });
     }
 }

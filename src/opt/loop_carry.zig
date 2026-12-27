@@ -13,6 +13,10 @@
 //! stores in front of it write other bytes; an access outside its object has no defined behavior
 //! (HIR §6), so the order of plain accesses to different bytes is free. The store stays.
 //!
+//! P6.R16d: two parts of one object, `p + i` and `p + n + i`, are apart when the loop runs only for
+//! an `n` above some constant. Offsets count as mathematical integers here: one that leaves the
+//! object makes the access undefined.
+//!
 //! A load behind a store of the same bytes in the same block takes the stored value directly
 //! (copies of an unrolled body).
 //!
@@ -56,6 +60,9 @@ const Loop = struct {
     header: ids.BlockId,
     params: []const V,
     latch_args: []const Operand,
+    cfg: *const cfg_mod.CfgAnalysis,
+    /// The block that enters the loop.
+    outside: ids.BlockId,
     nodes: u32 = 0,
 
     fn isTerm(l: *const Loop, v: V) bool {
@@ -124,6 +131,77 @@ const Loop = struct {
         return .{ .base = v, .aff = aff };
     }
 
+    /// The offset at which `base` lies behind the pointer it was computed from outside the loop.
+    fn behind(l: *const Loop, base: V) Addr {
+        var r: Addr = .{ .base = base, .aff = .{} };
+        for (0..4) |_| {
+            const iid = va.defInst(l.func, r.base) orelse break;
+            var scratch: [4]Operand = undefined;
+            const size: u64 = switch (va.opcodeOf(l.func, iid) orelse break) {
+                .ptradd => 1,
+                .ptrindex => lsr.allocStride(l.mod, l.target, l.func.insts.items[iid.toIndex().?].ty) orelse break,
+                else => break,
+            };
+            const ops = va.instOps(l.func, iid, &scratch) orelse break;
+            if (ops[0] != .value) break;
+            const p = ops[0].value;
+            // `n + c` that wraps is an offset no object has; `n * k` may wrap to a small one.
+            var at = ops[1];
+            var aff = r.aff;
+            for (0..3) |_| {
+                if (at != .value) break;
+                const d = va.defInst(l.func, at.value) orelse break;
+                const op = va.opcodeOf(l.func, d) orelse break;
+                if (op != .add and op != .sub) break;
+                const t = va.instOps(l.func, d, &scratch) orelse break;
+                const c: u64 = @bitCast(va.constIntOperand(l.func, t[1]) orelse break);
+                aff.c = if (op == .add) aff.c +% c *% size else aff.c -% c *% size;
+                at = t[0];
+            }
+            if (va.constIntOperand(l.func, at)) |c|
+                aff.c +%= @as(u64, @bitCast(c)) *% size
+            else if (at != .value or !aff.addTerm(at.value, size)) break;
+            r = .{ .base = p, .aff = aff };
+        }
+        return r;
+    }
+
+    /// The number `o` is, also as a parameter of a block with one way in (the test in front of a
+    /// rotated loop has the loop's first values as parameters).
+    fn constant(l: *const Loop, o: Operand) ?i64 {
+        if (va.constIntOperand(l.func, o)) |c| return c;
+        if (o != .value) return null;
+        const def = l.func.values.items[o.value.toIndex().?].def;
+        if (def != .block_param) return null;
+        const b = def.block_param.block;
+        const preds = l.cfg.preds(b);
+        if (preds.len != 1) return null;
+        const args = lsr.edgeArgs(l.func, @fromBackingInt(preds[0]), b) orelse return null;
+        for (l.func.blocks.items[b.toIndex().?].params.items, args) |p, a| {
+            if (ids.ValueId.eql(p, o.value)) return va.constIntOperand(l.func, a);
+        }
+        return null;
+    }
+
+    /// A number that `v`, a value from outside, is never below when the loop runs.
+    fn atLeast(l: *const Loop, v: V) ?i64 {
+        var best: ?i64 = null;
+        var from = l.outside;
+        var to = l.header;
+        for (0..4) |_| {
+            const insts = l.func.blocks.items[from.toIndex().?].insts.items;
+            const extra = if (insts.len > 0) l.func.instExtra(insts[insts.len - 1]) orelse .none else .none;
+            if (extra == .branch and !ids.BlockId.eql(extra.branch.then_edge.target, extra.branch.else_edge.target)) {
+                if (floorOf(l, insts[insts.len - 1], v, ids.BlockId.eql(extra.branch.then_edge.target, to))) |m| best = @max(best orelse m, m);
+            }
+            const preds = l.cfg.preds(from);
+            if (preds.len != 1) break;
+            to = from;
+            from = @fromBackingInt(preds[0]);
+        }
+        return best;
+    }
+
     /// What the parameter `v` gains per trip; 0 for a value from outside the loop.
     fn stepOf(l: *Loop, v: V) ?u64 {
         for (l.params, l.latch_args) |p, arg| {
@@ -159,6 +237,46 @@ fn sameBase(a: Addr, b: Addr) bool {
     return ids.ValueId.eql(a.base, b.base) and a.aff.sameShape(b.aff);
 }
 
+/// The least signed `v` for which the condition of the branch `term` is `holds`.
+fn floorOf(l: *const Loop, term: ids.InstId, v: V, holds: bool) ?i64 {
+    const func = l.func;
+    var buf: [4]Operand = undefined;
+    const cond = (va.instOps(func, term, &buf) orelse return null)[0];
+    if (cond != .value) return null;
+    const cmp = va.defInst(func, cond.value) orelse return null;
+    const ops = va.instOps(func, cmp, &buf) orelse return null;
+    if (ops.len != 2) return null;
+    const over = [2]?i64{ aboveOf(func, ops[0], v), aboveOf(func, ops[1], v) };
+    const left = over[0] != null;
+    if (!left and over[1] == null) return null;
+    const c = l.constant(ops[if (left) 1 else 0]) orelse return null;
+    // `v > c` or `v >= c`, as the edge says it.
+    const strict = switch (va.opcodeOf(func, cmp) orelse return null) {
+        .icmp_sgt => if (left == holds) left else return null,
+        .icmp_sge => if (left == holds) !left else return null,
+        .icmp_slt => if (left != holds) !left else return null,
+        .icmp_sle => if (left != holds) left else return null,
+        else => return null,
+    };
+    if (c == std.math.minInt(i64)) return null;
+    const m = std.math.add(i64, c, if (left) over[0].? else over[1].?) catch return null;
+    return if (strict) std.math.add(i64, m, 1) catch null else m;
+}
+
+/// How much `v` is above `o`: 0 for `v` itself, `k` for `sub.saturating %v, k`, the limit of an
+/// unrolled loop. That one saturates only at the smallest number, which is above nothing.
+fn aboveOf(func: *const module_mod.Function, o: Operand, v: V) ?i64 {
+    if (o != .value) return null;
+    if (ids.ValueId.eql(o.value, v)) return 0;
+    const d = va.defInst(func, o.value) orelse return null;
+    if (va.opcodeOf(func, d) != .sub_saturating_s) return null;
+    var buf: [4]Operand = undefined;
+    const ops = va.instOps(func, d, &buf) orelse return null;
+    if (ops[0] != .value or !ids.ValueId.eql(ops[0].value, v)) return null;
+    const k = va.constIntOperand(func, ops[1]) orelse return null;
+    return if (k >= 0) k else null;
+}
+
 const Pick = struct { load: ids.InstId, store: ids.InstId, addr: Addr, carried: bool };
 
 fn attrsOf(func: *const module_mod.Function, iid: ids.InstId) module_mod.MemAttrs {
@@ -178,10 +296,27 @@ fn disjoint(l: *const Loop, aa: *const alias_mod.AliasAnalysis, q: Access, w: Ac
         const d: i64 = @bitCast(w.addr.?.aff.c -% q.addr.?.aff.c);
         return if (d >= 0) @as(u64, @intCast(d)) >= q.size else @abs(d) >= w.size;
     }
-    // Different forms: only different objects are known to be apart.
+    if (q.addr != null and w.addr != null and apart(l, q, w)) return true;
+    // Other forms: only different objects are known to be apart.
     const a = aa.resolveLocation(l.mod, l.func, alias_mod.AliasAnalysis.instPtrOperand(l.func, q.inst, 0) orelse return false, known(q));
     const b = aa.resolveLocation(l.mod, l.func, alias_mod.AliasAnalysis.instPtrOperand(l.func, w.inst, 0) orelse return false, known(w));
     return aa.alias(a, b) == .no_alias;
+}
+
+/// `w - q` is `k * n + c` with an `n` that has a lower bound, all of it from the bases.
+fn apart(l: *const Loop, q: Access, w: Access) bool {
+    const inner = lsr.Affine.combine(w.addr.?.aff, q.addr.?.aff, std.math.maxInt(u64)) orelse return false;
+    if (!inner.isConst()) return false;
+    const a = l.behind(q.addr.?.base);
+    const b = l.behind(w.addr.?.base);
+    if (!ids.ValueId.eql(a.base, b.base)) return false;
+    const d = lsr.Affine.combine(b.aff, a.aff, std.math.maxInt(u64)) orelse return false;
+    if (d.n != 1) return false;
+    const m = l.atLeast(d.vals[0]) orelse return false;
+    const k: i64 = @bitCast(d.coefs[0]);
+    const c: i64 = @bitCast(d.c +% inner.c);
+    const least = @as(i128, m) * k + c; // of `w - q`, or with `k` below 0 the most of it
+    return if (k > 0) least >= q.size else -least >= w.size;
 }
 
 fn find(l: *Loop, cfg: *const cfg_mod.CfgAnalysis, aa: *const alias_mod.AliasAnalysis, latch: ids.BlockId, stores: []const Access, load: Access) ?Pick {
@@ -353,7 +488,7 @@ pub fn run(
             };
             if (!ok or nl == 0 or ns == 0) continue;
             if (!budget.consumeVisit(nl + ns)) break :outer;
-            var l: Loop = .{ .mod = mod, .func = func, .target = target, .in_loop = in_loop, .header = lp.header, .params = params, .latch_args = latch_args };
+            var l: Loop = .{ .mod = mod, .func = func, .target = target, .in_loop = in_loop, .header = lp.header, .params = params, .latch_args = latch_args, .cfg = cfg, .outside = outside };
             for ([_][]Access{ loads[0..nl], stores[0..ns] }) |list| for (list) |*a| {
                 a.addr = if (alias_mod.AliasAnalysis.instPtrOperand(func, a.inst, 0)) |ptr| l.address(ptr) else null;
             };
@@ -486,5 +621,47 @@ fn expectCarried(src: [:0]const u8, removed: u32) !void {
             if (func.insts.items[iid.toIndex().?].alive and va.opcodeOf(func, iid) == .load) loads += 1;
         }
         try std.testing.expectEqual(1 - removed, loads);
+    }
+}
+
+test "P6.R16d loop_carry: parts of one object are apart where the loop's guard bounds their distance" {
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%b: ptr, %n: isize) -> i64 {{
+        \\entry:
+        \\    %m = {s}
+        \\    %t = ptrindex.i64 %b, %m
+        \\    %g = icmp.slt {s}, %n
+        \\    branch %g, body({s}, 1), done(0)
+        \\body(%i: isize, %s: i64):
+        \\    %h = sub %i, 1
+        \\    %p = ptrindex.i64 %t, %h
+        \\    %x = load.i64 %p [align(8)]
+        \\    %y = mul %x, 3
+        \\    %q = ptrindex.i64 %t, %i
+        \\    store %q, %y [align(8)]
+        \\    %r = ptrindex.i64 %b, %i
+        \\    store %r, %s [align(8)]
+        \\    %i1 = add %i, 1
+        \\    %c = icmp.slt %i1, %n
+        \\    branch %c, body(%i1, %y), done(%y)
+        \\done(%z: i64):
+        \\    ret %z
+        \\}}
+    ;
+    const Case = struct { index: []const u8, start: []const u8, removed: u32 };
+    inline for ([_]Case{
+        .{ .index = "add %n, 0", .start = "1", .removed = 1 },
+        // `n` is 2 at least: the parts may be one and the same, or not.
+        .{ .index = "sub %n, 2", .start = "1", .removed = 0 },
+        .{ .index = "sub %n, 1", .start = "1", .removed = 1 },
+        .{ .index = "add %n, 0", .start = "-1", .removed = 0 },
+        // A product may wrap to a small offset.
+        .{ .index = "mul %n, 2", .start = "1", .removed = 0 },
+    }) |c| {
+        errdefer std.debug.print("{s}, from {s}\n", .{ c.index, c.start });
+        const text = std.fmt.comptimePrint(src, .{ c.index, c.start, c.start });
+        try expectCarried(text, c.removed);
     }
 }
