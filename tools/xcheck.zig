@@ -85,6 +85,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "select_arms")) return "select_arms_driver.c";
     if (std.mem.eql(u8, fixture, "loop_chains")) return "loop_chains_driver.c";
     if (std.mem.eql(u8, fixture, "nan_chains")) return "nan_chains_driver.c";
+    if (std.mem.eql(u8, fixture, "live_temps")) return "live_temps_driver.c";
     if (std.mem.eql(u8, fixture, "early_return")) return "early_return_driver.c";
     if (std.mem.eql(u8, fixture, "rotate_const")) return "rotate_const_driver.c";
     if (std.mem.eql(u8, fixture, "vec_shift")) return "vec_shift_driver.c";
@@ -299,11 +300,13 @@ pub fn main(init: std.process.Init) !void {
     const sar_src = try cwd.readFileAlloc(io, "tests/fixtures/select_arms.hir", allocator, .limited(limits.max_input_bytes));
     const lch_src = try cwd.readFileAlloc(io, "tests/fixtures/loop_chains.hir", allocator, .limited(limits.max_input_bytes));
     const nch_src = try cwd.readFileAlloc(io, "tests/fixtures/nan_chains.hir", allocator, .limited(limits.max_input_bytes));
+    const ltm_src = try cwd.readFileAlloc(io, "tests/fixtures/live_temps.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(bs_src);
     defer allocator.free(bsh_src);
     defer allocator.free(sar_src);
     defer allocator.free(lch_src);
     defer allocator.free(nch_src);
+    defer allocator.free(ltm_src);
     const er_src = try cwd.readFileAlloc(io, "tests/fixtures/early_return.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(er_src);
     defer allocator.free(wc_src);
@@ -319,11 +322,13 @@ pub fn main(init: std.process.Init) !void {
     const sar_driver = try cwd.readFileAlloc(io, "tests/fixtures/select_arms_driver.c", allocator, .limited(limits.max_input_bytes));
     const lch_driver = try cwd.readFileAlloc(io, "tests/fixtures/loop_chains_driver.c", allocator, .limited(limits.max_input_bytes));
     const nch_driver = try cwd.readFileAlloc(io, "tests/fixtures/nan_chains_driver.c", allocator, .limited(limits.max_input_bytes));
+    const ltm_driver = try cwd.readFileAlloc(io, "tests/fixtures/live_temps_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(bs_driver);
     defer allocator.free(bsh_driver);
     defer allocator.free(sar_driver);
     defer allocator.free(lch_driver);
     defer allocator.free(nch_driver);
+    defer allocator.free(ltm_driver);
     const er_driver = try cwd.readFileAlloc(io, "tests/fixtures/early_return_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(er_driver);
     defer allocator.free(wc_driver);
@@ -336,6 +341,7 @@ pub fn main(init: std.process.Init) !void {
     try out.writeFile(io, .{ .sub_path = "select_arms_driver.c", .data = sar_driver });
     try out.writeFile(io, .{ .sub_path = "loop_chains_driver.c", .data = lch_driver });
     try out.writeFile(io, .{ .sub_path = "nan_chains_driver.c", .data = nch_driver });
+    try out.writeFile(io, .{ .sub_path = "live_temps_driver.c", .data = ltm_driver });
     try out.writeFile(io, .{ .sub_path = "early_return_driver.c", .data = er_driver });
     const rc_src = try cwd.readFileAlloc(io, "tests/fixtures/rotate_const.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(rc_src);
@@ -498,6 +504,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "select_arms", .src = sar_src },
                     .{ .name = "loop_chains", .src = lch_src },
                     .{ .name = "nan_chains", .src = nch_src },
+                    .{ .name = "live_temps", .src = ltm_src },
                     .{ .name = "early_return", .src = er_src },
                     // P6.R1a rotates by a constant.
                     .{ .name = "rotate_const", .src = rc_src },

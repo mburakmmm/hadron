@@ -29,6 +29,7 @@ pub const O1Options = struct {
     /// `WorkBudget.forOptLevel` tier for this run (O1 = 1; O2 policies may raise it).
     budget_level: u32 = 1,
     enable_inline: bool = true,
+    sccp: bool = true,
     inline_config: inliner_mod.InlineConfig = .{},
     /// M05P/P6.R3: tail recursion to loops, before inlining (a loop is no longer a recursive callee).
     tail_recursion: ?recursion_mod.Config = .{},
@@ -99,7 +100,7 @@ pub fn runO1(
             var own = total.renewed();
             const revision = mod.revision;
 
-            if (try sccp_mod.run(allocator, &am, mod, fid, target, &own, remarks)) round_changed = true;
+            if (opts.sccp and try sccp_mod.run(allocator, &am, mod, fid, target, &own, remarks)) round_changed = true;
             if (try cfg_simplify_mod.run(allocator, &am, mod, fid, &own, remarks)) round_changed = true;
             if (try fold_mod.runPeepholes(allocator, mod, fid, target, &own, remarks)) round_changed = true;
             if (try known_bits_mod.simplifyKnownComparisons(allocator, &am, mod, fid, target, &own, remarks)) {

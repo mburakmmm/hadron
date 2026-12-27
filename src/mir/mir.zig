@@ -156,6 +156,9 @@ pub const MFunction = struct {
     frame_slots: std.ArrayList(FrameSlot) = .empty,
     outgoing_arg_bytes: u32 = 0,
     has_calls: bool = false,
+    /// P5.3: the allocator also hands out the third spill scratch (x15 on AArch64), so the emitter
+    /// has only the two others for temporaries.
+    third_scratch_lent: bool = false,
     /// P6.R14: some instruction is a link of a carry chain (`carry_link.zig`).
     has_carry_links: bool = false,
     /// The function hands out addresses inside its own frame (`stackalloc`).

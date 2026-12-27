@@ -1648,6 +1648,8 @@ pub const CodeBuffer = struct {
     bytes: std.ArrayList(u8) = .empty,
     relocs: std.ArrayList(Reloc) = .empty,
     branch_fixups: std.ArrayList(BranchFixup) = .empty,
+    /// `MFunction.third_scratch_lent`: x15 may hold a live value and is no temporary.
+    x15_lent: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) CodeBuffer {
         return .{ .allocator = allocator };

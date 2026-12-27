@@ -98,6 +98,11 @@ pub const LevelPolicy = struct {
     /// compile time (P6.R4).
     rotate_max_insts: u32 = 0,
     rotate_moves: bool = false,
+    /// P6.C2: conditional constants through block parameters. Not at O1: 7.5 % of the compile time,
+    /// and the simpler folding finds the rest (1 of 124 programs differs, none is slower).
+    sccp: bool = true,
+    /// P6.R7: branches whose arms only choose values become `select`s.
+    branch_select: bool = false,
 
     pub fn forLevel(level: OptLevel) LevelPolicy {
         return switch (level) {
@@ -129,6 +134,11 @@ pub const LevelPolicy = struct {
                 .max_loop_body_insts = 256,
                 .interleave = 4,
                 .wide_interleave_max_ops = 4,
+                // P6.C3: each pays for itself at O1 (geomean of 124 programs +1.8 to +3.0 % and
+                // +2.4 to +2.8 %); loop rotation, partial unrolling and the e-graph do not.
+                .branch_select = true,
+                .full_unroll_insts = 96,
+                .sccp = false,
             },
             .o2 => .{
                 .o1_rounds = 2,
@@ -146,6 +156,7 @@ pub const LevelPolicy = struct {
                 .interleave = 4,
                 .wide_interleave_max_ops = 4,
                 .rotate_max_insts = 24,
+                .branch_select = true,
                 .unroll_max_insts = 24,
                 .full_unroll_insts = 160,
             },
@@ -172,6 +183,7 @@ pub const LevelPolicy = struct {
                 .lsr = true,
                 .mutual_recursion = true,
                 .rotate_max_insts = 24,
+                .branch_select = true,
                 .full_unroll_insts = 256,
             },
             .os => .{
@@ -292,6 +304,7 @@ pub fn runProfiled(
         .budget_level = policy.budget_level,
         .enable_inline = policy.enable_inline,
         .inline_config = policy.inline_config,
+        .sccp = policy.sccp,
         .tail_recursion = .{ .mutual = policy.mutual_recursion },
         .mem_limits = if (policy.inline_config.size_mode) .size else .{},
     }, remarks);
@@ -392,7 +405,7 @@ pub fn runProfiled(
     }
 
     // P6.R7: after the vectorizer, which converts whole loop bodies itself, and before the loop passes.
-    if (policy.rotate_max_insts > 0) {
+    if (policy.branch_select) {
         const m_sel = profile_mod.begin(profile);
         var am = analysis_mod.AnalysisManager.init(allocator);
         defer am.deinit();
@@ -433,7 +446,7 @@ pub fn runProfiled(
             metrics.loops_unrolled += n_full;
             const m_clean = profile_mod.begin(profile);
             try verifyOnly(allocator, mod, only);
-            const s3 = try o1_mod.runO1(allocator, mod, target, .{ .only = only, .max_rounds = 2, .budget_level = policy.budget_level, .enable_inline = false, .tail_recursion = null }, remarks);
+            const s3 = try o1_mod.runO1(allocator, mod, target, .{ .only = only, .max_rounds = if (level == .o1) 1 else 2, .sccp = policy.sccp, .budget_level = policy.budget_level, .enable_inline = false, .tail_recursion = null }, remarks);
             m_clean.end(.opt_scalar);
             metrics.rounds_executed += s3.rounds_executed;
             metrics.total_rewrites += s3.rewrites;

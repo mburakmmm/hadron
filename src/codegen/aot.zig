@@ -542,45 +542,16 @@ pub fn compileModuleToImageWithOptions(
         const text_align: u32 = calign.function_align;
         const sec_idx = try ensureSection(&img, &text_sec, .text, "__text", text_align);
         if (target.arch == .aarch64) {
-            // Two more spill scratches only for a function that runs out of three.
-            var regs = RegInfo.forTarget(target);
-            const mf_, const alloc_res = while (true) {
-                break selectA64(allocator, target, features, mod, func, opts, regs) catch |err| {
+            // A third spill scratch, and two more, only for a function that runs out.
+            var regs = RegInfo.forTargetTwoScratch(target);
+            var emitted = while (true) {
+                break compileA64(allocator, target, features, mod, func, opts, regs) catch |err| {
                     if (err != error.ScratchExhausted or regs.n_gpr_scratch == 5) return err;
-                    regs = RegInfo.forTargetManyScratch(target);
+                    regs = if (regs.n_gpr_scratch == 2) RegInfo.forTarget(target) else RegInfo.forTargetManyScratch(target);
                     continue;
                 };
             };
-            var mf = mf_;
-            defer mf.deinit();
-            if (opts.opt_level >= 1) {
-                const m_pp = profile_mod.begin(opts.profile);
-                _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-                _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level));
-                // ip0 (x16) and ip1 may be needed by the epilogue, x30 is restored by it.
-                _ = try tail_call.run(allocator, &mf, a64_abi.caller_saved_gpr_mask & ~@as(u32, 7 << 16 | 1 << 30));
-                m_pp.end(.mir_combine);
-            }
-            if (opts.opt_level == 2 or opts.opt_level == 3) {
-                const m_sched = profile_mod.begin(opts.profile);
-                const cpu = cost_mod.CpuModel.forTune(target.arch, features.aarch64.tune);
-                _ = mir_sched.run(&mf, &regs, cpu, A64SchedPolicy{});
-                m_sched.end(.mir_combine);
-            }
-            _ = carry_link.run(&mf, A64LinkPolicy{});
-            const m_emit = profile_mod.begin(opts.profile);
-            const flayout = try frame.buildFrameLayout(&mf, alloc_res, false);
-            var emitted = try emit.emitFunction(allocator, mod, &mf, &flayout, code_align.forTune(target, features.aarch64.tune, opts.opt_level));
             defer emitted.deinit();
-            m_emit.end(.emit);
-            if (opts.profile) |p| {
-                p.functions += 1;
-                p.code_bytes += emitted.code.len;
-                p.spill_stores += alloc_res.store_count;
-                p.spill_reloads += alloc_res.reload_count;
-                p.moves_coalesced += alloc_res.moves_coalesced;
-                p.moves_left += alloc_res.moves_left;
-            }
 
             const sec = &img.sections.items[sec_idx];
             sec.align_bytes = @max(sec.align_bytes, emitted.align_bytes);
@@ -710,11 +681,54 @@ fn selectA64(
         if (opts.opt_level >= 1) try shrink_wrap.split(allocator, &mf);
         m_fuse.end(.mir_combine);
     }
-    const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
+    const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 1) .priority_backtracking else .linear_scan; // P6.C3
     const m_ra = profile_mod.begin(opts.profile);
     const alloc_res = try regalloc.allocateWithRegs(allocator, target, regs, &mf, strategy);
     m_ra.end(.regalloc);
     return .{ mf, alloc_res };
+}
+
+/// One AArch64 function from verified HIR to machine code with the given register set.
+fn compileA64(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    features: features_mod.TargetFeatures,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    opts: AotOptions,
+    regs: RegInfo,
+) !emit.EmittedFunction {
+    var mf, const alloc_res = try selectA64(allocator, target, features, mod, func, opts, regs);
+    defer mf.deinit();
+    mf.third_scratch_lent = regs.n_gpr_scratch < 3;
+    if (opts.opt_level >= 1) {
+        const m_pp = profile_mod.begin(opts.profile);
+        _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
+        _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level));
+        // ip0 (x16) and ip1 may be needed by the epilogue, x30 is restored by it.
+        _ = try tail_call.run(allocator, &mf, a64_abi.caller_saved_gpr_mask & ~@as(u32, 7 << 16 | 1 << 30));
+        m_pp.end(.mir_combine);
+    }
+    if (opts.opt_level == 2 or opts.opt_level == 3) {
+        const m_sched = profile_mod.begin(opts.profile);
+        const cpu = cost_mod.CpuModel.forTune(target.arch, features.aarch64.tune);
+        _ = mir_sched.run(&mf, &regs, cpu, A64SchedPolicy{});
+        m_sched.end(.mir_combine);
+    }
+    _ = carry_link.run(&mf, A64LinkPolicy{});
+    const m_emit = profile_mod.begin(opts.profile);
+    const flayout = try frame.buildFrameLayout(&mf, alloc_res, false);
+    const emitted = try emit.emitFunction(allocator, mod, &mf, &flayout, code_align.forTune(target, features.aarch64.tune, opts.opt_level));
+    m_emit.end(.emit);
+    if (opts.profile) |p| {
+        p.functions += 1;
+        p.code_bytes += emitted.code.len;
+        p.spill_stores += alloc_res.store_count;
+        p.spill_reloads += alloc_res.reload_count;
+        p.moves_coalesced += alloc_res.moves_coalesced;
+        p.moves_left += alloc_res.moves_left;
+    }
+    return emitted;
 }
 
 fn compileX86Mir(
@@ -749,7 +763,7 @@ fn compileX86Mir(
         if (opts.opt_level >= 1) try shrink_wrap.split(allocator, &mf);
         m_fuse.end(.mir_combine);
     }
-    const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 2) .priority_backtracking else .linear_scan;
+    const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 1) .priority_backtracking else .linear_scan; // P6.C3
     const m_ra = profile_mod.begin(opts.profile);
     const res = try regalloc.allocateWithRegs(allocator, target, ri, &mf, strategy);
     m_ra.end(.regalloc);

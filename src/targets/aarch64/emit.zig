@@ -45,9 +45,9 @@ pub const EmitError = encoder.EncodeError || error{
 /// Picks a scratch register of the bank that is neither in `avoid` nor any register operand of
 /// the instruction being emitted (`ops`): the register allocator reloads spilled operands into
 /// the same scratch registers, so a temp must never alias them.
-fn pickFreeTempGpr(ops: ?[]const mir.MOperand, avoid: []const abi.PReg) EmitError!abi.PReg {
+fn pickFreeTempGpr(cb: *const encoder.CodeBuffer, ops: ?[]const mir.MOperand, avoid: []const abi.PReg) EmitError!abi.PReg {
     const candidates = [_]abi.PReg{ abi.gpr_scratch_regs[2], abi.gpr_scratch_regs[1], abi.gpr_scratch_regs[0] };
-    outer: for (candidates) |cand| {
+    outer: for (candidates[@intFromBool(cb.x15_lent)..]) |cand| {
         for (avoid) |a| {
             if (abi.PReg.eql(cand, a)) continue :outer;
         }
@@ -258,7 +258,9 @@ fn emitStackLoad(cb: *encoder.CodeBuffer, rc: mir.RegClass, rt: abi.PReg, sp_off
     };
     const max_imm_off = size_bytes * 0xfff;
     const use_sp = (sp_off <= max_imm_off and sp_off % size_bytes == 0);
-    const base_reg = if (use_sp) abi.PReg.sp else (try pickFreeTempGpr(null, &.{rt}));
+    // A loaded general-purpose register holds its own address first. Another one may hold an
+    // operand reloaded just before: only x15 is sure to be free, if it was not lent.
+    const base_reg = if (use_sp) abi.PReg.sp else if (rt.bank == .gpr) rt else if (cb.x15_lent) return error.ScratchExhausted else (try pickFreeTempGpr(cb, null, &.{}));
     const imm_off: u32 = if (use_sp) sp_off else blk: {
         try emitAddSpOffset(cb, base_reg, abi.PReg.sp, sp_off);
         break :blk 0;
@@ -290,7 +292,7 @@ fn emitStackStore(cb: *encoder.CodeBuffer, rc: mir.RegClass, rt: abi.PReg, sp_of
     };
     const max_imm_off = size_bytes * 0xfff;
     const use_sp = (sp_off <= max_imm_off and sp_off % size_bytes == 0);
-    const base_reg = if (use_sp) abi.PReg.sp else (try pickFreeTempGpr(null, &.{rt}));
+    const base_reg = if (use_sp) abi.PReg.sp else if (cb.x15_lent) return error.ScratchExhausted else (try pickFreeTempGpr(cb, null, &.{rt}));
     const imm_off: u32 = if (use_sp) sp_off else blk: {
         try emitAddSpOffset(cb, base_reg, abi.PReg.sp, sp_off);
         break :blk 0;
@@ -766,8 +768,8 @@ fn emitCheckedArith(
 }
 
 fn emitBf16FromF64Gpr(cb: *encoder.CodeBuffer, dst: abi.PReg, src: abi.PReg) !void {
-    const t_raw = (try pickFreeTempGpr(null, &.{dst}));
-    const t_exp = (try pickFreeTempGpr(null, &.{ dst, t_raw }));
+    const t_raw = (try pickFreeTempGpr(cb, null, &.{dst}));
+    const t_exp = (try pickFreeTempGpr(cb, null, &.{ dst, t_raw }));
     const t_u = dst;
 
     _ = try cb.emit(try encoder.fcmp(.d64, src, src));
@@ -982,7 +984,7 @@ fn emitTargetOp(
                 // Check INT_MIN / -1 signed division overflow trap (M05P/A64Q2: `cmn #1`).
                 _ = try cb.emit(try encoder.cmnImm(w, rhs, 1, false));
                 const br_not_neg1 = try cb.emit(try encoder.bCond(.ne, 0));
-                const t_min = (try pickFreeTempGpr(ops, &.{ lhs, rhs }));
+                const t_min = (try pickFreeTempGpr(cb, ops, &.{ lhs, rhs }));
                 try emitImm64(cb, w, t_min, signedMinForBits(bits));
                 _ = try cb.emit(try encoder.cmpReg(w, lhs, t_min));
                 const br_not_min = try cb.emit(try encoder.bCond(.ne, 0));
@@ -1311,7 +1313,7 @@ fn emitTargetOp(
         .fcmp_one32, .fcmp_one64 => {
             const fw: encoder.FpWidth = if (aop == .fcmp_one64) .d64 else .s32;
             const dst = ops[0].kind.reg.preg;
-            const tmp = (try pickFreeTempGpr(ops, &.{dst}));
+            const tmp = (try pickFreeTempGpr(cb, ops, &.{dst}));
             _ = try cb.emit(try encoder.fcmp(fw, ops[1].kind.reg.preg, ops[2].kind.reg.preg));
             _ = try cb.emit(try encoder.cset(.w32, dst, .mi));
             _ = try cb.emit(try encoder.cset(.w32, tmp, .gt));
@@ -1321,7 +1323,7 @@ fn emitTargetOp(
         .fcmp_ueq32, .fcmp_ueq64 => {
             const fw: encoder.FpWidth = if (aop == .fcmp_ueq64) .d64 else .s32;
             const dst = ops[0].kind.reg.preg;
-            const tmp = (try pickFreeTempGpr(ops, &.{dst}));
+            const tmp = (try pickFreeTempGpr(cb, ops, &.{dst}));
             _ = try cb.emit(try encoder.fcmp(fw, ops[1].kind.reg.preg, ops[2].kind.reg.preg));
             _ = try cb.emit(try encoder.cset(.w32, dst, .eq));
             _ = try cb.emit(try encoder.cset(.w32, tmp, .vs));
@@ -1349,7 +1351,7 @@ fn emitTargetOp(
             const w: encoder.Width = if (is64) .x64 else .w32;
             const fw: encoder.FpWidth = if (is64) .d64 else .s32;
             const dst = ops[0].kind.reg.preg;
-            const t_sh = (try pickFreeTempGpr(ops, &.{dst}));
+            const t_sh = (try pickFreeTempGpr(cb, ops, &.{dst}));
             _ = try cb.emit(try encoder.fmovToGpr(w, fw, dst, ops[1].kind.reg.preg));
             _ = try cb.emit(try encoder.movz(w, t_sh, if (is64) 63 else 31, 0));
             _ = try cb.emit(try encoder.lsrv(w, dst, dst, t_sh));
@@ -1360,8 +1362,8 @@ fn emitTargetOp(
             const w: encoder.Width = if (is64) .x64 else .w32;
             const fw: encoder.FpWidth = if (is64) .d64 else .s32;
             const dst = ops[0].kind.reg.preg;
-            const t_bits = (try pickFreeTempGpr(ops, &.{dst}));
-            const t_cmp = (try pickFreeTempGpr(ops, &.{ dst, t_bits }));
+            const t_bits = (try pickFreeTempGpr(cb, ops, &.{dst}));
+            const t_cmp = (try pickFreeTempGpr(cb, ops, &.{ dst, t_bits }));
             const inf_shl1: u64 = if (is64) 0xffe0_0000_0000_0000 else 0xff00_0000;
             _ = try cb.emit(try encoder.fmovToGpr(w, fw, t_bits, ops[1].kind.reg.preg));
             _ = try cb.emit(try encoder.addReg(w, t_bits, t_bits, t_bits)); // strip sign bit via shl 1
@@ -1400,7 +1402,7 @@ fn emitTargetOp(
             if (dst_bits == 8 or dst_bits == 16) {
                 const t_flt = (try pickFreeTempFp(ops, &.{src}));
                 const t_bnd = (try pickFreeTempFp(ops, &.{ src, t_flt }));
-                const t_g = (try pickFreeTempGpr(ops, &.{dst}));
+                const t_g = (try pickFreeTempGpr(cb, ops, &.{dst}));
                 // Check NaN -> 0
                 _ = try cb.emit(try encoder.fcmp(fw, src, src));
                 const br_not_nan = try cb.emit(try encoder.bCond(.vc, 0));
@@ -1479,7 +1481,7 @@ fn emitTargetOp(
 
             const t_trunc = (try pickFreeTempFp(ops, &.{src}));
             const t_bnd = (try pickFreeTempFp(ops, &.{ src, t_trunc }));
-            const t_g = (try pickFreeTempGpr(ops, &.{dst}));
+            const t_g = (try pickFreeTempGpr(cb, ops, &.{dst}));
 
             // 1. NaN check
             _ = try cb.emit(try encoder.fcmp(fw, src, src));
@@ -1518,7 +1520,7 @@ fn emitTargetOp(
         .fcvt_h2s_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_g = (try pickFreeTempGpr(ops, &.{src}));
+            const t_g = (try pickFreeTempGpr(cb, ops, &.{src}));
             _ = try cb.emit(try encoder.fmovFromGpr(.s32, .w32, dst, src));
             _ = try cb.emit(try encoder.fcvtH2S(dst, dst));
             _ = try cb.emit(try encoder.fcmp(.s32, dst, dst));
@@ -1530,7 +1532,7 @@ fn emitTargetOp(
         .fcvt_h2d_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_g = (try pickFreeTempGpr(ops, &.{src}));
+            const t_g = (try pickFreeTempGpr(cb, ops, &.{src}));
             _ = try cb.emit(try encoder.fmovFromGpr(.s32, .w32, dst, src));
             _ = try cb.emit(try encoder.fcvtH2D(dst, dst));
             _ = try cb.emit(try encoder.fcmp(.d64, dst, dst));
@@ -1570,8 +1572,8 @@ fn emitTargetOp(
         .bf16_to_f32_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_g = (try pickFreeTempGpr(ops, &.{src}));
-            const t_sh = (try pickFreeTempGpr(ops, &.{ src, t_g }));
+            const t_g = (try pickFreeTempGpr(cb, ops, &.{src}));
+            const t_sh = (try pickFreeTempGpr(cb, ops, &.{ src, t_g }));
             _ = try cb.emit(try encoder.uxth(t_g, src));
             _ = try cb.emit(try encoder.movz(.w32, t_sh, 16, 0));
             _ = try cb.emit(try encoder.lslv(.w32, t_g, t_g, t_sh));
@@ -1585,8 +1587,8 @@ fn emitTargetOp(
         .f32_to_bf16_gpr => {
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t_g = (try pickFreeTempGpr(ops, &.{dst}));
-            const t_sh = (try pickFreeTempGpr(ops, &.{ dst, t_g }));
+            const t_g = (try pickFreeTempGpr(cb, ops, &.{dst}));
+            const t_sh = (try pickFreeTempGpr(cb, ops, &.{ dst, t_g }));
             _ = try cb.emit(try encoder.fcmp(.s32, src, src));
             const br_nan = try cb.emit(try encoder.bCond(.vs, 0));
             _ = try cb.emit(try encoder.fmovToGpr(.w32, .s32, dst, src));
@@ -1767,12 +1769,11 @@ fn emitTargetOp(
                 // NEON lacks 64-bit integer vector multiply (`mul.2d`); execute lane-by-lane in GPR scratch regs.
                 const t_a = abi.gpr_scratch_regs[0];
                 const t_b = abi.gpr_scratch_regs[1];
-                const t_p = abi.gpr_scratch_regs[2];
                 for ([_]u8{ 0, 1 }) |lane| {
                     _ = try cb.emit(try encoder.umovGprFromVec(.d2, t_a, lhs, lane));
                     _ = try cb.emit(try encoder.umovGprFromVec(.d2, t_b, rhs, lane));
-                    _ = try cb.emit(try encoder.mul(.x64, t_p, t_a, t_b));
-                    _ = try cb.emit(try encoder.insVecFromGpr(.d2, dst, lane, t_p));
+                    _ = try cb.emit(try encoder.mul(.x64, t_a, t_a, t_b));
+                    _ = try cb.emit(try encoder.insVecFromGpr(.d2, dst, lane, t_a));
                 }
             }
         },
@@ -1801,7 +1802,7 @@ fn emitTargetOp(
                 _ = try cb.emit(try encoder.fcmp(fw, src, src));
                 _ = try cb.emit(try encoder.fcsel(fw, dst, tc, src, .vs));
             } else {
-                const tg = (try pickFreeTempGpr(ops, &.{}));
+                const tg = (try pickFreeTempGpr(cb, ops, &.{}));
                 const tf = (try pickFreeTempFp(ops, &.{ dst, src }));
                 if (is64) {
                     _ = try cb.emit(try encoder.movz(.x64, tg, 0x7ff8, 48));
@@ -1836,7 +1837,7 @@ fn emitTargetOp(
                     _ = try cb.emit(try encoder.movVec16B(dst, t_mask));
                 }
             } else {
-                const tg = (try pickFreeTempGpr(ops, &.{}));
+                const tg = (try pickFreeTempGpr(cb, ops, &.{}));
                 const t_mask = (try pickFreeTempFp(ops, &.{ dst, src }));
                 const t_canon = (try pickFreeTempFp(ops, &.{ dst, src, t_mask }));
                 _ = try cb.emit(try encoder.fcmeqVec(if (is64) .d64 else .s32, t_mask, src, src));
@@ -1935,7 +1936,7 @@ fn emitTargetOp(
             const idx_w: encoder.Width = if (ops[2].constraint.any_in_class == .gpr64) .x64 else .w32;
             const sz: encoder.VecSize = @fromBackingInt(@intCast(@as(u2, @intCast(ops[3].kind.imm_u64))));
             const lanes: u32 = @intCast(ops[4].kind.imm_u64);
-            const t_off = if (aop == .vextract_dyn_gpr) (try pickFreeTempGpr(ops, &.{ dst, idx })) else (try pickFreeTempGpr(ops, &.{idx}));
+            const t_off = if (aop == .vextract_dyn_gpr) (try pickFreeTempGpr(cb, ops, &.{ dst, idx })) else (try pickFreeTempGpr(cb, ops, &.{idx}));
 
             _ = try cb.emit(try encoder.cmpImm(idx_w, idx, lanes));
             const br_ok = try cb.emit(try encoder.bCond(.cc, 0));
@@ -1967,7 +1968,7 @@ fn emitTargetOp(
             const idx_w: encoder.Width = if (ops[3].constraint.any_in_class == .gpr64) .x64 else .w32;
             const sz: encoder.VecSize = @fromBackingInt(@intCast(@as(u2, @intCast(ops[4].kind.imm_u64))));
             const lanes: u32 = @intCast(ops[5].kind.imm_u64);
-            const t_off = if (aop == .vins_dyn_gpr) (try pickFreeTempGpr(ops, &.{ elem, idx })) else (try pickFreeTempGpr(ops, &.{idx}));
+            const t_off = if (aop == .vins_dyn_gpr) (try pickFreeTempGpr(cb, ops, &.{ elem, idx })) else (try pickFreeTempGpr(cb, ops, &.{idx}));
 
             _ = try cb.emit(try encoder.cmpImm(idx_w, idx, lanes));
             const br_ok = try cb.emit(try encoder.bCond(.cc, 0));
@@ -2132,8 +2133,8 @@ fn emitTargetOp(
             // all <=> both 64-bit halves are all-ones.
             const dst = ops[0].kind.reg.preg;
             const src = ops[1].kind.reg.preg;
-            const t0 = (try pickFreeTempGpr(ops, &.{dst}));
-            const t1 = (try pickFreeTempGpr(ops, &.{ dst, t0 }));
+            const t0 = (try pickFreeTempGpr(cb, ops, &.{dst}));
+            const t1 = (try pickFreeTempGpr(cb, ops, &.{ dst, t0 }));
             _ = try cb.emit(try encoder.umovGprFromVec(.d2, t0, src, 0));
             _ = try cb.emit(try encoder.umovGprFromVec(.d2, t1, src, 1));
             if (aop == .vmask_any) {
@@ -2162,7 +2163,7 @@ fn emitTargetOp(
                 .d2 => 2,
             };
             const signed = kind == .min_s or kind == .max_s;
-            const t = (try pickFreeTempGpr(ops, &.{dst}));
+            const t = (try pickFreeTempGpr(cb, ops, &.{dst}));
             var lane: u8 = 0;
             while (lane < lanes) : (lane += 1) {
                 const r = if (lane == 0) dst else t;
@@ -2653,6 +2654,7 @@ pub fn emitFunction(
 ) EmitError!EmittedFunction {
     var cb = encoder.CodeBuffer.init(allocator);
     errdefer cb.deinit();
+    cb.x15_lent = mfunc.third_scratch_lent;
 
     var sym_fixups: std.ArrayList(SymFixup) = .empty;
     errdefer sym_fixups.deinit(allocator);

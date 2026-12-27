@@ -36,15 +36,14 @@ pub const RegInfo = struct {
         };
     }
 
-    /// P6.R3: x86-64 also allocates `rbx`, the third spill scratch. An instruction with three spilled
-    /// general-purpose operands then fails with `ScratchExhausted`; its function is compiled again
-    /// with `forTarget`. Other targets are unchanged.
+    /// The third spill scratch is allocated too: `rbx` on x86-64 (P6.R3), `x15` on AArch64 (P5.3,
+    /// a leaf function with 16 values then needs no callee-saved register and no frame). An
+    /// instruction with three spilled general-purpose operands fails with `ScratchExhausted`; its
+    /// function is compiled again with `forTarget`.
     pub fn forTargetTwoScratch(target: target_mod.Target) RegInfo {
         var ri = forTarget(target);
-        if (target.arch == .x86_64) {
-            ri.n_gpr_scratch = 2;
-            ri.alloc_gpr |= @as(u32, 1) << @intCast(ri.gpr_scratch[2].index);
-        }
+        ri.n_gpr_scratch = 2;
+        ri.alloc_gpr |= @as(u32, 1) << @intCast(ri.gpr_scratch[2].index);
         return ri;
     }
 
@@ -182,7 +181,12 @@ test "register info keeps AArch64 sets and describes SysV/Win64 x86-64" {
     const many = RegInfo.forTargetManyScratch(target_mod.Target.x86_64_linux);
     for (many.gprScratch()) |r| try std.testing.expect(!many.isAllocatable(.gpr, r.index));
     try std.testing.expectEqual(5, many.gprScratch().len);
-    try std.testing.expectEqual(mac, RegInfo.forTargetTwoScratch(target_mod.Target.aarch64_macos));
+    // AArch64 gives x15 back; the two others stay reserved (veneers, the emitter).
+    const mac_two = RegInfo.forTargetTwoScratch(target_mod.Target.aarch64_macos);
+    try std.testing.expect(!mac.isAllocatable(.gpr, 15) and mac_two.isAllocatable(.gpr, 15) and !mac_two.isCalleeSaved(.gpr, 15));
+    for ([_]u8{ 16, 17, 18, 29, 30 }) |r| try std.testing.expect(!mac_two.isAllocatable(.gpr, r));
+    try std.testing.expectEqual(2, mac_two.gprScratch().len);
+    try std.testing.expectEqual(mac.alloc_gpr | 1 << 15, mac_two.alloc_gpr);
     try std.testing.expect(sysv.isAllocatable(.gpr, 0) and sysv.isAllocatable(.gpr, 15));
     try std.testing.expect(!sysv.isCalleeSaved(.gpr, 6) and win.isCalleeSaved(.gpr, 6)); // rsi
     try std.testing.expect(!sysv.isCalleeSaved(.fp, 6) and win.isCalleeSaved(.fp, 6)); // xmm6
