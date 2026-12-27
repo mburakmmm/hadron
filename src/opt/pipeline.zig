@@ -563,6 +563,7 @@ pub fn runProfiled(
             if (try rotate_mod.run(allocator, mod, f_idx, target, .{ .max_loop_insts = policy.rotate_max_insts, .max_latches = cpu.rotate_max_latches }, &rb, remarks) == 0) continue;
             changed[f_idx] = true;
             metrics.any_changed = true;
+            try mod.functions.items[f_idx].compact(mod.ctx.allocator); // the old tests are dead (P5.4)
             try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
         }
         // P6.R11: a rotated body reads what its previous trip stored from a register.

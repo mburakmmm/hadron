@@ -144,11 +144,14 @@ pub const object = struct {
     pub const macho = @import("object/macho.zig");
     pub const elf = @import("object/elf.zig");
     pub const coff = @import("object/coff.zig");
+    pub const elf_read = @import("object/elf_read.zig");
+    pub const archive = @import("object/archive.zig");
 };
 
 /// Linker adapters.
 pub const link = struct {
     pub const platform = @import("link/platform_link.zig");
+    pub const elf_static = @import("link/elf_static.zig");
 };
 
 test {

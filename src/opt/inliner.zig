@@ -483,6 +483,14 @@ pub fn runTracked(
                     refs[callee_idx] -|= 1;
                     addReferences(&mod.functions.items[callee_idx], &sym_to_func, refs, 1);
                     inlined[callee_idx] = true;
+                    // P5.4: that was the last use. The body goes now, not after the pass, so that the
+                    // module never holds the functions and all their copies at the same time.
+                    if (refs[callee_idx] == 0 and !mod.functions.items[callee_idx].attrs.is_export) {
+                        const f = &mod.functions.items[callee_idx];
+                        addReferences(f, &sym_to_func, refs, -1);
+                        f.dropBody(mod.ctx.allocator);
+                        refs[callee_idx] = gone;
+                    }
                     if (!last_call) caller_growth += callee_sum.inst_count;
                     // P6.0b (bench-scale): keep the caller's instruction count live. Callers are
                     // visited bottom-up, so a later caller of this function must see its size after
@@ -501,7 +509,14 @@ pub fn runTracked(
                 }
             }
         }
-        if (inlines > 0) try mod.functions.items[caller_idx].trimSlack(mod.ctx.allocator);
+        if (inlines > 0) {
+            try mod.functions.items[caller_idx].compact(mod.ctx.allocator);
+            try mod.functions.items[caller_idx].trimSlack(mod.ctx.allocator);
+            // The caller changed, also when it holds as many instructions as before.
+            if (tracked) |t| if (t.*[caller_idx] == mod.functions.items[caller_idx].insts.items.len) {
+                t.*[caller_idx] += 1;
+            };
+        }
     }
 
     try removeInlined(mod, &sym_to_func, refs, inlined, tracked, remarks);
@@ -509,6 +524,9 @@ pub fn runTracked(
 }
 
 const FuncMap = std.AutoHashMap(u32, usize);
+
+/// The reference count of a function that is to be removed.
+const gone: u32 = std.math.maxInt(u32);
 
 /// How often calls, addresses and global initializers name each function.
 fn countReferences(allocator: std.mem.Allocator, mod: *const module_mod.Module, by_name: *const FuncMap) error{OutOfMemory}![]u32 {
@@ -542,8 +560,7 @@ fn addReferences(f: *const module_mod.Function, by_name: *const FuncMap, refs: [
 /// follows the removal.
 fn removeInlined(mod: *module_mod.Module, by_name: *const FuncMap, refs: []u32, inlined: []const bool, tracked: ?*[]usize, remarks: ?*budget_mod.RemarkLog) error{OutOfMemory}!void {
     const n = mod.functions.items.len;
-    const gone: u32 = std.math.maxInt(u32);
-    var any = false;
+    var any = std.mem.indexOfScalar(u32, refs, gone) != null;
     var changed = true;
     while (changed) {
         changed = false;
@@ -1028,4 +1045,71 @@ test "P5.3 inlined module-local functions leave the module, whatever names them 
             try std.testing.expectEqual(a.status.returned[0].i64_val, b.status.returned[0].i64_val);
         }
     }
+}
+
+test "P5.4 a function whose last call was inlined is freed at once: the peak stays near the module" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const Peak = struct {
+        child: std.mem.Allocator,
+        live: usize = 0,
+        peak: usize = 0,
+        fn add(s: *@This(), old: usize, new: usize) void {
+            s.live = s.live - old + new;
+            s.peak = @max(s.peak, s.live);
+        }
+        fn alloc(c: *anyopaque, len: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+            const s: *@This() = @ptrCast(@alignCast(c));
+            const p = s.child.rawAlloc(len, a, ra) orelse return null;
+            s.add(0, len);
+            return p;
+        }
+        fn resize(c: *anyopaque, m: []u8, a: std.mem.Alignment, len: usize, ra: usize) bool {
+            const s: *@This() = @ptrCast(@alignCast(c));
+            if (!s.child.rawResize(m, a, len, ra)) return false;
+            s.add(m.len, len);
+            return true;
+        }
+        fn remap(c: *anyopaque, m: []u8, a: std.mem.Alignment, len: usize, ra: usize) ?[*]u8 {
+            const s: *@This() = @ptrCast(@alignCast(c));
+            const p = s.child.rawRemap(m, a, len, ra) orelse return null;
+            s.add(m.len, len);
+            return p;
+        }
+        fn free(c: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
+            const s: *@This() = @ptrCast(@alignCast(c));
+            s.child.rawFree(m, a, ra);
+            s.live -= m.len;
+        }
+    };
+    const gpa = std.testing.allocator;
+    var src: std.Io.Writer.Allocating = .init(gpa);
+    defer src.deinit();
+    const w = &src.writer;
+    // Sixty exported functions, each with a local helper of forty instructions that only it calls.
+    try w.writeAll("hir 0.1\nmodule @m\n");
+    for (0..60) |i| {
+        try w.print("func @h{d}(%v0: i64) -> i64 {{\nentry:\n", .{i});
+        for (0..40) |k| try w.print("    %v{d} = mul %v{d}, {d}\n", .{ k + 1, k, 3 + 2 * k });
+        try w.print("    ret %v40\n}}\nfunc @f{d}(%x: i64) -> i64 [cc(c), export] {{\nentry:\n    %r = call @h{d}(%x)\n    ret %r\n}}\n", .{ i, i });
+    }
+    var counter: Peak = .{ .child = gpa };
+    const al: std.mem.Allocator = .{ .ptr = &counter, .vtable = &.{ .alloc = Peak.alloc, .resize = Peak.resize, .remap = Peak.remap, .free = Peak.free } };
+    var ctx = context.Context.init(al, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(gpa, 8);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src.written(), &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const before = counter.live;
+    counter.peak = before;
+    var budget = budget_mod.WorkBudget.forOptLevel(4);
+    try std.testing.expect(try run(al, &mod, .{ .size_mode = true, .last_call_insts = 400 }, &budget, null));
+    try std.testing.expectEqual(60, mod.functions.items.len);
+    try verifier.verify(&mod, &diags, .{});
+    // With the bodies kept to the end it is 1.8 times.
+    try std.testing.expect(counter.peak * 10 < before * 12);
 }

@@ -264,6 +264,13 @@ pub const Function = struct {
         self.shuffle_indices.deinit(allocator);
     }
 
+    /// Frees everything but the name and the attributes. For a function about to be removed.
+    pub fn dropBody(self: *Function, allocator: std.mem.Allocator) void {
+        const left: Function = .{ .name = self.name, .cc = self.cc, .is_declaration = self.is_declaration, .attrs = self.attrs, .span = self.span };
+        self.deinit(allocator);
+        self.* = left;
+    }
+
     /// Returns the growth slack of the instruction-level pools once a pass is done with the function.
     pub fn trimSlack(self: *Function, allocator: std.mem.Allocator) error{OutOfMemory}!void {
         inline for (comptime std.meta.fieldNames(FunctionBuffers.Lists)) |name| try trimList(&@field(self, name), allocator);

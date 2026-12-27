@@ -91,6 +91,8 @@ zig build test --summary all
 ./zig-out/bin/hadron build --emit=obj --target=aarch64-apple-darwin -o sum.macos.o sum.hir
 ./zig-out/bin/hadron build --emit=obj --target=x86_64-unknown-linux-gnu -o sum.linux.o sum.hir
 ./zig-out/bin/hadron build --emit=obj --target=x86_64-pc-windows-msvc -o sum.win64.obj sum.hir
+./zig-out/bin/hadron archive -o libsum.a sum.linux.o
+./zig-out/bin/hadron link -o app start.o libsum.a   # static x86-64 Linux executable; start.o defines _start
 ```
 
 ---

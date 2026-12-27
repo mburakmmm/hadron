@@ -19,6 +19,8 @@ const Command = enum {
     schema,
     targets,
     target_info,
+    archive,
+    link,
 };
 
 const EmitKind = enum {
@@ -45,10 +47,15 @@ const ParsedArgs = struct {
     op_filter: ?[]const u8 = null,
     raw_args: std.ArrayList([]const u8) = .empty,
     link_inputs: std.ArrayList([]const u8) = .empty,
+    /// `archive` and `link`: the files, in order.
+    files: std.ArrayList([]const u8) = .empty,
+    entry: []const u8 = "_start",
+    archive_kind: ?hadron.object.archive.Kind = null,
 
     fn deinit(self: *ParsedArgs, allocator: std.mem.Allocator) void {
         self.raw_args.deinit(allocator);
         self.link_inputs.deinit(allocator);
+        self.files.deinit(allocator);
     }
 };
 
@@ -97,6 +104,10 @@ fn parseCliArgs(allocator: std.mem.Allocator, argv: []const []const u8) !ParsedA
         .targets
     else if (std.mem.eql(u8, cmd_str, "target-info"))
         .target_info
+    else if (std.mem.eql(u8, cmd_str, "archive"))
+        .archive
+    else if (std.mem.eql(u8, cmd_str, "link"))
+        .link
     else
         return error.UnknownCommand;
 
@@ -177,12 +188,18 @@ fn parseCliArgs(allocator: std.mem.Allocator, argv: []const []const u8) !ParsedA
             res.sysroot = a["--sysroot=".len..];
         } else if (std.mem.startsWith(u8, a, "--link-input=")) {
             try res.link_inputs.append(allocator, a["--link-input=".len..]);
+        } else if (cmd == .link and std.mem.startsWith(u8, a, "--entry=")) {
+            res.entry = a["--entry=".len..];
+        } else if (cmd == .archive and std.mem.startsWith(u8, a, "--format=")) {
+            res.archive_kind = std.meta.stringToEnum(hadron.object.archive.Kind, a["--format=".len..]) orelse return error.InvalidFlagValue;
         } else if (std.mem.startsWith(u8, a, "--max-steps=")) {
             res.max_steps = std.fmt.parseInt(u64, a["--max-steps=".len..], 10) catch return error.InvalidFlagValue;
         } else if (std.mem.startsWith(u8, a, "--arg=")) {
             try res.raw_args.append(allocator, a["--arg=".len..]);
         } else if (std.mem.startsWith(u8, a, "-")) {
             return error.UnknownFlag;
+        } else if (cmd == .archive or cmd == .link) {
+            try res.files.append(allocator, a);
         } else {
             if (res.file_path != null) return error.UnexpectedArguments;
             res.file_path = a;
@@ -193,6 +210,7 @@ fn parseCliArgs(allocator: std.mem.Allocator, argv: []const []const u8) !ParsedA
         .help, .version => if (res.file_path != null) return error.UnexpectedArguments,
         .verify, .format, .run, .build, .explain => if (res.file_path == null) return error.MissingInputFile,
         .schema, .targets, .target_info => if (res.file_path != null) return error.UnexpectedArguments,
+        .archive, .link => if (res.files.items.len == 0) return error.MissingInputFile,
     }
     return res;
 }
@@ -293,6 +311,10 @@ fn writeHelp(writer: *std.Io.Writer) !void {
         \\      --sysroot=<path>                           Explicit SDK/sysroot for linking
         \\      --link-input=<path>                        Additional object/archive/C input for link
         \\      --json                                     Structured JSON output
+        \\  archive -o <lib.a> [--format=gnu|darwin|coff] [--json] <file>...
+        \\                                                 Write a static archive with a symbol index (no external tool)
+        \\  link -o <app> [--entry=<symbol>] [--json] <file.o|lib.a>...
+        \\                                                 Link a static x86-64 Linux executable without startup code (no external tool)
         \\  explain [--opt=O0|O1|O2|O3|Os|Oz] [--target=...] [--cpu=...] [--features=...] [--json] <file.hir>  Show optimizer metrics and pass remarks
         \\  schema [--op=<mnemonic>] [--json]              Inspect enabled HIR opcode schema
         \\  targets [--json]                               List configured targets and AOT support
@@ -767,7 +789,7 @@ fn handleBuild(
 
     const limits: hadron.limits.ResourceLimits = .{};
     const in_path = parsed.file_path.?;
-    const source = readInputFileBounded(allocator, io, in_path, limits.max_input_bytes) catch |err| {
+    var source = readInputFileBounded(allocator, io, in_path, limits.max_input_bytes) catch |err| {
         const exit_code: u8 = if (err == error.StreamTooLong) EXIT_RESOURCE_LIMIT else EXIT_CLI_IO;
         if (parsed.json) {
             try stdout.writeAll("{\"ok\":false,\"stage\":\"io\",\"error\":");
@@ -819,6 +841,9 @@ fn handleBuild(
         }
         return EXIT_INVALID_IR;
     };
+    // The module holds copies of all names; the text is as large as a tenth of the peak.
+    allocator.free(source);
+    source = &.{};
 
     {
         _ = hadron.opt.pipeline.runWithFeatures(allocator, &mod, tgt, tgt_feats, level, null) catch {
@@ -958,6 +983,78 @@ fn handleBuild(
     } else {
         try stdout.print("linked executable {s} (target={s})\n", .{ out_path, tgt.canonical_triple });
     }
+    try stdout.flush();
+    return EXIT_OK;
+}
+
+/// `archive` and `link`: reads the files and writes the output; neither starts another program.
+fn handleArchiveOrLink(gpa: std.mem.Allocator, io: std.Io, parsed: *const ParsedArgs, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !u8 {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const fail = struct {
+        fn f(p: *const ParsedArgs, out: *std.Io.Writer, err: *std.Io.Writer, name: []const u8, message: []const u8) !void {
+            if (p.json) {
+                try out.writeAll("{\"ok\":false,\"error\":");
+                try writeJsonString(out, name);
+                try out.writeAll(",\"message\":");
+                try writeJsonString(out, message);
+                try out.writeAll("}\n");
+                try out.flush();
+            } else {
+                try err.print("hadron: {s}\n", .{message});
+                try err.flush();
+            }
+        }
+    }.f;
+    const files = parsed.files.items;
+    const contents = try arena.alloc([]const u8, files.len);
+    for (files, contents) |path, *c| c.* = readInputFileBounded(arena, io, path, 1 << 30) catch |e| {
+        try fail(parsed, stdout, stderr, @errorName(e), try std.fmt.allocPrint(arena, "cannot read '{s}': {s}", .{ path, @errorName(e) }));
+        return EXIT_CLI_IO;
+    };
+    const out_path = parsed.output_path orelse if (parsed.cmd == .link) "a.out" else "out.a";
+    const bytes = if (parsed.cmd == .link) linked: {
+        const inputs = try arena.alloc(hadron.link.elf_static.Input, files.len);
+        for (inputs, files, contents) |*in, path, c| in.* = .{ .name = path, .bytes = c };
+        var diag: hadron.link.elf_static.Diagnostic = .{};
+        break :linked hadron.link.elf_static.link(arena, inputs, .{ .entry = parsed.entry }, &diag) catch |e| {
+            try fail(parsed, stdout, stderr, @errorName(e), if (diag.len > 0) diag.text() else @errorName(e));
+            return switch (e) {
+                error.Unsupported => EXIT_UNSUPPORTED,
+                error.TooLarge, error.RelocationOverflow => EXIT_RESOURCE_LIMIT,
+                else => EXIT_CLI_IO,
+            };
+        };
+    } else archived: {
+        const members = try arena.alloc(hadron.object.archive.Member, files.len);
+        for (members, files, contents) |*m, path, c| m.* = .{ .name = std.fs.path.basename(path), .data = c };
+        // The form follows the first object unless it is given.
+        const first = contents[0];
+        const kind = parsed.archive_kind orelse if (std.mem.startsWith(u8, first, "\xcf\xfa\xed\xfe"))
+            hadron.object.archive.Kind.darwin
+        else if (std.mem.startsWith(u8, first, "\x64\x86") or std.mem.startsWith(u8, first, "\x64\xaa"))
+            hadron.object.archive.Kind.coff
+        else
+            hadron.object.archive.Kind.gnu;
+        break :archived hadron.object.archive.write(arena, kind, members) catch |e| {
+            try fail(parsed, stdout, stderr, @errorName(e), try std.fmt.allocPrint(arena, "cannot write the archive: {s}", .{@errorName(e)}));
+            return if (e == error.TooLarge) EXIT_RESOURCE_LIMIT else EXIT_CLI_IO;
+        };
+    };
+    std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = out_path,
+        .data = bytes,
+        .flags = .{ .permissions = if (parsed.cmd == .link) .executable_file else .default_file },
+    }) catch |e| {
+        try fail(parsed, stdout, stderr, @errorName(e), try std.fmt.allocPrint(arena, "cannot write '{s}': {s}", .{ out_path, @errorName(e) }));
+        return EXIT_CLI_IO;
+    };
+    if (parsed.json) {
+        try stdout.writeAll("{\"ok\":true,\"output\":");
+        try writeJsonString(stdout, out_path);
+        try stdout.print(",\"bytes\":{d},\"invoked_external_tools\":[]}}\n", .{bytes.len});
+    } else try stdout.print("{s} {s} ({d} bytes)\n", .{ if (parsed.cmd == .link) "linked" else "archived", out_path, bytes.len });
     try stdout.flush();
     return EXIT_OK;
 }
@@ -1249,6 +1346,7 @@ pub fn main(init: std.process.Init) !u8 {
         .schema => try handleSchema(&parsed, stdout_writer, stderr_writer),
         .targets => try handleTargets(&parsed, stdout_writer),
         .target_info => try handleTargetInfo(&parsed, stdout_writer, stderr_writer),
+        .archive, .link => try handleArchiveOrLink(gpa, io, &parsed, stdout_writer, stderr_writer),
     };
 }
 
@@ -1271,6 +1369,18 @@ test "cli command and flag parsing" {
     try std.testing.expectEqualStrings("sum", p2.func_name);
     try std.testing.expectEqual(@as(?u64, 500), p2.max_steps);
     try std.testing.expectEqual(@as(usize, 1), p2.raw_args.items.len);
+
+    var p4 = try parseCliArgs(std.testing.allocator, &.{ "hadron", "link", "--entry=go", "-o", "app", "a.o", "lib.a" });
+    defer p4.deinit(std.testing.allocator);
+    try std.testing.expectEqual(Command.link, p4.cmd);
+    try std.testing.expectEqualStrings("go", p4.entry);
+    try std.testing.expectEqual(2, p4.files.items.len);
+    var p5 = try parseCliArgs(std.testing.allocator, &.{ "hadron", "archive", "--format=coff", "-o", "l.lib", "a.obj" });
+    defer p5.deinit(std.testing.allocator);
+    try std.testing.expectEqual(hadron.object.archive.Kind.coff, p5.archive_kind.?);
+    try std.testing.expectError(error.InvalidFlagValue, parseCliArgs(std.testing.allocator, &.{ "hadron", "archive", "--format=zip", "a.o" }));
+    try std.testing.expectError(error.MissingInputFile, parseCliArgs(std.testing.allocator, &.{ "hadron", "link", "-o", "app" }));
+    try std.testing.expectError(error.UnknownFlag, parseCliArgs(std.testing.allocator, &.{ "hadron", "build", "--entry=go", "a.hir" }));
 
     try std.testing.expectError(error.UnknownCommand, parseCliArgs(std.testing.allocator, &.{ "hadron", "--unknown" }));
     try std.testing.expectError(error.MissingInputFile, parseCliArgs(std.testing.allocator, &.{ "hadron", "verify" }));
