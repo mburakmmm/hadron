@@ -11,7 +11,8 @@
 //! instruction-fetch / decoded-icache line) at O0-O3 — on an i5-12450H this lifted the runtime-
 //! suite geomean at every speed level, while 16 and 32 bytes only reshuffled which kernels won.
 //! AArch64 keeps 4-byte functions and no loop padding: on Apple M4 none of 16/32/64 changed the
-//! geomean, they only moved individual kernels both ways. Os/Oz never pad.
+//! geomean, they only moved individual kernels both ways. Os/Oz never pad,
+//! between functions either (P5.3: 4 % of the text; clang does the same).
 //!
 //! P6.R16c, Apple M: a compare and the select behind it (`fcmp`+`fcsel`, 32-bit `cmp`+`csel`) execute
 //! as one operation, but not when the select starts a new 64-byte line. Measured on an M4 with the
@@ -33,6 +34,8 @@ pub const CodeAlign = struct {
     /// P6.S2: x86-64 branches take the 8-bit form where the target is near. At the speed levels this
     /// changes no geomean and moves single kernels up to 14 % both ways, so only Os/Oz do it.
     short_branches: bool = false,
+    /// P5.3, Oz on x86-64: small constants go through the stack.
+    min_size: bool = false,
     /// Line that a compare and its select in a loop must not straddle; 0 leaves them alone.
     pair_line: u32 = 0,
 
@@ -61,8 +64,8 @@ pub fn forTarget(target: target_mod.Target, opt_level: u8) CodeAlign {
         .x86_64 => if (speed)
             .{ .function_align = 64, .loop_align = 64, .loop_max_pad = 63 }
         else
-            .{ .function_align = 16, .short_branches = true },
-        .aarch64 => .{ .function_align = 4 },
+            .{ .function_align = 1, .short_branches = true, .min_size = opt_level == 5 },
+        .aarch64 => .{ .function_align = 4, .min_size = opt_level == 5 },
     };
 }
 
@@ -139,7 +142,7 @@ test "code_align: policy per level, padding budget and layout loop headers" {
         try std.testing.expectEqual(@as(u32, 0), forTarget(T.aarch64_macos, lvl).loopPadding(4));
     }
     for ([_]u8{ 4, 5 }) |lvl| {
-        try std.testing.expectEqual(@as(u32, 16), forTarget(T.x86_64_linux, lvl).function_align);
+        try std.testing.expectEqual(@as(u32, 1), forTarget(T.x86_64_linux, lvl).function_align);
         try std.testing.expectEqual(@as(u32, 0), forTarget(T.x86_64_linux, lvl).loopPadding(33));
     }
     try std.testing.expectEqual(@as(u32, 4), forTarget(T.aarch64_linux, 2).function_align);

@@ -1168,7 +1168,7 @@ pub fn allocateWithRegs(
                     intervals[dst_idx].fixed_hint = ops[1].kind.reg.preg;
                 }
             }
-            for (ops) |op| {
+            for (ops, 0..) |op, op_idx| {
                 if (op.kind != .reg or op.kind.reg != .vreg) continue;
                 const v_idx = op.kind.reg.vreg.toIndex().?;
                 intervals[v_idx].use_count +|= 1;
@@ -1185,7 +1185,7 @@ pub fn allocateWithRegs(
                 } else {
                     intervals[v_idx].addRange(pt, pt);
                 }
-                if (op.role == .tied_def_use) {
+                if (op.role == .tied_def_use or (op_idx != 0 and op_idx == m_inst.late_src)) {
                     intervals[v_idx].addRange(pos + 1, pos + 1);
                 }
                 // An early-clobber result is written during the instruction and still holds the
@@ -1256,19 +1256,21 @@ pub fn allocateWithRegs(
                     try seg_buf.append(allocator, .{ v, d, @max(d, e) });
                     pend[v] = none;
                 }
-                for (ops) |op| {
+                const late = mfunc.insts.items[insts[k].toIndex().?].late_src;
+                for (ops, 0..) |op, op_idx| {
                     if (op.kind != .reg or op.kind.reg != .vreg) continue;
                     const v: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
                     if ((global_words[v >> 6] & (@as(u64, 1) << @intCast(v & 63))) == 0) continue;
+                    const is_late = op_idx != 0 and op_idx == late;
                     const pt: u32 = switch (op.role) {
-                        .use => pos,
+                        .use => if (is_late) pos + 1 else pos,
                         .tied_def_use => pos + 1,
                         else => continue,
                     };
                     if (pend[v] == none) {
                         pend[v] = pt;
                         try open.append(allocator, v);
-                    } else if (op.role == .tied_def_use) {
+                    } else if (op.role == .tied_def_use or is_late) {
                         pend[v] = @max(pend[v], pt);
                     }
                 }
@@ -1951,7 +1953,7 @@ pub fn allocateWithRegs(
                                 },
                                 .remat => unreachable,
                                 .stack => |slot| {
-                                    const scratch = if (op.role == .def) blk: {
+                                    const scratch = if (op.role == .def and inst.late_src == 0) blk: {
                                         if (bankOf(rc) == .gpr) {
                                             if (normal_def_gpr_idx >= ri.gprScratch().len) return error.ScratchExhausted;
                                             const r = ri.gpr_scratch[normal_def_gpr_idx];
@@ -2984,4 +2986,40 @@ test "P6.R14 regalloc: two spilled results of one instruction get two scratch re
             }
         }
     }
+}
+
+test "P5.3 regalloc: a late source keeps its register while the result is written, the other source gives its own up" {
+    const alloc = std.testing.allocator;
+    const reg = struct {
+        fn op(v: mir.VReg, role: mir.OperandRole) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = role, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    }.op;
+    // The values left over are few or so many that results and sources are spilled.
+    for ([_]usize{ 2, 40 }) |n| for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| {
+        for ([_]AllocStrategy{ .linear_scan, .priority_backtracking }) |strategy| {
+            var mf = mir.MFunction.init(alloc, .invalid);
+            defer mf.deinit();
+            const b = try mf.createBlock();
+            var vals: [41]mir.VReg = undefined;
+            for (vals[0 .. n + 1]) |*v| {
+                v.* = try mf.newVReg(.gpr64);
+                _ = try mf.appendInst(b, .{ .op = .target_op, .target_opcode = 1 }, &.{reg(v.*, .def)});
+            }
+            for (0..n) |i| {
+                const d = try mf.newVReg(.gpr64);
+                _ = try mf.appendInst(b, .{ .op = .target_op, .target_opcode = 2, .tie_src = 1, .late_src = 2 }, &.{ reg(d, .def), reg(vals[i], .use), reg(vals[i + 1], .use) });
+                vals[i] = d;
+            }
+            for (vals[0..n]) |v| _ = try mf.appendInst(b, .{ .op = .target_op, .target_opcode = 3 }, &.{reg(v, .use)});
+            _ = try mf.appendInst(b, .{ .op = .ret, .is_terminator = true }, &.{});
+            _ = try allocateWithStrategy(alloc, t, &mf, strategy);
+            for (mf.blocks.items[0].insts.items) |iid| {
+                const inst = mf.insts.items[iid.toIndex().?];
+                if (inst.op != .target_op or inst.target_opcode != 2) continue;
+                const ops = mf.instOperands(iid);
+                try std.testing.expect(!abi.PReg.eql(ops[0].kind.reg.preg, ops[2].kind.reg.preg));
+            }
+        }
+    };
 }

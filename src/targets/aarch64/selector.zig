@@ -269,6 +269,8 @@ pub const AArch64Op = enum(u16) {
     vfmax64,
     vdup_gpr,
     vdup_fp,
+    /// `[def, word]`: a constant one instruction can make (`encoder.vecImm`), without its register.
+    vec_imm,
     vins_gpr,
     vins_fp,
     vins_dyn_gpr,
@@ -2227,6 +2229,31 @@ pub fn selectFunction(
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const is64 = is64BitClass(rc);
                     const is_trap = (hir_op == .add_trap_s or hir_op == .add_trap_u or hir_op == .sub_trap_s or hir_op == .sub_trap_u or hir_op == .mul_trap_s or hir_op == .mul_trap_u);
+                    // `adds`/`subs rd, rn, #imm`. A signed `x + -k` overflows exactly when `x - k` does.
+                    if (is_trap and bits >= 32 and hir_op != .mul_trap_s and hir_op != .mul_trap_u) imm_blk: {
+                        const signed = hir_op == .add_trap_s or hir_op == .sub_trap_s;
+                        var add = hir_op == .add_trap_s or hir_op == .add_trap_u;
+                        var x_op = ops[0];
+                        var c = intConstOf(func, ops[1]);
+                        if (c == null and add) {
+                            c = intConstOf(func, ops[0]);
+                            x_op = ops[1];
+                        }
+                        if (x_op != .value) break :imm_blk;
+                        const si = signedArithImm(signedAt(c orelse break :imm_blk, bits)) orelse break :imm_blk;
+                        if (si.negate and !signed) break :imm_blk;
+                        add = add != si.negate;
+                        const aop: AArch64Op = if (signed)
+                            (if (add) (if (is64) .add_trap_s64 else .add_trap_s32) else if (is64) .sub_trap_s64 else .sub_trap_s32)
+                        else
+                            (if (add) (if (is64) .add_trap_u64 else .add_trap_u32) else if (is64) .sub_trap_u64 else .sub_trap_u32);
+                        var mi = targetInst(aop, true);
+                        mi.clobbers_flags = true;
+                        _ = try mfunc.appendInst(cur_mblk, mi, &.{
+                            vregDef(dst, rc), vregUse(val_to_vreg[x_op.value.toIndex().?], rc), immOp(si.imm.imm12), immOp(bits), immOp(@intFromBool(si.imm.shift12)),
+                        });
+                        continue;
+                    }
                     const lhs = try materializeOperand(&mfunc, cur_mblk, ops[0], res_ty, val_to_vreg, &mod.types);
                     const rhs = try materializeOperand(&mfunc, cur_mblk, ops[1], res_ty, val_to_vreg, &mod.types);
                     const aop: AArch64Op = switch (hir_op) {
@@ -2262,7 +2289,8 @@ pub fn selectFunction(
                         .{ .kind = .{ .reg = .{ .vreg = t1 } }, .role = ec, .constraint = any64 },
                     };
                     if (is_trap) {
-                        _ = try mfunc.appendInst(cur_mblk, mi, &base_ops);
+                        const add_sub = hir_op != .mul_trap_s and hir_op != .mul_trap_u;
+                        _ = try mfunc.appendInst(cur_mblk, mi, base_ops[0..@as(usize, if (bits < 32) 6 else if (add_sub) 4 else 5)]);
                     } else {
                         const t2 = try mfunc.newVReg(.gpr64);
                         _ = try mfunc.appendInst(cur_mblk, mi, &(base_ops ++ [_]mir.MOperand{.{ .kind = .{ .reg = .{ .vreg = t2 } }, .role = ec, .constraint = any64 }}));

@@ -1046,6 +1046,15 @@ pub fn cbnz(w: Width, rt: abi.PReg, byte_offset: i32) EncodeError!u32 {
     return (@as(u32, @backingInt(w)) << 31) | (0b0110101 << 24) | (@as(u32, imm19) << 5) | try gprEnc(rt, false, true);
 }
 
+/// `tbz`/`tbnz rt, #bit, offset`: branch on one bit, 32 KiB either way.
+pub fn tbz(nonzero: bool, rt: abi.PReg, bit: u6, byte_offset: i32) EncodeError!u32 {
+    if (@rem(byte_offset, 4) != 0) return error.UnalignedOffset;
+    const word_off = @divExact(byte_offset, 4);
+    if (word_off < -(1 << 13) or word_off >= (1 << 13)) return error.BranchOutOfRange;
+    const imm14: u14 = @bitCast(@as(i14, @intCast(word_off)));
+    return (@as(u32, bit >> 5) << 31) | (0b011011 << 25) | (@as(u32, @intFromBool(nonzero)) << 24) | (@as(u32, bit & 31) << 19) | (@as(u32, imm14) << 5) | try gprEnc(rt, false, true);
+}
+
 /// `adr rd, #offset`.
 pub fn adr(rd: abi.PReg, offset: i32) EncodeError!u32 {
     const o = std.math.cast(i21, offset) orelse return error.BranchOutOfRange;
@@ -1384,6 +1393,33 @@ pub fn moviSign32(rd: abi.PReg) EncodeError!u32 {
     return 0x4f04_6400 | @as(u32, try fpEnc(rd));
 }
 
+/// `movi`, `mvni` or `fmov` filling every 64-bit half of a vector with `bits`, without the number of
+/// the register (bits 0 to 4); null when none of them can.
+pub fn vecImm(bits: u64) ?u32 {
+    const field = struct {
+        fn f(v: u8) u32 {
+            return @as(u32, v >> 5) << 16 | @as(u32, v & 31) << 5;
+        }
+    }.f;
+    if (encodeFpImm8(.d64, bits)) |i| return 0x6f00_f400 | field(i);
+    const w: u32 = @truncate(bits);
+    if (bits >> 32 != w) return null;
+    const low: u8 = @truncate(w);
+    if (w == @as(u32, low) * 0x0101_0101) return 0x4f00_e400 | field(low);
+    for (0..4) |k| {
+        const sh: u5 = @intCast(8 * k);
+        const in_place = @as(u32, 0xff) << sh;
+        if (w & ~in_place == 0) return 0x4f00_0400 | @as(u32, @intCast(k)) << 13 | field(@truncate(w >> sh));
+        if (~w & ~in_place == 0) return 0x6f00_0400 | @as(u32, @intCast(k)) << 13 | field(@truncate(~w >> sh));
+    }
+    const h: u16 = @truncate(w);
+    if (w >> 16 == h) {
+        if (h >> 8 == 0) return 0x4f00_8400 | field(@truncate(h));
+        if (h & 0xff == 0) return 0x4f00_a400 | field(@truncate(h >> 8));
+    }
+    return if (encodeFpImm8(.s32, w)) |i| 0x4f00_f400 | field(i) else null;
+}
+
 /// `movi Vd.2d, #0`.
 pub fn moviZero(rd: abi.PReg) EncodeError!u32 {
     return 0x6f00_e400 | @as(u32, try fpEnc(rd));
@@ -1398,6 +1434,13 @@ pub fn umovGprFromVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, lane: u8) EncodeE
 pub fn addvVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
     if (sz == .d2) return error.InvalidRegister;
     return 0x4e31_b800 | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// `sminv`/`uminv`/`smaxv`/`umaxv`: the smallest or largest lane, into the scalar register `rd`.
+pub fn minMaxAcross(sz: VecSize, signed: bool, max: bool, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    if (sz == .d2) return error.InvalidRegister;
+    const base: u32 = (if (signed) @as(u32, 0x4e30_a800) else 0x6e30_a800) | (if (max) 0 else @as(u32, 1) << 16);
+    return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
 
 /// CNT Vd.8B, Vn.8B (M05P/A64Q2).
@@ -1626,11 +1669,38 @@ pub const Reloc = struct {
     symbol_name: []const u8,
 };
 
+/// `smull`/`umull xd, wn, wm`.
+pub fn mulLong(signed: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    const base: u32 = if (signed) 0x9b20_7c00 else 0x9ba0_7c00;
+    return base | (@as(u32, try gprEnc(rm, false, true)) << 16) | (@as(u32, try gprEnc(rn, false, true)) << 5) | try gprEnc(rd, false, true);
+}
+
+/// `cmp xn, wm, sxtw`.
+pub fn cmpSxtw(rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return 0xeb20_c01f | (@as(u32, try gprEnc(rm, false, true)) << 16) | (@as(u32, try gprEnc(rn, false, false)) << 5);
+}
+
+/// `cmp xn, xm, <shift> #amount`.
+pub fn cmpShifted(rn: abi.PReg, rm: abi.PReg, shift: AluShiftKind, amount: u6) EncodeError!u32 {
+    return encodeAddSubRegShifted(.x64, 1, 1, abi.PReg.xzr, rn, rm, shift, amount);
+}
+
+/// `ldr rt, <pc + offset>` of 4 or 8 bytes, general-purpose or floating-point register.
+pub fn ldrLiteral(rt: abi.PReg, wide: bool, offset: i32) EncodeError!u32 {
+    if (@mod(offset, 4) != 0 or offset < -(1 << 20) or offset >= 1 << 20) return error.BranchOutOfRange;
+    const base: u32 = if (rt.bank == .fp) (if (wide) 0x5c00_0000 else 0x1c00_0000) else (if (wide) 0x5800_0000 else 0x1800_0000);
+    const imm19: u19 = @truncate(@as(u32, @bitCast(@divExact(offset, 4))));
+    return base | @as(u32, imm19) << 5 | rt.index;
+}
+
 pub const BranchFixupKind = enum {
     b26,
     bcond19,
     cbz19,
     cbnz19,
+    /// One bit of `reg`, number `bit`, is 0 or is 1.
+    tbz14,
+    tbnz14,
 };
 
 pub const BranchFixup = struct {
@@ -1640,6 +1710,7 @@ pub const BranchFixup = struct {
     cond: Cond = .eq,
     width: Width = .x64,
     reg: abi.PReg = abi.PReg.gpr(0),
+    bit: u6 = 0,
 };
 
 /// Deterministic AArch64 instruction byte buffer with checked branch patching and symbolic relocations.
@@ -1650,6 +1721,13 @@ pub const CodeBuffer = struct {
     branch_fixups: std.ArrayList(BranchFixup) = .empty,
     /// `MFunction.third_scratch_lent`: x15 may hold a live value and is no temporary.
     x15_lent: bool = false,
+    /// Failed checks branch to one `brk` behind the function instead of around one of their own (`emit.trapIf`).
+    shared_trap: bool = false,
+    traps: std.ArrayList(BranchFixup) = .empty,
+    /// P5.3, Oz: long constants are read from behind the function (`loadLiteral`).
+    use_pool: bool = false,
+    pool: std.ArrayList(u8) = .empty,
+    pool_loads: std.ArrayList(struct { at: u32, entry: u32 }) = .empty,
 
     pub fn init(allocator: std.mem.Allocator) CodeBuffer {
         return .{ .allocator = allocator };
@@ -1659,6 +1737,35 @@ pub const CodeBuffer = struct {
         self.bytes.deinit(self.allocator);
         self.relocs.deinit(self.allocator);
         self.branch_fixups.deinit(self.allocator);
+        self.pool.deinit(self.allocator);
+        self.pool_loads.deinit(self.allocator);
+        self.traps.deinit(self.allocator);
+    }
+
+    /// Loads `rt` with the constant `val`, of 4 or 8 bytes, from the pool; equal constants share one.
+    pub fn loadLiteral(self: *CodeBuffer, rt: abi.PReg, val: u64, bytes: u32) !void {
+        var buf: [8]u8 = undefined;
+        std.mem.writeInt(u64, &buf, val, .little);
+        var entry: u32 = 0;
+        while (entry + bytes <= self.pool.items.len) : (entry += 4) {
+            if (std.mem.eql(u8, self.pool.items[entry..][0..bytes], buf[0..bytes])) break;
+        } else {
+            entry = @intCast(self.pool.items.len);
+            try self.pool.appendSlice(self.allocator, buf[0..bytes]);
+        }
+        const at = try self.emit(try ldrLiteral(rt, bytes == 8, 0));
+        try self.pool_loads.append(self.allocator, .{ .at = at, .entry = entry });
+    }
+
+    /// Appends the constants to the function and completes their loads.
+    pub fn placePool(self: *CodeBuffer) !void {
+        const start = self.currentOffset();
+        try self.bytes.appendSlice(self.allocator, self.pool.items);
+        for (self.pool_loads.items) |l| {
+            const word = std.mem.readInt(u32, self.bytes.items[l.at..][0..4], .little);
+            const d = try ldrLiteral(abi.PReg.gpr(0), false, @intCast(start + l.entry - l.at));
+            std.mem.writeInt(u32, self.bytes.items[l.at..][0..4], word | (d & 0x00ff_ffe0), .little);
+        }
     }
 
     pub fn currentOffset(self: *const CodeBuffer) u32 {
@@ -1691,6 +1798,7 @@ pub const CodeBuffer = struct {
             .bcond19 => try bCond(fixup.cond, delta),
             .cbz19 => try cbz(fixup.width, fixup.reg, delta),
             .cbnz19 => try cbnz(fixup.width, fixup.reg, delta),
+            .tbz14, .tbnz14 => try tbz(fixup.kind == .tbnz14, fixup.reg, fixup.bit, delta),
         };
         std.mem.writeInt(u32, self.bytes.items[fixup.offset..][0..4], word, .little);
     }
@@ -1711,6 +1819,28 @@ test "aarch64 instruction encoding goldens verified against clang/objdump" {
 
     try std.testing.expectEqual(@as(u32, 0xd2824680), try movz(.x64, x0, 0x1234, 0));
     try std.testing.expectEqual(@as(u32, 0x100000a1), try adr(x1, 20));
+    try std.testing.expectEqual(@as(u32, 0x580000a1), try ldrLiteral(x1, true, 20));
+    try std.testing.expectEqual(@as(u32, 0x18fffff3), try ldrLiteral(abi.PReg.gpr(19), false, -4));
+    try std.testing.expectEqual(@as(u32, 0x5c000043), try ldrLiteral(d3, true, 8));
+    try std.testing.expectEqual(@as(u32, 0x1c7fffe2), try ldrLiteral(d2, false, (1 << 20) - 4));
+    try std.testing.expectError(error.BranchOutOfRange, ldrLiteral(x1, true, 1 << 20));
+    for ([_]struct { u64, u32 }{
+        .{ 0x0000_00ab_0000_00ab, 0x4f05_0561 }, .{ 0xab00_0000_ab00_0000, 0x4f05_6561 },
+        .{ 0xffff_54ff_ffff_54ff, 0x6f05_2561 }, .{ 0xab00_ab00_ab00_ab00, 0x4f05_a561 },
+        .{ 0xabab_abab_abab_abab, 0x4f05_e561 }, .{ 0x3f80_0000_3f80_0000, 0x4f03_f601 },
+        .{ 0x3ff0_0000_0000_0000, 0x6f03_f601 },
+    }) |c| try std.testing.expectEqual(c[1], vecImm(c[0]).? | 1);
+    try std.testing.expectEqual(null, vecImm(0x0000_00ab_0000_00ac));
+    try std.testing.expectEqual(null, vecImm(0x0000_1234_0000_1234));
+    try std.testing.expectEqual(@as(u32, 0x4eb0a841), try minMaxAcross(.s4, true, true, abi.PReg.fp(1), d2));
+    try std.testing.expectEqual(@as(u32, 0x6e70a841), try minMaxAcross(.h8, false, true, abi.PReg.fp(1), d2));
+    try std.testing.expectEqual(@as(u32, 0x4e31a841), try minMaxAcross(.b16, true, false, abi.PReg.fp(1), d2));
+    try std.testing.expectEqual(@as(u32, 0x6eb1a841), try minMaxAcross(.s4, false, false, abi.PReg.fp(1), d2));
+    try std.testing.expectEqual(@as(u32, 0x9b237c41), try mulLong(true, x1, x2, x3));
+    try std.testing.expectEqual(@as(u32, 0x9ba37c41), try mulLong(false, x1, x2, x3));
+    try std.testing.expectEqual(@as(u32, 0xeb23c05f), try cmpSxtw(x2, x3));
+    try std.testing.expectEqual(@as(u32, 0xeb83fc5f), try cmpShifted(x2, x3, .asr, 63));
+    try std.testing.expectEqual(@as(u32, 0xeb4383ff), try cmpShifted(abi.PReg.xzr, x3, .lsr, 32));
     try std.testing.expectEqual(@as(u32, 0x70fffff2), try adr(abi.PReg.gpr(18), -1));
     try std.testing.expectEqual(@as(u32, 0xb8a37841), try ldrswIndexed(x1, x2, x3));
     try std.testing.expectEqual(@as(u32, 0xd61f0040), try br(x2));
@@ -1799,6 +1929,9 @@ test "aarch64 instruction encoding goldens verified against clang/objdump" {
     try std.testing.expectEqual(@as(u32, 0x54000100), try bCond(.eq, 0x20));
     try std.testing.expectEqual(@as(u32, 0xb40000e0), try cbz(.x64, x0, 0x1c));
     try std.testing.expectEqual(@as(u32, 0x350000c1), try cbnz(.w32, x1, 0x18));
+    try std.testing.expectEqual(@as(u32, 0xb6f80040), try tbz(false, x0, 63, 8));
+    try std.testing.expectEqual(@as(u32, 0x37ffffe1), try tbz(true, x1, 31, -4));
+    try std.testing.expectError(error.BranchOutOfRange, tbz(true, x1, 31, 1 << 15));
     try std.testing.expectEqual(@as(u32, 0xd61f0200), try br(abi.PReg.ip0));
     try std.testing.expectEqual(@as(u32, 0xd63f0100), try blr(abi.PReg.gpr(8)));
     try std.testing.expectEqual(@as(u32, 0xd65f03c0), try ret(abi.PReg.lr_reg));

@@ -172,8 +172,23 @@ fn emitShuffle(cb: *encoder.CodeBuffer, ops: []const mir.MOperand, sz_in: encode
     return true;
 }
 
+/// Instructions `emitImm64` takes for `val`.
+fn immLength(w: encoder.Width, val: u64) usize {
+    const n: usize = if (w == .w32) 2 else 4;
+    var zeros: usize = 0;
+    var ones: usize = 0;
+    for (0..n) |i| {
+        const chunk: u16 = @truncate(val >> @intCast(i * 16));
+        zeros += @intFromBool(chunk == 0);
+        ones += @intFromBool(chunk == 0xffff);
+    }
+    const k = @max(1, n - @max(zeros, ones));
+    return if (k > 1 and encoder.encodeLogicalImm(w, val) != null) 1 else k;
+}
+
 fn emitImm64(cb: *encoder.CodeBuffer, w: encoder.Width, rd: abi.PReg, raw_val: u64) !void {
     const val: u64 = if (w == .w32) raw_val & 0xffff_ffff else raw_val;
+    if (cb.use_pool and w == .x64 and immLength(w, val) == 4) return cb.loadLiteral(rd, val, 8);
     if (val == 0) {
         _ = try cb.emit(try encoder.movz(w, rd, 0, 0));
         return;
@@ -528,6 +543,15 @@ fn zeroTest(aop: selector.AArch64Op, ops: []const mir.MOperand) ?struct { eq: bo
     return .{ .eq = cond == .eq, .width = if (aop == .cmp_set_imm64) .x64 else .w32, .reg = ops[0].kind.reg.preg };
 }
 
+/// P5.3: `x < 0` / `x >= 0` is one bit of `x`.
+fn signTest(aop: selector.AArch64Op, ops: []const mir.MOperand) ?encoder.BranchFixup {
+    if (aop != .cmp_set_imm32 and aop != .cmp_set_imm64) return null;
+    if (ops[1].kind.imm_u64 != 0) return null;
+    const cond: encoder.Cond = @fromBackingInt(@intCast(@as(u4, @intCast(ops[4].kind.imm_u64))));
+    if (cond != .lt and cond != .ge) return null;
+    return .{ .offset = 0, .kind = if (cond == .lt) .tbnz14 else .tbz14, .reg = ops[0].kind.reg.preg, .bit = if (aop == .cmp_set_imm64) 63 else 31, .target_block = 0 };
+}
+
 /// M05P/P3.1 two-way branch: `cond_fix` (kind/cond/width/reg; offset and target filled here) to
 /// `then_blk`, otherwise `else_blk`. When `then_blk` is the next block the condition is inverted
 /// and the else edge is taken instead, so only one branch is emitted; `b` is added only when the
@@ -545,6 +569,8 @@ fn emitTwoWay(cb: *encoder.CodeBuffer, allocator: std.mem.Allocator, cond_fix: e
         fix.kind = switch (fix.kind) {
             .cbz19 => .cbnz19,
             .cbnz19 => .cbz19,
+            .tbz14 => .tbnz14,
+            .tbnz14 => .tbz14,
             .bcond19 => .bcond19,
             .b26 => unreachable,
         };
@@ -557,6 +583,7 @@ fn emitTwoWay(cb: *encoder.CodeBuffer, allocator: std.mem.Allocator, cond_fix: e
         .bcond19 => try encoder.bCond(fix.cond, 0),
         .cbz19 => try encoder.cbz(fix.width, fix.reg, 0),
         .cbnz19 => try encoder.cbnz(fix.width, fix.reg, 0),
+        .tbz14, .tbnz14 => try encoder.tbz(fix.kind == .tbnz14, fix.reg, fix.bit, 0),
         .b26 => unreachable,
     });
     try cb.branch_fixups.append(allocator, fix);
@@ -641,130 +668,102 @@ fn signExtendSubword(cb: *encoder.CodeBuffer, w: encoder.Width, rd: abi.PReg, rn
 
 const CheckedKind = enum { add_s, add_u, sub_s, sub_u, mul_s, mul_u };
 
-/// Emits checked arithmetic producing `(val, ovf)` where `val` and `ovf` are guaranteed distinct
-/// (enforced by regalloc) and `lhs`/`rhs` are not clobbered before being read. `t_int` is an
-/// instruction temp the selector requested from the register allocator (an early-clobber def),
-/// distinct from every operand, so no spilled operand can exhaust the scratch pool.
-fn emitCheckedArith(
+/// Emits `dst = lhs op rhs` and returns the condition that holds when the result does not fit.
+/// `rhs` is a register or, for additions and subtractions of 32 and 64 bits, `[imm12, shift12]`.
+/// `temps` are two instruction temps the selector requested from the register allocator
+/// (early-clobber defs, distinct from every operand); additions and subtractions of 32 and 64 bits
+/// use none and multiplications of these widths the first. `dst` may be `lhs` or `rhs`.
+fn emitOverflowing(
     cb: *encoder.CodeBuffer,
     kind: CheckedKind,
     bits: u8,
-    dst_val: abi.PReg,
-    dst_ovf: abi.PReg,
+    dst: abi.PReg,
     lhs: abi.PReg,
-    rhs: abi.PReg,
-    t_int: abi.PReg,
-) !void {
+    rhs: union(enum) { reg: abi.PReg, imm: struct { v: u32, sh: bool } },
+    temps: [2]?abi.PReg,
+) !encoder.Cond {
+    const w: encoder.Width = if (bits == 64) .x64 else .w32;
+    if (bits >= 32) switch (kind) {
+        .add_s, .add_u => {
+            _ = try cb.emit(switch (rhs) {
+                .reg => |r| try encoder.addsReg(w, dst, lhs, r),
+                .imm => |i| try encoder.addsImm(w, dst, lhs, i.v, i.sh),
+            });
+            return if (kind == .add_s) .vs else .cs;
+        },
+        .sub_s, .sub_u => {
+            _ = try cb.emit(switch (rhs) {
+                .reg => |r| try encoder.subsReg(w, dst, lhs, r),
+                .imm => |i| try encoder.subsImm(w, dst, lhs, i.v, i.sh),
+            });
+            return if (kind == .sub_s) .vs else .cc;
+        },
+        .mul_s, .mul_u => {},
+    };
+    const r = rhs.reg;
+    const t = temps[0] orelse return error.InvalidOperand;
     if (bits == 64) {
-        switch (kind) {
-            .add_s => {
-                _ = try cb.emit(try encoder.addsReg(.x64, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .vs));
-            },
-            .add_u => {
-                _ = try cb.emit(try encoder.addsReg(.x64, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .cs));
-            },
-            .sub_s => {
-                _ = try cb.emit(try encoder.subsReg(.x64, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .vs));
-            },
-            .sub_u => {
-                _ = try cb.emit(try encoder.subsReg(.x64, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .cc));
-            },
-            .mul_s => {
-                const t_hi = t_int;
-                _ = try cb.emit(try encoder.smulh(t_hi, lhs, rhs));
-                _ = try cb.emit(try encoder.mul(.x64, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.movz(.x64, dst_ovf, 63, 0));
-                _ = try cb.emit(try encoder.asrv(.x64, dst_ovf, dst_val, dst_ovf));
-                _ = try cb.emit(try encoder.cmpReg(.x64, t_hi, dst_ovf));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .ne));
-            },
-            .mul_u => {
-                const t_hi = t_int;
-                _ = try cb.emit(try encoder.umulh(t_hi, lhs, rhs));
-                _ = try cb.emit(try encoder.mul(.x64, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.cmpImm(.x64, t_hi, 0));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .ne));
-            },
-        }
-        return;
+        _ = try cb.emit(if (kind == .mul_s) try encoder.smulh(t, lhs, r) else try encoder.umulh(t, lhs, r));
+        _ = try cb.emit(try encoder.mul(.x64, dst, lhs, r));
+        _ = try cb.emit(if (kind == .mul_s) try encoder.cmpShifted(t, dst, .asr, 63) else try encoder.cmpImm(.x64, t, 0));
+        return .ne;
     }
-
     if (bits == 32) {
-        switch (kind) {
-            .add_s => {
-                _ = try cb.emit(try encoder.addsReg(.w32, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .vs));
-            },
-            .add_u => {
-                _ = try cb.emit(try encoder.addsReg(.w32, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .cs));
-            },
-            .sub_s => {
-                _ = try cb.emit(try encoder.subsReg(.w32, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .vs));
-            },
-            .sub_u => {
-                _ = try cb.emit(try encoder.subsReg(.w32, dst_val, lhs, rhs));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .cc));
-            },
-            .mul_s => {
-                const t0 = t_int;
-                _ = try cb.emit(try encoder.sxtw(t0, lhs));
-                _ = try cb.emit(try encoder.sxtw(dst_ovf, rhs));
-                _ = try cb.emit(try encoder.mul(.x64, t0, t0, dst_ovf));
-                _ = try cb.emit(try encoder.sxtw(dst_ovf, t0));
-                _ = try cb.emit(try encoder.cmpReg(.x64, t0, dst_ovf));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .ne));
-                _ = try cb.emit(try encoder.movReg(.w32, dst_val, t0));
-            },
-            .mul_u => {
-                const t0 = t_int;
-                _ = try cb.emit(try encoder.movReg(.w32, t0, lhs));
-                _ = try cb.emit(try encoder.movReg(.w32, dst_ovf, rhs));
-                _ = try cb.emit(try encoder.mul(.x64, t0, t0, dst_ovf));
-                _ = try cb.emit(try encoder.movReg(.w32, dst_val, t0));
-                _ = try cb.emit(try encoder.movz(.x64, dst_ovf, 32, 0));
-                _ = try cb.emit(try encoder.lsrv(.x64, t0, t0, dst_ovf));
-                _ = try cb.emit(try encoder.cmpImm(.x64, t0, 0));
-                _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .ne));
-            },
-        }
-        return;
+        _ = try cb.emit(try encoder.mulLong(kind == .mul_s, t, lhs, r));
+        _ = try cb.emit(if (kind == .mul_s) try encoder.cmpSxtw(t, t) else try encoder.cmpShifted(abi.PReg.xzr, t, .lsr, 32));
+        _ = try cb.emit(try encoder.movReg(.w32, dst, t));
+        return .ne;
     }
 
     // Sub-word (bits == 8 or 16): lhs/rhs are canonically zero-extended in [bits..31].
-    const t0 = t_int;
+    const t2 = temps[1] orelse return error.InvalidOperand;
     const is_signed = (kind == .add_s or kind == .sub_s or kind == .mul_s);
     if (is_signed) {
-        try signExtendSubword(cb, .x64, t0, lhs, bits);
-        try signExtendSubword(cb, .x64, dst_ovf, rhs, bits);
-        switch (kind) {
-            .add_s => _ = try cb.emit(try encoder.addReg(.x64, t0, t0, dst_ovf)),
-            .sub_s => _ = try cb.emit(try encoder.subReg(.x64, t0, t0, dst_ovf)),
-            .mul_s => _ = try cb.emit(try encoder.mul(.x64, t0, t0, dst_ovf)),
-            else => unreachable,
-        }
-        try signExtendSubword(cb, .x64, dst_ovf, t0, bits);
-        _ = try cb.emit(try encoder.cmpReg(.x64, t0, dst_ovf));
-        _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .ne));
-        try maskSubword(cb, dst_val, t0, bits);
+        try signExtendSubword(cb, .x64, t, lhs, bits);
+        try signExtendSubword(cb, .x64, t2, r, bits);
     } else {
-        _ = try cb.emit(try encoder.movReg(.w32, t0, lhs));
-        _ = try cb.emit(try encoder.movReg(.w32, dst_ovf, rhs));
-        switch (kind) {
-            .add_u => _ = try cb.emit(try encoder.addReg(.x64, t0, t0, dst_ovf)),
-            .sub_u => _ = try cb.emit(try encoder.subReg(.x64, t0, t0, dst_ovf)),
-            .mul_u => _ = try cb.emit(try encoder.mul(.x64, t0, t0, dst_ovf)),
-            else => unreachable,
-        }
-        try maskSubword(cb, dst_val, t0, bits);
-        _ = try cb.emit(try encoder.cmpReg(.x64, t0, dst_val));
-        _ = try cb.emit(try encoder.cset(.w32, dst_ovf, .ne));
+        _ = try cb.emit(try encoder.movReg(.w32, t, lhs));
+        _ = try cb.emit(try encoder.movReg(.w32, t2, r));
     }
+    _ = try cb.emit(switch (kind) {
+        .add_s, .add_u => try encoder.addReg(.x64, t, t, t2),
+        .sub_s, .sub_u => try encoder.subReg(.x64, t, t, t2),
+        .mul_s, .mul_u => try encoder.mul(.x64, t, t, t2),
+    });
+    if (is_signed) {
+        try signExtendSubword(cb, .x64, t2, t, bits);
+        _ = try cb.emit(try encoder.cmpReg(.x64, t, t2));
+        try maskSubword(cb, dst, t, bits);
+    } else {
+        try maskSubword(cb, dst, t, bits);
+        _ = try cb.emit(try encoder.cmpReg(.x64, t, dst));
+    }
+    return .ne;
+}
+
+const TrapTest = union(enum) {
+    cond: encoder.Cond,
+    zero: struct { encoder.Width, abi.PReg },
+};
+
+/// Traps when the test holds. The code that goes on follows directly: the check costs it one branch
+/// that is not taken.
+fn trapIf(cb: *encoder.CodeBuffer, when: TrapTest) !void {
+    if (!cb.shared_trap) {
+        const at = try cb.emit(encoder.brk(1));
+        _ = try cb.emit(encoder.brk(1));
+        switch (when) {
+            .cond => |c| try patchLocalBCond(cb, at, @fromBackingInt(@backingInt(c) ^ 1), cb.currentOffset()),
+            .zero => |z| try patchLocalCbnz(cb, at, z[0], z[1], cb.currentOffset()),
+        }
+        return;
+    }
+    const fix: encoder.BranchFixup = switch (when) {
+        .cond => |c| .{ .offset = cb.currentOffset(), .kind = .bcond19, .target_block = 0, .cond = c },
+        .zero => |z| .{ .offset = cb.currentOffset(), .kind = .cbz19, .target_block = 0, .width = z[0], .reg = z[1] },
+    };
+    _ = try cb.emit(encoder.brk(1));
+    try cb.traps.append(cb.allocator, fix);
 }
 
 fn emitBf16FromF64Gpr(cb: *encoder.CodeBuffer, dst: abi.PReg, src: abi.PReg) !void {
@@ -959,9 +958,7 @@ fn emitTargetOp(
             const rhs = ops[2].kind.reg.preg;
             const fact: div_facts.Fact = if (ops.len > 3) @bitCast(@as(u8, @truncate(ops[3].kind.imm_u64 >> 8))) else .{};
             if (!fact.nonzero) {
-                const br_ok = try cb.emit(try encoder.cbnz(w, rhs, 0));
-                _ = try cb.emit(encoder.brk(1));
-                try patchLocalCbnz(cb, br_ok, w, rhs, cb.currentOffset());
+                try trapIf(cb, .{ .zero = .{ w, rhs } });
             }
             _ = try cb.emit(try encoder.udiv(w, dst, lhs, rhs));
         },
@@ -975,9 +972,7 @@ fn emitTargetOp(
             const fact: div_facts.Fact = if (ops.len > 3) @bitCast(@as(u8, @truncate(ops[3].kind.imm_u64 >> 8))) else .{};
 
             if (!fact.nonzero) {
-                const br_nz = try cb.emit(try encoder.cbnz(w, rhs, 0));
-                _ = try cb.emit(encoder.brk(1));
-                try patchLocalCbnz(cb, br_nz, w, rhs, cb.currentOffset());
+                try trapIf(cb, .{ .zero = .{ w, rhs } });
             }
 
             if (!fact.no_overflow) {
@@ -987,11 +982,8 @@ fn emitTargetOp(
                 const t_min = (try pickFreeTempGpr(cb, ops, &.{ lhs, rhs }));
                 try emitImm64(cb, w, t_min, signedMinForBits(bits));
                 _ = try cb.emit(try encoder.cmpReg(w, lhs, t_min));
-                const br_not_min = try cb.emit(try encoder.bCond(.ne, 0));
-                _ = try cb.emit(encoder.brk(1));
-                const ok_off = cb.currentOffset();
-                try patchLocalBCond(cb, br_not_neg1, .ne, ok_off);
-                try patchLocalBCond(cb, br_not_min, .ne, ok_off);
+                try trapIf(cb, .{ .cond = .eq });
+                try patchLocalBCond(cb, br_not_neg1, .ne, cb.currentOffset());
             }
 
             _ = try cb.emit(try encoder.sdiv(w, dst, lhs, rhs));
@@ -1007,9 +999,7 @@ fn emitTargetOp(
 
             if (bits != 0) {
                 _ = try cb.emit(try encoder.cmpImm(w, rhs, bits));
-                const br_ok = try cb.emit(try encoder.bCond(.cc, 0));
-                _ = try cb.emit(encoder.brk(1));
-                try patchLocalBCond(cb, br_ok, .cc, cb.currentOffset());
+                try trapIf(cb, .{ .cond = .cs });
             }
 
             const word = switch (aop) {
@@ -1075,9 +1065,7 @@ fn emitTargetOp(
 
         .guard_trap => {
             const cond_r = ops[0].kind.reg.preg;
-            const br_ok = try cb.emit(try encoder.cbnz(.w32, cond_r, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalCbnz(cb, br_ok, .w32, cond_r, cb.currentOffset());
+            try trapIf(cb, .{ .zero = .{ .w32, cond_r } });
         },
 
         .add_checked_s32,
@@ -1103,7 +1091,9 @@ fn emitTargetOp(
                 .mul_checked_u32, .mul_checked_u64 => .mul_u,
                 else => unreachable,
             };
-            try emitCheckedArith(cb, ck, bits, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, ops[3].kind.reg.preg, ops[5].kind.reg.preg);
+            const ovf = ops[1].kind.reg.preg;
+            const fails = try emitOverflowing(cb, ck, bits, ops[0].kind.reg.preg, ops[2].kind.reg.preg, .{ .reg = ops[3].kind.reg.preg }, .{ ops[5].kind.reg.preg, ovf });
+            _ = try cb.emit(try encoder.cset(.w32, ovf, fails));
         },
 
         .add_trap_s32,
@@ -1121,7 +1111,6 @@ fn emitTargetOp(
         => {
             const dst = ops[0].kind.reg.preg;
             const lhs = ops[1].kind.reg.preg;
-            const rhs = ops[2].kind.reg.preg;
             const bits: u8 = @intCast(ops[3].kind.imm_u64);
             const ck: CheckedKind = switch (aop) {
                 .add_trap_s32, .add_trap_s64 => .add_s,
@@ -1132,12 +1121,16 @@ fn emitTargetOp(
                 .mul_trap_u32, .mul_trap_u64 => .mul_u,
                 else => unreachable,
             };
-            // Temps are allocator-provided early-clobber defs (ops[4], ops[5]).
-            const t_ovf = ops[4].kind.reg.preg;
-            try emitCheckedArith(cb, ck, bits, dst, t_ovf, lhs, rhs, ops[5].kind.reg.preg);
-            const br_ok = try cb.emit(try encoder.cbz(.w32, t_ovf, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalCbz(cb, br_ok, .w32, t_ovf, cb.currentOffset());
+            // Temps are allocator-provided early-clobber defs, as many as `emitOverflowing` needs.
+            const t: [2]?abi.PReg = .{
+                if (ops.len > 4 and ops[4].kind == .reg) ops[4].kind.reg.preg else null,
+                if (ops.len > 5) ops[5].kind.reg.preg else null,
+            };
+            const fails = if (ops[2].kind == .reg)
+                try emitOverflowing(cb, ck, bits, dst, lhs, .{ .reg = ops[2].kind.reg.preg }, t)
+            else
+                try emitOverflowing(cb, ck, bits, dst, lhs, .{ .imm = .{ .v = @intCast(ops[2].kind.imm_u64), .sh = ops[4].kind.imm_u64 != 0 } }, .{ null, null });
+            try trapIf(cb, .{ .cond = fails });
         },
 
         .add_sat_s32,
@@ -1208,7 +1201,7 @@ fn emitTargetOp(
                 }
             }
 
-            // Compute sign bit flag in t_sign BEFORE emitCheckedArith overwrites dst (which may equal lhs/rhs)!
+            // Compute sign bit flag in t_sign BEFORE emitOverflowing overwrites dst (which may equal lhs/rhs)!
             if (is_signed) {
                 if (ck == .mul_s) {
                     _ = try cb.emit(try encoder.eorReg(.x64, t_sign, lhs, rhs));
@@ -1218,7 +1211,8 @@ fn emitTargetOp(
                 try signExtendSubword(cb, .x64, t_sign, t_sign, bits);
             }
 
-            try emitCheckedArith(cb, ck, bits, dst, t_ovf, lhs, rhs, ops[6].kind.reg.preg);
+            const fails = try emitOverflowing(cb, ck, bits, dst, lhs, .{ .reg = rhs }, .{ ops[6].kind.reg.preg, t_ovf });
+            _ = try cb.emit(try encoder.cset(.w32, t_ovf, fails));
 
             const br_ok = try cb.emit(try encoder.cbz(.w32, t_ovf, 0));
             if (is_signed) {
@@ -1479,18 +1473,15 @@ fn emitTargetOp(
             const dst_w: encoder.Width = if (aop == .fcvtzs64 or aop == .fcvtzu64) .x64 else .w32;
             const is_signed = (aop == .fcvtzs32 or aop == .fcvtzs64);
 
-            const t_trunc = (try pickFreeTempFp(ops, &.{src}));
-            const t_bnd = (try pickFreeTempFp(ops, &.{ src, t_trunc }));
+            const t_int = (try pickFreeTempFp(ops, &.{src}));
+            const t_bnd = (try pickFreeTempFp(ops, &.{ src, t_int }));
             const t_g = (try pickFreeTempGpr(cb, ops, &.{dst}));
 
-            // 1. NaN check
-            _ = try cb.emit(try encoder.fcmp(fw, src, src));
-            const br_ord = try cb.emit(try encoder.bCond(.vc, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalBCond(cb, br_ord, .vc, cb.currentOffset());
-
-            // 2. Truncated range bounds check against [min_bound, upper_excl)
-            _ = try cb.emit(try encoder.frintz(fw, t_trunc, src));
+            // The truncated value must lie in [min_bound, upper_excl). `lt` also holds for a NaN. No
+            // fraction can push a value over a bound whose neighbours are whole numbers.
+            const whole = is_signed and dst_bits >= @as(u8, if (src_bits == 64) 53 else 24);
+            const t_trunc = if (whole) src else t_int;
+            if (!whole) _ = try cb.emit(try encoder.frintz(fw, t_int, src));
             const min_f: f64 = if (is_signed) -std.math.ldexp(@as(f64, 1.0), dst_bits - 1) else 0.0;
             const upper_f: f64 = if (is_signed) std.math.ldexp(@as(f64, 1.0), dst_bits - 1) else std.math.ldexp(@as(f64, 1.0), dst_bits);
             const min_bits: u64 = if (src_bits == 64) @bitCast(min_f) else @as(u32, @bitCast(@as(f32, @floatCast(min_f))));
@@ -1499,16 +1490,12 @@ fn emitTargetOp(
             try emitImm64(cb, src_w, t_g, min_bits);
             _ = try cb.emit(try encoder.fmovFromGpr(fw, src_w, t_bnd, t_g));
             _ = try cb.emit(try encoder.fcmp(fw, t_trunc, t_bnd));
-            const br_ge_min = try cb.emit(try encoder.bCond(.ge, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalBCond(cb, br_ge_min, .ge, cb.currentOffset());
+            try trapIf(cb, .{ .cond = .lt });
 
             try emitImm64(cb, src_w, t_g, upper_bits);
             _ = try cb.emit(try encoder.fmovFromGpr(fw, src_w, t_bnd, t_g));
             _ = try cb.emit(try encoder.fcmp(fw, t_trunc, t_bnd));
-            const br_lt_max = try cb.emit(try encoder.bCond(.lt, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalBCond(cb, br_lt_max, .lt, cb.currentOffset());
+            try trapIf(cb, .{ .cond = .ge });
 
             const word = if (is_signed) try encoder.fcvtzs(dst_w, fw, dst, src) else try encoder.fcvtzu(dst_w, fw, dst, src);
             _ = try cb.emit(word);
@@ -1889,6 +1876,7 @@ fn emitTargetOp(
             const sz: encoder.VecSize = @fromBackingInt(@intCast(@as(u2, @intCast(ops[2].kind.imm_u64))));
             _ = try cb.emit(try encoder.dupVecGpr(sz, ops[0].kind.reg.preg, ops[1].kind.reg.preg));
         },
+        .vec_imm => _ = try cb.emit(@as(u32, @intCast(ops[1].kind.imm_u64)) | ops[0].kind.reg.preg.index),
         .vdup_fp => {
             const sz: encoder.VecSize = @fromBackingInt(@intCast(@as(u2, @intCast(ops[2].kind.imm_u64))));
             _ = try cb.emit(try encoder.dupVecElem(sz, ops[0].kind.reg.preg, ops[1].kind.reg.preg, 0));
@@ -1939,9 +1927,7 @@ fn emitTargetOp(
             const t_off = if (aop == .vextract_dyn_gpr) (try pickFreeTempGpr(cb, ops, &.{ dst, idx })) else (try pickFreeTempGpr(cb, ops, &.{idx}));
 
             _ = try cb.emit(try encoder.cmpImm(idx_w, idx, lanes));
-            const br_ok = try cb.emit(try encoder.bCond(.cc, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalBCond(cb, br_ok, .cc, cb.currentOffset());
+            try trapIf(cb, .{ .cond = .cs });
 
             _ = try cb.emit(try encoder.subImm(.x64, abi.PReg.sp, abi.PReg.sp, 16, false));
             _ = try cb.emit(try encoder.strQRegUOff(src_v, abi.PReg.sp, 0));
@@ -1971,9 +1957,7 @@ fn emitTargetOp(
             const t_off = if (aop == .vins_dyn_gpr) (try pickFreeTempGpr(cb, ops, &.{ elem, idx })) else (try pickFreeTempGpr(cb, ops, &.{idx}));
 
             _ = try cb.emit(try encoder.cmpImm(idx_w, idx, lanes));
-            const br_ok = try cb.emit(try encoder.bCond(.cc, 0));
-            _ = try cb.emit(encoder.brk(1));
-            try patchLocalBCond(cb, br_ok, .cc, cb.currentOffset());
+            try trapIf(cb, .{ .cond = .cs });
 
             _ = try cb.emit(try encoder.subImm(.x64, abi.PReg.sp, abi.PReg.sp, 16, false));
             _ = try cb.emit(try encoder.strQRegUOff(src_v, abi.PReg.sp, 0));
@@ -2162,36 +2146,52 @@ fn emitTargetOp(
                 .s4 => 4,
                 .d2 => 2,
             };
-            const signed = kind == .min_s or kind == .max_s;
             const t = (try pickFreeTempGpr(cb, ops, &.{dst}));
-            var lane: u8 = 0;
-            while (lane < lanes) : (lane += 1) {
-                const r = if (lane == 0) dst else t;
-                _ = try cb.emit(try encoder.umovGprFromVec(sz, r, src, lane));
-                if (signed and sz == .b16) _ = try cb.emit(try encoder.sxtb(.w32, r, r));
-                if (signed and sz == .h8) _ = try cb.emit(try encoder.sxth(.w32, r, r));
-                if (lane == 0) continue;
-                switch (kind) {
-                    .and_ => _ = try cb.emit(try encoder.andReg(w, dst, dst, t)),
-                    .or_ => _ = try cb.emit(try encoder.orrReg(w, dst, dst, t)),
-                    .xor => _ = try cb.emit(try encoder.eorReg(w, dst, dst, t)),
-                    .mul => _ = try cb.emit(try encoder.mul(w, dst, dst, t)),
-                    .min_s, .min_u, .max_s, .max_u => {
-                        _ = try cb.emit(try encoder.cmpReg(w, dst, t));
-                        const keep: encoder.Cond = switch (kind) {
-                            .min_s => .lt,
-                            .min_u => .cc,
-                            .max_s => .gt,
-                            .max_u => .hi,
-                            else => unreachable,
-                        };
-                        _ = try cb.emit(try encoder.csel(w, dst, dst, t, keep));
-                    },
-                }
+            switch (kind) {
+                .min_s, .min_u, .max_s, .max_u => if (sz != .d2) {
+                    const t_fp = abi.fp_scratch_regs[0];
+                    _ = try cb.emit(try encoder.minMaxAcross(sz, kind == .min_s or kind == .max_s, kind == .max_s or kind == .max_u, t_fp, src));
+                    _ = try cb.emit(try encoder.umovGprFromVec(sz, dst, t_fp, 0));
+                } else {
+                    _ = try cb.emit(try encoder.umovGprFromVec(sz, dst, src, 0));
+                    _ = try cb.emit(try encoder.umovGprFromVec(sz, t, src, 1));
+                    _ = try cb.emit(try encoder.cmpReg(w, dst, t));
+                    _ = try cb.emit(try encoder.csel(w, dst, dst, t, switch (kind) {
+                        .min_s => .lt,
+                        .min_u => .cc,
+                        .max_s => .gt,
+                        .max_u => .hi,
+                        else => unreachable,
+                    }));
+                },
+                .mul => {
+                    var lane: u8 = 0;
+                    while (lane < lanes) : (lane += 1) {
+                        _ = try cb.emit(try encoder.umovGprFromVec(sz, if (lane == 0) dst else t, src, lane));
+                        if (lane > 0) _ = try cb.emit(try encoder.mul(w, dst, dst, t));
+                    }
+                    // Narrow lanes leave a zero-extended canonical value.
+                    try maskSubword(cb, dst, dst, 128 / lanes);
+                },
+                // The halves are combined until one lane is left.
+                .and_, .or_, .xor => {
+                    const fold = switch (kind) {
+                        .and_ => &encoder.andRegShifted,
+                        .or_ => &encoder.orrRegShifted,
+                        else => &encoder.eorRegShifted,
+                    };
+                    _ = try cb.emit(try encoder.umovGprFromVec(.d2, dst, src, 0));
+                    _ = try cb.emit(try encoder.umovGprFromVec(.d2, t, src, 1));
+                    _ = try cb.emit(try fold(.x64, dst, dst, t, .lsl, 0));
+                    if (sz != .d2) {
+                        _ = try cb.emit(try encoder.lsrImm(.x64, t, dst, 32));
+                        _ = try cb.emit(try fold(.w32, dst, dst, t, .lsl, 0));
+                    }
+                    if (sz == .h8 or sz == .b16) _ = try cb.emit(try fold(.w32, dst, dst, dst, .lsr, 16));
+                    if (sz == .b16) _ = try cb.emit(try fold(.w32, dst, dst, dst, .lsr, 8));
+                    try maskSubword(cb, dst, dst, 128 / lanes);
+                },
             }
-            // Narrow lanes leave a zero-extended canonical value.
-            if (sz == .b16) _ = try cb.emit(try encoder.uxtb(dst, dst));
-            if (sz == .h8) _ = try cb.emit(try encoder.uxth(dst, dst));
         },
 
         .vreduce_add => {
@@ -2652,9 +2652,27 @@ pub fn emitFunction(
     layout: *const frame.FrameLayout,
     calign: code_align.CodeAlign,
 ) EmitError!EmittedFunction {
+    // Branches on one bit reach 32 KiB: a function too large for one is emitted again without them.
+    if (mfunc.insts.items.len < 8192) return emitWith(allocator, mod, mfunc, layout, calign, true) catch |err| {
+        if (err != error.BranchOutOfRange) return err;
+        return emitWith(allocator, mod, mfunc, layout, calign, false);
+    };
+    return emitWith(allocator, mod, mfunc, layout, calign, false);
+}
+
+fn emitWith(
+    allocator: std.mem.Allocator,
+    mod: *const module_mod.Module,
+    mfunc: *const mir.MFunction,
+    layout: *const frame.FrameLayout,
+    calign: code_align.CodeAlign,
+    short_tests: bool,
+) EmitError!EmittedFunction {
     var cb = encoder.CodeBuffer.init(allocator);
     errdefer cb.deinit();
     cb.x15_lent = mfunc.third_scratch_lent;
+    cb.use_pool = calign.min_size;
+    cb.shared_trap = short_tests;
 
     var sym_fixups: std.ArrayList(SymFixup) = .empty;
     errdefer sym_fixups.deinit(allocator);
@@ -2831,6 +2849,8 @@ pub fn emitFunction(
                         _ = try cb.emit(try encoder.fmovFromGpr(fw, w, dst, abi.PReg.xzr));
                     } else if (encoder.encodeFpImm8(fw, raw_bits)) |imm8| {
                         _ = try cb.emit(try encoder.fmovImm(fw, dst, imm8));
+                    } else if (cb.use_pool and immLength(w, raw_bits) >= @as(usize, if (w == .x64) 3 else 2)) {
+                        try cb.loadLiteral(dst, raw_bits, if (w == .x64) 8 else 4);
                     } else {
                         try emitImm64(&cb, w, abi.PReg.ip0, raw_bits);
                         _ = try cb.emit(try encoder.fmovFromGpr(fw, w, dst, abi.PReg.ip0));
@@ -2869,6 +2889,8 @@ pub fn emitFunction(
                     if (zeroTest(aop, ops[2..])) |z| {
                         // Compare with zero for (in)equality: `cbz`/`cbnz`, no flags.
                         fix = .{ .offset = 0, .kind = if (z.eq) .cbz19 else .cbnz19, .width = z.width, .reg = z.reg, .target_block = 0 };
+                    } else if (if (short_tests) signTest(aop, ops[2..]) else null) |f| {
+                        fix = f;
                     } else {
                         const t: FlagTest = .{ .op = aop, .ops = ops[2..] };
                         fix.cond = if (held != null and held.?.eql(t)) t.cond() else try emitCompare(&cb, aop, ops[2..]);
@@ -2948,6 +2970,11 @@ pub fn emitFunction(
     for (cb.branch_fixups.items) |fix| {
         try cb.patchBranch(fix, block_offsets[fix.target_block]);
     }
+    if (cb.traps.items.len > 0) {
+        const at = try cb.emit(encoder.brk(1));
+        for (cb.traps.items) |fix| try cb.patchBranch(fix, at);
+    }
+    try cb.placePool();
     for (table_entries.items) |e| {
         const d = @as(i64, block_offsets[e.block]) - e.table;
         std.mem.writeInt(i32, cb.bytes.items[e.at..][0..4], @intCast(d), .little);
@@ -3423,10 +3450,18 @@ test "M05P/A64Q2 emit popcnt NEON, sdiv cmn, vbsl aliasing, and hoisted vfcanon"
         _ = try mf.appendInst(bb, .{ .op = .ret, .is_terminator = true }, &.{});
         var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
         defer em.deinit();
-        // cbnz; brk; cmn #1; b.ne; mov #-2^63; cmp; b.ne; brk; sdiv; ret = 10 insns = 40 bytes.
-        try std.testing.expectEqual(@as(usize, 40), em.code.len);
-        const w2 = std.mem.readInt(u32, em.code[8..12], .little);
-        try std.testing.expectEqual(try encoder.cmnImm(.x64, abi.PReg.gpr(2), 1, false), w2);
+        // cbz trap; cmn #1; b.ne; mov #-2^63; cmp; b.eq trap; sdiv; ret; trap: brk = 9 insns = 36 bytes.
+        try std.testing.expectEqual(@as(usize, 36), em.code.len);
+        const word = struct {
+            fn at(code: []const u8, i: usize) u32 {
+                return std.mem.readInt(u32, code[4 * i ..][0..4], .little);
+            }
+        }.at;
+        try std.testing.expectEqual(try encoder.cbz(.x64, abi.PReg.gpr(2), 32), word(em.code, 0));
+        try std.testing.expectEqual(try encoder.cmnImm(.x64, abi.PReg.gpr(2), 1, false), word(em.code, 1));
+        try std.testing.expectEqual(try encoder.bCond(.ne, 16), word(em.code, 2));
+        try std.testing.expectEqual(try encoder.bCond(.eq, 12), word(em.code, 5));
+        try std.testing.expectEqual(encoder.brk(1), word(em.code, 8));
     }
 
     // 3. vbsl aliasing cases: dst==m (bsl), dst==b (bit), dst==a (bif), distinct (mov+bsl).

@@ -61,6 +61,8 @@ pub const targets = struct {
         pub const relax = @import("targets/x86_64/relax.zig");
         pub const codegen = @import("targets/x86_64/codegen.zig");
         pub const vec_combines = @import("targets/x86_64/vec_combines.zig");
+        pub const narrow = @import("targets/x86_64/narrow.zig");
+        pub const mem_fold = @import("targets/x86_64/mem_fold.zig");
     };
 };
 
@@ -77,9 +79,11 @@ pub const mir = struct {
     pub const ir = @import("mir/mir.zig");
     pub const parallel_copy = @import("mir/parallel_copy.zig");
     pub const dce = @import("mir/dce.zig");
+    pub const copy_prop = @import("mir/copy_prop.zig");
     pub const branch_fuse = @import("mir/branch_fuse.zig");
     pub const peephole = @import("mir/peephole.zig");
     pub const jump_thread = @import("mir/jump_thread.zig");
+    pub const tail_merge = @import("mir/tail_merge.zig");
     pub const switch_lower = @import("mir/switch_lower.zig");
     pub const tail_call = @import("mir/tail_call.zig");
     pub const carry_link = @import("mir/carry_link.zig");

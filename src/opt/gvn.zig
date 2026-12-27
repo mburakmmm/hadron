@@ -50,6 +50,12 @@ const OpKey = struct {
     }
 };
 
+/// Whether both values are made by scalar `const` instructions of the same type and bits.
+pub fn sameConstant(func: *const module_mod.Function, a: ids.ValueId, b: ids.ValueId) bool {
+    const x = OpKey.ofValue(func, a);
+    return x.kind == 7 and std.meta.eql(x, OpKey.ofValue(func, b));
+}
+
 const ExprKey = struct {
     opcode: u16,
     ty: u32,

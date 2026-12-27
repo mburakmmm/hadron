@@ -104,6 +104,23 @@ pub const LevelPolicy = struct {
     /// P6.R7: branches whose arms only choose values become `select`s.
     branch_select: bool = false,
 
+    /// `forLevel`, and at Os what the code size of the target leaves room for (P5.3, measured against
+    /// clang -Os): selects and strength reduction on both, short vector loops only on AArch64, whose
+    /// vector code is about as long as its scalar code.
+    pub fn forTarget(level: OptLevel, arch: target_mod.Arch) LevelPolicy {
+        var p = forLevel(level);
+        if (level == .os) {
+            p.branch_select = true;
+            p.lsr = true;
+            if (arch == .aarch64) {
+                p.loop_vectorize = true;
+                p.max_guard_pairs = 0;
+                p.max_loop_body_insts = 32;
+            }
+        }
+        return p;
+    }
+
     pub fn forLevel(level: OptLevel) LevelPolicy {
         return switch (level) {
             .o0 => .{
@@ -198,6 +215,7 @@ pub const LevelPolicy = struct {
                     .max_caller_growth_insts = 16,
                     .max_inlines_per_caller = 16,
                     .size_mode = true,
+                    .last_call_insts = 400,
                 },
                 .egraph = true,
                 .egraph_limits = .{},
@@ -218,6 +236,7 @@ pub const LevelPolicy = struct {
                     .max_caller_growth_insts = 4,
                     .max_inlines_per_caller = 8,
                     .size_mode = true,
+                    .last_call_insts = 400,
                 },
                 .egraph = true,
                 .egraph_limits = .{ .max_enodes = 2048, .max_eclasses = 1024, .max_iterations = 6 },
@@ -292,7 +311,7 @@ pub fn runProfiled(
         try verifyTimed(allocator, mod, profile);
     }
     if (level == .o0) return metrics;
-    const policy = LevelPolicy.forLevel(level);
+    const policy = LevelPolicy.forTarget(level, target.arch);
     const cpu = cost_mod.CpuModel.forFeatures(features);
 
     const start_remark_idx = if (remarks) |rl| rl.items.items.len else 0;
@@ -370,6 +389,8 @@ pub fn runProfiled(
                 .wide_interleave_max_ops = @min(policy.wide_interleave_max_ops, cpu.wide_interleave_max_ops),
                 .wide_interleave_addr_regs = cpu.wide_interleave_addr_regs,
                 .vectorized_headers = &vec_headers,
+                .reading_loops_only = (level == .os or level == .oz),
+                .overlap_tail = !(level == .os or level == .oz),
             },
         }, &vb, remarks) catch |err| switch (err) {
             error.ModuleNotVerified, error.PostOptVerifyFailed => return error.PostOptVerifyFailed,
@@ -764,9 +785,10 @@ test "V06 O1/O2/O3/Os/Oz pipelines: interpreter differential, determinism and si
             try testing.expect(m.isVerified());
             // Finished functions keep no growth slack (P6.S1: peak heap).
             for (m.functions.items) |*f| try testing.expect(!f.hasSlack());
-            const pol = LevelPolicy.forLevel(lvl);
+            const pol = LevelPolicy.forTarget(lvl, tgt.arch);
+            // Os on AArch64 takes only the loops that read and need no alias check.
             if (!pol.loop_vectorize) try testing.expectEqual(@as(u32, 0), pm.loops_vectorized);
-            if (pol.loop_vectorize) try testing.expect(pm.loops_vectorized >= 5);
+            if (pol.loop_vectorize) try testing.expect(if (lvl == .os) pm.loops_vectorized == 3 else pm.loops_vectorized >= 5);
             if (!pol.slp_vectorize) try testing.expectEqual(@as(u32, 0), pm.slp_groups);
             try testing.expectEqual(pm.loops_vectorized + pm.slp_groups > 0, m.requires_simd);
 
@@ -782,7 +804,7 @@ test "V06 O1/O2/O3/Os/Oz pipelines: interpreter differential, determinism and si
             try testing.expectEqualStrings(t1, try Parsed.print(&m2, &p2));
             const lines = std.mem.count(u8, t1, "\n");
             if (lvl == .o2) o2_lines = lines;
-            // Size levels never duplicate loops, so they stay smaller than the O2 result.
+            // Size levels duplicate few loops or none, so they stay smaller than the O2 result.
             if (lvl == .os or lvl == .oz) try testing.expect(lines < o2_lines);
 
             const ovls = [_]i64{ 0, 1, 3, 4, 9 };
@@ -915,8 +937,11 @@ test "P6.C3 what a function becomes does not depend on how many functions come b
         defer mod.deinit();
         try verifier_mod.verify(&mod, &diags, .{});
         _ = try run(gpa, &mod, target, level, null);
-        const first = &mod.functions.items[1];
-        const last = &mod.functions.items[n];
+        // The helper leaves the module once it is inlined everywhere.
+        const all = mod.functions.items;
+        try std.testing.expectEqual(@as(usize, n), all.len);
+        const first = &all[all.len - n];
+        const last = &all[all.len - 1];
         try std.testing.expectEqual(first.blocks.items.len, last.blocks.items.len);
         try std.testing.expectEqual(first.insts.items.len, last.insts.items.len);
         for (first.insts.items, last.insts.items) |a, b| {

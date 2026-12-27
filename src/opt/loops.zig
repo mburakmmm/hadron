@@ -8,6 +8,7 @@ const value_mod = @import("../interp/value.zig");
 const cfg_mod = @import("cfg.zig");
 const use_def_mod = @import("use_def.zig");
 const effects_mod = @import("effects.zig");
+const gvn_mod = @import("gvn.zig");
 const analysis_mod = @import("analysis_manager.zig");
 const budget_mod = @import("budget.zig");
 
@@ -345,6 +346,21 @@ pub fn insertMissingPreheaders(
     return n;
 }
 
+/// P5.3: the value of a constant in `blk` that equals the constant `iid`. In the loop each use has
+/// its own `const`, which costs nothing where it becomes an immediate; in front of the loop each one
+/// would hold a register for the whole loop.
+fn equalConstantIn(func: *const module_mod.Function, blk: *const module_mod.Block, iid: ids.InstId) ?ids.ValueId {
+    if (opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) != .const_op) return null;
+    const v = func.instResults(iid).?[0];
+    const insts = blk.insts.items;
+    for (insts[insts.len -| 64..]) |other| {
+        if (opcodes.fromId(func.insts.items[other.toIndex().?].opcode) != .const_op) continue;
+        const o = func.instResults(other).?[0];
+        if (gvn_mod.sameConstant(func, o, v)) return o;
+    }
+    return null;
+}
+
 /// Hoists pure, non-trapping, loop-invariant instructions from natural loop bodies into dedicated
 /// preheaders, first creating a preheader (`insertPreheader`) for loops that have something to
 /// hoist but no dedicated preheader. Skips irreducible CFGs safely without mutation.
@@ -434,6 +450,14 @@ pub fn runLicm(
 
                     // Move `iid` immediately before `preheader`'s terminator.
                     _ = blk.insts.orderedRemove(pos);
+                    if (equalConstantIn(func, pre_blk, iid)) |first| {
+                        _ = use_def_mod.replaceAllUses(func, func.instResults(iid).?[0], first);
+                        func.insts.items[iid.toIndex().?].alive = false;
+                        loop_changed = true;
+                        any_changed = true;
+                        if (remarks) |rl| try rl.record(.{ .pass_id = "O1-LICM", .func = func_id, .kind = .applied, .reason = "merged equal constants of a loop" });
+                        continue;
+                    }
                     const term_pos = pre_blk.insts.items.len - 1;
                     try pre_blk.insts.insert(allocator, term_pos, iid);
                     func.insts.items[iid.toIndex().?].block = preheader_bid;
@@ -895,4 +919,51 @@ test "M05P/P4.1 insertAllPreheaders: splits only single two-way entries; switch 
     try testing.expectEqual(@as(u32, 1), try insertAllPreheaders(alloc, &m, fid));
     try verifier.verify(&m, &diags, .{});
     try testing.expectEqual(@as(u32, 0), try insertAllPreheaders(alloc, &m, fid));
+}
+
+test "P5.3 LICM: equal constants of a loop leave it as one value, unequal ones as two" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    for ([_]struct { second: []const u8, left: u32 }{ .{ .second = "i64 123456789", .left = 1 }, .{ .second = "i64 123456788", .left = 2 } }) |c| {
+        const src = try std.fmt.allocPrint(alloc,
+            \\hir 0.1
+            \\module @t
+            \\func @f(%n: i64) -> i64 {{
+            \\entry:
+            \\    jump lp(0, 0)
+            \\lp(%i: i64, %s: i64):
+            \\    %go = icmp.slt %i, %n
+            \\    branch %go, body, done
+            \\body:
+            \\    %a = const.i64 123456789
+            \\    %t = xor %s, %a
+            \\    %b = const.{s}
+            \\    %u = mul %t, %b
+            \\    %i1 = add %i, 1
+            \\    jump lp(%i1, %u)
+            \\done:
+            \\    ret %s
+            \\}}
+        , .{c.second});
+        defer alloc.free(src);
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var am = analysis_mod.AnalysisManager.init(alloc);
+        defer am.deinit();
+        var budget = budget_mod.WorkBudget.forOptLevel(1);
+        try std.testing.expect(try runLicm(alloc, &am, &mod, @fromBackingInt(0), &budget, null));
+        try verifier.verify(&mod, &diags, .{});
+        const f = &mod.functions.items[0];
+        var in_front: u32 = 0;
+        for (f.blocks.items[0].insts.items) |iid| in_front += @intFromBool(opcodes.fromId(f.insts.items[iid.toIndex().?].opcode) == .const_op);
+        try std.testing.expectEqual(c.left, in_front);
+    }
 }

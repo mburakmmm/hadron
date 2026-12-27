@@ -65,21 +65,23 @@ pub fn runO1(
     var total = budget_mod.WorkBudget.forOptLevel(opts.budget_level);
     var stats: O1Stats = .{};
 
-    const n_funcs = mod.functions.items.len;
-    // Whether a function deserves a further round, and whether a pass before the rounds changed it.
-    const again = try allocator.alloc(bool, n_funcs);
-    defer allocator.free(again);
-    const insts_before = try allocator.alloc(usize, n_funcs);
-    defer allocator.free(insts_before);
+    // Whether a pass before the rounds changed a function. The inliner removes functions.
+    const insts_storage = try allocator.alloc(usize, mod.functions.items.len);
+    defer allocator.free(insts_storage);
+    var insts_before = insts_storage;
     for (insts_before, mod.functions.items) |*n, *f| n.* = f.insts.items.len;
 
     if (opts.tail_recursion) |cfg| {
         if (try recursion_mod.run(allocator, mod, cfg, &total, remarks)) stats.any_changed = true;
     }
-    if (opts.enable_inline and try inliner_mod.run(allocator, mod, opts.inline_config, &total, remarks)) {
+    if (opts.enable_inline and try inliner_mod.runTracked(allocator, mod, opts.inline_config, &total, &insts_before, remarks)) {
         stats.any_changed = true;
     }
 
+    const n_funcs = mod.functions.items.len;
+    // Whether a function deserves a further round.
+    const again = try allocator.alloc(bool, n_funcs);
+    defer allocator.free(again);
     const func_insts = try allocator.alloc(usize, n_funcs);
     defer allocator.free(func_insts);
     for (func_insts, mod.functions.items) |*n, *f| n.* = f.insts.items.len;
@@ -430,7 +432,9 @@ test "P6.R12 O1: later rounds visit only functions that inlining changed" {
         defer mod.deinit();
         try verifier_mod.verify(&mod, &diags, .{});
         _ = try runO1(alloc, &mod, .x86_64_linux, .{ .repeat_grown_only = grown_only }, null);
-        for (counts, mod.functions.items[1..3], [_][]const u8{ "plain", "grown" }) |*n, *f, name| {
+        // `id` left the module: every call of it was inlined.
+        try std.testing.expectEqual(@as(usize, 2), mod.functions.items.len);
+        for (counts, mod.functions.items, [_][]const u8{ "plain", "grown" }) |*n, *f, name| {
             n.* = 0;
             for (f.insts.items) |inst| n.* += @intFromBool(inst.alive);
             var out = try interp.runFunction(alloc, &mod, name, &.{.{ .i64_val = 41 }}, .{});

@@ -96,7 +96,7 @@ pub const fixture_src =
     \\    ret %r
     \\}
     \\
-    \\func @k_fp(%a: ptr<host>, %b: ptr<host>, %c: ptr<host>, %n: isize) -> f32 {
+    \\func @k_fp(%a: ptr<host>, %b: ptr<host>, %c: ptr<host>, %n: isize) -> f32 [export] {
     \\entry:
     \\    jump lp(0, 0.0)
     \\lp(%i: isize, %facc: f32):
@@ -1942,11 +1942,12 @@ test "M05P/P4.4 reverse-stride loads and vector epilogues: legality, interpreter
     try printer.printModule(&vec, &aw.writer);
     const text = aw.written();
     // Reverse-stride load emits a `shuffle` lane reversal, and ic=2 emits a vector epilogue: the
-    // single-compare guards use the limits `sat(n - 7)` (vf*ic = 8) and `sat(n - 3)` (vf = 4).
+    // single-compare guards use the last multiples of 8 (vf*ic) and 4 (vf) below the bound, which are
+    // `sat(n - 7)` and `sat(n - 3)` for a loop that does not start at zero.
     try testing.expect(std.mem.indexOf(u8, text, "shuffle") != null);
     try testing.expect(std.mem.indexOf(u8, text, "icmp.uge %") == null);
-    try testing.expect(std.mem.indexOf(u8, text, "sub.saturating.s %n, 7\n") != null);
-    try testing.expect(std.mem.indexOf(u8, text, "sub.saturating.s %n, 3\n") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "and %n, -8\n") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "and %n, -4\n") != null);
 
     var rt = try parseVerified(&ctx, text);
     defer rt.deinit();

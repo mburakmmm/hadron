@@ -84,6 +84,10 @@ pub const Options = struct {
     /// P6.R15: the iterations behind the last vector trip run as one more trip that ends with the
     /// last iteration and repeats some of the previous one (`Plan.repeatable`).
     overlap_tail: bool = true,
+    /// P6.S4: at the size levels a loop that only fills memory is left alone: the vector loop is
+    /// several times as long as the loop and most fills are short (open sets, i5-12450H: 8 of 8
+    /// such programs no faster, the loops that read gain 1.4 to 6 times).
+    reading_loops_only: bool = false,
 };
 
 pub const Error = module_mod.ModuleError || error{OutOfMemory};
@@ -256,6 +260,15 @@ pub const RedOp = enum {
             .max_s => .{ .int = -smax - 1 },
             .fmin => .{ .float_f64 = std.math.inf(f64) },
             .fmax => .{ .float_f64 = -std.math.inf(f64) },
+        };
+    }
+
+    /// `x op x == x`: every lane may start from the scalar start value, which then needs no merge
+    /// behind the loop. Not `fmin`/`fmax`: a NaN there takes part only if a vector trip ran.
+    fn startsFromValue(self: RedOp) bool {
+        return switch (self) {
+            .bit_and, .bit_or, .min_s, .min_u, .max_s, .max_u => true,
+            else => false,
         };
     }
 
@@ -1414,6 +1427,11 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
     }
     if (elem_bits == 0) return .unsupported_inst;
     if (plan.reductions.items.len == 0 and plan.accesses.items.len == 0) return .unsupported_inst;
+    if (ctx.opts.reading_loops_only) {
+        for (plan.accesses.items) |a| {
+            if (!a.is_store and a.stride != 0) break;
+        } else return .unprofitable;
+    }
 
     if (plan.mixed) {
         if (elem_bits != 32 or num_reverse != 0 or plan.iv_direct_ty != null or plan.iv_convs.count() != 0) return .mixed_element_width;
@@ -2328,6 +2346,10 @@ fn emitHorizontalExit(
             break :blk cur;
         };
         const init_op = pre_args[r.param_idx];
+        if (r.acc == null and (r.op.startsFromValue() or (r.op == .add or r.op == .bit_xor) and va.constIntOperand(func, init_op) == 0)) {
+            h_args.items[r.param_idx] = .{ .value = folded };
+            continue;
+        }
         const init_v: Operand = if (init_op == .literal) .{ .value = try ex.constant(r.elem.ty, init_op.literal) } else init_op;
         const combined = try emitCombine(ex, r.op, init_v, .{ .value = folded }, r.elem.ty, null);
         // Not the identity of the type: the accumulator counts only if a vector trip ran.
@@ -2339,11 +2361,17 @@ fn emitHorizontalExit(
     try ex.jump(h, h_args.items);
 }
 
-/// `sat(bound - k)`, computed here for a constant bound that is small and not negative.
-fn tripLimit(func: *const module_mod.Function, vpre: *va.Builder, plan: *const Plan, sat_op: opcodes.Opcode, bound: Operand, k: i64) Error!ids.ValueId {
+/// The value `i` must be below for `trip` more iterations: `sat(bound - (trip - 1 + reserve))`,
+/// computed here for a constant bound that is small and not negative. A loop that counts from zero
+/// in steps of `trip` (a power of two) ends at the last multiple of it, `bound & -trip`, instead:
+/// one operation for three to five. A negative bound stays negative.
+fn tripLimit(func: *const module_mod.Function, vpre: *va.Builder, plan: *const Plan, sat_op: opcodes.Opcode, bound: Operand, init: Operand, trip: i64, multiple: bool) Error!ids.ValueId {
+    const k = trip - 1 + plan.reserve;
     if (va.constIntOperand(func, plan.iv.bound)) |n| if (n >= 0 and n <= std.math.maxInt(i32)) {
         return vpre.constant(plan.iv.ty, .{ .int = if (plan.iv.signed) n - k else @max(0, n - k) });
     };
+    if (multiple and plan.reserve == 0 and va.constIntOperand(func, init) == 0 and std.math.isPowerOfTwo(trip))
+        return vpre.binop(.bit_and, bound, .{ .literal = .{ .int = -trip } }, plan.iv.ty);
     return vpre.binop(sat_op, bound, .{ .literal = .{ .int = k } }, plan.iv.ty);
 }
 
@@ -2455,7 +2483,10 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     defer acc_init.deinit(allocator);
     for (plan.reductions.items) |r| {
         const vt = try plan.accVec(&mod.types, r);
-        const idc = if (r.acc) |a| try vpre.constant(a.ty, a.op.identity(a.bits)) else try vpre.constant(r.elem.ty, r.op.identity(r.elem.bits));
+        const idc = if (r.acc) |a| try vpre.constant(a.ty, a.op.identity(a.bits)) else if (r.op.startsFromValue()) switch (pre_args[r.param_idx]) {
+            .value => |v| v,
+            .literal => |l| try vpre.constant(r.elem.ty, l),
+        } else try vpre.constant(r.elem.ty, r.op.identity(r.elem.bits));
         const ident = try vpre.splat(vt, idc);
         for (0..ic) |_| try acc_init.append(allocator, .{ .value = ident });
     }
@@ -2471,7 +2502,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     // guard is a single compare (see `loop_unroll.zig` for the same rewrite).
     const sat_op: opcodes.Opcode = if (plan.iv.signed) .sub_saturating_s else .sub_saturating_u;
     const lt_op: opcodes.Opcode = if (plan.iv.signed) .icmp_slt else .icmp_ult;
-    const lim = try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) * ic - 1 + plan.reserve);
+    const lim = try tripLimit(func, &vpre, plan, sat_op, bound, pre_args[plan.iv.param_idx], @as(i64, vf) * ic, true);
     const c_run = try vh.binop(lt_op, .{ .value = vi }, .{ .value = lim }, types.TypePool.bool_id);
     try vh.branch(c_run, vb_id, &.{}, vx_id, &.{});
 
@@ -2525,7 +2556,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     }
 
     const tail = ctx.opts.overlap_tail and hasOverlapTail(func, plan, pre_args);
-    const tail_lim: ids.ValueId = if (!tail) .invalid else try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) - 1 + plan.reserve);
+    const tail_lim: ids.ValueId = if (!tail) .invalid else try tripLimit(func, &vpre, plan, sat_op, bound, pre_args[plan.iv.param_idx], vf, false);
     var tail_from: va.Builder = vx;
     var tail_vi = vi;
     if (!need_vec_epilogue) {
@@ -2556,7 +2587,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         var ex: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = ex_id };
 
         // Same single-compare guard with `K = vf`; `vpre` dominates the epilogue as well.
-        const ep_lim = if (tail) tail_lim else try tripLimit(func, &vpre, plan, sat_op, bound, @as(i64, vf) - 1 + plan.reserve);
+        const ep_lim = if (tail) tail_lim else try tripLimit(func, &vpre, plan, sat_op, bound, pre_args[plan.iv.param_idx], vf, true);
         const ep_run = try eh.binop(lt_op, .{ .value = ei }, .{ .value = ep_lim }, types.TypePool.bool_id);
         try eh.branch(ep_run, eb_id, &.{}, ex_id, &.{});
 
@@ -2931,5 +2962,77 @@ test "P6.R15 the last vector trip overlaps the one before it only when iteration
             errdefer std.debug.print("overlap {s}..{s} {s} {t}: {any}\n", .{ c.from, c.to, c.dst, t.arch, stores });
             try std.testing.expectEqual(stores[0] + @intFromBool(c.tail), stores[1]);
         }
+    }
+}
+
+test "P5.3 vector loops start minima from the value itself, end at a multiple, and Os takes only loops that read" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const printer = @import("../hir/printer.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @low(%n: isize, %m: i32) -> i32 {
+        \\entry:
+        \\    %a = stackalloc.i32 32 [align(16)]
+        \\    jump fl(0)
+        \\fl(%k: isize):
+        \\    %fg = icmp.slt %k, 32
+        \\    branch %fg, fb, lp(0, %m)
+        \\fb:
+        \\    %fp = ptrindex.i32 %a, %k
+        \\    %v = trunc.i32 %k
+        \\    %w = sub 3, %v
+        \\    store %fp, %w [align(4)]
+        \\    %k1 = add %k, 1
+        \\    jump fl(%k1)
+        \\lp(%i: isize, %s: i32):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p = ptrindex.i32 %a, %i
+        \\    %x = load.i32 %p [align(4)]
+        \\    %c = icmp.slt %x, %s
+        \\    %s1 = select %c, %x, %s
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %s1)
+        \\done:
+        \\    ret %s
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    const t = target_mod.Target.aarch64_macos;
+    const cm = cost_mod.VectorCostModel.init(t, .baselineFor(t));
+    var base = try parser.parse(&ctx, src, &diags);
+    defer base.deinit();
+    try verifier.verify(&base, &diags, .{});
+    for ([_]Options{ .{ .reading_loops_only = true }, .{}, .{ .interleave = 2 } }) |opts| {
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var b = budget_mod.WorkBudget.forOptLevel(2);
+        const n_vec = try run(alloc, &mod, @fromBackingInt(0), t, cm, opts, &b, null);
+        try std.testing.expectEqual(@as(u32, if (opts.reading_loops_only) 1 else 2), n_vec);
+        try verifier.verify(&mod, &diags, .{});
+        var aw: std.Io.Writer.Allocating = .init(alloc);
+        defer aw.deinit();
+        try printer.printModule(&mod, &aw.writer);
+        try std.testing.expect(std.mem.indexOf(u8, aw.written(), "sub.saturating.s %n") == null);
+        try std.testing.expect(std.mem.indexOf(u8, aw.written(), "2147483647") == null);
+        for ([_]i64{ std.math.minInt(i64), -9, -4, -1, 0, 1, 3, 4, 5, 7, 8, 9, 15, 16, 31, 32 }) |n| for ([_]i32{ 5, -10, -1000 }) |m| {
+            const args = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .i32_val = @bitCast(m) } };
+            var r0 = try interp.runFunction(alloc, &base, "low", &args, .{ .target = t });
+            defer r0.deinit();
+            var r1 = try interp.runFunction(alloc, &mod, "low", &args, .{ .target = t });
+            defer r1.deinit();
+            try std.testing.expectEqual(r0.status.returned[0].i32_val, r1.status.returned[0].i32_val);
+        };
     }
 }

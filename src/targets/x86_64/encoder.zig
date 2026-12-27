@@ -65,6 +65,8 @@ fn idxRaw(index: ?MemIndex) u4 {
     return if (index) |ix| @backingInt(ix.reg) else 0;
 }
 
+pub const MemSrc = struct { fp: bool, reg: u4, bytes: u8, base: abi.Gpr, index: ?MemIndex, disp: i32 };
+
 pub const X64Buffer = struct {
     allocator: std.mem.Allocator,
     /// M05P/P4.4: emit every 128-bit SSE instruction in its VEX.128 form (targets with AVX). A
@@ -80,6 +82,10 @@ pub const X64Buffer = struct {
     l256: bool = false,
     /// P6.R8: prefer the shorter of two equivalent forms (`Os`, `Oz`) to the faster one.
     size: bool = false,
+    /// Oz: the shortest code whatever it costs.
+    min_size: bool = false,
+    /// P5.3: the next instruction reads this address in place of register `reg` of its bank.
+    mem_src: ?MemSrc = null,
     /// See `noteFlags`.
     flags: ?struct { at: u32, w: Width, r: abi.Gpr, bitwise: bool } = null,
     bytes: std.ArrayList(u8) = .empty,
@@ -214,9 +220,40 @@ pub const X64Buffer = struct {
             return;
         }
         const d = @backingInt(dst);
+        if (std.math.cast(i32, @as(i64, @bitCast(imm)))) |small| { // sign-extended: 7 bytes, not 10
+            try self.emitRex(true, 0, 0, d, false);
+            try self.emitByte(0xc7);
+            try self.emitModRmReg(0, d);
+            _ = try self.emitI32(small);
+            return;
+        }
         try self.emitRex(true, 0, 0, d, false);
         try self.emitByte(0xb8 | @as(u8, @as(u3, @truncate(d))));
         try self.emitU64(imm);
+    }
+
+    /// `movImm64` where the flags are free: at Oz some constants are built in 7 or 9 bytes, not 10.
+    pub fn movImm64Flags(self: *X64Buffer, dst: abi.Gpr, imm: u64) !void {
+        if (self.min_size and imm > std.math.maxInt(u32) and std.math.cast(i32, @as(i64, @bitCast(imm))) == null) {
+            const low = @ctz(imm);
+            if (imm & (imm +% 1) == 0) { // 2^n - 1
+                try self.movImm8Stack(dst, -1);
+                return self.shrImm(.w64, dst, @intCast(@clz(imm)));
+            }
+            if (imm >> @intCast(low) <= std.math.maxInt(u32)) {
+                try self.movImm32(dst, @intCast(imm >> @intCast(low)));
+                return self.shlImm(.w64, dst, @intCast(low));
+            }
+        }
+        return self.movImm64(dst, imm);
+    }
+
+    /// P5.3: `imm` through the stack, 3 or 4 bytes instead of 5 to 7. The code below `rsp` is free: no
+    /// function uses the red zone.
+    pub fn movImm8Stack(self: *X64Buffer, dst: abi.Gpr, imm: i8) !void {
+        try self.emitByte(0x6a);
+        try self.emitByte(@bitCast(imm));
+        try self.popGpr(dst);
     }
 
     pub fn movzx8(self: *X64Buffer, dst: abi.Gpr, src: abi.Gpr) !void {
@@ -391,9 +428,25 @@ pub const X64Buffer = struct {
         try self.emitSse(if (fw == .f64) 0xf2 else 0xf3, null, 0x11, false, @backingInt(src), .{ .mem = .{ .base = base, .index = index, .disp = disp } });
     }
 
+    /// The address to read in place of register `r`, once.
+    fn takeMem(self: *X64Buffer, fp: bool, r: u4) ?MemSrc {
+        const m = self.mem_src orelse return null;
+        if (m.fp != fp or m.reg != r) return null;
+        self.mem_src = null;
+        return m;
+    }
+
     fn emitAluReg(self: *X64Buffer, w: Width, opcode: u8, dst: abi.Gpr, src: abi.Gpr) !void {
         const d = @backingInt(dst);
         const s = @backingInt(src);
+        // `op r/m, r` has its register in ModRM.reg; opcode + 2 is `op r, r/m`.
+        const from_src = self.takeMem(false, s);
+        if (from_src orelse if (opcode == 0x39) self.takeMem(false, d) else null) |m| {
+            const r = if (from_src != null) d else s;
+            try self.emitRex(w == .w64, r, idxRaw(m.index), @backingInt(m.base), false);
+            try self.emitByte(if (from_src != null) opcode + 2 else opcode);
+            return self.emitModRmMem(r, m.base, m.index, m.disp);
+        }
         try self.emitRex(w == .w64, s, 0, d, false);
         try self.emitByte(opcode);
         try self.emitModRmReg(s, d);
@@ -446,6 +499,14 @@ pub const X64Buffer = struct {
 
     fn emitAluImm32(self: *X64Buffer, w: Width, subop: u4, dst: abi.Gpr, imm: i32) !void {
         const d = @backingInt(dst);
+        if (if (subop == 7) self.takeMem(false, d) else null) |m| {
+            const short = imm >= -128 and imm <= 127;
+            try self.emitRex(w == .w64, 0, idxRaw(m.index), @backingInt(m.base), false);
+            try self.emitByte(if (short) 0x83 else 0x81);
+            try self.emitModRmMem(subop, m.base, m.index, m.disp);
+            if (short) try self.emitByte(@bitCast(@as(i8, @intCast(imm)))) else _ = try self.emitI32(imm);
+            return;
+        }
         try self.emitRex(w == .w64, 0, 0, d, false);
         if (imm >= -128 and imm <= 127) {
             try self.emitByte(0x83);
@@ -535,6 +596,12 @@ pub const X64Buffer = struct {
     pub fn imulGpr(self: *X64Buffer, w: Width, dst: abi.Gpr, src: abi.Gpr) !void {
         const d = @backingInt(dst);
         const s = @backingInt(src);
+        if (self.takeMem(false, s)) |m| {
+            try self.emitRex(w == .w64, d, idxRaw(m.index), @backingInt(m.base), false);
+            try self.emitByte(0x0f);
+            try self.emitByte(0xaf);
+            return self.emitModRmMem(d, m.base, m.index, m.disp);
+        }
         try self.emitRex(w == .w64, d, 0, s, false);
         try self.emitByte(0x0f);
         try self.emitByte(0xaf);
@@ -637,6 +704,12 @@ pub const X64Buffer = struct {
     pub fn cmpImm8Narrow(self: *X64Buffer, nw: NarrowWidth, lhs: abi.Gpr, v: i8) !void {
         const l = @backingInt(lhs);
         if (nw == .b16) try self.emitByte(0x66);
+        if (self.takeMem(false, l)) |m| {
+            try self.emitRex(false, 0, idxRaw(m.index), @backingInt(m.base), false);
+            try self.emitByte(if (nw == .b8) 0x80 else 0x83);
+            try self.emitModRmMem(7, m.base, m.index, m.disp);
+            return self.emitByte(@bitCast(v));
+        }
         try self.emitRex(false, 0, 0, l, nw == .b8 and l >= 4);
         try self.emitByte(if (nw == .b8) 0x80 else 0x83);
         try self.emitModRmReg(7, l);
@@ -838,7 +911,11 @@ pub const X64Buffer = struct {
     // --- Scalar SSE2 FP ---
 
     fn emitSseScalar(self: *X64Buffer, fw: FpWidth, opcode: u8, dst: abi.Xmm, src: abi.Xmm) !void {
-        try self.emitSse(if (fw == .f64) 0xf2 else 0xf3, null, opcode, false, @backingInt(dst), .{ .reg = @backingInt(src) });
+        try self.emitSse(if (fw == .f64) 0xf2 else 0xf3, null, opcode, false, @backingInt(dst), self.xmmOrMem(src));
+    }
+    fn xmmOrMem(self: *X64Buffer, src: abi.Xmm) SseRm {
+        const m = self.takeMem(true, @backingInt(src)) orelse return .{ .reg = @backingInt(src) };
+        return .{ .mem = .{ .base = m.base, .index = m.index, .disp = m.disp } };
     }
 
     pub fn movFp(self: *X64Buffer, fw: FpWidth, dst: abi.Xmm, src: abi.Xmm) !void {
@@ -868,19 +945,19 @@ pub const X64Buffer = struct {
     /// these forms keep the destination's upper bits, so a loop would otherwise chain its iterations.
     /// VEX takes the upper bits from `src`; the legacy form first clears `dst` (a zeroing idiom).
     pub fn unaryFpFresh(self: *X64Buffer, fw: FpWidth, opcode: u8, dst: abi.Xmm, src: abi.Xmm) !void {
-        if (dst == src) return self.emitSseScalar(fw, opcode, dst, src);
-        if (self.vex128) {
+        if (dst == src and self.mem_src == null) return self.emitSseScalar(fw, opcode, dst, src);
+        if (self.vex128 and self.mem_src == null) {
             try self.emitVexX(false, false, if (fw == .f64) 3 else 2, 1, @backingInt(dst), 0, @backingInt(src), @backingInt(src));
             try self.emitByte(opcode);
             return self.emitModRmReg(@backingInt(dst), @backingInt(src));
         }
-        try self.ssePs(0x57, dst, dst);
+        if (!self.min_size) try self.ssePs(0x57, dst, dst);
         try self.emitSseScalar(fw, opcode, dst, src);
     }
 
     /// `cvtsi2s[sd]` after clearing `dst` (see `unaryFpFresh`; the source is a GPR, so VEX needs it too).
     pub fn cvtsi2sFresh(self: *X64Buffer, fw: FpWidth, int_w: Width, dst: abi.Xmm, src: abi.Gpr) !void {
-        try self.ssePs(0x57, dst, dst);
+        if (!self.min_size) try self.ssePs(0x57, dst, dst);
         try self.cvtsi2s(fw, int_w, dst, src);
     }
 
@@ -897,7 +974,7 @@ pub const X64Buffer = struct {
     }
 
     pub fn ucomis(self: *X64Buffer, fw: FpWidth, lhs: abi.Xmm, rhs: abi.Xmm) !void {
-        try self.emitSse(if (fw == .f64) 0x66 else null, null, 0x2e, false, @backingInt(lhs), .{ .reg = @backingInt(rhs) });
+        try self.emitSse(if (fw == .f64) 0x66 else null, null, 0x2e, false, @backingInt(lhs), self.xmmOrMem(rhs));
     }
 
     pub fn cvtsi2s(self: *X64Buffer, fw: FpWidth, int_w: Width, dst: abi.Xmm, src: abi.Gpr) !void {
@@ -1216,7 +1293,8 @@ pub const X64Buffer = struct {
     }
 
     pub fn movdquLoadMem(self: *X64Buffer, dst: abi.Xmm, base: abi.Gpr, index: ?MemIndex, disp: i32) !void {
-        try self.emitSse(0xf3, null, 0x6f, false, @backingInt(dst), .{ .mem = .{ .base = base, .index = index, .disp = disp } });
+        // Os/Oz: `movups` does the same without the prefix; so does `movaps` below.
+        try self.emitSse(if (self.size) null else 0xf3, null, if (self.size) 0x10 else 0x6f, false, @backingInt(dst), .{ .mem = .{ .base = base, .index = index, .disp = disp } });
     }
 
     pub fn movdquStore(self: *X64Buffer, base: abi.Gpr, disp: i32, src: abi.Xmm) !void {
@@ -1224,11 +1302,11 @@ pub const X64Buffer = struct {
     }
 
     pub fn movdquStoreMem(self: *X64Buffer, base: abi.Gpr, index: ?MemIndex, disp: i32, src: abi.Xmm) !void {
-        try self.emitSse(0xf3, null, 0x7f, false, @backingInt(src), .{ .mem = .{ .base = base, .index = index, .disp = disp } });
+        try self.emitSse(if (self.size) null else 0xf3, null, if (self.size) 0x11 else 0x7f, false, @backingInt(src), .{ .mem = .{ .base = base, .index = index, .disp = disp } });
     }
 
     pub fn movdqaReg(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {
-        try self.emitSsePacked(0x66, null, 0x6f, dst, src);
+        try self.emitSsePacked(if (self.size) null else 0x66, null, if (self.size) 0x28 else 0x6f, dst, src);
     }
 
     pub fn paddb(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {

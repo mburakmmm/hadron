@@ -12,9 +12,11 @@ const regalloc = @import("../mir/regalloc.zig");
 const selector = @import("../targets/aarch64/selector.zig");
 const aarch64_combines = @import("../targets/aarch64/combines.zig");
 const mir_dce = @import("../mir/dce.zig");
+const copy_prop = @import("../mir/copy_prop.zig");
 const branch_fuse = @import("../mir/branch_fuse.zig");
 const mir_peephole = @import("../mir/peephole.zig");
 const jump_thread = @import("../mir/jump_thread.zig");
+const tail_merge = @import("../mir/tail_merge.zig");
 const a64_abi = @import("../targets/aarch64/abi.zig");
 const tail_call = @import("../mir/tail_call.zig");
 const carry_link = @import("../mir/carry_link.zig");
@@ -88,13 +90,17 @@ const A64LinkPolicy = struct {
     }
 };
 const X64LinkPolicy = struct {
+    /// Oz builds large constants with a shift (`movImm64Flags`).
+    min_size: bool = false,
+
     pub fn isLink(_: X64LinkPolicy, i: @import("../mir/mir.zig").MInst) bool {
         return i.op == .target_op and i.target_opcode == @backingInt(x64_isel.X86Op.add_carry);
     }
-    pub fn keepsFlags(_: X64LinkPolicy, i: @import("../mir/mir.zig").MInst, ops: []const @import("../mir/mir.zig").MOperand) bool {
+    pub fn keepsFlags(p: X64LinkPolicy, i: @import("../mir/mir.zig").MInst, ops: []const @import("../mir/mir.zig").MOperand) bool {
         return switch (i.op) {
             .copy, .spill_reload, .spill_store => true,
-            .const_int => ops[1].kind == .imm_i64 and ops[1].kind.imm_i64 != 0, // zero is an `xor`
+            .const_int => ops[1].kind == .imm_i64 and ops[1].kind.imm_i64 != 0 and // zero is an `xor`
+                (!p.min_size or @abs(ops[1].kind.imm_i64) <= std.math.maxInt(i32)),
             .target_op => switch (@as(x64_isel.X86Op, @fromBackingInt(@intCast(i.target_opcode)))) {
                 .load, .store, .store_imm => true,
                 else => false,
@@ -116,7 +122,7 @@ const A64SchedPolicy = struct {
             .fmul32, .fmul64 => .{ .latency = cpu.fp_mul_lat },
             .fmadd32, .fmadd64 => .{ .latency = cpu.fp_fma_lat },
             .fdiv32, .fdiv64, .fsqrt32, .fsqrt64 => .{ .latency = cpu.fp_div_lat },
-            .vadd, .vsub, .vqaddsub, .vaddlp, .vneg, .vand, .vorr, .veor, .vnot, .vdup_gpr, .vdup_fp, .vins_gpr, .vins_fp, .vins_dyn_gpr, .vins_dyn_fp, .vextract_gpr, .vextract_fp, .vextract_dyn_gpr, .vextract_dyn_fp, .vshuffle128, .vcmp, .vminmax, .vbsl, .vshift_imm, .vshift_reg, .vfcopysign32, .vfcopysign64 => .{ .latency = cpu.vec_alu_lat },
+            .vadd, .vsub, .vqaddsub, .vaddlp, .vneg, .vand, .vorr, .veor, .vnot, .vdup_gpr, .vdup_fp, .vec_imm, .vins_gpr, .vins_fp, .vins_dyn_gpr, .vins_dyn_fp, .vextract_gpr, .vextract_fp, .vextract_dyn_gpr, .vextract_dyn_fp, .vshuffle128, .vcmp, .vminmax, .vbsl, .vshift_imm, .vshift_reg, .vfcopysign32, .vfcopysign64 => .{ .latency = cpu.vec_alu_lat },
             .vmul, .vmulpair, .vdot => .{ .latency = cpu.vec_mul_lat },
             .vfadd32, .vfadd64, .vfsub32, .vfsub64, .vfmul32, .vfmul64, .vfmin32, .vfmin64, .vfmax32, .vfmax64, .vscvtf32, .vucvtf32, .vscvtf64, .vucvtf64, .vfcvtl, .vfcvtn => .{ .latency = cpu.vec_fp_lat },
             .vfmla32, .vfmla64 => .{ .latency = cpu.fp_fma_lat },
@@ -174,6 +180,8 @@ const x64_codegen = @import("../targets/x86_64/codegen.zig");
 const x64_isel = @import("../targets/x86_64/isel.zig");
 const x64_mir_emit = @import("../targets/x86_64/mir_emit.zig");
 const x64_vec_combines = @import("../targets/x86_64/vec_combines.zig");
+const x64_narrow = @import("../targets/x86_64/narrow.zig");
+const x64_mem_fold = @import("../targets/x86_64/mem_fold.zig");
 const image = @import("../object/image.zig");
 const macho = @import("../object/macho.zig");
 const elf = @import("../object/elf.zig");
@@ -667,9 +675,12 @@ fn selectA64(
 
     if (opts.opt_level >= 1) {
         const m_comb = profile_mod.begin(opts.profile);
+        _ = try copy_prop.run(allocator, &mf);
         _ = try aarch64_combines.run(allocator, &mf);
         // A chain reads up to eight registers: not in a function that ran out of spill scratches.
         if (regs.n_gpr_scratch < 5) _ = try aarch64_combines.foldChains(allocator, &mf);
+        _ = try aarch64_combines.foldZeros(allocator, &mf);
+        _ = try aarch64_combines.foldSplats(allocator, &mf);
         if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf);
         m_comb.end(.mir_combine);
     }
@@ -707,6 +718,7 @@ fn compileA64(
         _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level));
         // ip0 (x16) and ip1 may be needed by the epilogue, x30 is restored by it.
         _ = try tail_call.run(allocator, &mf, a64_abi.caller_saved_gpr_mask & ~@as(u32, 7 << 16 | 1 << 30));
+        if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false);
         m_pp.end(.mir_combine);
     }
     if (opts.opt_level == 2 or opts.opt_level == 3) {
@@ -751,6 +763,8 @@ fn compileX86Mir(
     m_isel.end(.isel);
     if (opts.opt_level >= 1) {
         const m_comb = profile_mod.begin(opts.profile);
+        _ = try x64_narrow.run(allocator, &mf);
+        _ = try copy_prop.run(allocator, &mf);
         _ = try x64_vec_combines.run(allocator, &mf, features);
         _ = try mir_dce.removeDeadConstDefs(allocator, &mf, &.{ @backingInt(x64_isel.X86Op.vsplat), @backingInt(x64_isel.X86Op.ysplat) });
         if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf);
@@ -772,6 +786,7 @@ fn compileX86Mir(
         _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
         _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level));
         _ = try tail_call.run(allocator, &mf, ri.caller_saved_gpr);
+        if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false);
         m_pp.end(.mir_combine);
     }
     if (opts.opt_level == 2 or opts.opt_level == 3) {
@@ -780,7 +795,12 @@ fn compileX86Mir(
         _ = mir_sched.run(&mf, &res.regs, cpu, X64SchedPolicy{});
         m_sched.end(.mir_combine);
     }
-    _ = carry_link.run(&mf, X64LinkPolicy{});
+    _ = carry_link.run(&mf, X64LinkPolicy{ .min_size = opts.opt_level == 5 });
+    if (opts.opt_level >= 1) {
+        const m_fold = profile_mod.begin(opts.profile);
+        _ = try x64_mem_fold.run(allocator, &mf);
+        m_fold.end(.mir_combine);
+    }
     if (opts.profile) |p| {
         p.mir_insts += mf.insts.items.len;
         p.spill_stores += res.store_count;
@@ -2215,7 +2235,7 @@ test "V05/V06 vectorizer and O1/O2/O3/Os/Oz pipelines: native Apple Silicon exec
                 try std.testing.expect(m.requires_simd);
             },
             .os, .oz => {
-                try std.testing.expectEqual(@as(u32, 0), pm.loops_vectorized);
+                try std.testing.expectEqual(@as(u32, if (lvl == .os) 3 else 0), pm.loops_vectorized);
                 try std.testing.expect(pm.slp_groups >= 1);
             },
             else => {
@@ -3092,7 +3112,8 @@ test "M05P/P4.4 if-conversion: hammock loop bodies become NEON BSL selects at O1
                 const form = w & 0xffe0_fc00;
                 if (form == 0x6e60_1c00 or form == 0x6ea0_1c00 or form == 0x6ee0_1c00) bsl += 1;
             }
-            if (lvl == .o1 or lvl == .o2 or lvl == .o3) try std.testing.expect(bsl >= 20) else try std.testing.expectEqual(@as(usize, 0), bsl);
+            // Os vectorizes the three loops that only read (P5.3).
+            if (lvl == .o1 or lvl == .o2 or lvl == .o3) try std.testing.expect(bsl >= 20) else try std.testing.expectEqual(@as(usize, if (lvl == .os) 3 else 0), bsl);
             if (!native or t.os != .macos) continue;
 
             try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
@@ -3483,13 +3504,15 @@ test "M05P/P3.7 code alignment: x86-64 functions and loop back-edge targets on 6
             if (line.len > 18 and line[16] == ' ' and line[17] == '<' and std.mem.endsWith(u8, line, ">:")) {
                 const addr = try std.fmt.parseInt(u64, line[0..16], 16);
                 funcs += 1;
-                if (c.t.arch == .x86_64) try std.testing.expectEqual(@as(u64, 0), addr % (if (c.aligned) @as(u64, 64) else 16));
+                if (c.t.arch == .x86_64 and c.aligned) try std.testing.expectEqual(@as(u64, 0), addr % 64);
                 continue;
             }
             const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
             const here = std.fmt.parseInt(u64, std.mem.trim(u8, line[0..colon], " "), 16) catch continue;
             const insn = std.mem.trim(u8, line[colon + 1 ..], " \t");
             if (std.mem.startsWith(u8, insn, "nop")) nops += 1;
+            // P5.3: at Os/Oz a function starts right behind the one before it, without zero bytes.
+            if (!c.aligned) try std.testing.expect(!std.mem.startsWith(u8, insn, "addb\t%al, (%rax)"));
             if (std.mem.startsWith(u8, insn, "call")) last_call = here;
             const split_copies = only_moves;
             const ends = std.mem.startsWith(u8, insn, "jmp") or std.mem.startsWith(u8, insn, "ret") or std.mem.startsWith(u8, insn, "b\t") or std.mem.startsWith(u8, insn, "ud2");
@@ -3510,7 +3533,9 @@ test "M05P/P3.7 code alignment: x86-64 functions and loop back-edge targets on 6
             // Emitter-internal loops (bit reversal, cmpxchg retry, stack probes) use `jne`. At O2/O3 a
             // backward `jmp` may also leave a vector loop for its scalar rest, which is no loop.
             const rotated = c.t.arch == .x86_64 and (c.lvl == .o2 or c.lvl == .o3);
-            const is_jmp = if (rotated) std.mem.startsWith(u8, insn, "jl\t0x") else std.mem.startsWith(u8, insn, "jmp\t0x") or std.mem.startsWith(u8, insn, "b\t0x");
+            // Counted loops at Os and Oz end in their test as well.
+            const tested = c.lvl == .os or c.lvl == .oz;
+            const is_jmp = if (rotated or (tested and std.mem.startsWith(u8, insn, "jl\t0x"))) std.mem.startsWith(u8, insn, "jl\t0x") else std.mem.startsWith(u8, insn, "jmp\t0x") or std.mem.startsWith(u8, insn, "b\t0x");
             if (!is_jmp) continue;
             const sp = std.mem.indexOfScalar(u8, insn, '\t').?;
             const end = std.mem.indexOfScalarPos(u8, insn, sp, ' ') orelse insn.len;

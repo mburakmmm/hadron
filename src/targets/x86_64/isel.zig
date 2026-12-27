@@ -184,7 +184,8 @@ pub const X86Op = enum(u16) {
     /// [early_clobber_def dst, use a, use b, early_clobber_def tx, g, g2, imm lanes 0-7, imm lanes 8-15, imm lane bytes,
     ///  imm lanes]: one source lane index per byte
     vshuffle,
-    /// [early_clobber_def dst(gpr), use src, early_clobber_def g, tx, imm VRedKind, imm lane bytes, imm lanes]
+    /// [early_clobber_def dst(gpr), use src, early_clobber_def g, tx, imm VRedKind, imm lane bytes, imm lanes,
+    /// (use high half, early_clobber_def t)]
     vreduce,
     /// [early_clobber_def dst(fp), use src, early_clobber_def tx, g1, g2, imm VFRedKind, imm is64]
     vfreduce,
@@ -2378,6 +2379,11 @@ pub fn annotateTwoAddress(mf: *mir.MFunction) void {
         if (ops.len <= tie[0] + @intFromBool(tie[1])) continue;
         inst.tie_src = tie[0];
         inst.tie_commutes = tie[1];
+        // `dst = a; dst -= b`: the result may take the register of `a`, not that of `b`.
+        if ((xop == .fbin or xop == .vbin) and ops[0].role == .early_clobber_def) {
+            mf.operand_pool.items[inst.operands.start].role = .def;
+            inst.late_src = 2;
+        }
     }
 }
 
@@ -3148,7 +3154,7 @@ fn selectWide(
             const tx = try mf.newVReg(.vec128);
             var mi = targetInst(.vreduce);
             mi.clobbers_flags = true;
-            _ = try mf.appendInst(blk, mi, &.{ ecDef(dst_lo, mf.vregs.items[dst_lo.toIndex().?]), use(s[0], .vec128), ecDef(g, .gpr64), ecDef(tx, .vec128), imm(@backingInt(rk)), imm(vi.eb), imm(half_lanes), use(s[1], .vec128) });
+            _ = try mf.appendInst(blk, mi, &.{ ecDef(dst_lo, mf.vregs.items[dst_lo.toIndex().?]), use(s[0], .vec128), ecDef(g, .gpr64), ecDef(tx, .vec128), imm(@backingInt(rk)), imm(vi.eb), imm(half_lanes), use(s[1], .vec128), ecDef(try mf.newVReg(.vec128), .vec128) });
         },
         .reduce_fadd, .reduce_fmul, .reduce_fmin, .reduce_fmax => {
             if (!vi.fp) return error.MirUnsupported;

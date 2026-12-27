@@ -29,6 +29,7 @@ fn instDefsVReg(mfunc: *const mir.MFunction, inst_id: mir.MInstId, target_v: mir
 /// when `t` has a single def and single use and none of `a`, `b`, `c` are redefined in between.
 pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflow, OutOfMemory }!u32 {
     var combined: u32 = try dropUnreadExtensions(allocator, mfunc);
+    combined += try dropKnownExtensions(allocator, mfunc);
 
     // Pass 1: Self-copy elimination.
     for (mfunc.block_order.items) |bid| {
@@ -288,6 +289,110 @@ fn dropUnreadExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction) err
         dropped += 1;
     };
     return dropped;
+}
+
+/// P5.3: extensions that change nothing: of a value that already is that narrow (`ldrb`, a shifted
+/// byte), and in `x - '0' <u 10` with a byte `x`. There the 32-bit difference passes the test exactly
+/// when the 8-bit one does, as long as no byte wraps into the range (`'0' + 10 <= 256`).
+fn dropKnownExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{OutOfMemory}!u32 {
+    var has = false;
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        has = has or extensionBits(mfunc, iid) != null;
+    };
+    if (!has) return 0;
+    const n = mfunc.vregs.items.len;
+    const buf = try allocator.alloc(u8, 2 * n);
+    defer allocator.free(buf);
+    const defs = buf[0..n];
+    const uses = buf[n..];
+    countUses(mfunc, defs, uses);
+    const made = try allocator.alloc(mir.MInstId, n); // the only definition
+    defer allocator.free(made);
+    @memset(made, .invalid);
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const ops = mfunc.instOperands(iid);
+        if (ops.len == 0 or ops[0].role == .use or ops[0].kind != .reg or ops[0].kind.reg != .vreg) continue;
+        const v = ops[0].kind.reg.vreg.toIndex().?;
+        if (defs[v] == 1 and ops[0].role != .tied_def_use) made[v] = iid;
+    };
+    var dropped: u32 = 0;
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const w = extensionBits(mfunc, iid) orelse continue;
+        const src = mfunc.instOperands(iid)[1].kind.reg.vreg;
+        if (knownBits(mfunc, made, src, 4) > w) continue;
+        const inst = &mfunc.insts.items[iid.toIndex().?];
+        inst.* = .{ .op = .copy, .operands = inst.operands };
+        dropped += 1;
+    };
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const inst = mfunc.insts.items[iid.toIndex().?];
+        if (inst.op != .target_op or inst.target_opcode != @backingInt(selector.AArch64Op.cmp_set_imm32)) continue;
+        const cmp = mfunc.instOperands(iid);
+        if (cmp[1].kind != .reg or cmp[1].kind.reg != .vreg or cmp[3].kind.imm_u64 != 0 or cmp[4].kind.imm_u64 != 0) continue;
+        const extra: u64 = switch (@as(encoder.Cond, @fromBackingInt(@intCast(@as(u4, @intCast(cmp[5].kind.imm_u64)))))) {
+            .cc, .cs => 0,
+            .ls, .hi => 1,
+            else => continue,
+        };
+        const v = cmp[1].kind.reg.vreg.toIndex().?;
+        const ext = made[v];
+        if (uses[v] != 1 or !ext.isValid()) continue;
+        const w = extensionBits(mfunc, ext) orelse continue;
+        const sub = made[mfunc.instOperands(ext)[1].kind.reg.vreg.toIndex().?];
+        if (!sub.isValid()) continue;
+        const si = mfunc.insts.items[sub.toIndex().?];
+        if (si.op != .target_op or si.target_opcode != @backingInt(selector.AArch64Op.sub_imm32)) continue;
+        const s = mfunc.instOperands(sub);
+        if (s.len > 3 and s[3].kind == .imm_u64 and s[3].kind.imm_u64 != 0) continue;
+        if (s[1].kind != .reg or s[1].kind.reg != .vreg or knownBits(mfunc, made, s[1].kind.reg.vreg, 4) > w) continue;
+        if (s[2].kind.imm_u64 + cmp[2].kind.imm_u64 + extra > @as(u64, 1) << @intCast(w)) continue;
+        const inst_e = &mfunc.insts.items[ext.toIndex().?];
+        inst_e.* = .{ .op = .copy, .operands = inst_e.operands };
+        dropped += 1;
+    };
+    return dropped;
+}
+
+/// The width (8 or 16) of `uxtb`/`uxth` between unconstrained virtual registers.
+fn extensionBits(mfunc: *const mir.MFunction, iid: mir.MInstId) ?u8 {
+    const inst = mfunc.insts.items[iid.toIndex().?];
+    if (inst.op != .target_op) return null;
+    const w: u8 = switch (@as(selector.AArch64Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+        .uxtb32 => 8,
+        .uxth32 => 16,
+        else => return null,
+    };
+    for (mfunc.instOperands(iid)[0..2]) |o| if (o.kind != .reg or o.kind.reg != .vreg or o.constraint != .any_in_class) return null;
+    return w;
+}
+
+/// How many low bits of `v` can be set, from the instructions that made it.
+fn knownBits(mfunc: *const mir.MFunction, made: []const mir.MInstId, v: mir.VReg, depth: u32) u8 {
+    const iid = made[v.toIndex().?];
+    if (!iid.isValid() or depth == 0) return 64;
+    const inst = mfunc.insts.items[iid.toIndex().?];
+    const ops = mfunc.instOperands(iid);
+    const of = struct {
+        fn f(m: *const mir.MFunction, d: []const mir.MInstId, o: mir.MOperand, k: u32) u8 {
+            return if (o.kind == .reg and o.kind.reg == .vreg) knownBits(m, d, o.kind.reg.vreg, k) else 64;
+        }
+    }.f;
+    if (inst.op == .copy) return of(mfunc, made, ops[1], depth - 1);
+    if (inst.op != .target_op) return 64;
+    return switch (@as(selector.AArch64Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+        .ldr8, .uxtb32 => 8,
+        .ldr16, .uxth32 => 16,
+        .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64 => 1,
+        .and32 => @min(of(mfunc, made, ops[1], depth - 1), of(mfunc, made, ops[2], depth - 1)),
+        .orr32, .eor32 => @max(of(mfunc, made, ops[1], depth - 1), of(mfunc, made, ops[2], depth - 1)),
+        .and_imm32 => @intCast(64 - @clz(ops[2].kind.imm_u64)),
+        .shift_imm => switch (@as(selector.ShiftImmKind, @fromBackingInt(@intCast(@as(u8, @intCast(ops[2].kind.imm_u64)))))) {
+            .lsr => of(mfunc, made, ops[1], depth - 1) -| @as(u8, @intCast(ops[3].kind.imm_u64)),
+            .ubfx => @intCast(ops[3].kind.imm_u64 >> 8),
+            else => 64,
+        },
+        else => 64,
+    };
 }
 
 fn raise(wanted: []u8, v: mir.VReg, bits: u8) bool {
@@ -583,6 +688,114 @@ pub fn foldChains(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ Id
 }
 
 /// Definitions and reads of every virtual register, saturating.
+/// P5.3: a zero that is stored, subtracted from or added to a product is read from the zero register
+/// and needs no register of its own. Returns the number of operands changed.
+pub fn foldZeros(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{OutOfMemory}!u32 {
+    const none = std.math.maxInt(u32);
+    var zeros: [16]u32 = @splat(none);
+    var n_zeros: usize = 0;
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        if (mfunc.insts.items[iid.toIndex().?].op != .const_int) continue;
+        const ops = mfunc.instOperands(iid);
+        const is_zero = switch (ops[1].kind) {
+            .imm_i64 => |v| v == 0,
+            .imm_u64 => |v| v == 0,
+            else => false,
+        };
+        if (!is_zero or n_zeros == zeros.len or ops[0].kind != .reg or ops[0].kind.reg != .vreg) continue;
+        zeros[n_zeros] = @intCast(ops[0].kind.reg.vreg.toIndex().?);
+        n_zeros += 1;
+    };
+    if (n_zeros == 0) return 0;
+    const defs = try allocator.alloc(u8, mfunc.vregs.items.len);
+    defer allocator.free(defs);
+    @memset(defs, 0);
+    for (mfunc.block_order.items) |bid| {
+        const blk = &mfunc.blocks.items[bid.toIndex().?];
+        for (blk.params.items) |v| defs[v.toIndex().?] +|= 1;
+        for (blk.insts.items) |iid| for (mfunc.instOperands(iid)) |o| {
+            if (o.kind == .reg and o.kind.reg == .vreg and o.role != .use) defs[o.kind.reg.vreg.toIndex().?] +|= 1;
+        };
+    }
+    var folded: u32 = 0;
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const inst = mfunc.insts.items[iid.toIndex().?];
+        if (inst.op != .target_op) continue;
+        const at: usize = switch (@as(selector.AArch64Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+            .str8, .str16, .str32, .str64, .sub32, .sub64 => 1,
+            .madd32, .madd64, .msub32, .msub64 => 3,
+            else => continue,
+        };
+        const o = &mfunc.operand_pool.items[inst.operands.start + at];
+        if (o.role != .use or o.constraint != .any_in_class or o.kind != .reg or o.kind.reg != .vreg) continue;
+        const v: u32 = @intCast(o.kind.reg.vreg.toIndex().?);
+        if (defs[v] != 1 or std.mem.indexOfScalar(u32, zeros[0..n_zeros], v) == null) continue;
+        o.kind = .{ .reg = .{ .preg = abi.PReg.xzr } };
+        folded += 1;
+    };
+    if (folded > 0) _ = try mir_dce.removeDeadConstDefs(allocator, mfunc, &.{});
+    return folded;
+}
+
+/// P5.3: a constant in every lane is one instruction, without a register for the lane.
+pub fn foldSplats(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{OutOfMemory}!u32 {
+    var consts: std.AutoHashMapUnmanaged(mir.VReg, u64) = .empty;
+    defer consts.deinit(allocator);
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        if (splatSource(mfunc, iid)) |v| try consts.put(allocator, v, 0);
+    };
+    if (consts.count() == 0) return 0;
+    try keepConstants(allocator, mfunc, &consts);
+    var folded: u32 = 0;
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const lane = consts.get(splatSource(mfunc, iid) orelse continue) orelse continue;
+        const bits = @as(u7, 8) << @intCast(mfunc.instOperands(iid)[2].kind.imm_u64);
+        var all: u64 = if (bits == 64) lane else lane & (@as(u64, 1) << @intCast(bits)) - 1;
+        var have = bits;
+        while (have < 64) : (have *= 2) all |= all << @intCast(have);
+        const word = encoder.vecImm(all) orelse continue;
+        const inst = &mfunc.insts.items[iid.toIndex().?];
+        const start = inst.operands.start;
+        mfunc.operand_pool.items[start + 1] = .{ .kind = .{ .imm_u64 = word }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+        inst.* = .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.vec_imm), .operands = .{ .start = start, .len = 2 } };
+        folded += 1;
+    };
+    if (folded > 0) _ = try mir_dce.removeDeadConstDefs(allocator, mfunc, &.{});
+    return folded;
+}
+
+/// The register a `dup` of a virtual register copies to every lane.
+fn splatSource(mfunc: *const mir.MFunction, iid: mir.MInstId) ?mir.VReg {
+    const inst = mfunc.insts.items[iid.toIndex().?];
+    if (inst.op != .target_op) return null;
+    const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
+    if (aop != .vdup_gpr and aop != .vdup_fp) return null;
+    const o = mfunc.instOperands(iid)[1];
+    return if (o.kind == .reg and o.kind.reg == .vreg) o.kind.reg.vreg else null;
+}
+
+/// Leaves the registers in `consts` whose only definition is a constant and enters its bits.
+fn keepConstants(allocator: std.mem.Allocator, mfunc: *const mir.MFunction, consts: *std.AutoHashMapUnmanaged(mir.VReg, u64)) error{OutOfMemory}!void {
+    var seen: std.AutoHashMapUnmanaged(mir.VReg, void) = .empty;
+    defer seen.deinit(allocator);
+    for (mfunc.block_order.items) |bid| {
+        const blk = &mfunc.blocks.items[bid.toIndex().?];
+        for (blk.params.items) |p| _ = consts.remove(p);
+        for (blk.insts.items) |iid| for (mfunc.instOperands(iid)) |o| {
+            if (o.kind != .reg or o.kind.reg != .vreg or o.role == .use) continue;
+            const slot = consts.getPtr(o.kind.reg.vreg) orelse continue;
+            const op = mfunc.insts.items[iid.toIndex().?].op;
+            const value: ?u64 = if (op != .const_int and op != .const_fp) null else switch (mfunc.instOperands(iid)[1].kind) {
+                .imm_i64 => |x| @bitCast(x),
+                .imm_u64 => |x| x,
+                else => null,
+            };
+            const again = (try seen.getOrPut(allocator, o.kind.reg.vreg)).found_existing;
+            if (value != null and !again) slot.* = value.? else _ = consts.remove(o.kind.reg.vreg);
+        };
+    }
+}
+
 fn countUses(mfunc: *const mir.MFunction, defs: []u8, uses: []u8) void {
     @memset(defs, 0);
     @memset(uses, 0);
@@ -1352,5 +1565,83 @@ test "M05P/A64Q2 combines: same-block div CSE and add_imm chain folding" {
         _ = try run(std.testing.allocator, &mf);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(@as(usize, 3), insts.len);
+    }
+}
+
+test "P5.3 combines: zero operands, constant splats and extensions of narrow values" {
+    const alloc = std.testing.allocator;
+    const reg = struct {
+        fn f(v: mir.VReg, role: mir.OperandRole, rc: mir.RegClass) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = role, .constraint = .{ .any_in_class = rc } };
+        }
+    }.f;
+    const num = struct {
+        fn f(v: u64) mir.MOperand {
+            return .{ .kind = .{ .imm_u64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+        }
+    }.f;
+    const op = struct {
+        fn f(o: selector.AArch64Op) mir.MInst {
+            return .{ .op = .target_op, .target_opcode = @backingInt(o) };
+        }
+    }.f;
+    const isOp = struct {
+        fn f(mf: *const mir.MFunction, i: mir.MInstId, o: selector.AArch64Op) bool {
+            const inst = mf.insts.items[i.toIndex().?];
+            return inst.op == .target_op and inst.target_opcode == @backingInt(o);
+        }
+    }.f;
+    // The zero of `0 - x` becomes xzr, that of `x - 0` stays; a splat of 7 is one instruction, one of 0x12345 is not.
+    {
+        var mf = mir.MFunction.init(alloc, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b = try mf.createBlock();
+        const x = try mf.addBlockParam(b, .gpr32);
+        const zero = try mf.newVReg(.gpr32);
+        const d = [_]mir.VReg{ try mf.newVReg(.gpr32), try mf.newVReg(.gpr32) };
+        const k = [_]mir.VReg{ try mf.newVReg(.gpr32), try mf.newVReg(.gpr32) };
+        const v = [_]mir.VReg{ try mf.newVReg(.vec128), try mf.newVReg(.vec128) };
+        _ = try mf.appendInst(b, .{ .op = .const_int }, &.{ reg(zero, .def, .gpr32), num(0) });
+        const neg = try mf.appendInst(b, op(.sub32), &.{ reg(d[0], .def, .gpr32), reg(zero, .use, .gpr32), reg(x, .use, .gpr32) });
+        const same = try mf.appendInst(b, op(.sub32), &.{ reg(d[1], .def, .gpr32), reg(x, .use, .gpr32), reg(zero, .use, .gpr32) });
+        var dups: [2]mir.MInstId = undefined;
+        for (0..2) |i| {
+            _ = try mf.appendInst(b, .{ .op = .const_int }, &.{ reg(k[i], .def, .gpr32), num(if (i == 0) 7 else 0x12345) });
+            dups[i] = try mf.appendInst(b, op(.vdup_gpr), &.{ reg(v[i], .def, .vec128), reg(k[i], .use, .gpr32), num(@backingInt(encoder.VecSize.s4)) });
+        }
+        _ = try mf.appendInst(b, .{ .op = .ret, .is_terminator = true }, &.{ reg(d[0], .use, .gpr32), reg(d[1], .use, .gpr32), reg(v[0], .use, .vec128), reg(v[1], .use, .vec128) });
+        try std.testing.expectEqual(1, try foldZeros(alloc, &mf));
+        try std.testing.expect(abi.PReg.eql(abi.PReg.xzr, mf.instOperands(neg)[1].kind.reg.preg));
+        try std.testing.expectEqual(zero, mf.instOperands(same)[2].kind.reg.vreg);
+        try std.testing.expectEqual(1, try foldSplats(alloc, &mf));
+        try std.testing.expect(isOp(&mf, dups[0], .vec_imm) and isOp(&mf, dups[1], .vdup_gpr));
+        try std.testing.expectEqual(encoder.vecImm(0x7_0000_0007).?, @as(u32, @intCast(mf.instOperands(dups[0])[1].kind.imm_u64)));
+        try std.testing.expectEqual(7, mf.blocks.items[0].insts.items.len); // the 7 is gone
+    }
+    // `(u8)(x - k) <u c`: the extension goes when `x` is a byte and `k + c` is at most 256.
+    const Case = struct { load: selector.AArch64Op, k: u64, c: u64, cond: encoder.Cond, goes: bool };
+    for ([_]Case{
+        .{ .load = .ldr8, .k = 48, .c = 10, .cond = .cc, .goes = true },
+        .{ .load = .ldr8, .k = 48, .c = 208, .cond = .cs, .goes = true },
+        .{ .load = .ldr8, .k = 48, .c = 208, .cond = .hi, .goes = false },
+        .{ .load = .ldr8, .k = 48, .c = 209, .cond = .cc, .goes = false },
+        .{ .load = .ldr8, .k = 48, .c = 10, .cond = .lt, .goes = false },
+        .{ .load = .ldr16, .k = 48, .c = 10, .cond = .cc, .goes = false },
+    }) |c| {
+        var mf = mir.MFunction.init(alloc, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b = try mf.createBlock();
+        const p = try mf.addBlockParam(b, .gpr64);
+        var r: [5]mir.VReg = undefined;
+        for (&r) |*x| x.* = try mf.newVReg(.gpr32);
+        _ = try mf.appendInst(b, op(c.load), &.{ reg(r[0], .def, .gpr32), reg(p, .use, .gpr64) });
+        const known = try mf.appendInst(b, op(.uxtb32), &.{ reg(r[1], .def, .gpr32), reg(r[0], .use, .gpr32) });
+        _ = try mf.appendInst(b, op(.sub_imm32), &.{ reg(r[2], .def, .gpr32), reg(r[0], .use, .gpr32), num(c.k), num(0) });
+        const ext = try mf.appendInst(b, op(.uxtb32), &.{ reg(r[3], .def, .gpr32), reg(r[2], .use, .gpr32) });
+        _ = try mf.appendInst(b, op(.cmp_set_imm32), &.{ reg(r[4], .def, .gpr32), reg(r[3], .use, .gpr32), num(c.c), num(0), num(0), num(@backingInt(c.cond)) });
+        _ = try mf.appendInst(b, .{ .op = .ret, .is_terminator = true }, &.{ reg(r[1], .use, .gpr32), reg(r[4], .use, .gpr32) });
+        _ = try dropKnownExtensions(alloc, &mf);
+        try std.testing.expectEqual(!c.goes, isOp(&mf, ext, .uxtb32));
+        try std.testing.expectEqual(c.load == .ldr16, isOp(&mf, known, .uxtb32));
     }
 }

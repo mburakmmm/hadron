@@ -18,11 +18,14 @@ pub const InlineConfig = struct {
     /// constant argument names (a sort with its comparison): the copy calls it directly, and a
     /// small one is inlined in turn.
     callback_bonus_insts: u32 = 128,
-    /// Os/Oz (H07): size-driven decision. The callee body stays in the module (nothing removes
-    /// unreferenced functions), so inlining shrinks code only when the cloned body is no larger
-    /// than the call sequence it replaces: one instruction per argument, the call and the result.
-    /// The single-call-site bonus does not apply.
+    /// Os/Oz (H07): size-driven decision. A copy shrinks code only when it is no larger than the
+    /// call sequence it replaces: one instruction per argument, the call and the result. The
+    /// single-call-site bonus does not apply, but `last_call_insts` does.
     size_mode: bool = false,
+    /// P5.3: largest module-local callee whose only reference is this call. Its body moves instead of
+    /// being copied, so it does not count as growth of the caller (0 = no such rule).
+    last_call_insts: u32 = 0,
+    last_call_blocks: u32 = 32,
 };
 
 /// Instructions a direct call site costs: argument setup, the call, and result handling.
@@ -364,6 +367,18 @@ pub fn run(
     total: *budget_mod.WorkBudget,
     remarks: ?*budget_mod.RemarkLog,
 ) module_mod.ModuleError!bool {
+    return runTracked(allocator, mod, cfg_opts, total, null, remarks);
+}
+
+/// `run` for a caller that keeps one number per function in `tracked`.
+pub fn runTracked(
+    allocator: std.mem.Allocator,
+    mod: *module_mod.Module,
+    cfg_opts: InlineConfig,
+    total: *budget_mod.WorkBudget,
+    tracked: ?*[]usize,
+    remarks: ?*budget_mod.RemarkLog,
+) module_mod.ModuleError!bool {
     if (total.max_visits == 0 or mod.functions.items.len <= 1) return false;
 
     var cg = try call_graph_mod.CallGraph.compute(allocator, mod);
@@ -376,6 +391,11 @@ pub fn run(
     }
 
     var any_changed = false;
+    const refs = try countReferences(allocator, mod, &sym_to_func);
+    defer allocator.free(refs);
+    const inlined = try allocator.alloc(bool, mod.functions.items.len);
+    defer allocator.free(inlined);
+    @memset(inlined, false);
 
     for (cg.scc_order) |caller_u32| {
         const caller_idx: usize = caller_u32;
@@ -411,6 +431,7 @@ pub fn run(
                         if (!budget.consumeRewrite(1)) break :outer_blk;
                         makeDirect(caller, iid, known);
                         cg.summaries[target_idx].direct_call_sites += 1;
+                        refs[target_idx] += 1;
                         if (target_idx == caller_idx) cg.summaries[caller_idx].is_recursive = true;
                         any_changed = true;
                         _ = mod.bumpRevision();
@@ -427,14 +448,15 @@ pub fn run(
 
                     const callee_sum = cg.summaries[callee_idx];
                     const callback = !cfg_opts.size_mode and cfg_opts.callback_bonus_insts > 0 and passesCallback(caller, iid, callee);
+                    const last_call = refs[callee_idx] == 1 and !callee.attrs.is_export and callee_sum.inst_count <= cfg_opts.last_call_insts;
                     if (callee_sum.is_recursive or callee_sum.has_stackalloc or
-                        callee_sum.block_count == 0 or callee_sum.block_count > cfg_opts.max_callee_blocks * @as(u32, if (callback) 2 else 1))
+                        callee_sum.block_count == 0 or callee_sum.block_count > @max(cfg_opts.max_callee_blocks * @as(u32, if (callback) 2 else 1), if (last_call) cfg_opts.last_call_blocks else 0))
                     {
                         if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "recursive, stackalloc, or multi-block limit" });
                         continue;
                     }
 
-                    if (cfg_opts.size_mode) {
+                    if (cfg_opts.size_mode and !last_call) {
                         const n_args = if (caller.instRichOperands(iid)) |r| r.len else if (caller.instOperands(iid)) |o| o.len else 0;
                         if (callee_sum.inst_count > callSequenceInsts(n_args)) {
                             if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "size: callee body larger than its call sequence" });
@@ -447,7 +469,7 @@ pub fn run(
                         0;
                     const callback_bonus: u32 = if (callback) cfg_opts.callback_bonus_insts else 0;
                     const limit = cfg_opts.max_callee_insts + @max(single_bonus, callback_bonus);
-                    if (callee_sum.inst_count > limit or caller_growth + callee_sum.inst_count > cfg_opts.max_caller_growth_insts + 2 * callback_bonus) {
+                    if (!last_call and (callee_sum.inst_count > limit or caller_growth + callee_sum.inst_count > cfg_opts.max_caller_growth_insts + 2 * callback_bonus)) {
                         if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "inline cost budget exceeded" });
                         continue;
                     }
@@ -458,7 +480,10 @@ pub fn run(
                     }
 
                     try inlineCallSite(allocator, mod, caller_idx, bid, pi, iid, callee_idx);
-                    caller_growth += callee_sum.inst_count;
+                    refs[callee_idx] -|= 1;
+                    addReferences(&mod.functions.items[callee_idx], &sym_to_func, refs, 1);
+                    inlined[callee_idx] = true;
+                    if (!last_call) caller_growth += callee_sum.inst_count;
                     // P6.0b (bench-scale): keep the caller's instruction count live. Callers are
                     // visited bottom-up, so a later caller of this function must see its size after
                     // this inline, not the size computed before the pass; with the stale count a
@@ -476,10 +501,77 @@ pub fn run(
                 }
             }
         }
-        if (caller_growth > 0) try mod.functions.items[caller_idx].trimSlack(mod.ctx.allocator);
+        if (inlines > 0) try mod.functions.items[caller_idx].trimSlack(mod.ctx.allocator);
     }
 
+    try removeInlined(mod, &sym_to_func, refs, inlined, tracked, remarks);
     return any_changed;
+}
+
+const FuncMap = std.AutoHashMap(u32, usize);
+
+/// How often calls, addresses and global initializers name each function.
+fn countReferences(allocator: std.mem.Allocator, mod: *const module_mod.Module, by_name: *const FuncMap) error{OutOfMemory}![]u32 {
+    const refs = try allocator.alloc(u32, mod.functions.items.len);
+    @memset(refs, 0);
+    for (mod.functions.items) |*f| if (!f.is_declaration) addReferences(f, by_name, refs, 1);
+    for (mod.globals.items) |g| if (g.init) |i| if (i == .addr_sym) {
+        if (by_name.get(i.addr_sym.raw())) |t| refs[t] += 1;
+    };
+    for (mod.global_init_pool.items) |i| if (i == .addr_sym) {
+        if (by_name.get(i.addr_sym.raw())) |t| refs[t] += 1;
+    };
+    return refs;
+}
+
+fn addReferences(f: *const module_mod.Function, by_name: *const FuncMap, refs: []u32, sign: i2) void {
+    for (f.blocks.items) |*blk| {
+        if (!blk.alive) continue;
+        for (blk.insts.items) |iid| {
+            if (!f.insts.items[iid.toIndex().?].alive) continue;
+            const extra = f.instExtra(iid) orelse continue;
+            if (extra != .symbol) continue;
+            const t = by_name.get(extra.symbol.raw()) orelse continue;
+            if (sign > 0) refs[t] += 1 else refs[t] -|= 1;
+        }
+    }
+}
+
+/// P5.3: removes the module-local functions (HIR.md section 2) that were inlined and that nothing
+/// names any more. A function nobody ever called stays. `tracked` holds one entry per function and
+/// follows the removal.
+fn removeInlined(mod: *module_mod.Module, by_name: *const FuncMap, refs: []u32, inlined: []const bool, tracked: ?*[]usize, remarks: ?*budget_mod.RemarkLog) error{OutOfMemory}!void {
+    const n = mod.functions.items.len;
+    const gone: u32 = std.math.maxInt(u32);
+    var any = false;
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (mod.functions.items, 0..) |*f, i| {
+            if (!inlined[i] or f.attrs.is_export or refs[i] != 0) continue;
+            addReferences(f, by_name, refs, -1);
+            refs[i] = gone;
+            any = true;
+            changed = true;
+        }
+    }
+    if (!any) return;
+    if (remarks) |rl| try rl.functionsRemoved(refs, gone);
+    var kept: usize = 0;
+    for (0..n) |i| {
+        if (refs[i] == gone) {
+            mod.functions.items[i].deinit(mod.ctx.allocator);
+            continue;
+        }
+        if (kept != i) {
+            mod.functions.items[kept] = mod.functions.items[i];
+            if (tracked) |t| t.*[kept] = t.*[i];
+        }
+        kept += 1;
+    }
+    mod.functions.shrinkRetainingCapacity(kept);
+    if (tracked) |t| t.len = kept;
+    _ = mod.bumpRevision();
 }
 
 test "inliner clones single-block and diamond helpers accurately and skips recursive/oversized callees" {
@@ -547,7 +639,9 @@ test "inliner clones single-block and diamond helpers accurately and skips recur
     try verifier.verify(&mod_opt, &diags, .{});
 
     // `@top` should have inlined `@helper` (no call to @helper remaining) while keeping `call @rec(3)`.
-    const top = &mod_opt.functions.items[2];
+    // `@helper` left the module with its only call; `@rec` is still called.
+    try std.testing.expectEqual(@as(usize, 2), mod_opt.functions.items.len);
+    const top = &mod_opt.functions.items[1];
     var call_count: usize = 0;
     for (top.blocks.items) |blk| {
         if (!blk.alive) continue;
@@ -747,12 +841,12 @@ test "P6.R13 a call through a known function pointer becomes direct and is inlin
     const src =
         \\hir 0.1
         \\module @known_pointer
-        \\func @twice(%x: i64) -> i64 [cc(c)] {
+        \\func @twice(%x: i64) -> i64 [cc(c), export] {
         \\entry:
         \\    %r = add %x, %x
         \\    ret %r
         \\}
-        \\func @apply(%f: fnptr<(i64)->i64, c>, %x: i64) -> i64 {
+        \\func @apply(%f: fnptr<(i64)->i64, c>, %x: i64) -> i64 [export] {
         \\entry:
         \\    %r = call.indirect %f(%x)
         \\    ret %r
@@ -854,4 +948,84 @@ test "P6.R16c a larger callee is inlined where a constant argument names the fun
         if (inst.alive and (opcodes.fromId(inst.opcode) == .call or opcodes.fromId(inst.opcode) == .call_indirect)) n.* += 1;
     };
     try std.testing.expectEqual([2]u32{ 0, 1 }, calls);
+}
+
+test "P5.3 inlined module-local functions leave the module, whatever names them stays" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+    const alloc = std.testing.allocator;
+    // `once` has one call, `inner` is only called by `once`, `kept` is exported, `named` is in a global,
+    // `taken` has its address stored, `idle` is never called.
+    const body = "(%x: i64) -> i64 {s}{{\nentry:\n    %a = mul %x, {d}\n    %b = xor %a, 5\n    %c = add %b, %x\n    %d = mul %c, %a\n    ret %d\n}}\n";
+    var text: std.Io.Writer.Allocating = .init(alloc);
+    defer text.deinit();
+    const w = &text.writer;
+    try w.writeAll("hir 0.1\nmodule @gone\nglobal @table: fnptr<(i64)->i64, c> [readonly] = addr(@named)\nfunc @inner");
+    try w.print(body, .{ "", 3 });
+    try w.writeAll("func @once(%x: i64) -> i64 {\nentry:\n    %r = call @inner(%x)\n    %s = add %r, 9\n    ret %s\n}\nfunc @kept");
+    try w.print(body, .{ "[export] ", 5 });
+    try w.writeAll("func @named");
+    try w.print(body, .{ "[cc(c)] ", 7 });
+    try w.writeAll("func @taken");
+    try w.print(body, .{ "[cc(c)] ", 11 });
+    try w.writeAll("func @idle");
+    try w.print(body, .{ "", 13 });
+    try w.writeAll(
+        \\func @top(%x: i64, %out: ptr<host>) -> i64 [export] {
+        \\entry:
+        \\    %p = addr @taken
+        \\    store %out, %p [align(8)]
+        \\    %a = call @once(%x)
+        \\    %b = call @kept(%a)
+        \\    %c = call @named(%b)
+        \\    %d = call @taken(%c)
+        \\    ret %d
+        \\}
+        \\func @use(%x: i64) -> i64 [export] {
+        \\entry:
+        \\    %m = stackalloc.i64 1 [align(8)]
+        \\    %r = call @top(%x, %m)
+        \\    ret %r
+        \\}
+        \\
+    );
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var base = try parser.parse(&ctx, text.written(), &diags);
+    defer base.deinit();
+    try verifier.verify(&base, &diags, .{});
+    for ([_]bool{ false, true }) |size_mode| {
+        var mod = try parser.parse(&ctx, text.written(), &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var budget = budget_mod.WorkBudget.forOptLevel(2);
+        var log = budget_mod.RemarkLog.init(alloc, 32);
+        defer log.deinit();
+        const numbers = try alloc.alloc(usize, mod.functions.items.len);
+        defer alloc.free(numbers);
+        for (numbers, 0..) |*n, i| n.* = i;
+        var tracked = numbers;
+        const cfg: InlineConfig = if (size_mode) .{ .size_mode = true, .last_call_insts = 400 } else .{};
+        try std.testing.expect(try runTracked(alloc, &mod, cfg, &budget, &tracked, &log));
+        try verifier.verify(&mod, &diags, .{});
+        const want = [_][]const u8{ "kept", "named", "taken", "idle", "top", "use" };
+        try std.testing.expectEqual(want.len, mod.functions.items.len);
+        try std.testing.expectEqualSlices(usize, &.{ 2, 3, 4, 5, 6, 7 }, tracked);
+        for (want, mod.functions.items) |name, f| try std.testing.expectEqualStrings(name, mod.symbols.resolve(f.name).?);
+        // Remarks keep naming the functions of the source.
+        try log.record(.{ .pass_id = "T", .func = @fromBackingInt(4), .kind = .applied, .reason = "top" });
+        try std.testing.expectEqual(@as(u32, 6), log.items.items[log.items.items.len - 1].func.toIndex().?);
+        for ([_]u64{ 0, 7, 0x8000_0000_0000_0001 }) |x| {
+            var a = try interp.runFunction(alloc, &base, "use", &.{.{ .i64_val = x }}, .{});
+            defer a.deinit();
+            var b = try interp.runFunction(alloc, &mod, "use", &.{.{ .i64_val = x }}, .{});
+            defer b.deinit();
+            try std.testing.expectEqual(a.status.returned[0].i64_val, b.status.returned[0].i64_val);
+        }
+    }
 }

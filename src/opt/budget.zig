@@ -94,6 +94,9 @@ pub const RemarkLog = struct {
     max_remarks: u32,
     items: std.ArrayList(PassRemark) = .empty,
     dropped: u32 = 0,
+    /// P5.3: source index of every function, once some were removed (empty = none was). Remarks name
+    /// functions by it.
+    source_index: std.ArrayList(u32) = .empty,
 
     pub fn init(allocator: std.mem.Allocator, max_remarks: u32) RemarkLog {
         return .{ .allocator = allocator, .max_remarks = max_remarks };
@@ -101,9 +104,27 @@ pub const RemarkLog = struct {
 
     pub fn deinit(self: *RemarkLog) void {
         self.items.deinit(self.allocator);
+        self.source_index.deinit(self.allocator);
     }
 
-    pub fn record(self: *RemarkLog, remark: PassRemark) error{OutOfMemory}!void {
+    /// The functions whose entry in `state` is `gone` are about to leave the module.
+    pub fn functionsRemoved(self: *RemarkLog, state: []const u32, gone: u32) error{OutOfMemory}!void {
+        const first = self.source_index.items.len == 0;
+        if (first) try self.source_index.ensureTotalCapacity(self.allocator, state.len);
+        var kept: usize = 0;
+        for (state, 0..) |s, i| {
+            if (s == gone) continue;
+            if (first) self.source_index.appendAssumeCapacity(@intCast(i)) else self.source_index.items[kept] = self.source_index.items[i];
+            kept += 1;
+        }
+        self.source_index.shrinkRetainingCapacity(kept);
+    }
+
+    pub fn record(self: *RemarkLog, remark_in: PassRemark) error{OutOfMemory}!void {
+        var remark = remark_in;
+        if (remark.func.toIndex()) |i| {
+            if (i < self.source_index.items.len) remark.func = @fromBackingInt(self.source_index.items[i]);
+        }
         if (self.items.items.len >= self.max_remarks) {
             self.dropped += 1;
             return;

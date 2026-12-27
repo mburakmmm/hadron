@@ -104,6 +104,11 @@ fn emitCompare(xb: *encoder.X64Buffer, x_op: isel.X86Op, ops: []const mir.MOpera
             // `test a, a` sets ZF/SF like `cmp a, 0` and clears CF/OF as it does.
             if (bits == 8 or bits == 16) {
                 try xb.cmpImm8Narrow(if (bits == 8) .b8 else .b16, a, @intCast(v));
+            } else if (xb.mem_src != null) {
+                if (xb.mem_src.?.bytes * 8 < bits)
+                    try xb.cmpImm8Narrow(if (xb.mem_src.?.bytes == 1) .b8 else .b16, a, @intCast(v))
+                else
+                    try xb.cmpImm32(w, a, v);
             } else if (v == 0) try xb.testFor(w, a, cond) else try xb.cmpImm32(w, a, v);
             return cond;
         },
@@ -559,6 +564,87 @@ fn emitCanonCold(xb: *encoder.X64Buffer, ops: []const mir.MOperand, ec: *EmitCtx
 fn memBase(o: mir.MOperand, disp: i32, ec: *const EmitCtx) !struct { abi.Gpr, i32 } {
     if (o.kind == .frame_slot) return .{ .rbp, ec.slot_off[o.kind.frame_slot] + disp };
     return .{ try gpr(o), disp };
+}
+
+/// P6.S4: the SSE2 instruction (66 0F `opc`) that combines two vectors for `kind`; null where the
+/// lanes are taken out one by one.
+fn halvingOp(kind: isel.VRedKind, eb: u64) ?u8 {
+    return switch (kind) {
+        .add => switch (eb) {
+            1 => 0xfc,
+            2 => 0xfd,
+            4 => 0xfe,
+            else => 0xd4,
+        },
+        .@"and" => 0xdb,
+        .@"or" => 0xeb,
+        .xor => 0xef,
+        else => null,
+    };
+}
+
+/// Combines the two halves until eight bytes are left, the rest in `dst` with the help of `g`.
+/// `t` is scratch; `x` is not changed.
+fn emitHalvingReduce(xb: *encoder.X64Buffer, kind: isel.VRedKind, eb: u64, opc: u8, dst: abi.Gpr, x: abi.Xmm, g: abi.Gpr, t: abi.Xmm) EmitError!void {
+    if (eb == 1 and kind == .add) {
+        // PSADBW against zero: the sum of the bytes of each half.
+        try xb.pxor(t, t);
+        try xb.sse66(null, 0xf6, t, x);
+        try xb.movXmmToGpr(.w32, dst, t);
+        try xb.pshufd(t, t, 0xee);
+        try xb.movXmmToGpr(.w32, g, t);
+        try xb.addGpr(.w32, dst, g);
+        return canon(xb, 8, dst);
+    }
+    try xb.pshufd(t, x, 0xee);
+    try xb.sse66(null, opc, t, x);
+    try xb.movXmmToGpr(.w64, dst, t);
+    if (eb == 8) return;
+    const op: isel.AluKind = switch (kind) {
+        .add => .add,
+        .@"and" => .@"and",
+        .@"or" => .@"or",
+        .xor => .xor,
+        else => return error.UnsupportedInstruction,
+    };
+    if (eb == 2 and kind == .add) {
+        // One lane after the other: halving would carry from lane to lane.
+        try xb.movGpr(.w64, g, dst);
+        for (0..3) |_| {
+            try xb.shrImm(.w64, g, 16);
+            try xb.addGpr(.w32, dst, g);
+        }
+        return canon(xb, 16, dst);
+    }
+    var bits: u6 = 32;
+    while (bits >= eb * 8) : (bits /= 2) {
+        try xb.movGpr(.w64, g, dst);
+        try xb.shrImm(.w64, g, bits);
+        try emitAlu(xb, op, .w32, dst, g);
+    }
+    if (eb < 4) try canon(xb, eb * 8, dst);
+}
+
+fn foldedAddress(inst: mir.MInst, ops: []const mir.MOperand, ec: *const EmitCtx) !encoder.MemSrc {
+    const fp = isFp(ops[0]);
+    const reg: u4 = if (fp) @backingInt(try xmm(ops[0])) else @backingInt(try gpr(ops[0]));
+    if (inst.op == .spill_reload) return .{
+        .fp = fp,
+        .reg = reg,
+        .bytes = if (classOf(ops[0]) == .gpr32 or classOf(ops[0]) == .fp32) 4 else 8,
+        .base = .rbp,
+        .index = null,
+        .disp = ec.slot_off[ops[1].kind.frame_slot],
+    };
+    const base, const disp = try memBase(ops[1], if (ops.len > 3) @intCast(@as(i64, @bitCast(immOf(ops[3])))) else 0, ec);
+    return .{
+        .fp = fp,
+        .reg = reg,
+        .bytes = @as(u8, 1) << @intCast(immOf(ops[2])),
+        .base = base,
+        .index = if (ops.len > 5) .{ .reg = try gpr(ops[4]), .scale = @intCast(immOf(ops[5])) } else null,
+        .disp = disp,
+    };
 }
 
 fn emitColdCanonBlocks(xb: *encoder.X64Buffer, cold: []const ColdCanon) !void {
@@ -1244,7 +1330,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             if (bits == 0) {
                 try xb.pxor(dst, dst);
             } else {
-                try xb.movImm64(t, bits);
+                try xb.movImm64Flags(t, bits);
                 try xb.movGprToXmm(if (immOf(ops[3]) != 0) .w64 else .w32, dst, t);
             }
         },
@@ -1391,7 +1477,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             try xb.ucomis(if (is64) .f64 else .f32, raw, raw);
             if (dst != raw) try xb.movdqaReg(dst, raw); // flags survive the move
             const ordered = try xb.jccRel32LocalPlaceholder(.np);
-            try xb.movImm64(t, if (is64) fp_canon.canonical_f64 else fp_canon.canonical_f32);
+            try xb.movImm64Flags(t, if (is64) fp_canon.canonical_f64 else fp_canon.canonical_f32);
             try xb.movGprToXmm(if (is64) .w64 else .w32, dst, t);
             xb.patchRel32At(ordered, xb.currentOffset());
         },
@@ -1887,6 +1973,12 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             // 256-bit sources continue with the lanes of the high half (ops[7]).
             const src_hi: ?abi.Xmm = if (ops.len > 7) try xmm(ops[7]) else null;
             const total: usize = if (src_hi != null) 2 * @as(usize, lanes) else lanes;
+            if (@as(u64, lanes) * eb == 16) if (halvingOp(kind, eb)) |opc| {
+                const hi = src_hi orelse return emitHalvingReduce(xb, kind, eb, opc, dst, src, g, tx);
+                try xb.copyForOp(tx, src);
+                try xb.sse66(null, opc, tx, hi);
+                return emitHalvingReduce(xb, kind, eb, opc, dst, tx, g, try xmm(ops[8]));
+            };
             try extractLaneGpr(xb, dst, src, tx, 0, eb);
             if (sext) {
                 if (eb == 1) try xb.movsx8(.w32, dst, dst) else try xb.movsx16(.w32, dst, dst);
@@ -2498,6 +2590,7 @@ pub fn emitFunction(
     var xb = encoder.X64Buffer.init(allocator);
     xb.track_local = calign.short_branches;
     xb.size = calign.short_branches;
+    xb.min_size = calign.min_size;
     errdefer xb.deinit();
     xb.vex128 = vex128;
 
@@ -2532,9 +2625,18 @@ pub fn emitFunction(
         const framed = early == null or !early.?[b_idx];
         if (early != null and mir.MBlockId.eql(bid, mf.prologue_at.?)) try emitPrologue(&xb, fr, win);
         const next: ?u32 = if (pos + 1 < order.len) @intCast(order[pos + 1].toIndex().?) else null;
+        var after_folded = false;
+        if (xb.mem_src != null) return error.UnsupportedInstruction;
         for (mf.blocks.items[b_idx].insts.items) |iid| {
             const inst = mf.insts.items[iid.toIndex().?];
             const ops = mf.instOperands(iid);
+            // The instruction behind a folded load must have used its address.
+            if (xb.mem_src != null and !after_folded) return error.UnsupportedInstruction;
+            after_folded = inst.folded;
+            if (inst.folded) {
+                xb.mem_src = try foldedAddress(inst, ops, &ectx);
+                continue;
+            }
             switch (inst.op) {
                 .nop => {},
                 .copy => if (isFp(ops[0])) {
@@ -2550,8 +2652,9 @@ pub fn emitFunction(
                 },
                 .const_int => {
                     const d = try gpr(ops[0]);
-                    const v: u64 = immOf(ops[1]);
-                    if (v == 0) try xb.xorGpr(.w32, d, d) else try xb.movImm64(d, v);
+                    const v: u64 = if (classOf(ops[0]) == .gpr32) @as(u32, @truncate(immOf(ops[1]))) else immOf(ops[1]);
+                    const small: ?i8 = if (!xb.min_size) null else if (classOf(ops[0]) == .gpr32) std.math.cast(i8, @as(i32, @bitCast(@as(u32, @truncate(v))))) else std.math.cast(i8, @as(i64, @bitCast(v)));
+                    if (v == 0) try xb.xorGpr(.w32, d, d) else if (small) |b| try xb.movImm8Stack(d, b) else try xb.movImm64Flags(d, v);
                 },
                 .spill_store => {
                     const off = slot_off[ops[1].kind.frame_slot];

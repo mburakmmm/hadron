@@ -445,7 +445,7 @@ const test_src =
     \\    %s = and %r, %x
     \\    ret %s
     \\}
-    \\func @even(%n: i64) -> i64 {
+    \\func @even(%n: i64) -> i64 [export] {
     \\entry:
     \\    %z = icmp.sle %n, 0
     \\    branch %z, out, rec
@@ -456,7 +456,7 @@ const test_src =
     \\    %r = call @odd(%m)
     \\    ret %r
     \\}
-    \\func @odd(%n: i64) -> i64 {
+    \\func @odd(%n: i64) -> i64 [export] {
     \\entry:
     \\    %z = icmp.sle %n, 0
     \\    branch %z, out, rec

@@ -106,6 +106,13 @@ pub const MInst = struct {
     tie_src: u8 = 0,
     /// The use at `tie_src + 1` is an equally good partner (commutative operation).
     tie_commutes: bool = false,
+    /// P5.3: operand index of a use that is read after operand 0, a plain def, is written (`dst = a;
+    /// dst -= b` reads `b` late); 0 = none. The def may share a register with every other use but
+    /// not with this one.
+    late_src: u8 = 0,
+    /// P5.3: a load whose address the next instruction takes as its memory operand
+    /// (`targets/x86_64/mem_fold.zig`).
+    folded: bool = false,
 };
 
 pub const MEdge = struct {

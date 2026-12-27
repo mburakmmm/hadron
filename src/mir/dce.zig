@@ -2,7 +2,7 @@
 const std = @import("std");
 const mir = @import("mir.zig");
 
-/// Removes `const_int` and unconstrained vreg `copy` instructions whose only definition is a vreg
+/// Removes `const_int`, `const_fp` and unconstrained vreg `copy` instructions whose only definition is a vreg
 /// with no uses, and unused instances of the target operations `pure_ops` (M05P/P3.2: constants folded into immediates or addressing modes leave their
 /// materialization unused). Repeats until no more instructions die. Returns the number removed.
 pub fn removeDeadConstDefs(allocator: std.mem.Allocator, mfunc: *mir.MFunction, pure_ops: []const u16) error{OutOfMemory}!u32 {
@@ -39,7 +39,7 @@ pub fn removeDeadConstDefs(allocator: std.mem.Allocator, mfunc: *mir.MFunction, 
                 // The address of a frame slot is as pure as a constant.
                 const slot_addr = inst.op == .target_op and ops.len == 2 and ops[1].kind == .frame_slot;
                 const pure = slot_addr or (inst.op == .target_op and std.mem.indexOfScalar(u16, pure_ops, inst.target_opcode) != null);
-                if (inst.op != .const_int and inst.op != .copy and !pure) continue;
+                if (inst.op != .const_int and inst.op != .const_fp and inst.op != .copy and !pure) continue;
                 if (ops.len == 0 or ops[0].role != .def or ops[0].kind != .reg or ops[0].kind.reg != .vreg) continue;
                 if (ops[0].constraint != .any_in_class) continue;
                 var dead = uses[ops[0].kind.reg.vreg.toIndex().?] == 0;

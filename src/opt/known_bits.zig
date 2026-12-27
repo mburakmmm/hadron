@@ -525,6 +525,95 @@ pub const ValueFacts = struct {
         return null;
     }
 
+    /// P6.S4: the smallest value of a loop counter that starts at or above zero and only grows.
+    /// Parameter `pi` of `header` counts when every edge back brings the parameter itself or the
+    /// parameter plus one, computed only where the parameter was found below another signed number:
+    /// then the sum does not wrap, and by induction no value is below the first one.
+    fn counterStart(
+        self: *const ValueFacts,
+        mod: *const module_mod.Module,
+        func: *const module_mod.Function,
+        cfg: *const cfg_mod.CfgAnalysis,
+        target: target_mod.Target,
+        header: ids.BlockId,
+        pi: usize,
+        visited: []const bool,
+        w: u8,
+    ) ?i64 {
+        const v = func.blocks.items[header.toIndex().?].params.items[pi];
+        const ty = func.values.items[v.toIndex().?].ty;
+        var start: ?i64 = null;
+        for (cfg.preds(header)) |p| {
+            const arg = edgeIncomingArgForPred(func, @fromBackingInt(p), header, pi) orelse return null;
+            if (visited[p]) {
+                const f = self.resolveOperandFact(mod, target, arg, ty) orelse return null;
+                if (f.range.width != w or f.range.smin < 0) return null;
+                start = @min(start orelse f.range.smin, f.range.smin);
+                continue;
+            }
+            if (arg != .value) return null;
+            if (ids.ValueId.eql(arg.value, v)) continue;
+            const def = func.values.items[arg.value.toIndex().?].def;
+            if (def != .inst_result) return null;
+            const sum = func.insts.items[def.inst_result.inst.toIndex().?];
+            if ((opcodes.fromId(sum.opcode) orelse return null) != .add) return null;
+            const ops = func.instRichOperands(def.inst_result.inst) orelse return null;
+            const by_one = for (0..2) |k| {
+                const c = addr_fold.intConstOf(func, ops[1 - k]) orelse continue;
+                if (c == 1 and ops[k] == .value and ids.ValueId.eql(ops[k].value, v)) break true;
+            } else false;
+            if (!by_one or !belowSomething(func, cfg, header, @fromBackingInt(p), v)) return null;
+        }
+        return start;
+    }
+
+    /// Whether control reaches the end of `at` only over an edge, inside the loop of `header`, on
+    /// which `v` is less than another signed number.
+    fn belowSomething(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, header: ids.BlockId, at: ids.BlockId, v: ids.ValueId) bool {
+        var b = at;
+        for (0..16) |_| {
+            if (ids.BlockId.eql(b, header)) return false;
+            const preds = cfg.preds(b);
+            if (preds.len == 1) {
+                const insts = func.blocks.items[preds[0]].insts.items;
+                if (func.instExtra(insts[insts.len - 1])) |extra| if (extra == .branch) {
+                    const br = extra.branch;
+                    const on_true = ids.BlockId.eql(br.then_edge.target, b);
+                    if (on_true != ids.BlockId.eql(br.else_edge.target, b)) {
+                        if (isBelow(func, insts[insts.len - 1], v, on_true)) return true;
+                    }
+                };
+            }
+            const up = cfg.idom[b.toIndex().?];
+            if (up >= cfg.num_blocks or up == b.toIndex().?) return false;
+            b = @fromBackingInt(up);
+        }
+        return false;
+    }
+
+    /// Whether the condition of `branch` being `taken` means `v` < x, signed.
+    fn isBelow(func: *const module_mod.Function, branch: ids.InstId, v: ids.ValueId, taken: bool) bool {
+        const cond: ids.ValueId = if (func.instRichOperands(branch)) |r|
+            (if (r.len > 0 and r[0] == .value) r[0].value else return false)
+        else if (func.instOperands(branch)) |o| (if (o.len > 0) o[0] else return false) else return false;
+        const def = func.values.items[cond.toIndex().?].def;
+        if (def != .inst_result) return false;
+        const iid = def.inst_result.inst;
+        const op = opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) orelse return false;
+        const first = switch (op) {
+            .icmp_slt => taken,
+            .icmp_sge => !taken,
+            .icmp_sgt, .icmp_sle => false,
+            else => return false,
+        };
+        const second = (op == .icmp_sgt and taken) or (op == .icmp_sle and !taken);
+        if (!first and !second) return false;
+        const k: usize = if (first) 0 else 1;
+        if (func.instRichOperands(iid)) |r| return r[k] == .value and ids.ValueId.eql(r[k].value, v);
+        const o = func.instOperands(iid) orelse return false;
+        return ids.ValueId.eql(o[k], v);
+    }
+
     pub fn compute(
         allocator: std.mem.Allocator,
         mod: *const module_mod.Module,
@@ -579,6 +668,10 @@ pub const ValueFacts = struct {
                     const w = bitWidthForType(mod, bp_ty, pbits) orelse continue;
                     if (!all_preds_visited) {
                         out.facts[vi] = FactPair.unknownFor(w);
+                        if (out.counterStart(mod, func, cfg, target, bid, pi, visited_blk, w)) |start| {
+                            out.facts[vi].range.smin = start;
+                            out.facts[vi].finalize();
+                        }
                         continue;
                     }
                     var joined: ?FactPair = null;
@@ -1198,5 +1291,58 @@ test "P6.R5 ranges of signed quotients, remainders and products, also of remaind
         errdefer std.debug.print("inst {d} of {d}: [{d}, {d}]\n", .{ i, insts.len, r.smin, r.smax });
         try std.testing.expectEqual(w[0], r.smin);
         try std.testing.expectEqual(w[1], r.smax);
+    }
+}
+
+test "P6.S4 a counter below a signed bound is not negative; every weaker loop proves nothing" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const Case = struct { start: []const u8 = "0", go: []const u8 = "icmp.slt %i, %n", step: []const u8 = "1", first: []const u8 = "body", second: []const u8 = "done", proves: bool };
+    for ([_]Case{
+        .{ .proves = true },
+        .{ .start = "5", .go = "icmp.sgt %n, %i", .proves = true },
+        .{ .go = "icmp.sge %i, %n", .first = "done", .second = "body", .proves = true },
+        .{ .start = "-1", .proves = false },
+        .{ .start = "%n", .proves = false },
+        .{ .go = "icmp.sle %i, %n", .proves = false }, // i = n = max wraps
+        .{ .go = "icmp.ne %i, %n", .proves = false },
+        .{ .go = "icmp.ult %i, %n", .proves = false },
+        .{ .step = "2", .proves = false },
+        .{ .step = "-1", .proves = false },
+        .{ .first = "done", .second = "body", .proves = false },
+    }) |c| {
+        const src = try std.fmt.allocPrint(alloc,
+            \\hir 0.1
+            \\module @t
+            \\func @f(%n: i64) -> i64 {{
+            \\entry:
+            \\    jump lp({s}, 0)
+            \\lp(%i: i64, %s: i64):
+            \\    %go = {s}
+            \\    branch %go, {s}, {s}
+            \\body:
+            \\    %pos = icmp.sge %i, 0
+            \\    %s1 = select %pos, %i, %s
+            \\    %i1 = add %i, {s}
+            \\    jump lp(%i1, %s1)
+            \\done:
+            \\    ret %s
+            \\}}
+        , .{ c.start, c.go, c.first, c.second, c.step });
+        defer alloc.free(src);
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var am = analysis_mod.AnalysisManager.init(alloc);
+        defer am.deinit();
+        var budget = budget_mod.WorkBudget.forOptLevel(1);
+        try std.testing.expectEqual(c.proves, try simplifyKnownComparisons(alloc, &am, &mod, @fromBackingInt(0), target_mod.Target.aarch64_macos, &budget, null));
     }
 }
