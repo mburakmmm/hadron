@@ -360,6 +360,8 @@ const AccessInfo = struct {
     is_def: bool,
     is_use: bool,
     is_call: bool,
+    /// Still in its register while the results are written: a result, or a source read late.
+    late: bool,
 };
 
 pub fn plan(
@@ -785,7 +787,7 @@ pub fn plan(
             var mg: u32 = inst.clobber_gpr_mask;
             var mf: u32 = inst.clobber_fp_mask;
 
-            for (mfunc.instOperands(iid)) |op| {
+            for (mfunc.instOperands(iid), 0..) |op, op_idx| {
                 if (op.constraint == .fixed) {
                     mg |= pregBit(.gpr, op.constraint.fixed);
                     mf |= pregBit(.fp, op.constraint.fixed);
@@ -805,6 +807,7 @@ pub fn plan(
                 const is_def = op.role == .def or op.role == .early_clobber_def or op.role == .tied_def_use;
                 const is_use = op.role == .use or op.role == .tied_def_use;
                 if (!is_def and !is_use) continue;
+                const late = is_def or (op_idx != 0 and op_idx == inst.late_src);
 
                 const bi_idx: usize = if (vreg_slot[v_idx] != no_idx) vreg_slot[v_idx] else blk: {
                     const idx: u32 = @intCast(bucket_vreg.items.len);
@@ -820,6 +823,7 @@ pub fn plan(
                 if (tail_idx != no_idx and acc_pool.items[tail_idx].ii == ii) {
                     acc_pool.items[tail_idx].is_def = acc_pool.items[tail_idx].is_def or is_def;
                     acc_pool.items[tail_idx].is_use = acc_pool.items[tail_idx].is_use or is_use;
+                    acc_pool.items[tail_idx].late = acc_pool.items[tail_idx].late or late;
                 } else {
                     const node_idx: u32 = @intCast(acc_pool.items.len);
                     try acc_pool.append(allocator, .{
@@ -828,6 +832,7 @@ pub fn plan(
                         .is_def = is_def,
                         .is_use = is_use,
                         .is_call = inst.is_call,
+                        .late = late,
                     });
                     try acc_next.append(allocator, no_idx);
                     if (tail_idx == no_idx) {
@@ -972,6 +977,7 @@ pub fn plan(
                 if (seg_end_idx > seg_start_idx) {
                     const first_acc = accesses[seg_start_idx];
                     const last_acc = accesses[seg_end_idx];
+                    const end = last_acc.pos + @intFromBool(last_acc.late);
                     if (findFreeSegReg(
                         ri,
                         mfunc,
@@ -983,7 +989,7 @@ pub fn plan(
                         v_idx,
                         bank,
                         first_acc.pos,
-                        last_acc.pos,
+                        end,
                         hint,
                         true,
                         last_acc.is_call,
@@ -998,7 +1004,7 @@ pub fn plan(
                         blk_start,
                     )) |r| {
                         const preg = makePReg(bank, r);
-                        try sp.seg_promos[b].append(allocator, .{ .vreg_idx = v_idx, .reg = preg, .start = first_acc.pos, .end = last_acc.pos });
+                        try sp.seg_promos[b].append(allocator, .{ .vreg_idx = v_idx, .reg = preg, .start = first_acc.pos, .end = end });
                         if (first_acc.is_use) {
                             try sp.addSegReload(b, first_acc.pos, .{ .reg = preg, .slot = slot, .class = cls, .is_store = false });
                         }
@@ -1480,4 +1486,41 @@ test "M05P/P2.1 intra-block call-free segment deduplicates reloads and stores be
     try testing.expect(sp.lookup(0, 0, 0) != null);
     try testing.expect(sp.lookup(0, 4, 0) != null);
     try testing.expect(sp.lookup(0, 6, 0) == null);
+}
+
+test "P5.5 a split piece that ends in a late source keeps its register from the result" {
+    const testing = std.testing;
+    const target = target_mod.Target.x86_64_linux;
+    const ri = RegInfo.forTarget(target);
+    const r12 = abi.PReg.gpr(12);
+    const reg = struct {
+        fn f(v: mir.VReg, role: mir.OperandRole) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = role, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    }.f;
+    // `v0` is spilled, read twice and would like r12, where the second reader writes its result.
+    for ([_]u8{ 0, 2 }) |late| {
+        var mf = mir.MFunction.init(testing.allocator, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const v0 = try mf.newVReg(.gpr64);
+        const v1 = try mf.newVReg(.gpr64);
+        const v2 = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 2 }, &.{ reg(v1, .def), reg(v0, .use) });
+        _ = try mf.appendInst(b0, .{ .op = .target_op, .target_opcode = 3, .late_src = late }, &.{ reg(v2, .def), reg(v1, .use), reg(v0, .use) });
+        _ = try mf.appendInst(b0, .{ .op = .ret }, &.{reg(v2, .use)});
+        var def_data = [_]u64{6};
+        var in_data = [_]u64{1};
+        var out_data = [_]u64{0};
+        const ivs = [_]regalloc.LiveInterval{
+            .{ .vreg_idx = 0, .class = .gpr64, .start = 0, .end = 3, .has_range = true, .fixed_hint = r12 },
+            .{ .vreg_idx = 1, .class = .gpr64, .start = 1, .end = 2, .has_range = true },
+            .{ .vreg_idx = 2, .class = .gpr64, .start = 3, .end = 4, .has_range = true },
+        };
+        const locs = [_]?regalloc.AllocLocation{ .{ .stack = 0 }, .{ .reg = abi.PReg.gpr(13) }, .{ .reg = r12 } };
+        var sp = try plan(testing.allocator, target, &ri, &mf, &.{0}, &.{5}, .empty(), .{ .words_per_row = 1, .data = &def_data }, .{ .words_per_row = 1, .data = &in_data }, .{ .words_per_row = 1, .data = &out_data }, &ivs, &.{}, &.{}, &locs);
+        defer sp.deinit();
+        try testing.expectEqual(1, sp.split_segments);
+        try testing.expectEqual(late == 0, abi.PReg.eql(r12, sp.lookup(0, 2, 0).?));
+    }
 }

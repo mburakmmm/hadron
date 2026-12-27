@@ -224,12 +224,14 @@ test "P5.3 a load is folded into its only reader, not when the value lives on or
     const a = abi.PReg.gpr(0);
     const t = abi.PReg.gpr(6);
     const p = abi.PReg.gpr(7);
-    const Case = struct { kind: isel.AluKind, lhs: abi.PReg, rhs: abi.PReg, size: u64 = 3, later: ?mir.OperandRole = null, folded: u32 };
+    const Case = struct { kind: isel.AluKind, lhs: abi.PReg, rhs: abi.PReg, dst: abi.PReg = abi.PReg.gpr(0), size: u64 = 3, later: ?mir.OperandRole = null, folded: u32 };
     for ([_]Case{
         .{ .kind = .add, .lhs = a, .rhs = t, .folded = 1 },
         .{ .kind = .add, .lhs = t, .rhs = a, .folded = 1 },
         .{ .kind = .sub, .lhs = a, .rhs = t, .folded = 1 },
         .{ .kind = .sub, .lhs = t, .rhs = a, .folded = 0 }, // mem - a
+        .{ .kind = .add, .lhs = t, .rhs = t, .dst = t, .folded = 0 }, // read twice
+        .{ .kind = .add, .lhs = a, .rhs = t, .dst = t, .folded = 0 }, // the result takes its place
         .{ .kind = .add, .lhs = a, .rhs = t, .size = 2, .folded = 0 }, // reads four bytes too many
         .{ .kind = .add, .lhs = a, .rhs = t, .later = .use, .folded = 0 },
         .{ .kind = .add, .lhs = a, .rhs = t, .later = .def, .folded = 1 },
@@ -239,7 +241,7 @@ test "P5.3 a load is folded into its only reader, not when the value lives on or
         const b = try mf.createBlock();
         const b2 = try mf.createBlock();
         const load = try mf.appendInst(b, .{ .op = .target_op, .target_opcode = @backingInt(isel.X86Op.load) }, &.{ reg(t, .def, .gpr64), reg(p, .use, .gpr64), num(c.size), num(0) });
-        _ = try mf.appendInst(b, .{ .op = .target_op, .target_opcode = @backingInt(isel.X86Op.alu) }, &.{ reg(a, .def, .gpr64), reg(c.lhs, .use, .gpr64), reg(c.rhs, .use, .gpr64), num(@backingInt(c.kind)), num(64) });
+        _ = try mf.appendInst(b, .{ .op = .target_op, .target_opcode = @backingInt(isel.X86Op.alu) }, &.{ reg(c.dst, .def, .gpr64), reg(c.lhs, .use, .gpr64), reg(c.rhs, .use, .gpr64), num(@backingInt(c.kind)), num(64) });
         if (!next_block) if (c.later) |role| {
             _ = try mf.appendInst(b, .{ .op = .target_op, .target_opcode = 0 }, &.{reg(t, role, .gpr64)});
         };

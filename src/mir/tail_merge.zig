@@ -169,10 +169,11 @@ test "blocks that end alike share their end; other registers, returns without a 
             return .{ .kind = .{ .imm_u64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
         }
     }.f;
-    const Case = struct { other: u8, early: bool, calls: bool, merged: u32, blocks: usize };
+    const Case = struct { other: u8, late: u8 = 0, early: bool, calls: bool, merged: u32, blocks: usize };
     for ([_]Case{
         .{ .other = 1, .early = false, .calls = false, .merged = 1, .blocks = 4 },
         .{ .other = 2, .early = false, .calls = false, .merged = 0, .blocks = 3 },
+        .{ .other = 1, .late = 1, .early = false, .calls = false, .merged = 0, .blocks = 3 },
         .{ .other = 2, .early = false, .calls = true, .merged = 1, .blocks = 4 }, // the return alone
         .{ .other = 1, .early = true, .calls = true, .merged = 0, .blocks = 3 },
     }) |c| {
@@ -189,7 +190,7 @@ test "blocks that end alike share their end; other registers, returns without a 
         const x = abi.PReg.gpr(1);
         for ([_]mir.MBlockId{ a, b }, [_]u8{ 1, c.other }, 0..) |blk, src, k| {
             _ = try mf.appendInst(blk, .{ .op = .target_op, .target_opcode = @intCast(7 + k) }, &.{reg(x, .def, .gpr64)});
-            _ = try mf.appendInst(blk, .{ .op = .target_op, .target_opcode = 9 }, &.{ reg(abi.PReg.gpr(0), .def, .gpr64), reg(abi.PReg.gpr(src), .use, .gpr64), num(3) });
+            _ = try mf.appendInst(blk, .{ .op = .target_op, .target_opcode = 9, .late_src = if (k == 1) c.late else 0 }, &.{ reg(abi.PReg.gpr(0), .def, .gpr64), reg(abi.PReg.gpr(src), .use, .gpr64), num(3) });
             _ = try mf.appendInst(blk, .{ .op = .ret, .is_terminator = true }, &.{});
         }
         try std.testing.expectEqual(c.merged, try run(alloc, &mf));

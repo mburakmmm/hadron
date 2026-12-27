@@ -309,6 +309,9 @@ test "L01 damaged ELF64 objects are rejected or read, never trusted" {
     const symtab = for (0..n) |i| {
         if (int(u32, obj, shoff + i * 64 + 4) == SHT_SYMTAB) break shoff + i * 64;
     } else unreachable;
+    const text = for (0..n) |i| {
+        if (int(u64, obj, shoff + i * 64 + 8) == SHF_ALLOC | SHF_EXECINSTR) break shoff + i * 64;
+    } else unreachable;
     for ([_]Edit{
         .{ .at = 4, .v = 1, .e = error.Unsupported }, // 32 bits
         .{ .at = 5, .v = 2, .e = error.Unsupported }, // big endian
@@ -318,6 +321,7 @@ test "L01 damaged ELF64 objects are rejected or read, never trusted" {
         .{ .at = symtab + 56, .v = 16, .e = error.Malformed }, // entry size
         .{ .at = symtab + 48, .v = 3, .e = error.Malformed }, // alignment
         .{ .at = symtab + 24, .v = 0x40, .e = error.Malformed }, // overlaps the code
+        .{ .at = text + 32, .v = 0x80, .e = error.Malformed }, // code as long as the next sections
     }) |c| {
         _ = arena.reset(.retain_capacity);
         bad[c.at] = c.v;
