@@ -176,20 +176,29 @@ fn emitImm64(cb: *encoder.CodeBuffer, w: encoder.Width, rd: abi.PReg, raw_val: u
         _ = try cb.emit(try encoder.movz(w, rd, 0, 0));
         return;
     }
-    const max_chunks: usize = if (w == .w32) 2 else 4;
-    var first = true;
-    var idx: usize = 0;
-    while (idx < max_chunks) : (idx += 1) {
-        const shift: u6 = @intCast(idx * 16);
-        const chunk: u16 = @truncate(val >> shift);
-        if (chunk == 0) continue;
-        if (first) {
-            _ = try cb.emit(try encoder.movz(w, rd, chunk, shift));
-            first = false;
-        } else {
-            _ = try cb.emit(try encoder.movk(w, rd, chunk, shift));
-        }
+    const n: usize = if (w == .w32) 2 else 4;
+    var zeros: usize = 0;
+    var ones: usize = 0;
+    for (0..n) |i| {
+        const chunk: u16 = @truncate(val >> @intCast(i * 16));
+        if (chunk == 0) zeros += 1;
+        if (chunk == 0xffff) ones += 1;
     }
+    // `movz`/`movn` sets the halfwords that are all zeros or all ones; every other one costs a `movk`.
+    if (n - @max(zeros, ones) > 1) if (encoder.encodeLogicalImm(w, val)) |li| {
+        _ = try cb.emit(try encoder.orrImm(w, rd, abi.PReg.xzr, li));
+        return;
+    };
+    const rest: u16 = if (ones > zeros) 0xffff else 0;
+    var first = true;
+    for (0..n) |i| {
+        const shift: u6 = @intCast(i * 16);
+        const chunk: u16 = @truncate(val >> shift);
+        if (chunk == rest) continue;
+        _ = try cb.emit(if (!first) try encoder.movk(w, rd, chunk, shift) else if (rest == 0) try encoder.movz(w, rd, chunk, shift) else try encoder.movn(w, rd, ~chunk, shift));
+        first = false;
+    }
+    if (first) _ = try cb.emit(try encoder.movn(w, rd, 0, 0)); // all ones
 }
 
 const LdStKind = union(enum) { gpr: encoder.MemSize, fp: encoder.FpWidth, q128 };
@@ -330,6 +339,149 @@ fn emitCompare(cb: *encoder.CodeBuffer, aop: selector.AArch64Op, ops: []const mi
         },
         else => return error.UnsupportedOpcode,
     }
+}
+
+/// The compare a select, a boolean or a fused branch makes, and the registers it reads.
+const FlagTest = struct {
+    /// `.csel32` stands for the test of a boolean against zero.
+    op: selector.AArch64Op,
+    ops: []const mir.MOperand,
+
+    fn of(aop: selector.AArch64Op, ops: []const mir.MOperand) ?FlagTest {
+        return switch (aop) {
+            .csel_cmp32, .csel_cmp64, .fcsel_cmp32, .fcsel_cmp64 => .{ .op = @fromBackingInt(@intCast(ops[3].kind.imm_u64 & 0xffff)), .ops = ops[4..] },
+            .csel32, .csel64 => .{ .op = .csel32, .ops = ops[1..2] },
+            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64 => .{ .op = aop, .ops = ops[1..] },
+            else => null,
+        };
+    }
+
+    fn cond(t: FlagTest) encoder.Cond {
+        return if (t.op == .csel32) .ne else @fromBackingInt(@intCast(@as(u4, @intCast(t.ops[t.ops.len - 1].kind.imm_u64))));
+    }
+
+    /// Same flags: everything but the condition read from them is equal.
+    fn eql(a: FlagTest, b: FlagTest) bool {
+        if (a.op != b.op or a.ops.len != b.ops.len) return false;
+        const n = if (a.op == .csel32) a.ops.len else a.ops.len - 1;
+        for (a.ops[0..n], b.ops[0..n]) |x, y| {
+            if (x.kind == .reg) {
+                if (y.kind != .reg or !abi.PReg.eql(x.kind.reg.preg, y.kind.reg.preg)) return false;
+            } else if (!std.meta.eql(x.kind, y.kind)) return false;
+        }
+        return true;
+    }
+
+    /// Whether the flags still answer the same question after `inst`.
+    fn survives(t: FlagTest, inst: mir.MInst, ops: []const mir.MOperand) bool {
+        const keeps = inst.op == .copy or inst.op == .const_int or (inst.op == .target_op and keep: {
+            const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
+            break :keep switch (aop) {
+                .add32, .add64, .sub32, .sub64, .mul32, .mul64, .neg32, .neg64, .mvn32, .mvn64 => true,
+                .and32, .and64, .orr32, .orr64, .eor32, .eor64, .uxtb32, .uxth32, .uxtw64 => true,
+                .add_imm32, .add_imm64, .sub_imm32, .sub_imm64, .and_imm32, .and_imm64, .orr_imm32, .orr_imm64, .eor_imm32, .eor_imm64 => true,
+                else => of(aop, ops) != null,
+            };
+        });
+        if (!keeps) return false;
+        for (t.ops) |x| if (x.kind == .reg and abi.PReg.eql(x.kind.reg.preg, ops[0].kind.reg.preg)) return false;
+        return true;
+    }
+};
+
+/// P6.R16b: how many low bits of each general register can be set, inside one block. An extension of
+/// a register into itself that would clear bits known to be zero needs no instruction.
+const KnownWidths = struct {
+    bits: [31]u8 = @splat(64),
+    /// Instructions of the block taken into account.
+    seen: usize = 0,
+
+    fn get(k: *const KnownWidths, o: mir.MOperand) u8 {
+        return switch (o.kind) {
+            .reg => |r| if (r.preg.bank == .gpr and r.preg.index < 31) k.bits[r.preg.index] else 64,
+            .imm_u64 => |v| @intCast(64 - @clz(v)),
+            else => 64,
+        };
+    }
+
+    /// The width an extension keeps, for the three that only clear bits.
+    fn extension(inst: mir.MInst) ?u8 {
+        if (inst.op != .target_op) return null;
+        return switch (@as(selector.AArch64Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+            .uxtb32 => 8,
+            .uxth32 => 16,
+            .uxtw64 => 32,
+            else => null,
+        };
+    }
+
+    fn note(k: *KnownWidths, inst: mir.MInst, ops: []const mir.MOperand) void {
+        const w = width(k, inst, ops) orelse {
+            // Anything not listed may write registers its operands do not show.
+            k.bits = @splat(64);
+            return;
+        };
+        const d = ops[0].kind.reg.preg;
+        if (d.bank == .gpr and d.index < 31) k.bits[d.index] = w;
+        for (abi.gpr_scratch_regs) |r| k.bits[r.index] = 64;
+    }
+
+    /// Width of the only register `inst` writes; null for anything else.
+    fn width(k: *const KnownWidths, inst: mir.MInst, ops: []const mir.MOperand) ?u8 {
+        switch (inst.op) {
+            .copy => return k.get(ops[1]),
+            .const_int => {
+                const v: u64 = @bitCast(ops[1].kind.imm_i64);
+                return @intCast(64 - @clz(if (ops[0].constraint.any_in_class == .gpr64) v else v & 0xffff_ffff));
+            },
+            .target_op => {},
+            else => return null,
+        }
+        return switch (@as(selector.AArch64Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+            .uxtb32, .ldr8 => @min(8, if (extension(inst) != null) k.get(ops[1]) else 8),
+            .uxth32, .ldr16 => @min(16, if (extension(inst) != null) k.get(ops[1]) else 16),
+            .uxtw64 => @min(32, k.get(ops[1])),
+            .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64 => 1,
+            .add32, .sub32, .mul32, .neg32, .mvn32, .msub32, .add_imm32, .sub_imm32, .ldr32 => 32,
+            .and32, .and64 => @min(k.get(ops[1]), k.get(ops[2])),
+            .orr32, .orr64, .eor32, .eor64 => @max(k.get(ops[1]), k.get(ops[2])),
+            .and_imm32, .and_imm64 => @min(k.get(ops[1]), k.get(ops[2])),
+            .orr_imm32, .orr_imm64, .eor_imm32, .eor_imm64 => @max(k.get(ops[1]), k.get(ops[2])),
+            .csel_cmp32, .csel32 => 32,
+            .add64, .sub64, .mul64, .neg64, .mvn64, .msub64, .add_imm64, .sub_imm64, .ldr64, .csel64, .csel_cmp64 => 64,
+            .str8, .str16, .str32, .str64 => 64,
+            else => null,
+        };
+    }
+};
+
+/// A select: `[def, then, else, compare op, compare operands]`, or `[def, bool, then, else]`. An
+/// integer arm is a register or the immediate 0 (the zero register). `combines.foldSelectArms`
+/// puts a `selector.SelectElse` above bit 16 of the compare op, or in a fifth operand.
+fn emitSelect(cb: *encoder.CodeBuffer, aop: selector.AArch64Op, ops: []const mir.MOperand, have_flags: bool) !void {
+    const t = FlagTest.of(aop, ops).?;
+    var cond = t.cond();
+    if (!have_flags) {
+        if (t.op == .csel32) _ = try cb.emit(try encoder.cmpImm(.w32, ops[1].kind.reg.preg, 0)) else _ = try emitCompare(cb, t.op, t.ops);
+    }
+    const rd = ops[0].kind.reg.preg;
+    if (aop == .fcsel_cmp32 or aop == .fcsel_cmp64) {
+        _ = try cb.emit(try encoder.fcsel(if (aop == .fcsel_cmp64) .d64 else .s32, rd, ops[1].kind.reg.preg, ops[2].kind.reg.preg, cond));
+        return;
+    }
+    const w: encoder.Width = if (aop == .csel_cmp64 or aop == .csel64) .x64 else .w32;
+    const fused = t.op != .csel32;
+    const arms = if (fused) ops[1..3] else ops[2..4];
+    const how: selector.SelectElse = @bitCast(@as(u8, @intCast(if (fused) ops[3].kind.imm_u64 >> 16 else if (ops.len > 4) ops[4].kind.imm_u64 else 0)));
+    if (how.inverted) cond = cond.invert();
+    const rn = if (arms[0].kind == .reg) arms[0].kind.reg.preg else abi.PReg.xzr;
+    const rm = if (arms[1].kind == .reg) arms[1].kind.reg.preg else abi.PReg.xzr;
+    _ = try cb.emit(switch (how.op) {
+        .same => try encoder.csel(w, rd, rn, rm, cond),
+        .plus_one => try encoder.csinc(w, rd, rn, rm, cond),
+        .bit_not => try encoder.csinv(w, rd, rn, rm, cond),
+        .negated => try encoder.csneg(w, rd, rn, rm, cond),
+    });
 }
 
 /// `x == 0` / `x != 0` compares (immediate 0, eq/ne) that `cbz`/`cbnz` can test directly.
@@ -879,22 +1031,7 @@ fn emitTargetOp(
             _ = try cb.emit(try encoder.cset(.w32, ops[0].kind.reg.preg, cond));
         },
 
-        .csel_cmp32, .csel_cmp64 => {
-            const w: encoder.Width = if (aop == .csel_cmp64) .x64 else .w32;
-            const cmp_op: selector.AArch64Op = @fromBackingInt(@intCast(ops[3].kind.imm_u64));
-            const cond = try emitCompare(cb, cmp_op, ops[4..]);
-            _ = try cb.emit(try encoder.csel(w, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, cond));
-        },
-        .fcsel_cmp32, .fcsel_cmp64 => {
-            const cmp_op: selector.AArch64Op = @fromBackingInt(@intCast(ops[3].kind.imm_u64));
-            const cond = try emitCompare(cb, cmp_op, ops[4..]);
-            _ = try cb.emit(try encoder.fcsel(if (aop == .fcsel_cmp64) .d64 else .s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg, cond));
-        },
-        .csel32, .csel64 => {
-            const w: encoder.Width = if (aop == .csel64) .x64 else .w32;
-            _ = try cb.emit(try encoder.cmpImm(.w32, ops[1].kind.reg.preg, 0));
-            _ = try cb.emit(try encoder.csel(w, ops[0].kind.reg.preg, ops[2].kind.reg.preg, ops[3].kind.reg.preg, .ne));
-        },
+        .csel_cmp32, .csel_cmp64, .fcsel_cmp32, .fcsel_cmp64, .csel32, .csel64 => try emitSelect(cb, aop, ops, false),
 
         .guard_trap => {
             const cond_r = ops[0].kind.reg.preg;
@@ -2500,11 +2637,36 @@ pub fn emitFunction(
         var skip_buf: [8]usize = undefined;
         var skip_len: usize = 0;
         var inst_idx: usize = 0;
+        var flags: ?FlagTest = null; // what the flags hold in front of the instruction
+        var known: KnownWidths = .{};
         while (inst_idx < insts.len) : (inst_idx += 1) {
             if (isSkippedIdx(skip_buf[0..skip_len], inst_idx)) continue;
             const inst_id = insts[inst_idx];
             const inst = mfunc.insts.items[inst_id.toIndex().?];
             const ops = mfunc.instOperands(inst_id);
+
+            while (known.seen < inst_idx) : (known.seen += 1) {
+                const id = insts[known.seen];
+                known.note(mfunc.insts.items[id.toIndex().?], mfunc.instOperands(id));
+            }
+            if (KnownWidths.extension(inst)) |w| {
+                if (abi.PReg.eql(ops[0].kind.reg.preg, ops[1].kind.reg.preg) and known.get(ops[1]) <= w) continue;
+            }
+
+            // P6.R16b: booleans, selects and the branch behind them that ask the same question compare once.
+            const held = flags;
+            const asks: ?FlagTest = if (inst.op == .target_op) FlagTest.of(@fromBackingInt(@intCast(inst.target_opcode)), ops) else null;
+            const answered = asks != null and held != null and held.?.eql(asks.?);
+            flags = if (asks) |t| t else held;
+            if (flags) |t| if (!t.survives(inst, ops)) {
+                flags = null;
+            };
+            if (answered) {
+                if (asks.?.op == @as(selector.AArch64Op, @fromBackingInt(@intCast(inst.target_opcode))) and asks.?.op != .csel32) {
+                    _ = try cb.emit(try encoder.cset(.w32, ops[0].kind.reg.preg, asks.?.cond()));
+                } else try emitSelect(&cb, @fromBackingInt(@intCast(inst.target_opcode)), ops, true);
+                continue;
+            }
 
             // M05P/P3.3: pair adjacent compatible loads/stores into `ldp`/`stp`,
             // skipping intervening zero-byte self-copies.
@@ -2643,7 +2805,8 @@ pub fn emitFunction(
                         // Compare with zero for (in)equality: `cbz`/`cbnz`, no flags.
                         fix = .{ .offset = 0, .kind = if (z.eq) .cbz19 else .cbnz19, .width = z.width, .reg = z.reg, .target_block = 0 };
                     } else {
-                        fix.cond = try emitCompare(&cb, aop, ops[2..]);
+                        const t: FlagTest = .{ .op = aop, .ops = ops[2..] };
+                        fix.cond = if (held != null and held.?.eql(t)) t.cond() else try emitCompare(&cb, aop, ops[2..]);
                     }
                     try emitTwoWay(&cb, allocator, fix, ops[0].kind.block, ops[1].kind.block, next_blk_id);
                 },

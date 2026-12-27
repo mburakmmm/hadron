@@ -37,6 +37,8 @@ pub const suites = [_]Suite{
     .{ .name = "everyday", .hir = @embedFile("everyday/suite.hir"), .ref_c = @embedFile("everyday/ref.c"), .cases_h = @embedFile("everyday/cases.h"), .version = 1, .groups = &.{ "text", "data", "number", "picture" } },
     .{ .name = "field", .hir = @embedFile("field/suite.hir"), .ref_c = @embedFile("field/ref.c"), .cases_h = @embedFile("field/cases.h"), .version = 1, .groups = &field_groups },
     .{ .name = "fieldcheck", .hir = @embedFile("fieldcheck/suite.hir"), .ref_c = @embedFile("fieldcheck/ref.c"), .cases_h = @embedFile("fieldcheck/cases.h"), .version = 1, .groups = &field_groups },
+    // Ordinary programs written after `field` was tuned, to find causes that are not its own (P6.R16c). Open for tuning.
+    .{ .name = "wild", .hir = @embedFile("wild/suite.hir"), .ref_c = @embedFile("wild/ref.c"), .cases_h = @embedFile("wild/cases.h"), .version = 1, .groups = &.{ "fp", "hash", "parse", "dispatch", "struct", "table", "call", "narrow", "multiword" } },
 };
 pub const max_groups = 16;
 

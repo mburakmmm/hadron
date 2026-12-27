@@ -7,7 +7,7 @@
 //! means.
 //!
 //! Usage: `zig build bench-runtime -Doptimize=ReleaseFast -- [--runs N] [--levels o1,o2,...]
-//! [--suite dev|heldout|coverage|everyday|field|fieldcheck] [--out FILE] [--baseline FILE]`. `--suite heldout` measures the sealed
+//! [--suite dev|heldout|coverage|everyday|field|fieldcheck|wild] [--out FILE] [--baseline FILE]`. `--suite heldout` measures the sealed
 //! P6.0b set (checkpoints only; never tune against it). Environment (development-only): `HADRON_BENCH_CC` (default
 //! `/usr/bin/cc`) and `HADRON_BENCH_CPU` (Hadron CPU profile and the reference's `-march=`).
 //! Executes on macOS and Linux hosts.
@@ -96,7 +96,7 @@ pub fn main(init: std.process.Init) !void {
             out_path = v;
         } else if (std.mem.eql(u8, a, "--suite")) {
             suite = suites_mod.find(v) orelse {
-                std.debug.print("bench-runtime: unknown suite {s} (dev, heldout, coverage, everyday, field, fieldcheck)\n", .{v});
+                std.debug.print("bench-runtime: unknown suite {s} (dev, heldout, coverage, everyday, field, fieldcheck, wild)\n", .{v});
                 return error.InvalidArgument;
             };
         } else if (std.mem.eql(u8, a, "--baseline")) {

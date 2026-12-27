@@ -99,6 +99,8 @@ fn findCompare(mfunc: *const mir.MFunction, blk: *const mir.MBlock, pos: usize, 
 
 fn fuseSelects(allocator: std.mem.Allocator, mfunc: *mir.MFunction, policy: anytype, uses: []u32) !u32 {
     if (!@hasDecl(@TypeOf(policy), "selectFused")) return 0;
+    // A target that compares once for neighbours asking the same thing can fuse more of them.
+    const max_users: u32 = if (@hasDecl(@TypeOf(policy), "max_select_users")) @TypeOf(policy).max_select_users else 2;
     var fused: u32 = 0;
     var buf: std.ArrayList(mir.MOperand) = .empty;
     defer buf.deinit(allocator);
@@ -114,9 +116,9 @@ fn fuseSelects(allocator: std.mem.Allocator, mfunc: *mir.MFunction, policy: anyt
             if (sops.len < 2 or sops[1].role != .use or sops[1].kind != .reg or sops[1].kind.reg != .vreg) continue;
             const cond = sops[1].kind.reg.vreg;
             // A select without its compare tests the boolean instead: one compare either way. The
-            // second of two users takes the compare itself.
+            // last user takes the compare itself.
             const n_uses = uses[cond.toIndex().?];
-            if (n_uses == 0 or n_uses > 2) continue;
+            if (n_uses == 0 or n_uses > max_users) continue;
             const dp = findCompare(mfunc, blk, i, cond, policy) orelse continue;
             const def_id = blk.insts.items[dp];
             if (@hasDecl(@TypeOf(policy), "selectTakes") and !policy.selectTakes(mfunc.insts.items[def_id.toIndex().?].target_opcode)) continue;

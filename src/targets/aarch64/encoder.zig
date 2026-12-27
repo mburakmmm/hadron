@@ -520,6 +520,11 @@ pub fn csinv(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, cond: Cond) Enc
     return (try csel(w, rd, rn, rm, cond)) | (1 << 30);
 }
 
+/// CSNEG Rd, Rn, Rm, cond: `Rd = cond ? Rn : -Rm`.
+pub fn csneg(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, cond: Cond) EncodeError!u32 {
+    return (try csinc(w, rd, rn, rm, cond)) | (1 << 30);
+}
+
 pub fn csinc(w: Width, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg, cond: Cond) EncodeError!u32 {
     const rd_e = try gprEnc(rd, false, true);
     const rn_e = try gprEnc(rn, false, true);

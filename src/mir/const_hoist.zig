@@ -2,7 +2,7 @@
 //!
 //! Instruction selection makes a constant again at every use, which costs nothing where it becomes an
 //! immediate operand. A constant that needs its own long instruction (x86-64 `movabs`, ten bytes) or
-//! several of them (AArch64 `movz`/`movk`) is made once in front of the loop instead. The register
+//! any at all (AArch64 `movz`/`movk`) is made once in front of the loop instead. The register
 //! allocator still treats it as rematerializable: when registers run out, it is made at its uses again.
 //!
 //! A loop is a run of blocks `[header, latch]` in the layout that is entered only at its header and
@@ -27,22 +27,13 @@ fn maxHoisted(arch: target_mod.Arch) usize {
     };
 }
 
-/// True when making `v` costs clearly more than reading a register.
-fn isWide(arch: target_mod.Arch, v: i64) bool {
+/// True when making `v` in every trip costs more than keeping a register for it: on x86-64 a
+/// `movabs`; on AArch64 anything but zero (P6.R16b).
+fn worthKeeping(arch: target_mod.Arch, v: i64) bool {
     switch (arch) {
         .x86_64 => return v < std.math.minInt(i32) or v > std.math.maxInt(u32),
-        .aarch64 => {
-            const u: u64 = @bitCast(v);
-            var zeros: u32 = 0;
-            var ones: u32 = 0;
-            for (0..4) |k| {
-                const half: u16 = @truncate(u >> @intCast(16 * k));
-                if (half == 0) zeros += 1;
-                if (half == 0xffff) ones += 1;
-            }
-            // `movz` or `movn` and one `movk` per remaining halfword; two are cheap enough.
-            return 4 - @max(zeros, ones) > 2;
-        },
+        // Immediates are folded before this pass, so what is left needs a register anyway.
+        .aarch64 => return v != 0,
     }
 }
 
@@ -64,7 +55,7 @@ fn moreUses(_: void, a: Found, b: Found) bool {
 fn wideConst(arch: target_mod.Arch, mf: *const mir.MFunction, iid: mir.MInstId) ?struct { value: i64, vreg: mir.VReg } {
     if (mf.insts.items[iid.toIndex().?].op != .const_int) return null;
     const ops = mf.instOperands(iid);
-    if (ops.len != 2 or ops[1].kind != .imm_i64 or !isWide(arch, ops[1].kind.imm_i64)) return null;
+    if (ops.len != 2 or ops[1].kind != .imm_i64 or !worthKeeping(arch, ops[1].kind.imm_i64)) return null;
     if (ops[0].role != .def or ops[0].constraint != .any_in_class) return null;
     if (ops[0].kind != .reg or ops[0].kind.reg != .vreg) return null;
     const v = ops[0].kind.reg.vreg;

@@ -28,6 +28,7 @@ const RegInfo = @import("../mir/reginfo.zig").RegInfo;
 /// Selects of FP values take their compare only while the function has not run out of spill scratches: the
 /// fused form may read four FP registers, and three are reserved.
 const A64FusePolicy = struct {
+    pub const max_select_users = 6;
     fp_selects: bool,
 
     pub fn fusable(_: A64FusePolicy, op: u16) bool {
@@ -701,6 +702,7 @@ fn selectA64(
         // P3.1: one linear scan, cheap enough for O0 as well.
         const m_fuse = profile_mod.begin(opts.profile);
         _ = try branch_fuse.run(allocator, &mf, A64FusePolicy{ .fp_selects = regs.n_gpr_scratch < 5 });
+        if (opts.opt_level >= 1) _ = try aarch64_combines.foldSelectArms(allocator, &mf);
         if (opts.opt_level >= 1) try shrink_wrap.split(allocator, &mf);
         m_fuse.end(.mir_combine);
     }
@@ -4485,6 +4487,65 @@ test "P6.R8 parameters stay in their argument registers in front of an early ret
             if (inst.op != .copy) continue;
             const o = mf.instOperands(iid);
             try std.testing.expect(std.meta.eql(o[0].kind, o[1].kind));
+        }
+    }
+}
+
+test "P6.R16b AArch64: select arms without a register, one compare for its neighbours, constants in one instruction" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%x: i64, %y: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %c = icmp.ult %x, %y
+        \\    %a = select %c, %x, 0
+        \\    %b = add %a, 1
+        \\    %r = select %c, %b, %a
+        \\    ret %r
+        \\}
+        \\func @g() -> i64 [cc(c), export] {
+        \\entry:
+        \\    ret -5
+        \\}
+        \\func @h() -> i64 [cc(c), export] {
+        \\entry:
+        \\    ret 1085102592571150095
+        \\}
+        \\func @k(%x: i8 [zeroext]) -> i8 [zeroext] [cc(c), export] {
+        \\entry:
+        \\    %y = add %x, 7
+        \\    ret %y
+        \\}
+    ;
+    // Encodings from clang's assembler.
+    const wants = [_][]const u32{
+        &.{ 0xeb01001f, 0x9a9f3002, 0x9a822440 }, // cmp x0, x1; csel x2, x0, xzr, lo; cinc x0, x2, lo
+        &.{ 0x92800080, 0xd65f03c0 }, // mov x0, #-5
+        &.{ 0xb200cfe0, 0xd65f03c0 }, // orr x0, xzr, #0x0f0f0f0f0f0f0f0f
+        &.{ 0x11001c00, 0x53001c00, 0xd65f03c0 }, // add w0, w0, #7; uxtb w0, w0: extended once
+    };
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try verifier.verify(&m, &diags, .{});
+    const t = target_mod.Target.aarch64_linux;
+    const feats = features_mod.TargetFeatures.baselineFor(t);
+    _ = try pipeline.runWithFeatures(alloc, &m, t, feats, .o2, null);
+    const obj = try compileModuleToObjectWithOptions(alloc, t, feats, &m, .{ .opt_level = 2 });
+    defer alloc.free(obj);
+    for (wants, 0..) |want, k| {
+        if (std.mem.indexOf(u8, obj, std.mem.sliceAsBytes(want)) == null) {
+            std.debug.print("function {d}: missing code\n", .{k});
+            return error.TestUnexpectedResult;
         }
     }
 }

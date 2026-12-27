@@ -1,0 +1,2004 @@
+hir 0.1
+module @select_arms
+; P6.R16b: arms of a select that need no register, several selects on one compare, constants, narrow steps.
+
+func @sa_zero_zero_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = const.i8 0
+    %w = select %c, %a, 0
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_one_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i8 0
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_inc_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, 0, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_neg_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, 0, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_one_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i8 1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_inc_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, 1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_neg_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, 1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_one_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i8 -1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_ones_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = const.i8 -1
+    %w = select %c, %a, -1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_inc_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, -1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_neg_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, -1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_one_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = add %z, 1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_inc_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = add %z, 1
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_neg_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = add %z, 1
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_one_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = xor %z, -1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_inc_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = xor %z, -1
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_not_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = xor %z, -1
+    %d = xor %y, -1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_neg_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = xor %z, -1
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_one_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = sub 0, %z
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_inc_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = sub 0, %z
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_neg_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = sub 0, %z
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_shared_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %x, %y
+    %a = add %z, 1
+    %s = select %c, %a, %y
+    %w = xor %s, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_many_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %p = select %c, %y, %x
+    %q = select %c, %x, 0
+    %i = add %z, 1
+    %s = select %c, %z, %i
+    %t = select %c, %z, %y
+    %a = xor %p, %q
+    %e = add %a, %s
+    %f = mul %t, 3
+    %w = sub %e, %f
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_chain_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %x, %y
+    %p = select %c, %y, %x
+    %d = icmp.ult %p, %z
+    %q = select %d, %z, %p
+    %e = icmp.ult %x, %y
+    %s = select %e, %q, 1
+    %f = and %x, %y
+    %g = icmp.eq %f, 0
+    %o = or %g, %c
+    %u = select %o, %s, %q
+    %v = select %o, 0, %p
+    %w = add %u, %v
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_0_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 1
+    %p = add %x, 1
+    %q = sub %y, 1
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_1_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 -1
+    %p = add %x, -1
+    %q = sub %y, -1
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_2_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 5
+    %p = add %x, 5
+    %q = sub %y, 5
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_3_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 -5
+    %p = add %x, -5
+    %q = sub %y, -5
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_4_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 127
+    %p = add %x, 127
+    %q = sub %y, 127
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_5_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 -128
+    %p = add %x, -128
+    %q = sub %y, -128
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_6_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 15
+    %p = add %x, 15
+    %q = sub %y, 15
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_7_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 52
+    %p = add %x, 52
+    %q = sub %y, 52
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_10_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 0
+    %p = add %x, 0
+    %q = sub %y, 0
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_13_8(%x: i8 [signext], %y: i8 [signext], %z: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i8 -16
+    %p = add %x, -16
+    %q = sub %y, -16
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_zero_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = const.i16 0
+    %w = select %c, %a, 0
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_one_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i16 0
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_inc_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, 0, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_neg_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, 0, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_one_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i16 1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_inc_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, 1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_neg_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, 1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_one_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i16 -1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_ones_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = const.i16 -1
+    %w = select %c, %a, -1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_inc_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, -1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_neg_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, -1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_one_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = add %z, 1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_inc_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = add %z, 1
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_neg_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = add %z, 1
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_one_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = xor %z, -1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_inc_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = xor %z, -1
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_not_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = xor %z, -1
+    %d = xor %y, -1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_neg_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = xor %z, -1
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_one_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = sub 0, %z
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_inc_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = sub 0, %z
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_neg_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = sub 0, %z
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_shared_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %x, %y
+    %a = add %z, 1
+    %s = select %c, %a, %y
+    %w = xor %s, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_many_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %p = select %c, %y, %x
+    %q = select %c, %x, 0
+    %i = add %z, 1
+    %s = select %c, %z, %i
+    %t = select %c, %z, %y
+    %a = xor %p, %q
+    %e = add %a, %s
+    %f = mul %t, 3
+    %w = sub %e, %f
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_chain_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %x, %y
+    %p = select %c, %y, %x
+    %d = icmp.ult %p, %z
+    %q = select %d, %z, %p
+    %e = icmp.ult %x, %y
+    %s = select %e, %q, 1
+    %f = and %x, %y
+    %g = icmp.eq %f, 0
+    %o = or %g, %c
+    %u = select %o, %s, %q
+    %v = select %o, 0, %p
+    %w = add %u, %v
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_0_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 1
+    %p = add %x, 1
+    %q = sub %y, 1
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_1_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 -1
+    %p = add %x, -1
+    %q = sub %y, -1
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_2_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 5
+    %p = add %x, 5
+    %q = sub %y, 5
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_3_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 -5
+    %p = add %x, -5
+    %q = sub %y, -5
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_4_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 32767
+    %p = add %x, 32767
+    %q = sub %y, 32767
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_5_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 -32768
+    %p = add %x, -32768
+    %q = sub %y, -32768
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_6_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 3855
+    %p = add %x, 3855
+    %q = sub %y, 3855
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_7_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 4660
+    %p = add %x, 4660
+    %q = sub %y, 4660
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_9_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 255
+    %p = add %x, 255
+    %q = sub %y, 255
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_10_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 0
+    %p = add %x, 0
+    %q = sub %y, 0
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_13_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 -8464
+    %p = add %x, -8464
+    %q = sub %y, -8464
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_16_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 4095
+    %p = add %x, 4095
+    %q = sub %y, 4095
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_17_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 4096
+    %p = add %x, 4096
+    %q = sub %y, 4096
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_18_16(%x: i16 [signext], %y: i16 [signext], %z: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %a = const.i16 -4096
+    %p = add %x, -4096
+    %q = sub %y, -4096
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_zero_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = const.i32 0
+    %w = select %c, %a, 0
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_one_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i32 0
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_ones_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = const.i32 0
+    %w = select %c, %a, -1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_inc_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, 0, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_not_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %d = xor %y, -1
+    %w = select %c, 0, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_neg_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, 0, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_zero_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = const.i32 1
+    %w = select %c, %a, 0
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_one_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i32 1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_ones_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = const.i32 1
+    %w = select %c, %a, -1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_inc_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, 1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_not_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %d = xor %y, -1
+    %w = select %c, 1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_one_neg_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, 1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_zero_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = const.i32 -1
+    %w = select %c, %a, 0
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_one_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i32 -1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_ones_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = const.i32 -1
+    %w = select %c, %a, -1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_inc_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, -1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_not_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %d = xor %y, -1
+    %w = select %c, -1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_ones_neg_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, -1, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_zero_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = add %z, 1
+    %w = select %c, %a, 0
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_one_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = add %z, 1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_ones_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = add %z, 1
+    %w = select %c, %a, -1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_inc_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = add %z, 1
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_not_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = add %z, 1
+    %d = xor %y, -1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_inc_neg_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = add %z, 1
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_zero_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = xor %z, -1
+    %w = select %c, %a, 0
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_one_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = xor %z, -1
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_ones_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = xor %z, -1
+    %w = select %c, %a, -1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_inc_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = xor %z, -1
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_not_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = xor %z, -1
+    %d = xor %y, -1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_not_neg_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = xor %z, -1
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_zero_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = sub 0, %z
+    %w = select %c, %a, 0
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_one_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = sub 0, %z
+    %w = select %c, %a, 1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_ones_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = sub 0, %z
+    %w = select %c, %a, -1
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_inc_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = sub 0, %z
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_not_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = sub 0, %z
+    %d = xor %y, -1
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_neg_neg_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = sub 0, %z
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_shared_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %x, %y
+    %a = add %z, 1
+    %s = select %c, %a, %y
+    %w = xor %s, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_many_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %p = select %c, %y, %x
+    %q = select %c, %x, 0
+    %i = add %z, 1
+    %s = select %c, %z, %i
+    %t = select %c, %z, %y
+    %a = xor %p, %q
+    %e = add %a, %s
+    %f = mul %t, 3
+    %w = sub %e, %f
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_chain_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %x, %y
+    %p = select %c, %y, %x
+    %d = icmp.ult %p, %z
+    %q = select %d, %z, %p
+    %e = icmp.ult %x, %y
+    %s = select %e, %q, 1
+    %f = and %x, %y
+    %g = icmp.eq %f, 0
+    %o = or %g, %c
+    %u = select %o, %s, %q
+    %v = select %o, 0, %p
+    %w = add %u, %v
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_0_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 1
+    %p = add %x, 1
+    %q = sub %y, 1
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_1_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 -1
+    %p = add %x, -1
+    %q = sub %y, -1
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_2_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 5
+    %p = add %x, 5
+    %q = sub %y, 5
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_3_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 -5
+    %p = add %x, -5
+    %q = sub %y, -5
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_4_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 2147483647
+    %p = add %x, 2147483647
+    %q = sub %y, 2147483647
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_5_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 -2147483648
+    %p = add %x, -2147483648
+    %q = sub %y, -2147483648
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_6_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 252645135
+    %p = add %x, 252645135
+    %q = sub %y, 252645135
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_7_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 -60876
+    %p = add %x, -60876
+    %q = sub %y, -60876
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_9_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 16711935
+    %p = add %x, 16711935
+    %q = sub %y, 16711935
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_10_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 0
+    %p = add %x, 0
+    %q = sub %y, 0
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_13_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 -1698898192
+    %p = add %x, -1698898192
+    %q = sub %y, -1698898192
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_14_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 65535
+    %p = add %x, 65535
+    %q = sub %y, 65535
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_15_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 -65536
+    %p = add %x, -65536
+    %q = sub %y, -65536
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_16_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 4095
+    %p = add %x, 4095
+    %q = sub %y, 4095
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_17_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 4096
+    %p = add %x, 4096
+    %q = sub %y, 4096
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_const_18_32(%x: i32, %y: i32, %z: i32) -> i64 [cc(c), export] {
+entry:
+    %a = const.i32 -4096
+    %p = add %x, -4096
+    %q = sub %y, -4096
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = zext.i64 %w
+    ret %r
+}
+
+func @sa_zero_zero_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = const.i64 0
+    %w = select %c, %a, 0
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_zero_one_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i64 0
+    %w = select %c, %a, 1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_zero_ones_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = const.i64 0
+    %w = select %c, %a, -1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_zero_inc_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, 0, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_zero_not_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %d = xor %y, -1
+    %w = select %c, 0, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_zero_neg_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, 0, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_one_zero_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = const.i64 1
+    %w = select %c, %a, 0
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_one_one_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i64 1
+    %w = select %c, %a, 1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_one_ones_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = const.i64 1
+    %w = select %c, %a, -1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_one_inc_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, 1, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_one_not_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %d = xor %y, -1
+    %w = select %c, 1, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_one_neg_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, 1, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_ones_zero_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = const.i64 -1
+    %w = select %c, %a, 0
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_ones_one_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = const.i64 -1
+    %w = select %c, %a, 1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_ones_ones_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = const.i64 -1
+    %w = select %c, %a, -1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_ones_inc_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %d = add %y, 1
+    %w = select %c, -1, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_ones_not_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %d = xor %y, -1
+    %w = select %c, -1, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_ones_neg_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %d = sub 0, %y
+    %w = select %c, -1, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_inc_zero_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = add %z, 1
+    %w = select %c, %a, 0
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_inc_one_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = add %z, 1
+    %w = select %c, %a, 1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_inc_ones_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = add %z, 1
+    %w = select %c, %a, -1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_inc_inc_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = add %z, 1
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_inc_not_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = add %z, 1
+    %d = xor %y, -1
+    %w = select %c, %a, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_inc_neg_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = add %z, 1
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_not_zero_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = xor %z, -1
+    %w = select %c, %a, 0
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_not_one_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = xor %z, -1
+    %w = select %c, %a, 1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_not_ones_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = xor %z, -1
+    %w = select %c, %a, -1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_not_inc_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = xor %z, -1
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_not_not_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = xor %z, -1
+    %d = xor %y, -1
+    %w = select %c, %a, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_not_neg_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = xor %z, -1
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_neg_zero_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = sub 0, %z
+    %w = select %c, %a, 0
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_neg_one_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = sub 0, %z
+    %w = select %c, %a, 1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_neg_ones_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = sub 0, %z
+    %w = select %c, %a, -1
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_neg_inc_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %x, %y
+    %a = sub 0, %z
+    %d = add %y, 1
+    %w = select %c, %a, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_neg_not_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %x, %y
+    %a = sub 0, %z
+    %d = xor %y, -1
+    %w = select %c, %a, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_neg_neg_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %a = sub 0, %z
+    %d = sub 0, %y
+    %w = select %c, %a, %d
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_shared_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %x, %y
+    %a = add %z, 1
+    %s = select %c, %a, %y
+    %w = xor %s, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_many_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %x, %y
+    %p = select %c, %y, %x
+    %q = select %c, %x, 0
+    %i = add %z, 1
+    %s = select %c, %z, %i
+    %t = select %c, %z, %y
+    %a = xor %p, %q
+    %e = add %a, %s
+    %f = mul %t, 3
+    %w = sub %e, %f
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_chain_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %x, %y
+    %p = select %c, %y, %x
+    %d = icmp.ult %p, %z
+    %q = select %d, %z, %p
+    %e = icmp.ult %x, %y
+    %s = select %e, %q, 1
+    %f = and %x, %y
+    %g = icmp.eq %f, 0
+    %o = or %g, %c
+    %u = select %o, %s, %q
+    %v = select %o, 0, %p
+    %w = add %u, %v
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_0_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 1
+    %p = add %x, 1
+    %q = sub %y, 1
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_1_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 -1
+    %p = add %x, -1
+    %q = sub %y, -1
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_2_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 5
+    %p = add %x, 5
+    %q = sub %y, 5
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_3_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 -5
+    %p = add %x, -5
+    %q = sub %y, -5
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_4_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 9223372036854775807
+    %p = add %x, 9223372036854775807
+    %q = sub %y, 9223372036854775807
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_5_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 -9223372036854775808
+    %p = add %x, -9223372036854775808
+    %q = sub %y, -9223372036854775808
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_6_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 1085102592571150095
+    %p = add %x, 1085102592571150095
+    %q = sub %y, 1085102592571150095
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_7_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 -281470681804236
+    %p = add %x, -281470681804236
+    %q = sub %y, -281470681804236
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_8_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 -60876
+    %p = add %x, -60876
+    %q = sub %y, -60876
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_9_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 71777214294589695
+    %p = add %x, 71777214294589695
+    %q = sub %y, 71777214294589695
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_10_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 1311768464867721216
+    %p = add %x, 1311768464867721216
+    %q = sub %y, 1311768464867721216
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_11_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 -4294967297
+    %p = add %x, -4294967297
+    %q = sub %y, -4294967297
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_12_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 -9223372036854775807
+    %p = add %x, -9223372036854775807
+    %q = sub %y, -9223372036854775807
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_13_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 1311768467463790320
+    %p = add %x, 1311768467463790320
+    %q = sub %y, 1311768467463790320
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_14_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 65535
+    %p = add %x, 65535
+    %q = sub %y, 65535
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_15_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 4294901760
+    %p = add %x, 4294901760
+    %q = sub %y, 4294901760
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_16_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 4095
+    %p = add %x, 4095
+    %q = sub %y, 4095
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_17_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 4096
+    %p = add %x, 4096
+    %q = sub %y, 4096
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}
+
+func @sa_const_18_64(%x: i64, %y: i64, %z: i64) -> i64 [cc(c), export] {
+entry:
+    %a = const.i64 -4096
+    %p = add %x, -4096
+    %q = sub %y, -4096
+    %d = xor %p, %a
+    %e = add %q, %d
+    %c = icmp.ult %p, %q
+    %w = select %c, %e, %a
+    %r = add %w, 0
+    ret %r
+}

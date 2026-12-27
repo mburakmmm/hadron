@@ -19,6 +19,15 @@ const switch_lower = @import("../../mir/switch_lower.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
 
+/// What a select makes of its second arm, and whether its condition is inverted (`csel`, `csinc`,
+/// `csinv`, `csneg`). Written by `combines.foldSelectArms`.
+pub const SelectElse = packed struct(u8) {
+    pub const Op = enum(u2) { same, plus_one, bit_not, negated };
+    op: Op = .same,
+    inverted: bool = false,
+    _: u5 = 0,
+};
+
 /// Target-specific machine opcodes emitted into `mir.MInst.target_opcode` (when `op == .target_op`).
 pub const AArch64Op = enum(u16) {
     add32 = 1,
@@ -1668,8 +1677,15 @@ pub fn selectFunction(
                         continue;
                     }
                     const dst = val_to_vreg[res_idx];
-                    const tmp = try materializeLiteral(&mfunc, cur_mblk, ops[0].literal, res_ty, &mod.types);
                     const rc = mfunc.vregs.items[dst.toIndex().?];
+                    if (ops[0].literal == .int and (rc == .gpr32 or rc == .gpr64)) {
+                        var raw: u64 = @truncate(@as(u128, @bitCast(ops[0].literal.int)));
+                        const bits = intBitWidth(&mod.types, res_ty, target);
+                        if (bits == 8 or bits == 16) raw &= (@as(u64, 1) << @intCast(bits)) - 1;
+                        _ = try mfunc.appendInst(cur_mblk, .{ .op = .const_int }, &.{ vregDef(dst, rc), .{ .kind = .{ .imm_i64 = @bitCast(raw) }, .role = .use, .constraint = .{ .any_in_class = rc } } });
+                        continue;
+                    }
+                    const tmp = try materializeLiteral(&mfunc, cur_mblk, ops[0].literal, res_ty, &mod.types);
                     _ = try mfunc.appendInst(cur_mblk, .{ .op = .copy }, &.{
                         .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = rc } },
                         .{ .kind = .{ .reg = .{ .vreg = tmp } }, .role = .use, .constraint = .{ .any_in_class = rc } },
@@ -1776,7 +1792,8 @@ pub fn selectFunction(
                     const bits = intBitWidth(&mod.types, res_ty, target);
                     const is64 = is64BitClass(rc);
                     // P3.2: `x ± c` with an encodable constant becomes `add/sub rd, rn, #imm`.
-                    if ((hir_op == .add or hir_op == .sub) and (bits == 32 or bits == 64)) imm_blk: {
+                    // An 8- or 16-bit result is cut to its width behind it.
+                    if ((hir_op == .add or hir_op == .sub) and bits >= 8 and bits <= 64) imm_blk: {
                         var x_op = ops[0];
                         var c = intConstOf(func, ops[1]);
                         if (c == null and hir_op == .add) {
@@ -1788,9 +1805,12 @@ pub fn selectFunction(
                         const si = signedArithImm(signedAt(cv, bits)) orelse break :imm_blk;
                         const is_add = (hir_op == .add) != si.negate;
                         const aop: AArch64Op = if (is_add) (if (is64) .add_imm64 else .add_imm32) else (if (is64) .sub_imm64 else .sub_imm32);
+                        const small = bits < 32;
+                        const out = if (small) try mfunc.newVReg(rc) else dst;
                         _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
-                            vregDef(dst, rc), vregUse(val_to_vreg[x_op.value.toIndex().?], rc), immOp(si.imm.imm12), immOp(@intFromBool(si.imm.shift12)),
+                            vregDef(out, rc), vregUse(val_to_vreg[x_op.value.toIndex().?], rc), immOp(si.imm.imm12), immOp(@intFromBool(si.imm.shift12)),
                         });
+                        if (small) _ = try mfunc.appendInst(cur_mblk, targetInst(if (bits == 8) .uxtb32 else .uxth32, false), &.{ vregDef(dst, rc), vregUse(out, rc) });
                         continue;
                     }
                     // M05P/A64Q: logical bitmask immediate folding (`and`/`orr`/`eor rd, rn, #bitmask`).

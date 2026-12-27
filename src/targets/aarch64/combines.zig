@@ -28,7 +28,7 @@ fn instDefsVReg(mfunc: *const mir.MFunction, inst_id: mir.MInstId, target_v: mir
 /// 2) Fused multiply-subtract combining (`mul32/64 t, a, b` + `sub32/64 dst, c, t` -> `msub32/64 dst, a, b, c`)
 /// when `t` has a single def and single use and none of `a`, `b`, `c` are redefined in between.
 pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflow, OutOfMemory }!u32 {
-    var combined: u32 = 0;
+    var combined: u32 = try dropUnreadExtensions(allocator, mfunc);
 
     // Pass 1: Self-copy elimination.
     for (mfunc.block_order.items) |bid| {
@@ -202,6 +202,239 @@ pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflo
     combined += try fuseAddImmChain(mfunc, def_counts, use_counts);
     combined += try mir_dce.removeDeadConstDefs(allocator, mfunc, &.{@backingInt(selector.AArch64Op.shift_imm)});
     return combined;
+}
+
+/// P6.R16b: `uxtb`/`uxth` whose cleared bits nobody reads becomes a copy. The bits each value is asked
+/// for flow backwards through operations whose low result bits depend on low operand bits only, so
+/// a chain of 8-bit arithmetic is cut to its width once, at the end.
+fn dropUnreadExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{OutOfMemory}!u32 {
+    const Op = selector.AArch64Op;
+    const op = struct {
+        fn f(inst: mir.MInst) ?Op {
+            return if (inst.op == .target_op) @fromBackingInt(@intCast(inst.target_opcode)) else null;
+        }
+    }.f;
+    var extensions: u32 = 0;
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const o = op(mfunc.insts.items[iid.toIndex().?]) orelse continue;
+        if (o == .uxtb32 or o == .uxth32) extensions += 1;
+    };
+    if (extensions == 0) return 0;
+
+    const wanted = try allocator.alloc(u8, mfunc.vregs.items.len);
+    defer allocator.free(wanted);
+    @memset(wanted, 0);
+    var changed = true;
+    var round: u32 = 0;
+    while (changed) : (round += 1) {
+        if (round == 8) return 0; // the marks are only right once nothing changes
+        changed = false;
+        var bi = mfunc.block_order.items.len;
+        while (bi > 0) {
+            bi -= 1;
+            const blk = &mfunc.blocks.items[mfunc.block_order.items[bi].toIndex().?];
+            for (blk.succ_edges.items) |e| {
+                const params = mfunc.blocks.items[e.target.toIndex().?].params.items;
+                for (mfunc.edgeArgs(e), params) |v, q| changed = raise(wanted, v, wanted[q.toIndex().?]) or changed;
+            }
+            var i = blk.insts.items.len;
+            while (i > 0) {
+                i -= 1;
+                const iid = blk.insts.items[i];
+                const inst = mfunc.insts.items[iid.toIndex().?];
+                const ops = mfunc.instOperands(iid);
+                const first: u8 = if (ops.len > 0 and ops[0].role == .def and ops[0].kind == .reg and ops[0].kind.reg == .vreg) wanted[ops[0].kind.reg.vreg.toIndex().?] else 64;
+                // What is asked of the operands from `from` on; those before are read in full.
+                var from: usize = 1;
+                var bits: u8 = 64;
+                if (inst.op == .copy) bits = first else if (op(inst)) |o| switch (o) {
+                    .add32, .sub32, .mul32, .neg32, .mvn32, .msub32, .and32, .orr32, .eor32, .add_imm32, .sub_imm32, .orr_imm32, .eor_imm32 => bits = first,
+                    .and_imm32 => bits = @min(first, 64 - @clz(ops[2].kind.imm_u64)),
+                    .csel32 => {
+                        from = 2;
+                        bits = first;
+                    },
+                    .uxtb32 => bits = @min(8, first),
+                    .uxth32 => bits = @min(16, first),
+                    .sxtb32, .sxtb64 => bits = 8,
+                    .sxth32, .sxth64 => bits = 16,
+                    else => {},
+                };
+                for (ops, 0..) |o, k| {
+                    if (o.kind != .reg or o.kind.reg != .vreg or o.role == .def or o.role == .early_clobber_def) continue;
+                    const store: ?u8 = if (k != 1) null else if (op(inst)) |x| switch (x) {
+                        .str8 => 8,
+                        .str16 => 16,
+                        else => null,
+                    } else null;
+                    const w = store orelse if (k < from or o.role != .use or o.constraint != .any_in_class) 64 else bits;
+                    changed = raise(wanted, o.kind.reg.vreg, w) or changed;
+                }
+            }
+        }
+    }
+    var dropped: u32 = 0;
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const inst = &mfunc.insts.items[iid.toIndex().?];
+        const w: u8 = switch (op(inst.*) orelse continue) {
+            .uxtb32 => 8,
+            .uxth32 => 16,
+            else => continue,
+        };
+        const ops = mfunc.instOperands(iid);
+        if (ops[0].kind.reg != .vreg or ops[1].kind.reg != .vreg or wanted[ops[0].kind.reg.vreg.toIndex().?] > w) continue;
+        if (ops[0].constraint != .any_in_class or ops[1].constraint != .any_in_class) continue;
+        inst.* = .{ .op = .copy, .operands = inst.operands };
+        dropped += 1;
+    };
+    return dropped;
+}
+
+fn raise(wanted: []u8, v: mir.VReg, bits: u8) bool {
+    const w = &wanted[v.toIndex().?];
+    if (bits <= w.*) return false;
+    w.* = bits;
+    return true;
+}
+
+/// P6.R16b, after `branch_fuse`: the arms of integer selects that need no register or no instruction
+/// of their own. An arm that is zero reads the zero register; an arm `x + 1`, `~x` or `-x` with no
+/// other use is made by the select itself, and so are 1 and -1. Returns the number of arms folded.
+pub fn foldSelectArms(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflow, OutOfMemory }!u32 {
+    const Op = selector.AArch64Op;
+    const isSelect = struct {
+        fn f(inst: mir.MInst) ?Op {
+            if (inst.op != .target_op) return null;
+            const o: Op = @fromBackingInt(@intCast(inst.target_opcode));
+            return switch (o) {
+                .csel32, .csel64, .csel_cmp32, .csel_cmp64 => o,
+                else => null,
+            };
+        }
+    }.f;
+    const any = for (mfunc.block_order.items) |bid| {
+        const found = for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+            if (isSelect(mfunc.insts.items[iid.toIndex().?]) != null) break true;
+        } else false;
+        if (found) break true;
+    } else false;
+    if (!any) return 0;
+
+    const n = mfunc.vregs.items.len;
+    const defs = try allocator.alloc(u8, n);
+    defer allocator.free(defs);
+    const uses = try allocator.alloc(u32, n);
+    defer allocator.free(uses);
+    @memset(defs, 0);
+    @memset(uses, 0);
+    for (mfunc.block_order.items) |bid| {
+        const blk = &mfunc.blocks.items[bid.toIndex().?];
+        for (blk.params.items) |v| defs[v.toIndex().?] +|= 1;
+        for (blk.insts.items) |iid| for (mfunc.instOperands(iid)) |o| {
+            if (o.kind != .reg or o.kind.reg != .vreg) continue;
+            const v = o.kind.reg.vreg.toIndex().?;
+            if (o.role != .use) defs[v] +|= 1;
+            if (o.role == .use or o.role == .tied_def_use) uses[v] += 1;
+        };
+        for (blk.succ_edges.items) |e| for (mfunc.edgeArgs(e)) |v| {
+            uses[v.toIndex().?] += 1;
+        };
+    }
+
+    const max_back = 32;
+    const zero: mir.MOperand = .{ .kind = .{ .imm_u64 = 0 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+    var folded: u32 = 0;
+    for (mfunc.block_order.items) |bid| {
+        const insts = &mfunc.blocks.items[bid.toIndex().?].insts;
+        var pos: usize = 0;
+        while (pos < insts.items.len) : (pos += 1) {
+            const iid = insts.items[pos];
+            const inst = mfunc.insts.items[iid.toIndex().?];
+            const op = isSelect(inst) orelse continue;
+            const wide = op == .csel64 or op == .csel_cmp64;
+            const fused = op == .csel_cmp32 or op == .csel_cmp64;
+            const old = mfunc.instOperands(iid);
+            var ops: [12]mir.MOperand = undefined;
+            if (old.len + 1 > ops.len or old[0].kind.reg != .vreg) continue;
+            var len = old.len;
+            @memcpy(ops[0..len], old);
+            const arms = ops[if (fused) 1 else 2..][0..2];
+            var how: selector.SelectElse = .{};
+            var changed = false;
+            // The second arm first: only one of them can be computed by the select.
+            for ([_]usize{ 1, 0 }) |a| {
+                if (arms[a].kind != .reg or arms[a].kind.reg != .vreg) continue;
+                const v = arms[a].kind.reg.vreg;
+                const vi = v.toIndex().?;
+                if (defs[vi] != 1) continue;
+                const at = blk: {
+                    var k = pos;
+                    while (k > 0 and pos - k < max_back) {
+                        k -= 1;
+                        if (instDefsVReg(mfunc, insts.items[k], v)) break :blk k;
+                    }
+                    continue;
+                };
+                const did = insts.items[at];
+                const def = mfunc.insts.items[did.toIndex().?];
+                const dops = mfunc.instOperands(did);
+                var part: selector.SelectElse.Op = .same;
+                var from: mir.MOperand = zero;
+                if (def.op == .const_int) {
+                    const raw: u64 = @bitCast(dops[1].kind.imm_i64);
+                    const bits: u64 = if (wide) raw else raw & 0xffff_ffff;
+                    const ones: u64 = if (wide) std.math.maxInt(u64) else 0xffff_ffff;
+                    if (bits == 1) part = .plus_one else if (bits == ones) part = .bit_not else if (bits != 0) continue;
+                } else if (def.op == .target_op) {
+                    if (uses[vi] != 1) continue;
+                    switch (@as(Op, @fromBackingInt(@intCast(def.target_opcode)))) {
+                        .add_imm32, .add_imm64 => |o| {
+                            if ((o == .add_imm64) != wide or dops[2].kind.imm_u64 != 1 or dops[3].kind.imm_u64 != 0) continue;
+                            part = .plus_one;
+                        },
+                        .mvn32, .mvn64 => |o| {
+                            if ((o == .mvn64) != wide) continue;
+                            part = .bit_not;
+                        },
+                        .neg32, .neg64 => |o| {
+                            if ((o == .neg64) != wide) continue;
+                            part = .negated;
+                        },
+                        else => continue,
+                    }
+                    from = dops[1];
+                    if (from.kind != .reg or from.kind.reg != .vreg or from.role != .use or from.constraint != .any_in_class) continue;
+                    if (defs[from.kind.reg.vreg.toIndex().?] != 1) continue;
+                } else continue;
+                if (part != .same) {
+                    if (how.op != .same) continue;
+                    how.op = part;
+                    if (a == 0) {
+                        std.mem.swap(mir.MOperand, &arms[0], &arms[1]);
+                        how.inverted = true;
+                    }
+                }
+                arms[if (part != .same) 1 else a] = from;
+                changed = true;
+                folded += 1;
+                uses[vi] -= 1;
+                if (uses[vi] == 0) {
+                    _ = insts.orderedRemove(at);
+                    pos -= 1;
+                }
+            }
+            if (!changed) continue;
+            if (fused) {
+                ops[3].kind.imm_u64 |= @as(u64, @as(u8, @bitCast(how))) << 16;
+            } else if (how.op != .same) {
+                ops[len] = zero;
+                ops[len].kind = .{ .imm_u64 = @as(u8, @bitCast(how)) };
+                len += 1;
+            }
+            insts.items[pos] = try mfunc.createInst(inst, ops[0..len]);
+        }
+    }
+    return folded;
 }
 
 /// Pass 2c (M05P/A64Q2): Same-block deduplication of `sdiv32/64` and `udiv32/64` (turns
