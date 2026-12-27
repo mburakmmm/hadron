@@ -44,6 +44,25 @@ pub fn nanInsensitiveUse(op: opcodes.Opcode) bool {
     };
 }
 
+/// P6.R16d: whether `v` is a NaN (in the same lane) whenever `u` is one: `v` is computed from `u` by
+/// lane-wise operations that hand a NaN operand on. Testing `v` then covers `u`.
+pub fn followsNan(func: *const module_mod.Function, v: ids.ValueId, u: ids.ValueId, depth: u32) bool {
+    const vi = v.toIndex() orelse return false;
+    const def = func.values.items[vi].def;
+    if (depth == 0 or def != .inst_result) return false;
+    const iid = def.inst_result.inst;
+    switch (opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) orelse return false) {
+        .fadd, .fsub, .fmul, .fdiv, .fma, .fneg => {},
+        else => return false,
+    }
+    if (func.instRichOperands(iid)) |ops| {
+        for (ops) |o| if (o == .value and (ids.ValueId.eql(o.value, u) or followsNan(func, o.value, u, depth - 1))) return true;
+    } else if (func.instOperands(iid)) |vals| {
+        for (vals) |o| if (ids.ValueId.eql(o, u) or followsNan(func, o, u, depth - 1)) return true;
+    }
+    return false;
+}
+
 /// P6.R2: whether operand `idx` of `op` only has its bits moved (possibly with a changed sign) into
 /// the result. Such a use observes the operand's NaN encoding exactly when the result is observed.
 /// The sign source of `fcopysign` is not one: its sign ends up on a number.
@@ -246,9 +265,21 @@ pub fn computeHoistNeeds(
 /// observed itself, directly or through further edges. A loop accumulator that is only combined arithmetically and then
 /// returned after the loop is thus canonicalized once at the exit block, not on every iteration.
 pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *const module_mod.Function) ![]bool {
+    const p = try planUses(allocator, mod, func, false);
+    allocator.free(p.observed);
+    return p.need;
+}
+
+/// `need` is the result of `plan`; `observed` tells the values whose NaN bits somebody sees.
+pub const Plan = struct { need: []bool, observed: []bool };
+
+/// P6.R16d: with `raw_uses` the backend keeps the raw result of a canonicalized value and hands it
+/// to the operands `mayReadRaw` names, block arguments included, so that a loop's chain of
+/// dependent operations does not wait for the canonicalization of the value it stores.
+pub fn planUses(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *const module_mod.Function, raw_uses: bool) !Plan {
     const n = func.values.items.len;
     const observed = try allocator.alloc(bool, n);
-    defer allocator.free(observed);
+    errdefer allocator.free(observed);
     @memset(observed, false);
     const raw = try allocator.alloc(bool, n);
     defer allocator.free(raw);
@@ -376,7 +407,9 @@ pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *
         var it: EdgeIter = .{ .func = func };
         while (try it.next()) |e| {
             for (e.args, e.params) |arg, p| {
-                if (arg != .value or !rawOut(observed, raw, arg.value)) continue;
+                if (arg != .value) continue;
+                const as_raw = raw_uses and !isObserved(observed, p) and arg.value.toIndex().? < n and raw[arg.value.toIndex().?];
+                if (!as_raw and !rawOut(observed, raw, arg.value)) continue;
                 const pi = p.toIndex() orelse continue;
                 if (pi < n and safe[pi] and !raw[pi]) {
                     raw[pi] = true;
@@ -389,7 +422,39 @@ pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *
     const need = try allocator.alloc(bool, n);
     errdefer allocator.free(need);
     for (need, raw, observed) |*d, r, o| d.* = r and o;
-    return need;
+    return .{ .need = need, .observed = observed };
+}
+
+/// Whether every use `iid` makes of `v` may read any NaN encoding: `observed` comes from `planUses`.
+pub fn mayReadRaw(func: *const module_mod.Function, iid: ids.InstId, op: opcodes.Opcode, v: ids.ValueId, observed: []const bool) !bool {
+    var found = false;
+    const unseen = blk: {
+        const results = func.instResults(iid) orelse break :blk false;
+        break :blk results.len == 1 and !isObserved(observed, results[0]);
+    };
+    if (func.instRichOperands(iid)) |ops| {
+        for (ops, 0..) |o, k| {
+            if (o != .value or !ids.ValueId.eql(o.value, v)) continue;
+            if (!nanInsensitiveUse(op) and !(unseen and transparentOperand(op, k))) return false;
+            found = true;
+        }
+    } else if (func.instOperands(iid)) |vals| {
+        for (vals, 0..) |o, k| {
+            if (!ids.ValueId.eql(o, v)) continue;
+            if (!nanInsensitiveUse(op) and !(unseen and transparentOperand(op, k))) return false;
+            found = true;
+        }
+    }
+    var it: EdgeIter = .{ .func = func };
+    it.load(iid);
+    while (try it.current()) |e| {
+        for (e.args, e.params) |arg, p| {
+            if (arg != .value or !ids.ValueId.eql(arg.value, v)) continue;
+            if (isObserved(observed, p)) return false;
+            found = true;
+        }
+    }
+    return found;
 }
 
 /// Iterates the (arguments, target parameters) pairs of every edge of the live blocks.
@@ -408,14 +473,7 @@ const EdgeIter = struct {
     fn next(self: *EdgeIter) !?Item {
         const f = self.func;
         while (true) {
-            if (self.edge_pos < self.edge_count) {
-                self.edge_pos += 1;
-                return try item(f, self.edges[self.edge_pos - 1]);
-            }
-            if (self.case_pos < self.cases.len) {
-                self.case_pos += 1;
-                return try item(f, self.cases[self.case_pos - 1].edge);
-            }
+            if (try self.current()) |e| return e;
             if (self.blk_pos >= f.block_order.items.len) return null;
             const blk = &f.blocks.items[f.block_order.items[self.blk_pos].toIndex().?];
             if (!blk.alive or self.inst_pos >= blk.insts.items.len) {
@@ -426,27 +484,44 @@ const EdgeIter = struct {
             const iid = blk.insts.items[self.inst_pos];
             self.inst_pos += 1;
             if (!f.insts.items[iid.toIndex().?].alive) continue;
-            self.edge_count = 0;
-            self.edge_pos = 0;
-            self.cases = &.{};
-            self.case_pos = 0;
-            switch (f.instExtra(iid) orelse .none) {
-                .jump => |edge| {
-                    self.edges[0] = edge;
-                    self.edge_count = 1;
-                },
-                .branch => |br| {
-                    self.edges = .{ br.then_edge, br.else_edge };
-                    self.edge_count = 2;
-                },
-                .switch_data => |sw| {
-                    self.edges[0] = sw.default_edge;
-                    self.edge_count = 1;
-                    self.cases = sw.cases.slice(module_mod.SwitchCase, f.switch_cases.items);
-                },
-                else => {},
-            }
+            self.load(iid);
         }
+    }
+
+    /// Points the iterator at the edges of one instruction, `current` then returns them.
+    fn load(self: *EdgeIter, iid: ids.InstId) void {
+        self.edge_count = 0;
+        self.edge_pos = 0;
+        self.cases = &.{};
+        self.case_pos = 0;
+        switch (self.func.instExtra(iid) orelse .none) {
+            .jump => |edge| {
+                self.edges[0] = edge;
+                self.edge_count = 1;
+            },
+            .branch => |br| {
+                self.edges = .{ br.then_edge, br.else_edge };
+                self.edge_count = 2;
+            },
+            .switch_data => |sw| {
+                self.edges[0] = sw.default_edge;
+                self.edge_count = 1;
+                self.cases = sw.cases.slice(module_mod.SwitchCase, self.func.switch_cases.items);
+            },
+            else => {},
+        }
+    }
+
+    fn current(self: *EdgeIter) !?Item {
+        if (self.edge_pos < self.edge_count) {
+            self.edge_pos += 1;
+            return try item(self.func, self.edges[self.edge_pos - 1]);
+        }
+        if (self.case_pos < self.cases.len) {
+            self.case_pos += 1;
+            return try item(self.func, self.cases[self.case_pos - 1].edge);
+        }
+        return null;
     }
 
     fn item(f: *const module_mod.Function, edge: module_mod.Edge) !Item {
@@ -996,4 +1071,67 @@ test "P6.R2 plan: sign operations and selects observe their operands only when t
         \\    ret %x
         \\}
     , &.{ true, false, false });
+}
+
+test "P6.R16d raw uses: a stored result goes on as it is where nobody sees its bits" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const diag = @import("../core/diag.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%p: ptr, %a: f64, %n: i64) -> f64 {
+        \\entry:
+        \\    %z = const.f64 0.0
+        \\    jump lp(0, %z)
+        \\lp(%i: i64, %s: f64):
+        \\    %x = fadd %s, %a
+        \\    store %p, %x [align(8)]
+        \\    %m = fneg %x
+        \\    %y = fmul %m, %a
+        \\    store %p, %y [align(8)]
+        \\    %i1 = add %i, 1
+        \\    %c = icmp.slt %i1, %n
+        \\    branch %c, lp(%i1, %x), out(%x)
+        \\out(%r: f64):
+        \\    ret %r
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const func = &mod.functions.items[0];
+    const p = try planUses(alloc, &mod, func, true);
+    defer alloc.free(p.need);
+    defer alloc.free(p.observed);
+    const body = &func.blocks.items[func.block_order.items[1].toIndex().?];
+    const Find = struct {
+        fn result(f: *const module_mod.Function, b: anytype, op: opcodes.Opcode) struct { ids.InstId, ids.ValueId } {
+            for (b.insts.items) |iid| if (opcodes.fromId(f.insts.items[iid.toIndex().?].opcode) == op) return .{ iid, (f.instResults(iid) orelse unreachable)[0] };
+            unreachable;
+        }
+    };
+    const x = Find.result(func, body, .fadd)[1];
+    const neg = Find.result(func, body, .fneg);
+    const y = Find.result(func, body, .fmul)[1];
+    try std.testing.expect(p.need[x.toIndex().?] and p.need[y.toIndex().?]);
+    try std.testing.expect(!p.need[body.params.items[1].toIndex().?]);
+    // The sign change is read by arithmetic only.
+    try std.testing.expect(try mayReadRaw(func, neg[0], .fneg, x, p.observed));
+    // The branch passes %x to the loop, unseen, and to the returned parameter, seen.
+    const last = body.insts.items[body.insts.items.len - 1];
+    try std.testing.expect(!try mayReadRaw(func, last, .branch, x, p.observed));
+    for (body.insts.items) |iid| if (opcodes.fromId(func.insts.items[iid.toIndex().?].opcode) == .store) {
+        try std.testing.expect(!try mayReadRaw(func, iid, .store, x, p.observed));
+        try std.testing.expect(!try mayReadRaw(func, iid, .store, y, p.observed));
+    };
+    try std.testing.expect(followsNan(func, y, x, 4));
+    try std.testing.expect(!followsNan(func, y, x, 1));
+    try std.testing.expect(!followsNan(func, x, y, 8));
 }

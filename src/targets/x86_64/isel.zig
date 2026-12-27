@@ -193,9 +193,10 @@ pub const X86Op = enum(u16) {
     vcanon,
     /// M05P/P3.5: [def dst(vec128), early_clobber_def g(gpr64), imm is64]: hoisted canonical-NaN vector constant
     vcanon_const,
-    /// P6.R2: [def d0, (def d1), use r0, (use r1), early_clobber_def g(gpr64), (early_clobber_def t(vec)),
-    /// imm values(1|2), imm CanonForm]: §5.2 canonical NaN for one or two values with one test. The
-    /// common path only tests; NaNs are fixed in a block after the function body.
+    /// P6.R2, P6.R16d: [tied_def_use v..., early_clobber_def g(gpr64), (early_clobber_def t(vec)),
+    /// imm values, imm tested(1|2), imm CanonForm]: §5.2 canonical NaN in place with one test of the
+    /// first values, which are NaN whenever one of the others is. The common path only tests; NaNs
+    /// are fixed in a block after the function body.
     canon_cold,
     /// [def dst, use src]: v4i32 -> v4f32
     vcvtdq2ps,
@@ -591,7 +592,7 @@ const PendingCanon = struct { value: usize, raw: mir.VReg, dst: mir.VReg, is64: 
 /// Register form of `canon_cold` operands.
 pub const CanonForm = enum(u8) { f32_scalar, f64_scalar, f32_x128, f64_x128, f32_x256, f64_x256 };
 
-const CanonUnit = struct { raw: mir.VReg, dst: mir.VReg, form: CanonForm };
+const CanonUnit = struct { v: mir.VReg, value: usize, form: CanonForm, hi: bool, implied: bool = false };
 
 /// Values waiting for canonicalization: the test is delayed to the first use that observes NaN
 /// bits (or the end of the block), so that values computed close together share it.
@@ -600,6 +601,9 @@ const CanonQueue = struct {
     len: usize = 0,
     /// Os/Oz, and 256-bit values without AVX2: one self-contained sequence per value.
     inline_only: bool,
+    /// Fix values up without a test of their own where a tested one shows their NaN: one
+    /// instruction then holds more than two values, too many for a function short of spill scratches.
+    implied: bool = true,
     consts: CanonVecConsts = .{},
 
     fn holds(q: *const CanonQueue, v: ids.ValueId) bool {
@@ -611,7 +615,10 @@ const CanonQueue = struct {
     fn mustFlushBefore(q: *const CanonQueue, func: *const module_mod.Function, iid: ids.InstId, op: opcodes.Opcode) bool {
         if (q.len == 0) return false;
         if (q.inline_only or q.len == q.items.len or opcodes.info(op).is_terminator) return true;
-        if (fp_canon.nanInsensitiveUse(op)) return false;
+        // A compare moves next to the branch or select that reads its flags, but not over the test,
+        // which clobbers them and may change its operand: the test comes first.
+        const compare = wide_mask.isCompare(op);
+        if (fp_canon.nanInsensitiveUse(op) and !compare) return false;
         if (func.instRichOperands(iid)) |rich| {
             for (rich) |o| if (o == .value and q.holds(o.value)) return true;
         } else if (func.instOperands(iid)) |vals| {
@@ -620,62 +627,83 @@ const CanonQueue = struct {
         return false;
     }
 
-    fn flush(q: *CanonQueue, mf: *mir.MFunction, blk: mir.MBlockId, val_to_vreg: []mir.VReg, val_hi: []mir.VReg) !void {
+    fn flush(q: *CanonQueue, func: *const module_mod.Function, mf: *mir.MFunction, blk: mir.MBlockId, val_to_vreg: []mir.VReg, val_hi: []mir.VReg) !void {
+        const items = q.items[0..q.len];
+        q.len = 0;
+        if (q.inline_only) {
+            for (items) |pc| {
+                if (pc.dst_hi.isValid()) val_hi[pc.value] = pc.dst_hi;
+                val_to_vreg[pc.value] = pc.dst;
+                try emitCanon(mf, blk, pc, q.consts);
+            }
+            return;
+        }
         var units: [16]CanonUnit = undefined;
         var n: usize = 0;
-        for (q.items[0..q.len]) |pc| {
-            if (pc.dst_hi.isValid()) val_hi[pc.value] = pc.dst_hi;
-            val_to_vreg[pc.value] = pc.dst;
-            if (q.inline_only) {
-                try emitCanon(mf, blk, pc, q.consts);
-                continue;
-            }
+        for (items, 0..) |pc, i| {
             const form: CanonForm = switch (mf.vregs.items[pc.dst.toIndex().?]) {
                 .vec256 => if (pc.is64) .f64_x256 else .f32_x256,
                 .vec128 => if (pc.is64) .f64_x128 else .f32_x128,
                 else => if (pc.is64) .f64_scalar else .f32_scalar,
             };
-            for ([_]mir.VReg{ pc.raw, pc.raw_hi }, [_]mir.VReg{ pc.dst, pc.dst_hi }) |r, d| {
-                if (!d.isValid()) continue;
-                units[n] = .{ .raw = r, .dst = d, .form = form };
+            // A later value computed from this one is a NaN too: only that one is tested.
+            const implied = q.implied and for (items[i + 1 ..]) |later| {
+                if (mf.vregs.items[later.dst.toIndex().?] == mf.vregs.items[pc.dst.toIndex().?] and later.is64 == pc.is64 and
+                    fp_canon.followsNan(func, @fromBackingInt(@intCast(later.value)), @fromBackingInt(@intCast(pc.value)), 5)) break true;
+            } else false;
+            for ([_]mir.VReg{ pc.dst, pc.dst_hi }, [_]bool{ false, true }) |v, hi| {
+                if (!v.isValid()) continue;
+                units[n] = .{ .v = v, .value = pc.value, .form = form, .hi = hi, .implied = implied };
                 n += 1;
             }
         }
-        q.len = 0;
         var done: [16]bool = @splat(false);
         for (units[0..n], 0..) |a, i| {
+            if (a.implied) continue;
             if (done[i]) continue;
-            const mate: ?usize = for (i + 1..n) |j| {
-                if (!done[j] and units[j].form == a.form) break j;
-            } else null;
-            if (mate) |j| done[j] = true;
-            try emitCanonCold(mf, blk, a, if (mate) |j| units[j] else null);
+            var group: [16]mir.VReg = undefined;
+            group[0] = a.v;
+            var tested: usize = 1;
+            var last = a;
+            for (i + 1..n) |j| if (!done[j] and !units[j].implied and units[j].form == a.form) {
+                done[j] = true;
+                last = units[j];
+                group[1] = last.v;
+                tested = 2;
+                break;
+            };
+            var len = tested;
+            for (units[0..n], 0..) |u, j| {
+                if (!u.implied or done[j] or u.form != a.form) continue;
+                for ([_]CanonUnit{ a, last }) |t| {
+                    if (done[j] or t.hi != u.hi or !fp_canon.followsNan(func, @fromBackingInt(@intCast(t.value)), @fromBackingInt(@intCast(u.value)), 5)) continue;
+                    done[j] = true;
+                    group[len] = u.v;
+                    len += 1;
+                }
+            }
+            try emitCanonCold(mf, blk, group[0..len], tested, a.form);
         }
+        // Covered only through a chain longer than `followsNan` looks: a test of its own.
+        for (units[0..n], 0..) |u, j| if (u.implied and !done[j]) try emitCanonCold(mf, blk, &.{u.v}, 1, u.form);
     }
 };
 
-fn emitCanonCold(mf: *mir.MFunction, blk: mir.MBlockId, a: CanonUnit, second: ?CanonUnit) !void {
-    const rc = mf.vregs.items[a.dst.toIndex().?];
-    var ops: [8]mir.MOperand = undefined;
-    var n: usize = 0;
-    const units = [_]?CanonUnit{ a, second };
-    for (units) |u| if (u) |x| {
-        ops[n] = def(x.dst, rc);
-        n += 1;
-    };
-    for (units) |u| if (u) |x| {
-        ops[n] = use(x.raw, rc);
-        n += 1;
-    };
+fn emitCanonCold(mf: *mir.MFunction, blk: mir.MBlockId, vals: []const mir.VReg, tested: usize, form: CanonForm) !void {
+    const rc = mf.vregs.items[vals[0].toIndex().?];
+    var ops: [21]mir.MOperand = undefined;
+    for (vals, 0..) |v, i| ops[i] = .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .tied_def_use, .constraint = .{ .any_in_class = rc } };
+    var n = vals.len;
     ops[n] = ecDef(try mf.newVReg(.gpr64), .gpr64);
     n += 1;
     if (!isFpClass(rc)) {
         ops[n] = ecDef(try mf.newVReg(rc), rc);
         n += 1;
     }
-    ops[n] = imm(if (second != null) 2 else 1);
-    ops[n + 1] = imm(@backingInt(a.form));
-    _ = try mf.appendInst(blk, targetInst(.canon_cold), ops[0 .. n + 2]);
+    ops[n] = imm(vals.len);
+    ops[n + 1] = imm(tested);
+    ops[n + 2] = imm(@backingInt(form));
+    _ = try mf.appendInst(blk, targetInst(.canon_cold), ops[0 .. n + 3]);
 }
 
 const CanonVecConsts = struct { vf32: mir.VReg = .invalid, vf64: mir.VReg = .invalid };
@@ -1233,8 +1261,25 @@ pub fn selectFunction(
     features: features_mod.X86_64Features,
     mod: *const module_mod.Module,
     func: *const module_mod.Function,
-    /// Os/Oz: prefer fewer code bytes.
     optimize_size: bool,
+) SelectError!mir.MFunction {
+    return selectFunctionWith(allocator, target, features, mod, func, .{ .size = optimize_size });
+}
+
+pub const Options = struct {
+    /// Os/Oz: prefer fewer code bytes.
+    size: bool = false,
+    /// Instructions that may hold more FP values than there are spill scratches.
+    wide_forms: bool = true,
+};
+
+pub fn selectFunctionWith(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    features: features_mod.X86_64Features,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    options: Options,
 ) SelectError!mir.MFunction {
     if (!mod.isVerified()) return error.ModuleNotVerified;
     if (target.arch != .x86_64 or (target.abi != .sysv and target.abi != .win64)) return error.UnsupportedTarget;
@@ -1384,7 +1429,7 @@ pub fn selectFunction(
         else => return error.MirUnsupported,
     };
     defer allocator.free(nan_plan);
-    var canon_queue: CanonQueue = .{ .inline_only = optimize_size };
+    var canon_queue: CanonQueue = .{ .inline_only = options.size, .implied = options.wide_forms };
     if (!features.avx2) {
         for (mf.vregs.items) |rc| if (rc == .vec256) {
             canon_queue.inline_only = true;
@@ -1441,15 +1486,15 @@ pub fn selectFunction(
                 if (!vi.fp) return error.MirUnsupported;
                 is64 = vi.eb == 8;
             } else if (!isFpClass(rc)) return error.MirUnsupported;
-            var pc: PendingCanon = .{ .value = pi, .raw = raw, .dst = try mf.newVReg(rc), .is64 = is64, .vec = rc == .vec128 or rc == .vec256 };
+            var pc: PendingCanon = .{ .value = pi, .raw = raw, .dst = if (canon_queue.inline_only) try mf.newVReg(rc) else raw, .is64 = is64, .vec = rc == .vec128 or rc == .vec256 };
             if (val_hi[pi].isValid()) {
                 pc.raw_hi = val_hi[pi];
-                pc.dst_hi = try mf.newVReg(rc);
+                pc.dst_hi = if (canon_queue.inline_only) try mf.newVReg(rc) else val_hi[pi];
             }
-            if (canon_queue.len == canon_queue.items.len) try canon_queue.flush(&mf, blk, val_to_vreg, val_hi);
+            if (canon_queue.len == canon_queue.items.len) try canon_queue.flush(func, &mf, blk, val_to_vreg, val_hi);
             canon_queue.items[canon_queue.len] = pc;
             canon_queue.len += 1;
-            if (canon_queue.inline_only) try canon_queue.flush(&mf, blk, val_to_vreg, val_hi);
+            if (canon_queue.inline_only) try canon_queue.flush(func, &mf, blk, val_to_vreg, val_hi);
         }
 
         var ones: WordOnes = .{};
@@ -1461,7 +1506,7 @@ pub fn selectFunction(
             const extra = func.instExtra(iid) orelse .none;
             if (pairs.skip.contains(@intCast(iid.toIndex().?))) continue;
             if (hop == .add and fold_idx[results[0].toIndex().?]) continue;
-            if (canon_queue.mustFlushBefore(func, iid, hop)) try canon_queue.flush(&mf, blk, val_to_vreg, val_hi);
+            if (canon_queue.mustFlushBefore(func, iid, hop)) try canon_queue.flush(func, &mf, blk, val_to_vreg, val_hi);
             const fold = pairs.roots.get(@intCast(iid.toIndex().?));
             if (results.len == 1 and pairs.needsCanon(fold, nan_plan, results[0])) {
                 const ri = results[0].toIndex().?;
@@ -1473,11 +1518,11 @@ pub fn selectFunction(
                     if (!vi.fp) return error.MirUnsupported;
                     is64 = vi.eb == 8;
                 } else if (!isFpClass(rc)) return error.MirUnsupported;
-                const raw = try mf.newVReg(rc);
+                const raw = if (canon_queue.inline_only) try mf.newVReg(rc) else dst;
                 val_to_vreg[ri] = raw;
                 var pc: PendingCanon = .{ .value = ri, .raw = raw, .dst = dst, .is64 = is64, .vec = rc == .vec128 or rc == .vec256 };
                 if (val_hi[ri].isValid()) {
-                    const raw_hi = try mf.newVReg(rc);
+                    const raw_hi = if (canon_queue.inline_only) try mf.newVReg(rc) else val_hi[ri];
                     pc.dst_hi = val_hi[ri];
                     pc.raw_hi = raw_hi;
                     val_hi[ri] = raw_hi;
@@ -4015,23 +4060,23 @@ test "P6.R2 NaN tests: two values share one test, an odd one gets its own, Os/Oz
         defer mf.deinit();
         var shared: u32 = 0;
         var single: u32 = 0;
+        var values: u32 = 0;
         var inline_form: u32 = 0;
         for (mf.blocks.items) |blk| for (blk.insts.items) |iid| {
             const inst = mf.insts.items[iid.toIndex().?];
             if (inst.op != .target_op) continue;
             const ops = mf.instOperands(iid);
             switch (@as(X86Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
-                .canon_cold => if (ops[ops.len - 2].kind.imm_u64 == 2) {
-                    shared += 1;
-                } else {
-                    single += 1;
+                .canon_cold => {
+                    if (ops[ops.len - 2].kind.imm_u64 == 2) shared += 1 else single += 1;
+                    values += @intCast(ops[ops.len - 3].kind.imm_u64);
                 },
                 .fcanon => inline_form += 1,
                 else => {},
             }
         };
-        // %x with %y, %z (used by nothing before) alone, %w alone.
-        try std.testing.expectEqual(@as([3]u32, if (size) .{ 0, 0, 4 } else .{ 1, 2, 0 }), .{ shared, single, inline_form });
+        // P6.R16d: %z is a NaN whenever %x or %y is, so its test covers them; %w alone.
+        try std.testing.expectEqual(@as([4]u32, if (size) .{ 0, 0, 0, 4 } else .{ 0, 2, 4, 0 }), .{ shared, single, values, inline_form });
     }
 }
 
@@ -4101,4 +4146,55 @@ test "P6.R11 selection: indexed frame slots, index offsets, needless extensions,
         }
     };
     try std.testing.expectEqual([6]u32{ 1, 1, 1, 2, 1, 2 }, n.values);
+}
+
+test "P6.R16d selection: independent results share a NaN test, a compare comes after it" {
+    const context = @import("../../core/context.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+    const diag = @import("../../core/diag.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: f64, %b: f64, %o: ptr) -> bool {
+        \\entry:
+        \\    %x = fadd %a, %b
+        \\    %y = fmin %x, %b
+        \\    %z = fsub %a, %b
+        \\    %c = fcmp.olt %z, %a
+        \\    store %o, %x [align(8)]
+        \\    store %o, %z [align(8)]
+        \\    ret %c
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const feats = features_mod.TargetFeatures.baselineFor(target_mod.Target.x86_64_linux).x86_64;
+    var mf = try selectFunction(alloc, target_mod.Target.x86_64_linux, feats, &mod, &mod.functions.items[0], false);
+    defer mf.deinit();
+    var tested: u64 = 0;
+    var compared = false;
+    for (mf.blocks.items) |blk| for (blk.insts.items) |iid| {
+        const inst = mf.insts.items[iid.toIndex().?];
+        if (inst.op != .target_op) continue;
+        const ops = mf.instOperands(iid);
+        switch (@as(X86Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+            .canon_cold => {
+                try std.testing.expect(!compared);
+                tested += ops[ops.len - 2].kind.imm_u64;
+                // In place: the result is the register of the operand.
+                try std.testing.expectEqual(mir.OperandRole.tied_def_use, ops[0].role);
+            },
+            .fcmp_set => compared = true,
+            else => {},
+        }
+    };
+    try std.testing.expect(compared);
+    try std.testing.expectEqual(@as(u64, 2), tested);
 }

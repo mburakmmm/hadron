@@ -107,8 +107,7 @@ pub const CpuModel = struct {
 
     /// Values measured on the runtime suite (ROADMAP P4.3): interleave 4 and an unroll budget of
     /// 128 instructions won on Apple M4 and on an Alder Lake P-core (SSE2 and AVX2 objects). Generic
-    /// AArch64 keeps the pre-P4.3 choices (2, 64): no non-Apple AArch64 core was measured. Zen 4 uses
-    /// the generic x86-64 choices until measured on Zen 4 hardware.
+    /// AArch64 keeps the pre-P4.3 choices (2, 64): no non-Apple AArch64 core was measured.
     pub fn forTune(arch: target_mod.Arch, tune: features_mod.Tune) CpuModel {
         return switch (arch) {
             .aarch64 => switch (tune) {
@@ -162,12 +161,17 @@ pub const CpuModel = struct {
                 },
             },
             .x86_64 => switch (tune) {
-                // Zen 4: FP0-3 (two FP adders), 3 loads per cycle, vector FP add 3 cycles.
+                // Measured on a Ryzen 5 8500G (Windows, P4.3), cycles: add 1, multiply 3, divide 12 (32 bits)
+                // and 15 (64), load 4; FP add and multiply 3, fused 4, divide 13; vector add 1, multiply 3.
+                // Per cycle: 4 vector integer adds, 2 FP adds and 2 FP multiplies, 3 integer loads,
+                // 2 vector loads, 2 integer stores, 1 vector store of 256 bits, 5.6 mixed instructions.
+                // Interleave 2, unroll budget 64, one latch copy and `select_compared` off were each
+                // within 1 % of these choices on the open sets.
                 .zen4 => .{
                     .tune = .zen4,
                     .vec_pipes = 2,
                     .vec_add_latency = 3,
-                    .load_ports = 3,
+                    .load_ports = 2,
                     .interleave = 4,
                     .unroll_max_factor = 4,
                     .unroll_max_insts = 128,
@@ -175,13 +179,13 @@ pub const CpuModel = struct {
                     .issue_width = 6,
                     .int_alu_lat = 1,
                     .int_mul_lat = 3,
-                    .int_div_lat = 16,
+                    .int_div_lat = 14,
                     .load_lat = 4,
                     .store_lat = 1,
                     .fp_alu_lat = 3,
                     .fp_mul_lat = 3,
                     .fp_fma_lat = 4,
-                    .fp_div_lat = 11,
+                    .fp_div_lat = 13,
                     .vec_alu_lat = 1,
                     .vec_fp_lat = 3,
                     .vec_mul_lat = 3,

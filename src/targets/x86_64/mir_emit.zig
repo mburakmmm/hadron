@@ -491,7 +491,7 @@ fn vcanonEmit(xb: *encoder.X64Buffer, dst: abi.Xmm, raw: abi.Xmm, t1: abi.Xmm, t
 /// Out-of-line NaN fix-up of one `canon_cold` test.
 const ColdCanon = struct {
     form: isel.CanonForm,
-    vals: [2]abi.Xmm,
+    vals: [16]abi.Xmm,
     n: u8,
     g: abi.Gpr,
     t: abi.Xmm,
@@ -522,58 +522,35 @@ const EmitCtx = struct {
     table_lea: u32 = 0,
 };
 
-/// Common path of `canon_cold`: `d[i] = r[i]` plus one jump taken only when some value is a NaN.
+/// Common path of `canon_cold`: one test of the first one or two values, and a jump taken only when
+/// one of them is a NaN. The values stay in their registers.
 fn emitCanonCold(xb: *encoder.X64Buffer, ops: []const mir.MOperand, ec: *EmitCtx) !void {
     const form: isel.CanonForm = @fromBackingInt(@as(u8, @intCast(immOf(ops[ops.len - 1]))));
-    const n: usize = @intCast(immOf(ops[ops.len - 2]));
-    var c: ColdCanon = .{ .form = form, .vals = undefined, .n = @intCast(n), .g = try gpr(ops[2 * n]), .t = .xmm0, .jcc = 0, .back = 0 };
-    var r: [2]abi.Xmm = undefined;
-    for (0..n) |i| {
-        c.vals[i] = try xmm(ops[i]);
-        r[i] = try xmm(ops[n + i]);
-    }
-    const last = r[n - 1];
+    const tested: usize = @intCast(immOf(ops[ops.len - 2]));
+    const n: usize = @intCast(immOf(ops[ops.len - 3]));
+    var c: ColdCanon = .{ .form = form, .vals = undefined, .n = @intCast(n), .g = try gpr(ops[n]), .t = .xmm0, .jcc = 0, .back = 0 };
+    for (0..n) |i| c.vals[i] = try xmm(ops[i]);
+    const a = c.vals[0];
+    const b = c.vals[tested - 1];
     const fw: encoder.FpWidth = switch (form) {
         .f32_scalar, .f32_x128, .f32_x256 => .f32,
         .f64_scalar, .f64_x128, .f64_x256 => .f64,
     };
     const wide = form == .f32_x256 or form == .f64_x256;
+    const scalar = form == .f32_scalar or form == .f64_scalar;
     // An unordered compare of two values is true when either is a NaN.
-    switch (form) {
-        .f32_scalar, .f64_scalar => try xb.ucomis(fw, r[0], last),
-        else => {
-            c.t = try xmm(ops[2 * n + 1]);
-            if (xb.vex128) {
-                try xb.vcmpPacked(wide, fw, c.t, r[0], last, 3);
-            } else {
-                try xb.movdqaReg(c.t, r[0]);
-                try xb.cmpPacked(fw, c.t, last, 3);
-            }
-            if (wide) try xb.vmovmskps256(c.g, c.t) else try xb.movmskps(c.g, c.t);
-        },
+    if (scalar) try xb.ucomis(fw, a, b) else {
+        c.t = try xmm(ops[n + 1]);
+        if (xb.vex128) {
+            try xb.vcmpPacked(wide, fw, c.t, a, b, 3);
+        } else {
+            try xb.movdqaReg(c.t, a);
+            try xb.cmpPacked(fw, c.t, b, 3);
+        }
+        if (wide) try xb.vmovmskps256(c.g, c.t) else try xb.movmskps(c.g, c.t);
+        try xb.testGpr(.w32, c.g, c.g);
     }
-    // Moves keep the flags of `ucomis`. The two destinations may be the other value's source.
-    const move = struct {
-        fn one(b: *encoder.X64Buffer, w: bool, d: abi.Xmm, s: abi.Xmm) !void {
-            if (d == s) return;
-            if (w) try b.vmovdqaReg256(d, s) else try b.movdqaReg(d, s);
-        }
-    }.one;
-    if (n == 2 and c.vals[0] == r[1] and c.vals[1] == r[0] and r[0] != r[1]) {
-        c.vals = r; // exchanged registers: through the mask register, which was read, or with three xors
-        if (form != .f32_scalar and form != .f64_scalar) {
-            try move(xb, wide, c.t, r[0]);
-            try move(xb, wide, r[0], r[1]);
-            try move(xb, wide, r[1], c.t);
-        } else for ([_][2]abi.Xmm{ .{ r[0], r[1] }, .{ r[1], r[0] }, .{ r[0], r[1] } }) |m| {
-            try xb.pxor(m[0], m[1]);
-        }
-    } else if (n == 2 and c.vals[0] == r[1]) {
-        try move(xb, wide, c.vals[1], r[1]);
-        try move(xb, wide, c.vals[0], r[0]);
-    } else for (0..n) |i| try move(xb, wide, c.vals[i], r[i]);
-    if (form != .f32_scalar and form != .f64_scalar) try xb.testGpr(.w32, c.g, c.g); // fuses with the jump
-    c.jcc = try xb.jccRel32LocalPlaceholder(if (form == .f32_scalar or form == .f64_scalar) .p else .ne);
+    c.jcc = try xb.jccRel32LocalPlaceholder(if (scalar) .p else .ne);
     c.back = xb.currentOffset();
     try ec.cold.append(ec.allocator, c);
 }
@@ -2698,34 +2675,37 @@ pub fn emitFunction(
     return .{ .allocator = allocator, .code = code, .fixups = fixups };
 }
 
-test "P6.R2 shared NaN test: a destination holding the other source is written after that source is read" {
+test "P6.R16d shared NaN test: one compare of the tested values, the others only in the cold part" {
     const alloc = std.testing.allocator;
-    const Case = struct { d: [2]u8, r: [2]u8, moves: []const u8 };
+    const reg = struct {
+        fn one(bank: anytype, index: u8) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .preg = .{ .bank = bank, .index = index } } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+        fn imm(v: u64) mir.MOperand {
+            return .{ .kind = .{ .imm_u64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    };
+    const Case = struct { n: u64, tested: u64, modrm: u8 };
     for ([_]Case{
-        // d0 = r1: d1 first. movdqa %xmm1, %xmm2; movdqa %xmm0, %xmm1
-        .{ .d = .{ 1, 2 }, .r = .{ 0, 1 }, .moves = &.{ 0x66, 0x0f, 0x6f, 0xd1, 0x66, 0x0f, 0x6f, 0xc8 } },
-        // d1 = r0: d0 first. movdqa %xmm0, %xmm2; movdqa %xmm1, %xmm0
-        .{ .d = .{ 2, 0 }, .r = .{ 0, 1 }, .moves = &.{ 0x66, 0x0f, 0x6f, 0xd0, 0x66, 0x0f, 0x6f, 0xc1 } },
-        // Exchange: three xors.
-        .{ .d = .{ 1, 0 }, .r = .{ 0, 1 }, .moves = &.{ 0x66, 0x0f, 0xef, 0xc1, 0x66, 0x0f, 0xef, 0xc8, 0x66, 0x0f, 0xef, 0xc1 } },
-        .{ .d = .{ 0, 1 }, .r = .{ 0, 1 }, .moves = &.{} },
+        .{ .n = 1, .tested = 1, .modrm = 0xc0 }, // ucomiss %xmm0, %xmm0
+        .{ .n = 2, .tested = 2, .modrm = 0xc1 }, // ucomiss %xmm1, %xmm0
+        .{ .n = 2, .tested = 1, .modrm = 0xc0 },
+        .{ .n = 3, .tested = 2, .modrm = 0xc1 },
     }) |c| {
         var xb = encoder.X64Buffer.init(alloc);
         defer xb.deinit();
         var ec: EmitCtx = .{ .mod = undefined, .slot_off = &.{}, .allocator = alloc };
         defer ec.cold.deinit(alloc);
-        const reg = struct {
-            fn one(bank: anytype, index: u8) mir.MOperand {
-                return .{ .kind = .{ .reg = .{ .preg = .{ .bank = bank, .index = index } } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
-            }
-            fn imm(v: u64) mir.MOperand {
-                return .{ .kind = .{ .imm_u64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
-            }
-        };
-        try emitCanonCold(&xb, &.{ reg.one(.fp, c.d[0]), reg.one(.fp, c.d[1]), reg.one(.fp, c.r[0]), reg.one(.fp, c.r[1]), reg.one(.gpr, 0), reg.imm(2), reg.imm(@backingInt(isel.CanonForm.f32_scalar)) }, &ec);
-        const got = xb.bytes.items;
-        try std.testing.expectEqualSlices(u8, &.{ 0x0f, 0x2e, 0xc1 }, got[0..3]); // ucomiss %xmm1, %xmm0
-        try std.testing.expectEqualSlices(u8, c.moves, got[3 .. got.len - 6]);
-        try std.testing.expectEqualSlices(u8, &.{ 0x0f, 0x8a }, got[got.len - 6 ..][0..2]); // jp cold
+        var ops: [7]mir.MOperand = undefined;
+        for (0..c.n) |i| ops[i] = reg.one(.fp, @intCast(i));
+        for ([_]mir.MOperand{ reg.one(.gpr, 0), reg.imm(c.n), reg.imm(c.tested), reg.imm(@backingInt(isel.CanonForm.f32_scalar)) }, 0..) |o, i| ops[c.n + i] = o;
+        try emitCanonCold(&xb, ops[0 .. c.n + 4], &ec);
+        try std.testing.expectEqualSlices(u8, &.{ 0x0f, 0x2e, c.modrm, 0x0f, 0x8a }, xb.bytes.items[0..5]); // jp cold
+        try std.testing.expectEqual(@as(usize, 9), xb.bytes.items.len);
+        try emitColdCanonBlocks(&xb, ec.cold.items);
+        // Every value is looked at again there.
+        var again: usize = 0;
+        for (xb.bytes.items[9 .. xb.bytes.items.len - 1], xb.bytes.items[10..]) |x, y| again += @intFromBool(x == 0x0f and y == 0x2e);
+        try std.testing.expectEqual(@as(usize, @intCast(c.n)), again);
     }
 }

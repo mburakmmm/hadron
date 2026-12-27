@@ -1389,10 +1389,12 @@ pub fn selectFunction(
 
     // HIR §5.2: NaN-producing FP results with bit-observing uses are computed into a raw vreg and
     // canonicalized into the value's vreg before the next instruction of the block.
-    const nan_plan = fp_canon.plan(allocator, mod, func) catch |err| switch (err) {
+    const canon_plan = fp_canon.planUses(allocator, mod, func, true) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.UnsupportedInstruction,
     };
+    const nan_plan = canon_plan.need;
+    defer allocator.free(canon_plan.observed);
     defer allocator.free(nan_plan);
     // M05P/P3.5: materialize canonical-NaN constants once in the entry block when used in a loop
     // or >= 2 times.
@@ -1453,12 +1455,21 @@ pub fn selectFunction(
     try addr_fold.storeTruncs(allocator, &mod.types, func, &narrow);
     const PendingCanon = struct { value: usize, raw: mir.VReg, dst: mir.VReg, op: AArch64Op, class: mir.RegClass };
     var pending_canon: ?PendingCanon = null;
+    // P6.R16d: the raw results of the values canonicalized in this block, for operands that may
+    // read any NaN; while one instruction is selected they stand in `val_to_vreg`.
+    const RawResult = struct { value: usize, raw: mir.VReg, dst: mir.VReg };
+    // The latest ones only: every instruction of the block looks at them.
+    const max_raws = 16;
+    var raws: std.ArrayList(RawResult) = .empty;
+    defer raws.deinit(allocator);
 
     for (func.block_order.items) |hir_blk_id| {
         const b_idx = hir_blk_id.toIndex().?;
         const hir_blk = &func.blocks.items[b_idx];
         if (!hir_blk.alive) continue;
         const cur_mblk = block_map[b_idx];
+        for (raws.items) |r| val_to_vreg[r.value] = r.dst;
+        raws.clearRetainingCapacity();
 
         // HIR §5.2 / P3.5: raw FP block parameters with bit-observing uses are canonicalized at
         // block entry; the incoming edges carried them unchanged.
@@ -1494,6 +1505,7 @@ pub fn selectFunction(
                 });
             }
             val_to_vreg[pi] = dst;
+            try raws.append(allocator, .{ .value = pi, .raw = raw, .dst = dst });
         }
 
         for (hir_blk.insts.items) |inst_id| {
@@ -1525,8 +1537,16 @@ pub fn selectFunction(
                         .{ .kind = .{ .reg = .{ .vreg = pc.raw } }, .role = .use, .constraint = .{ .any_in_class = pc.class } },
                     });
                 }
-                val_to_vreg[pc.value] = pc.dst;
+                if (raws.items.len == max_raws) val_to_vreg[raws.items[0].value] = raws.items[0].dst;
+                if (raws.items.len == max_raws) _ = raws.orderedRemove(0);
+                try raws.append(allocator, .{ .value = pc.value, .raw = pc.raw, .dst = pc.dst });
                 pending_canon = null;
+            }
+            if (raws.items.len > 0) {
+                for (raws.items) |r| val_to_vreg[r.value] = r.dst;
+                for (raws.items) |r| {
+                    if (fp_canon.mayReadRaw(func, inst_id, hir_op, @fromBackingInt(@intCast(r.value)), canon_plan.observed) catch return error.UnsupportedInstruction) val_to_vreg[r.value] = r.raw;
+                }
             }
             const fold = pairs.roots.get(@intCast(inst_id.toIndex().?));
             if (fold) |m| if (m.kind == .carry) {
