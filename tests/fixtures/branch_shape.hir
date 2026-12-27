@@ -1,0 +1,1166 @@
+hir 0.1
+module @branch_shape
+; P6.R16a: chains of tests on data, sums under a condition, and constants added in steps.
+
+; A digit in base 16 with three ways out: inlined twice, the results are compared.
+func @digit(%c: i8) -> i32 {
+entry:
+    %d = sub %c, 48
+    %dec = icmp.ult %d, 10
+    branch %dec, low, more
+low:
+    %z = zext.i32 %d
+    ret %z
+more:
+    %l = or %c, 32
+    %e = sub %l, 97
+    %hex = icmp.ult %e, 6
+    branch %hex, high, bad
+high:
+    %y = zext.i32 %e
+    %y10 = add %y, 10
+    ret %y10
+bad:
+    ret -1
+}
+
+func @bh_hex(%a: ptr, %b: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0)
+lp(%i: i64, %bad: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i8 %a, %x
+    %u = load.i8 %p [align(1)]
+    %x1 = add %x, 1
+    %q = ptrindex.i8 %a, %x1
+    %v = load.i8 %q [align(1)]
+    %h = call @digit(%u)
+    %l = call @digit(%v)
+    %hn = icmp.slt %h, 0
+    branch %hn, wrong, second
+second:
+    %ln = icmp.slt %l, 0
+    branch %ln, wrong, fine
+wrong:
+    %b1 = add %bad, 1
+    jump next(%b1)
+fine:
+    jump next(%bad)
+next(%nb: i64):
+    %hs = shl %h, 4
+    %w = or %hs, %l
+    %w8 = trunc.i8 %w
+    %o = ptrindex.i8 %b, %x
+    store %o, %w8 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1, %nb)
+done:
+    ret %bad
+}
+
+func @bh_add_i8_0(%a: ptr, %n: i64, %k: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i8 %a, %x
+    %v = load.i8 %p [align(1)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = add %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i8):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_add_i8_1(%a: ptr, %n: i64, %k: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i8 %a, %x
+    %v = load.i8 %p [align(1)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = add %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i8):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_sub_i8_0(%a: ptr, %n: i64, %k: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i8 %a, %x
+    %v = load.i8 %p [align(1)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = sub %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i8):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_sub_i8_1(%a: ptr, %n: i64, %k: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i8 %a, %x
+    %v = load.i8 %p [align(1)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = sub %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i8):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_or_i8_0(%a: ptr, %n: i64, %k: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i8 %a, %x
+    %v = load.i8 %p [align(1)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = or %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i8):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_or_i8_1(%a: ptr, %n: i64, %k: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i8 %a, %x
+    %v = load.i8 %p [align(1)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = or %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i8):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_xor_i8_0(%a: ptr, %n: i64, %k: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i8 %a, %x
+    %v = load.i8 %p [align(1)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = xor %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i8):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_xor_i8_1(%a: ptr, %n: i64, %k: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i8):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i8 %a, %x
+    %v = load.i8 %p [align(1)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = xor %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i8):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_step_i8_0(%x: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %y = sub %x, 1
+    %e = icmp.eq %y, 0
+    %n = icmp.ne %y, 0
+    %z = add %y, 1
+    %w = sub %z, 0
+    %l = icmp.slt %w, 1
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_step_i8_1(%x: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %y = add %x, 127
+    %e = icmp.eq %y, -128
+    %n = icmp.ne %y, -128
+    %z = add %y, 127
+    %w = sub %z, -128
+    %l = icmp.slt %w, 127
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_step_i8_2(%x: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %y = sub %x, -128
+    %e = icmp.eq %y, 127
+    %n = icmp.ne %y, 127
+    %z = add %y, -128
+    %w = sub %z, 127
+    %l = icmp.slt %w, -128
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_step_i8_3(%x: i8 [signext]) -> i64 [cc(c), export] {
+entry:
+    %y = add %x, 5
+    %e = icmp.eq %y, 3
+    %n = icmp.ne %y, 3
+    %z = add %y, 5
+    %w = sub %z, 3
+    %l = icmp.slt %w, 5
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_add_i16_0(%a: ptr, %n: i64, %k: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i16 %a, %x
+    %v = load.i16 %p [align(2)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = add %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i16):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_add_i16_1(%a: ptr, %n: i64, %k: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i16 %a, %x
+    %v = load.i16 %p [align(2)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = add %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i16):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_sub_i16_0(%a: ptr, %n: i64, %k: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i16 %a, %x
+    %v = load.i16 %p [align(2)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = sub %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i16):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_sub_i16_1(%a: ptr, %n: i64, %k: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i16 %a, %x
+    %v = load.i16 %p [align(2)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = sub %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i16):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_or_i16_0(%a: ptr, %n: i64, %k: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i16 %a, %x
+    %v = load.i16 %p [align(2)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = or %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i16):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_or_i16_1(%a: ptr, %n: i64, %k: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i16 %a, %x
+    %v = load.i16 %p [align(2)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = or %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i16):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_xor_i16_0(%a: ptr, %n: i64, %k: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i16 %a, %x
+    %v = load.i16 %p [align(2)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = xor %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i16):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_xor_i16_1(%a: ptr, %n: i64, %k: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i16):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i16 %a, %x
+    %v = load.i16 %p [align(2)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = xor %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i16):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_step_i16_0(%x: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %y = sub %x, 1
+    %e = icmp.eq %y, 0
+    %n = icmp.ne %y, 0
+    %z = add %y, 1
+    %w = sub %z, 0
+    %l = icmp.slt %w, 1
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_step_i16_1(%x: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %y = add %x, 32767
+    %e = icmp.eq %y, -32768
+    %n = icmp.ne %y, -32768
+    %z = add %y, 32767
+    %w = sub %z, -32768
+    %l = icmp.slt %w, 32767
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_step_i16_2(%x: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %y = sub %x, -32768
+    %e = icmp.eq %y, 32767
+    %n = icmp.ne %y, 32767
+    %z = add %y, -32768
+    %w = sub %z, 32767
+    %l = icmp.slt %w, -32768
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_step_i16_3(%x: i16 [signext]) -> i64 [cc(c), export] {
+entry:
+    %y = add %x, 5
+    %e = icmp.eq %y, 3
+    %n = icmp.ne %y, 3
+    %z = add %y, 5
+    %w = sub %z, 3
+    %l = icmp.slt %w, 5
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_add_i32_0(%a: ptr, %n: i64, %k: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i32 %a, %x
+    %v = load.i32 %p [align(4)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = add %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i32):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_add_i32_1(%a: ptr, %n: i64, %k: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i32 %a, %x
+    %v = load.i32 %p [align(4)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = add %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i32):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_sub_i32_0(%a: ptr, %n: i64, %k: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i32 %a, %x
+    %v = load.i32 %p [align(4)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = sub %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i32):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_sub_i32_1(%a: ptr, %n: i64, %k: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i32 %a, %x
+    %v = load.i32 %p [align(4)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = sub %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i32):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_or_i32_0(%a: ptr, %n: i64, %k: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i32 %a, %x
+    %v = load.i32 %p [align(4)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = or %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i32):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_or_i32_1(%a: ptr, %n: i64, %k: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i32 %a, %x
+    %v = load.i32 %p [align(4)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = or %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i32):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_xor_i32_0(%a: ptr, %n: i64, %k: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i32 %a, %x
+    %v = load.i32 %p [align(4)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = xor %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i32):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_xor_i32_1(%a: ptr, %n: i64, %k: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i32 %a, %x
+    %v = load.i32 %p [align(4)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = xor %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i32):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = zext.i64 %s
+    ret %r
+}
+
+func @bh_step_i32_0(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %y = sub %x, 1
+    %e = icmp.eq %y, 0
+    %n = icmp.ne %y, 0
+    %z = add %y, 1
+    %w = sub %z, 0
+    %l = icmp.slt %w, 1
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_step_i32_1(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %y = add %x, 2147483647
+    %e = icmp.eq %y, -2147483648
+    %n = icmp.ne %y, -2147483648
+    %z = add %y, 2147483647
+    %w = sub %z, -2147483648
+    %l = icmp.slt %w, 2147483647
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_step_i32_2(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %y = sub %x, -2147483648
+    %e = icmp.eq %y, 2147483647
+    %n = icmp.ne %y, 2147483647
+    %z = add %y, -2147483648
+    %w = sub %z, 2147483647
+    %l = icmp.slt %w, -2147483648
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_step_i32_3(%x: i32) -> i64 [cc(c), export] {
+entry:
+    %y = add %x, 5
+    %e = icmp.eq %y, 3
+    %n = icmp.ne %y, 3
+    %z = add %y, 5
+    %w = sub %z, 3
+    %l = icmp.slt %w, 5
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = zext.i64 %l1
+    ret %r
+}
+
+func @bh_add_i64_0(%a: ptr, %n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i64 %a, %x
+    %v = load.i64 %p [align(8)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = add %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = add %s, 0
+    ret %r
+}
+
+func @bh_add_i64_1(%a: ptr, %n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i64 %a, %x
+    %v = load.i64 %p [align(8)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = add %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = add %s, 0
+    ret %r
+}
+
+func @bh_sub_i64_0(%a: ptr, %n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i64 %a, %x
+    %v = load.i64 %p [align(8)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = sub %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = add %s, 0
+    ret %r
+}
+
+func @bh_sub_i64_1(%a: ptr, %n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i64 %a, %x
+    %v = load.i64 %p [align(8)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = sub %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = add %s, 0
+    ret %r
+}
+
+func @bh_or_i64_0(%a: ptr, %n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i64 %a, %x
+    %v = load.i64 %p [align(8)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = or %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = add %s, 0
+    ret %r
+}
+
+func @bh_or_i64_1(%a: ptr, %n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i64 %a, %x
+    %v = load.i64 %p [align(8)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = or %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = add %s, 0
+    ret %r
+}
+
+func @bh_xor_i64_0(%a: ptr, %n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i64 %a, %x
+    %v = load.i64 %p [align(8)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, take, skip
+take:
+    %y = mul %v, %k
+    %s1 = xor %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = add %s, 0
+    ret %r
+}
+
+func @bh_xor_i64_1(%a: ptr, %n: i64, %k: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: i64, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %x = trunc.isize %i
+    %p = ptrindex.i64 %a, %x
+    %v = load.i64 %p [align(8)]
+    %m = and %v, 3
+    %c = icmp.eq %m, 1
+    branch %c, skip, take
+take:
+    %y = mul %v, %k
+    %s1 = xor %s, %y
+    jump next(%s1)
+skip:
+    jump next(%s)
+next(%ns: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %ns)
+done:
+    %r = add %s, 0
+    ret %r
+}
+
+func @bh_step_i64_0(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %y = sub %x, 1
+    %e = icmp.eq %y, 0
+    %n = icmp.ne %y, 0
+    %z = add %y, 1
+    %w = sub %z, 0
+    %l = icmp.slt %w, 1
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = add %l1, 0
+    ret %r
+}
+
+func @bh_step_i64_1(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %y = add %x, 9223372036854775807
+    %e = icmp.eq %y, -9223372036854775808
+    %n = icmp.ne %y, -9223372036854775808
+    %z = add %y, 9223372036854775807
+    %w = sub %z, -9223372036854775808
+    %l = icmp.slt %w, 9223372036854775807
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = add %l1, 0
+    ret %r
+}
+
+func @bh_step_i64_2(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %y = sub %x, -9223372036854775808
+    %e = icmp.eq %y, 9223372036854775807
+    %n = icmp.ne %y, 9223372036854775807
+    %z = add %y, -9223372036854775808
+    %w = sub %z, 9223372036854775807
+    %l = icmp.slt %w, -9223372036854775808
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = add %l1, 0
+    ret %r
+}
+
+func @bh_step_i64_3(%x: i64) -> i64 [cc(c), export] {
+entry:
+    %y = add %x, 5
+    %e = icmp.eq %y, 3
+    %n = icmp.ne %y, 3
+    %z = add %y, 5
+    %w = sub %z, 3
+    %l = icmp.slt %w, 5
+    %e1 = select %e, %w, %z
+    %n1 = select %n, %e1, %y
+    %l1 = select %l, %n1, %x
+    %r = add %l1, 0
+    ret %r
+}

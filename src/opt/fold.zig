@@ -513,6 +513,30 @@ fn boolConstOf(func: *const module_mod.Function, vid: ids.ValueId) ?bool {
     return if (rich.len == 1 and rich[0] == .literal and rich[0].literal == .boolean) rich[0].literal.boolean else null;
 }
 
+/// `x` and `c` when `v` is `x + c` or `x - c`, the latter as `x + (-c)`.
+fn addedConst(
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    v: ids.ValueId,
+    ty: ids.TypeId,
+    target: target_mod.Target,
+    lctx: anytype,
+    comptime get: fn (@TypeOf(lctx), ids.ValueId) ?RuntimeValue,
+) ?struct { x: ids.ValueId, c: u64 } {
+    const def = func.values.items[v.toIndex().?].def;
+    if (def != .inst_result) return null;
+    const iid = def.inst_result.inst;
+    const inst = func.insts.items[iid.toIndex().?];
+    if (!inst.alive) return null;
+    const op = opcodes.fromId(inst.opcode) orelse return null;
+    if (op != .add and op != .sub) return null;
+    var buf: [2]module_mod.Operand = undefined;
+    const ops = addr_fold.instOps(func, iid, &buf) orelse return null;
+    if (ops.len != 2 or ops[0] != .value) return null;
+    const c = interp_mod.zeroExtendToU64(resolveConstOperand(mod, target, ops[1], ty, lctx, get) orelse return null);
+    return .{ .x = ops[0].value, .c = if (op == .add) c else 0 -% c };
+}
+
 /// Bit-exact scalar algebraic peepholes (`x+0`, `x-0`, `x-x`, `x*1`, `x*0`, `x&0`, `x&-1`, `x&x`,
 /// `x|0`, `x|x`, `x^0`, `x^x`, shifts/rotates by 0, `sdiv/udiv x, 1`, reflexive `icmp`, `select c, x, x`).
 /// Floating-point reassociations or `+ 0.0` / `* 0.0` are strictly excluded to preserve `-0.0` and `NaN` semantics.
@@ -688,6 +712,25 @@ pub fn runPeepholes(
             if (info_op == null) continue;
             const all_ones: u64 = value_mod.maskForBits(std.math.maxInt(u64), info_op.?.bits);
 
+            // `(x + a) == b` compares `x`, `(x + a) + b` adds once: no wait for the first sum. Exact
+            // because integers wrap.
+            if (c1) |rv1| if (ops[0] == .value) switch (hop) {
+                .add, .sub, .icmp_eq, .icmp_ne => if (addedConst(mod, func, ops[0].value, op_ty, target, lctx, LookupWrap.get)) |in| {
+                    const k = interp_mod.zeroExtendToU64(rv1);
+                    const sum = value_mod.maskForBits(if (hop == .add) in.c +% k else k -% in.c, info_op.?.bits);
+                    const rv = interp_mod.packIntValue(op_data, sum, target.pointer_bits);
+                    const lit = runtimeValueToLiteral(rv, op_ty) orelse continue;
+                    if (func.rich_operand_pool.items.len + 2 > std.math.maxInt(u32) or !budget.consumeRewrite(1)) continue;
+                    const start: u32 = @intCast(func.rich_operand_pool.items.len);
+                    try func.rich_operand_pool.appendSlice(allocator, &.{ .{ .value = in.x }, .{ .literal = lit } });
+                    func.insts.items[i_idx].operands = .{ .start = start, .len = 2 };
+                    func.insts.items[i_idx].uses_rich_operands = true;
+                    any_changed = true;
+                    continue;
+                },
+                else => {},
+            };
+
             var replace_with: ?ids.ValueId = null;
             var const_fold: ?u64 = null;
 
@@ -858,4 +901,43 @@ test "reflexive vector comparison keeps its vec<N, bool> type (H02 fuzz regressi
     var out = try interp.runFunction(std.testing.allocator, &mod, "f", &.{.{ .i32_val = 41 }}, .{});
     defer out.deinit();
     try std.testing.expectEqual(@as(u32, 42), out.status.returned[0].i32_val);
+}
+
+test "P6.R16a constants added in steps are added once, and a comparison looks through them" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%x: i8) -> i8 {
+        \\entry:
+        \\    %y = sub %x, 100
+        \\    %e = icmp.eq %y, 100
+        \\    %z = sub %y, 100
+        \\    %l = icmp.slt %y, 5
+        \\    %r = select %e, %z, %y
+        \\    %q = select %l, %r, %x
+        \\    ret %q
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    var budget = budget_mod.WorkBudget.forOptLevel(1);
+    try std.testing.expect(try runPeepholes(alloc, &mod, @fromBackingInt(0), target_mod.Target.aarch64_macos, &budget, null));
+    try verifier.verify(&mod, &diags, .{});
+    const f = &mod.functions.items[0];
+    // 100 + 100 = -56 in 8 bits; an ordered comparison may not move.
+    for ([_]struct { usize, i128, bool }{ .{ 1, -56, true }, .{ 2, -56, true }, .{ 3, 5, false } }) |w| {
+        const ops = f.instRichOperands(f.blocks.items[0].insts.items[w[0]]).?;
+        const x = f.blocks.items[0].insts.items[0];
+        try std.testing.expectEqual(!w[2], ids.ValueId.eql(ops[0].value, f.instResults(x).?[0]));
+        try std.testing.expectEqual(@as(u8, @truncate(@as(u128, @bitCast(w[1])))), @as(u8, @truncate(@as(u128, @bitCast(ops[1].literal.int)))));
+    }
 }

@@ -247,11 +247,180 @@ fn jumpsTo(mf: *const mir.MFunction, b: mir.MBlockId) ?mir.MBlockId {
     return mf.instOperands(last)[0].kind.block;
 }
 
+/// Largest function whose blocks are chained: the loops are found once per back edge.
+const max_chained = 4096;
+
+/// P6.R16a: blocks that end in a jump move in front of its target when nothing falls into the target
+/// yet. Inlined code, split edges and removed branches leave such pieces all over the function.
+///
+/// Pieces that fall into each other already stay together. They are joined end to start, the inner
+/// loops first, and keep the order of their first blocks otherwise; every join saves one jump and
+/// adds none. Returns the number of joins.
+fn joinChains(allocator: std.mem.Allocator, mf: *mir.MFunction) error{OutOfMemory}!u32 {
+    const order = mf.block_order.items;
+    const n = mf.blocks.items.len;
+    if (order.len < 3 or n > max_chained) return 0;
+    const none = std.math.maxInt(u32);
+    const next = try allocator.alloc(u32, n);
+    defer allocator.free(next);
+    const entered = try allocator.alloc(bool, n); // something falls into the block
+    defer allocator.free(entered);
+    @memset(next, none);
+    @memset(entered, false);
+    entered[order[0].toIndex().?] = true; // the entry stays first
+    for (order[0 .. order.len - 1], order[1..]) |b, after| if (fallsInto(mf, b, after)) {
+        next[b.toIndex().?] = @intCast(after.toIndex().?);
+        entered[after.toIndex().?] = true;
+    };
+    const Join = struct { depth: u32, at: u32, from: u32, to: u32 };
+    var joins: std.ArrayList(Join) = .empty;
+    defer joins.deinit(allocator);
+    for (order, 0..) |bid, i| {
+        const b: u32 = @intCast(bid.toIndex().?);
+        const succs = mf.blocks.items[b].succ_edges.items;
+        if (next[b] != none or succs.len == 0 or succs.len > 2) continue;
+        for (succs) |e| {
+            const t: u32 = @intCast(e.target.toIndex().?);
+            if (!entered[t] and t != b) try joins.append(allocator, .{ .depth = 0, .at = @intCast(i), .from = b, .to = t });
+        }
+    }
+    if (joins.items.len == 0) return 0;
+    const depth = try loopDepths(allocator, mf);
+    defer allocator.free(depth);
+    for (joins.items) |*j| j.depth = @min(depth[j.from], depth[j.to]);
+    std.mem.sort(Join, joins.items, {}, struct {
+        fn before(_: void, a: Join, b: Join) bool {
+            return if (a.depth != b.depth) a.depth > b.depth else a.at < b.at;
+        }
+    }.before);
+    var joined: u32 = 0;
+    for (joins.items) |j| {
+        if (j.depth == 0) break; // a jump that runs once is not worth moving code for
+        if (next[j.from] != none or entered[j.to]) continue;
+        var last = j.to;
+        while (next[last] != none) last = next[last];
+        if (last == j.from) continue; // would close a ring
+        next[j.from] = j.to;
+        entered[j.to] = true;
+        joined += 1;
+    }
+    if (joined == 0) return 0;
+    const old = try allocator.dupe(mir.MBlockId, order);
+    defer allocator.free(old);
+    var k: usize = 0;
+    for (old, 0..) |head, i| {
+        if (i > 0 and entered[head.toIndex().?]) continue;
+        var b: u32 = @intCast(head.toIndex().?);
+        while (true) {
+            order[k] = @fromBackingInt(b);
+            k += 1;
+            b = next[b];
+            if (b == none) break;
+        }
+    }
+    std.debug.assert(k == order.len);
+    return joined;
+}
+
+/// Whether `b` reaches `after` without a jump when `after` stands behind it.
+fn fallsInto(mf: *const mir.MFunction, b: mir.MBlockId, after: mir.MBlockId) bool {
+    const succs = mf.blocks.items[b.toIndex().?].succ_edges.items;
+    if (succs.len > 2) return false;
+    for (succs) |e| if (mir.MBlockId.eql(e.target, after)) return true;
+    return false;
+}
+
+/// Number of loops around each block. A loop is what reaches a back edge of the depth-first walk
+/// without passing its target.
+fn loopDepths(allocator: std.mem.Allocator, mf: *const mir.MFunction) error{OutOfMemory}![]u32 {
+    const n = mf.blocks.items.len;
+    const depth = try allocator.alloc(u32, n);
+    errdefer allocator.free(depth);
+    @memset(depth, 0);
+    const Edge = struct { from: u32, to: u32 };
+    var back: std.ArrayList(Edge) = .empty;
+    defer back.deinit(allocator);
+    const state = try allocator.alloc(enum(u8) { new, open, done }, n);
+    defer allocator.free(state);
+    @memset(state, .new);
+    var stack: std.ArrayList(struct { b: u32, k: u32 }) = .empty;
+    defer stack.deinit(allocator);
+    const first: u32 = @intCast(mf.block_order.items[0].toIndex().?);
+    try stack.append(allocator, .{ .b = first, .k = 0 });
+    state[first] = .open;
+    while (stack.items.len > 0) {
+        const top = &stack.items[stack.items.len - 1];
+        const succs = mf.blocks.items[top.b].succ_edges.items;
+        if (top.k == succs.len) {
+            state[top.b] = .done;
+            stack.items.len -= 1;
+            continue;
+        }
+        const from = top.b;
+        const t: u32 = @intCast(succs[top.k].target.toIndex().?);
+        top.k += 1;
+        switch (state[t]) {
+            .new => {
+                state[t] = .open;
+                try stack.append(allocator, .{ .b = t, .k = 0 });
+            },
+            .open => if (back.items.len < 256) try back.append(allocator, .{ .from = from, .to = t }),
+            .done => {},
+        }
+    }
+    if (back.items.len == 0) return depth;
+    // Predecessors, packed.
+    const start = try allocator.alloc(u32, n + 1);
+    defer allocator.free(start);
+    @memset(start, 0);
+    for (mf.blocks.items, state) |blk, s| if (s != .new) for (blk.succ_edges.items) |e| {
+        start[e.target.toIndex().? + 1] += 1;
+    };
+    for (1..n + 1) |i| start[i] += start[i - 1];
+    const preds = try allocator.alloc(u32, start[n]);
+    defer allocator.free(preds);
+    for (mf.blocks.items, state, 0..) |blk, s, b| if (s != .new) for (blk.succ_edges.items) |e| {
+        const t = e.target.toIndex().?;
+        preds[start[t]] = @intCast(b);
+        start[t] += 1;
+    };
+    std.mem.copyBackwards(u32, start[1..], start[0..n]);
+    start[0] = 0;
+    // One loop per header: the back edges to it together.
+    const seen = try allocator.alloc(u32, n);
+    defer allocator.free(seen);
+    @memset(seen, 0);
+    std.mem.sort(Edge, back.items, {}, struct {
+        fn before(_: void, a: Edge, b: Edge) bool {
+            return if (a.to != b.to) a.to < b.to else a.from < b.from;
+        }
+    }.before);
+    var work: std.ArrayList(u32) = .empty;
+    defer work.deinit(allocator);
+    var mark: u32 = 0;
+    for (back.items, 0..) |e, i| {
+        if (i == 0 or back.items[i - 1].to != e.to) {
+            mark += 1;
+            seen[e.to] = mark;
+            depth[e.to] += 1;
+        }
+        try work.append(allocator, e.from);
+        while (work.pop()) |b| {
+            if (seen[b] == mark) continue;
+            seen[b] = mark;
+            depth[b] += 1;
+            try work.appendSlice(allocator, preds[start[b]..start[b + 1]]);
+        }
+    }
+    return depth;
+}
+
 /// Returns the number of blocks removed from the layout. Requires lowered block parameters.
 /// `tests_last`: also move the tests of counted loops behind their bodies.
 pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, tests_last: bool) error{OutOfMemory}!u32 {
     if (mf.block_order.items.len < 2) return 0;
     const removed = try skipJumps(allocator, mf);
+    _ = try joinChains(allocator, mf);
     if (tests_last) _ = try testsLast(allocator, mf);
     return removed;
 }
@@ -429,4 +598,44 @@ test "P6.R11 back-edge copies move in front of the branch unless the exit or the
         try std.testing.expectEqual(@as(usize, if (c.moved) 2 else 1), mf.blocks.items[b[1].toIndex().?].insts.items.len);
         try mir.verifyMir(&mf, .{});
     }
+}
+
+test "P6.R16a pieces that end in a jump move in front of its target, inner loops first" {
+    const abi = @import("../targets/aarch64/abi.zig");
+    const alloc = std.testing.allocator;
+    const Op = struct {
+        fn blk(t: mir.MBlockId) mir.MOperand {
+            return .{ .kind = .{ .block = t }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+        fn reg(i: u8, role: mir.OperandRole) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(i) } }, .role = role, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    };
+    var mf = mir.MFunction.init(alloc, .invalid);
+    defer mf.deinit();
+    var b: [8]mir.MBlockId = undefined;
+    for (&b) |*x| x.* = try mf.createBlock();
+    // b0 -> b1; loop b1 -> b5 | b2, where b5 (inlined code at the end) -> b6 -> b1; b2 -> b7;
+    // b3 -> b4 and b4 -> b3 are unreachable and jump to each other; b7 returns.
+    const edges = [_][3]usize{ .{ 0, 1, 1 }, .{ 1, 5, 2 }, .{ 2, 7, 7 }, .{ 3, 4, 4 }, .{ 4, 3, 3 }, .{ 5, 6, 6 }, .{ 6, 1, 1 } };
+    for (edges) |e| {
+        _ = try mf.appendInst(b[e[0]], .{ .op = .const_int }, &.{ Op.reg(1, .def), .{ .kind = .{ .imm_i64 = 7 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } } });
+        if (e[1] == e[2]) {
+            _ = try mf.appendInst(b[e[0]], .{ .op = .jump, .is_terminator = true }, &.{Op.blk(b[e[1]])});
+            try mf.addEdge(b[e[0]], b[e[1]], &.{});
+        } else {
+            _ = try mf.appendInst(b[e[0]], .{ .op = .branch_cond, .is_terminator = true }, &.{ Op.reg(0, .use), Op.blk(b[e[1]]), Op.blk(b[e[2]]) });
+            for (e[1..]) |t| try mf.addEdge(b[e[0]], b[t], &.{});
+        }
+    }
+    _ = try mf.appendInst(b[7], .{ .op = .ret, .is_terminator = true }, &.{});
+    // Laid out as 0 1 5 | 3 4 | 6 | 2 | 7: b5 needs b6 behind it, b6 jumps back to b1, b2 needs b7.
+    for ([_]usize{ 0, 1, 5, 3, 4, 6, 2, 7 }, mf.block_order.items) |k, *o| o.* = b[k];
+    const depth = try loopDepths(alloc, &mf);
+    defer alloc.free(depth);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 1, 0, 0, 0, 1, 1, 0 }, depth);
+    try std.testing.expectEqual(@as(u32, 1), try joinChains(alloc, &mf));
+    for ([_]usize{ 0, 1, 5, 6, 3, 4, 2, 7 }, mf.block_order.items) |k, o| try std.testing.expect(o == b[k]);
+    try mir.verifyMir(&mf, .{});
+    try std.testing.expectEqual(@as(u32, 0), try joinChains(alloc, &mf));
 }

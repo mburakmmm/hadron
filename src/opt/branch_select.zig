@@ -32,11 +32,11 @@ const Operand = module_mod.Operand;
 
 pub const Options = struct {
     /// Cost of the operations of both arms and the `select`s.
-    max_cost: u32 = 8,
+    max_cost: u32 = 12,
     max_selects: u32 = 3,
     /// Instructions of the innermost loop around the branch.
     max_loop_insts: u32 = 128,
-    /// Whether the merged values may take part in a comparison of the loop (`CpuModel.select_compared`).
+    /// Whether merged values that go around the loop may be compared in it (`CpuModel.select_compared`).
     compared: bool = true,
 };
 
@@ -168,7 +168,7 @@ fn plan(st: *State, x: ids.BlockId) error{OutOfMemory}!?Plan {
     if (w.overflow or !(w.loaded or (w.varying and p.t != null and p.f != null))) return null;
     if (w.loaded) {
         if (!try freeOfAddresses(st, st.loops[lp], p.m, a, b)) return null;
-        if (!st.opts.compared and st.compared) return null;
+        if (!st.opts.compared and st.compared and comparedLater(st, st.loops[lp])) return null;
     }
     return p;
 }
@@ -267,6 +267,12 @@ fn freeOfAddresses(st: *State, lp: loops_mod.NaturalLoop, m: ids.BlockId, a: []c
         if (va.operandsIdentical(u, v)) continue;
         st.marked[q.toIndex().?] = true;
     }
+    return propagate(st, lp);
+}
+
+/// Marks what is computed in the loop from the marked values; false when one is the address of a load.
+fn propagate(st: *State, lp: loops_mod.NaturalLoop) bool {
+    const func = st.func;
     var again = true;
     while (again) {
         again = false;
@@ -304,6 +310,18 @@ fn freeOfAddresses(st: *State, lp: loops_mod.NaturalLoop, m: ids.BlockId, a: []c
         }
     }
     return true;
+}
+
+/// Whether a comparison waits for a marked value of the trip before.
+fn comparedLater(st: *State, lp: loops_mod.NaturalLoop) bool {
+    const header = st.func.blocks.items[lp.header.toIndex().?].params.items;
+    var buf: [64]bool = undefined;
+    if (header.len > buf.len) return true;
+    for (header, buf[0..header.len]) |q, *m| m.* = st.marked[q.toIndex().?];
+    @memset(st.marked, false);
+    st.compared = false;
+    for (header, buf[0..header.len]) |q, m| st.marked[q.toIndex().?] = m;
+    return !propagate(st, lp) or st.compared;
 }
 
 fn isMarked(st: *const State, o: Operand) bool {
@@ -395,4 +413,56 @@ test "P6.R7 branch_select: cheap branches on data become selects, counters, sear
     defer mod.deinit();
     var b = budget_mod.WorkBudget.forOptLevel(2);
     try std.testing.expectEqual(@as(u32, 0), try run(alloc, &mod, 0, .aarch64_macos, .{ .compared = false }, &b));
+}
+
+test "P6.R16a branch_select: a compared value may be merged when no later trip compares it" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const head =
+        \\(%a: ptr, %n: i64) -> i64 {
+        \\entry:
+        \\    jump lp(0, 0)
+        \\lp(%i: i64, %s: i64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %x = trunc.isize %i
+        \\    %p = ptrindex.i64 %a, %x
+        \\    %v = load.i64 %p [align(8)]
+        \\    %i1 = add %i, 1
+        \\    %c = icmp.slt %v, 9
+        \\
+    ;
+    const tail =
+        \\
+        \\done:
+        \\    ret %s
+        \\}
+        \\
+    ;
+    const Case = struct { body: []const u8, selects: u32 };
+    const cases = [_]Case{
+        // Compared in the same trip only: Apple M takes the `select`.
+        .{ .body = "    branch %c, t, m(%v)\nt:\n    %w = add %v, 5\n    jump m(%w)\nm(%r: i64):\n    %d = icmp.slt %r, 0\n    %z = booltoint.i64 %d\n    %q = add %s, %z\n    jump lp(%i1, %q)", .selects = 1 },
+        // The merged value goes around and is compared.
+        .{ .body = "    branch %c, t, m(%v)\nt:\n    %w = add %s, 5\n    jump m(%w)\nm(%r: i64):\n    %d = icmp.slt %r, 0\n    %z = booltoint.i64 %d\n    %q = add %r, %z\n    jump lp(%i1, %q)", .selects = 0 },
+    };
+    for (cases, 0..) |c, k| {
+        errdefer std.debug.print("case {d}\n", .{k});
+        const src = try std.mem.concat(alloc, u8, &.{ "hir 0.1\nmodule @t\nfunc @f", head, c.body, tail });
+        defer alloc.free(src);
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var b = budget_mod.WorkBudget.forOptLevel(2);
+        try std.testing.expectEqual(c.selects, try run(alloc, &mod, 0, .aarch64_macos, .{ .compared = false }, &b));
+        try verifier.verify(&mod, &diags, .{});
+    }
 }
