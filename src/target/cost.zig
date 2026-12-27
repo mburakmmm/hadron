@@ -535,5 +535,6 @@ test "M05P/P4.3 CpuModel: per-CPU interleave/unroll choices; generic AArch64 kee
     try std.testing.expect(mac.issue_width > g_arm.issue_width);
     try std.testing.expect(mac.fp_mul_lat < g_arm.fp_mul_lat);
     try std.testing.expect(z4.issue_width > g_x.issue_width);
-    try std.testing.expect(z4.fp_div_lat < g_x.fp_div_lat);
+    // Measured (P4.3): integer divide, FP divide, vector loads per cycle.
+    try std.testing.expectEqual([3]u32{ 14, 13, 2 }, [3]u32{ z4.int_div_lat, z4.fp_div_lat, z4.load_ports });
 }
