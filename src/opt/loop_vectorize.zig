@@ -174,6 +174,9 @@ pub const RedOp = enum {
     max_u,
     fmin,
     fmax,
+    /// `fadd`, `fsub` or `fmul` in the order of the program: one scalar accumulator takes the lanes one
+    /// after the other, only the operations that make them run as vectors.
+    chain,
 
     fn fromLane(op: va.LaneOp) ?RedOp {
         return switch (op) {
@@ -210,7 +213,7 @@ pub const RedOp = enum {
             .bit_xor => .bit_xor,
             .fmin => .fmin,
             .fmax => .fmax,
-            .min_s, .min_u, .max_s, .max_u => unreachable,
+            .min_s, .min_u, .max_s, .max_u, .chain => unreachable,
         };
     }
 
@@ -245,12 +248,13 @@ pub const RedOp = enum {
             .mul => .int_mul,
             .min_s, .min_u, .max_s, .max_u => .int_minmax,
             .fmin, .fmax => .fp_minmax,
+            .chain => .fp_alu,
         };
     }
 
     /// Identity element for `bits`-wide lanes: `op(identity, x) == x` for every lane value `x`
     /// (for `fmin`/`fmax` every value but NaN, which the combine propagates either way).
-    fn identity(self: RedOp, bits: u16) module_mod.Literal {
+    pub fn identity(self: RedOp, bits: u16) module_mod.Literal {
         const smax: i128 = (@as(i128, 1) << @intCast(bits - 1)) - 1;
         return switch (self) {
             .add, .bit_or, .bit_xor, .max_u => .{ .int = 0 },
@@ -260,6 +264,7 @@ pub const RedOp = enum {
             .max_s => .{ .int = -smax - 1 },
             .fmin => .{ .float_f64 = std.math.inf(f64) },
             .fmax => .{ .float_f64 = -std.math.inf(f64) },
+            .chain => unreachable,
         };
     }
 
@@ -542,6 +547,7 @@ pub const Plan = struct {
     }
 
     fn accVec(self: *const Plan, pool: *types.TypePool, r: Reduction) Error!ids.TypeId {
+        if (r.op == .chain) return r.elem.ty;
         return pool.internVec(self.accLanes(r), if (r.acc) |a| a.ty else r.elem.ty);
     }
 };
@@ -774,7 +780,7 @@ pub fn maskTree(func: *const module_mod.Function, m: ids.ValueId, b: ids.BlockId
 pub fn feedsSelects(func: *const module_mod.Function, ud: *const use_def_mod.UseDefAnalysis, v: ids.ValueId, b: ids.BlockId) bool {
     for (ud.usesOf(v)) |site| {
         if (!ids.BlockId.eql(func.insts.items[site.inst.toIndex().?].block, b)) return false;
-        if (va.opcodeOf(func, site.inst) == .select and site.slot == 0) continue;
+        if ((va.opcodeOf(func, site.inst) == .select or va.opcodeOf(func, site.inst) == .booltoint) and site.slot == 0) continue;
         if (maskOp(func, site.inst) == null) return false;
     }
     return true;
@@ -937,12 +943,15 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
             .fminnum, .fmaxnum => return .no_native_vector_op,
             else => blk: {
                 const lane_op = va.LaneOp.fromOpcode(op) orelse return .unsupported_carried_value;
-                if (lane_op.isFloat()) return .strict_fp_reduction;
+                if (lane_op.isFloat()) {
+                    if (op == .fadd or op == .fmul or (op == .fsub and lhs_is_p)) break :blk .chain;
+                    return .strict_fp_reduction;
+                }
                 break :blk RedOp.fromLane(lane_op) orelse return .unsupported_carried_value;
             },
         };
         const ei = va.elemInfo(&mod.types, ctx.target, va.valueType(func, p)) orelse return .unsupported_carried_value;
-        if (ei.is_float != (red_op == .fmin or red_op == .fmax)) return .unsupported_carried_value;
+        if (ei.is_float != (red_op == .fmin or red_op == .fmax or red_op == .chain)) return .unsupported_carried_value;
         // `p` may only feed the reduction op and exit edges; the reduction result only the latch.
         for (ctx.ud.usesOf(p)) |site| {
             if (ids.InstId.eql(site.inst, def)) continue;
@@ -1070,6 +1079,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         if (!func.insts.items[ii].alive) continue;
         if (plan.index_off.get(ii)) |x| use_int = use_int or (x.stride != 1 and !fp_data);
         const op = va.opcodeOf(func, iid) orelse continue;
+        if (op == .booltoint and !fp_data) use_int = true;
         if (plan.wide_insts.contains(ii) or (op != .zext and op != .sext and op != .trunc)) continue;
         var es: [4]Operand = undefined;
         const eops = va.instOps(func, iid, &es) orelse continue;
@@ -1077,7 +1087,15 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     }
     // Vector operations per trip.
     var n_ops: u32 = 0;
-    if (try (if (use_int) int_mod.analyze(ctx, plan, &n_ops) else analyzeLanes(ctx, plan, &n_ops))) |why| return why;
+    if (use_int) {
+        if (try int_mod.analyze(ctx, plan, &n_ops)) |why| return why;
+    } else if (try analyzeLanes(ctx, plan, &n_ops)) |why| {
+        // A narrow compare that selects wide values or decides about a wide sum.
+        if (why != .mixed_element_width or fp_data or plan.mixed) return why;
+        plan.accesses.clearRetainingCapacity();
+        n_ops = 0;
+        if (try int_mod.analyze(ctx, plan, &n_ops)) |_| return why;
+    }
     const vf = plan.vf;
 
     // Constant trip count shorter than one vector iteration.
@@ -1197,6 +1215,8 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
     var num_reverse: u32 = 0;
     var num_ext: u32 = 0;
     var num_trunc: u32 = 0;
+    // Reductions in program order.
+    var num_chain: u32 = 0;
     // (vector cost, scalar cost) of the widening reductions.
     var wide_vec_cost: u64 = 0;
     var wide_scalar_cost: u64 = 0;
@@ -1383,8 +1403,11 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
                     }
                 }
                 var is_red = false;
+                var in_order = false;
                 for (plan.reductions.items) |r| {
-                    if (ids.InstId.eql(r.inst, iid)) is_red = true;
+                    if (!ids.InstId.eql(r.inst, iid)) continue;
+                    is_red = true;
+                    in_order = r.op == .chain;
                 }
                 for (ops) |o| {
                     if (o != .value) continue;
@@ -1412,6 +1435,8 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
                 if (by_const) |shape| {
                     try classes.append(ctx.allocator, .{ .class = .shift_imm, .is_float = false, .bits = ei.bits });
                     if (shape.adjust != 0) try classes.append(ctx.allocator, .{ .class = .int_alu, .is_float = false, .bits = ei.bits });
+                } else if (in_order) {
+                    num_chain += 1;
                 } else {
                     const class: cost_mod.VecOpClass = if (!lane_amounts) lane_op.costClass() else if (lane_op == .ashr) .ashr_var else .shift_var;
                     try classes.append(ctx.allocator, .{ .class = class, .is_float = ei.is_float, .bits = ei.bits });
@@ -1454,7 +1479,24 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
         vec_cost += num_ext * ctx.cm.fpResizeCost(true, ctx.vec_bits) + num_trunc * ctx.cm.fpResizeCost(false, ctx.vec_bits);
         scalar_cost += (num_ext + num_trunc) * ctx.cm.scalarCost(.fp_alu);
     }
+    if (num_chain != 0) {
+        // The additions stay a chain of the same length. Vectors only pay when much else is computed
+        // per element; a plain sum of products gains nothing and loses on short loops.
+        var work: u32 = 0;
+        for (classes.items) |c| if (c.is_float) {
+            work += switch (c.class) {
+                .load, .store => 0,
+                .fp_div => 4,
+                else => 1,
+            };
+        };
+        if (work < 3 * num_chain) return .strict_fp_reduction;
+        const each = num_chain * ctx.cm.scalarCost(.fp_alu);
+        scalar_cost += each;
+        vec_cost += @as(u64, vf) * each + @as(u64, num_chain) * (vf - 1) * ctx.cm.scalar.alu_cost;
+    }
     for (plan.reductions.items) |r| {
+        if (r.op == .chain) continue;
         // Reductions run lane-wise inside the loop; the final horizontal fold is one-time.
         const lanes = plan.accLanes(r);
         _ = ctx.cm.vectorCost(r.op.costClass(), r.elem.bits, r.elem.is_float, lanes) orelse return .no_native_vector_op;
@@ -2098,6 +2140,24 @@ fn emitBodyCopies(
                         };
                     }
                     if (mm_cmp) continue;
+                    const chain_idx: ?usize = for (plan.reductions.items, 0..) |r, ri| {
+                        if (r.op == .chain and ids.InstId.eql(r.inst, iid)) break ri;
+                    } else null;
+                    if (chain_idx) |ri| {
+                        const r = plan.reductions.items[ri];
+                        const vt = try mod.types.internVec(vf, r.elem.ty);
+                        const other: ids.ValueId = (if (r.other == .value) vmap.get(@intCast(r.other.value.toIndex().?)) else null) orelse
+                            try invariantVector(ctx, vpre, inv_cache, liftBodyConst(func, r.other, b), r.elem.ty, vt);
+                        const p_first = ops[0] == .value and ids.ValueId.eql(ops[0].value, r.param);
+                        // One copy goes on from the result of the one before.
+                        var acc = if (u == 0) cur_vaccs[ri * n_copies] else acc_next.items[ri * n_copies + u - 1].value;
+                        for (0..vf) |lane| {
+                            const x: Operand = .{ .value = try vb.binop(.extractlane, .{ .value = other }, .{ .literal = .{ .int = @intCast(lane) } }, r.elem.ty) };
+                            acc = try vb.binop(op, if (p_first) .{ .value = acc } else x, if (p_first) x else .{ .value = acc }, r.elem.ty);
+                        }
+                        acc_next.items[ri * n_copies + u] = .{ .value = acc };
+                        continue;
+                    }
                     if (mm_idx) |ri| {
                         const r = plan.reductions.items[ri];
                         const vt = try mod.types.internVec(vf, r.elem.ty);
@@ -2332,6 +2392,10 @@ fn emitHorizontalExit(
     h_args.items[plan.iv.param_idx] = .{ .value = exit_vi };
     for (plan.reductions.items, 0..) |r, ri| {
         const vacc = final_vaccs[ri];
+        if (r.op == .chain) {
+            h_args.items[r.param_idx] = .{ .value = vacc };
+            continue;
+        }
         const folded: ids.ValueId = if (r.acc) |a| blk: {
             const x = try ex.value(a.op.reduceOpcode().?, types.TypePool.void_id, &.{.{ .value = vacc }}, a.ty, .none);
             break :blk try ex.value(if (a.signed) .sext else .zext, r.elem.ty, &.{.{ .value = x }}, r.elem.ty, .none);
@@ -2456,6 +2520,11 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     const ic = plan.ic;
     const iv_ty = plan.iv.ty;
 
+    // P6.Y3: too few iterations for one vector go straight to the scalar loop. They would otherwise
+    // set up the constants and accumulators, and fold those behind the loop, for nothing.
+    const check = plan.reductions.items.len != 0 and
+        (va.constIntOperand(func, plan.pre_args[plan.iv.param_idx]) == null or va.constIntOperand(func, plan.iv.bound) == null);
+    const first_id: ids.BlockId = if (check) try func.createBlock(allocator, limits) else .invalid;
     const vpre_id = try func.createBlock(allocator, limits);
     const vh_id = try func.createBlock(allocator, limits);
     const vb_id = try func.createBlock(allocator, limits);
@@ -2466,7 +2535,10 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     defer vaccs.deinit(allocator);
     for (plan.reductions.items) |r| {
         const vt = try plan.accVec(&mod.types, r);
-        for (0..ic) |_| try vaccs.append(allocator, try func.addBlockParam(allocator, vh_id, vt, &mod.types, limits));
+        if (r.op == .chain) {
+            // All copies share it.
+            try vaccs.appendNTimes(allocator, try func.addBlockParam(allocator, vh_id, vt, &mod.types, limits), ic);
+        } else for (0..ic) |_| try vaccs.append(allocator, try func.addBlockParam(allocator, vh_id, vt, &mod.types, limits));
     }
 
     const pre_args = try allocator.dupe(Operand, plan.pre_args);
@@ -2484,6 +2556,11 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     defer acc_init.deinit(allocator);
     for (plan.reductions.items) |r| {
         const vt = try plan.accVec(&mod.types, r);
+        if (r.op == .chain) {
+            const start = pre_args[r.param_idx];
+            try acc_init.append(allocator, if (start == .literal) .{ .value = try vpre.constant(vt, start.literal) } else start);
+            continue;
+        }
         const idc = if (r.acc) |a| try vpre.constant(a.ty, a.op.identity(a.bits)) else if (r.op.startsFromValue()) switch (pre_args[r.param_idx]) {
             .value => |v| v,
             .literal => |l| try vpre.constant(r.elem.ty, l),
@@ -2517,7 +2594,10 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         try vh.jump(vb_id, &.{});
         xaccs = .empty;
         xi = try func.addBlockParam(allocator, vx_id, iv_ty, &mod.types, limits);
-        for (vaccs.items) |v| try xaccs.append(allocator, try func.addBlockParam(allocator, vx_id, va.valueType(func, v), &mod.types, limits));
+        for (vaccs.items, 0..) |v, k| {
+            const shared = k % ic != 0 and plan.reductions.items[k / ic].op == .chain;
+            try xaccs.append(allocator, if (shared) xaccs.items[k - 1] else try func.addBlockParam(allocator, vx_id, va.valueType(func, v), &mod.types, limits));
+        }
     } else {
         const c_run = try vh.binop(lt_op, .{ .value = vi }, .{ .value = lim }, types.TypePool.bool_id);
         try vh.branch(c_run, vb_id, &.{}, vx_id, &.{});
@@ -2551,14 +2631,18 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     var vb_args: std.ArrayList(Operand) = .empty;
     defer vb_args.deinit(allocator);
     try vb_args.append(allocator, .{ .value = vni });
-    for (acc_next.items) |a| try vb_args.append(allocator, a);
+    for (acc_next.items, 0..) |a, k| {
+        if (plan.reductions.items[k / ic].op != .chain or k % ic == ic - 1) try vb_args.append(allocator, a);
+    }
     try vb.jump(if (once) vx_id else vh_id, vb_args.items);
 
     var folded_vaccs: std.ArrayList(ids.ValueId) = .empty;
     defer folded_vaccs.deinit(allocator);
     for (plan.reductions.items, 0..) |r, ri| {
         var vacc = xaccs.items[ri * ic];
-        for (1..ic) |u| vacc = try emitCombine(&vx, if (r.acc) |a| a.op else r.op, .{ .value = vacc }, .{ .value = xaccs.items[ri * ic + u] }, va.valueType(func, vacc), plan.accLanes(r));
+        if (r.op != .chain) for (1..ic) |u| {
+            vacc = try emitCombine(&vx, if (r.acc) |a| a.op else r.op, .{ .value = vacc }, .{ .value = xaccs.items[ri * ic + u] }, va.valueType(func, vacc), plan.accLanes(r));
+        };
         try folded_vaccs.append(allocator, vacc);
     }
 
@@ -2713,8 +2797,19 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         try vpre.jump(vh_id, vh_args.items);
     }
 
+    if (check) {
+        var first: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = first_id };
+        const end: Operand = switch (plan.iv.bound) {
+            .value => plan.iv.bound,
+            .literal => |l| .{ .value = try first.constant(iv_ty, l) },
+        };
+        const init = pre_args[plan.iv.param_idx];
+        const least = try tripLimit(func, &first, plan, sat_op, end, init, vf, true);
+        const enough = try first.binop(lt_op, init, .{ .value = least }, types.TypePool.bool_id);
+        try first.branch(enough, vpre_id, &.{}, h, pre_args);
+    }
     // Redirect the preheader to the vector preheader.
-    func.inst_extras.items[plan.pre_term.toIndex().?] = .{ .jump = .{ .target = vpre_id } };
+    func.inst_extras.items[plan.pre_term.toIndex().?] = .{ .jump = .{ .target = if (check) first_id else vpre_id } };
     return last;
 }
 
@@ -3052,5 +3147,51 @@ test "P5.3 vector loops start minima from the value itself, end at a multiple, a
             defer r1.deinit();
             try std.testing.expectEqual(r0.status.returned[0].i32_val, r1.status.returned[0].i32_val);
         };
+    }
+}
+
+test "P6.Y3 counts, conditional sums, selects of other widths and sums in program order" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const features_mod = @import("../target/features.zig");
+    const vectorize = @import("vectorize.zig");
+    const alloc = std.testing.allocator;
+    const Case = struct { ty: []const u8 = "i64", start: []const u8 = "0", load: []const u8 = "i8", body: []const u8, vector: bool };
+    const heavy = "    %p = fmul %x, %x\n    %q = fmul %y, %y\n    %u = fadd %p, %q\n    %v = fsqrt %u\n";
+    for ([_]Case{
+        .{ .body = "    %c = icmp.ne %x, %y\n    %z = booltoint.i64 %c\n    %s1 = add %s, %z\n", .vector = true },
+        .{ .body = "    %c = icmp.sgt %x, %y\n    %z = sext.i64 %x\n    %t = add %s, %z\n    %s1 = select %c, %t, %s\n", .vector = true },
+        .{ .ty = "i32", .body = "    %c = icmp.eq %x, 0\n    %k0 = const.i32 -2\n    %k1 = const.i32 -1\n    %w = select %c, %k0, %k1\n    %o = ptrindex.i32 %d, %i\n    store %o, %w [align(4)]\n    %s1 = add %s, 1\n", .vector = true },
+        .{ .ty = "f64", .start = "0.0", .load = "f64", .body = heavy ++ "    %s1 = fadd %s, %v\n", .vector = true },
+        .{ .ty = "f64", .start = "0.0", .load = "f64", .body = heavy ++ "    %s1 = fsub %s, %v\n", .vector = true },
+        // `v - s` turns the sign of the sum in every iteration.
+        .{ .ty = "f64", .start = "0.0", .load = "f64", .body = heavy ++ "    %s1 = fsub %v, %s\n", .vector = false },
+        // Only the chain of additions counts here.
+        .{ .ty = "f64", .start = "0.0", .load = "f64", .body = "    %p = fmul %x, %y\n    %s1 = fadd %s, %p\n", .vector = false },
+        // An element that the program leaves alone is not written (HIR §6).
+        .{ .load = "i32", .body = "    %c = icmp.slt %x, %y\n    branch %c, st, nx\nst:\n    store %qy, %x [align(4)]\n    jump nx\nnx:\n    %s1 = add %s, 1\n", .vector = false },
+    }, 0..) |c, ci| {
+        var src: std.Io.Writer.Allocating = .init(alloc);
+        defer src.deinit();
+        const w = &src.writer;
+        try w.print("hir 0.1\nmodule @m\nfunc @f(%a: ptr, %b: ptr, %d: ptr, %n: isize) -> {0s} {{\nentry:\n    %s0 = const.{0s} {1s}\n    jump h(0, %s0)\nh(%i: isize, %s: {0s}):\n    %go = icmp.slt %i, %n\n    branch %go, b, x\nb:\n", .{ c.ty, c.start });
+        for ([_][3][]const u8{ .{ "x", "a", "qx" }, .{ "y", "b", "qy" } }) |l| try w.print("    %{s} = ptrindex.{s} %{s}, %i\n    %{s} = load.{s} %{s} [align(1)]\n", .{ l[2], c.load, l[1], l[0], c.load, l[2] });
+        try w.print("{s}    %i1 = add %i, 1\n    jump h(%i1, %s1)\nx:\n    ret %s\n}}\n", .{c.body});
+        for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| {
+            errdefer std.debug.print("case {d} {t}\n", .{ ci, t.arch });
+            var ctx = context.Context.init(alloc, .{});
+            defer ctx.deinit() catch unreachable;
+            var diags = diag.DiagnosticBag.init(alloc, 16);
+            defer diags.deinit();
+            var m = try parser.parse(&ctx, src.written(), &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            var budget = budget_mod.WorkBudget.forOptLevel(2);
+            const stats = try vectorize.run(alloc, &m, t, features_mod.TargetFeatures.baselineFor(t), .{}, &budget, null);
+            try std.testing.expectEqual(@as(u32, @intFromBool(c.vector)), stats.loops_vectorized);
+            try verifier.verify(&m, &diags, .{});
+        }
     }
 }

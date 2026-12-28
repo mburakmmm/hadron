@@ -102,6 +102,18 @@ fn lowBits(r: ?Range, bits: u16) u16 {
     return bits;
 }
 
+/// Narrowest lanes that can hold `r` where nothing is computed: 8 bits as well.
+fn heldBits(r: ?Range, bits: u16) u16 {
+    if (r) |x| if (bits > 8 and (x.fits(true, 8) or x.fits(false, 8))) return 8;
+    return lowBits(r, bits);
+}
+
+/// What the reduction adds: `other`, or for `m ? p + x : p` the result of the select, which stands
+/// for `m ? x : identity`.
+fn addend(func: *const module_mod.Function, r: *const lv.Reduction) Operand {
+    return if (r.cond_sel) |sel| .{ .value = func.instResults(sel).?[0] } else r.other;
+}
+
 /// How one instruction runs.
 const Step = struct {
     /// Lane width of the operation.
@@ -211,7 +223,7 @@ fn selectBits(a: *A, v: ids.ValueId, bits: *u16) bool {
             continue;
         }
         const s = a.plan.int.?.vals.get(key(r)) orelse return false;
-        bits.* = @max(bits.*, lowBits(s.r, s.bits));
+        bits.* = @max(bits.*, heldBits(s.r, s.bits));
     }
     return true;
 }
@@ -359,7 +371,7 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
     const vb: u32 = ctx.vec_bits;
     if (plan.iv_direct_ty != null) return .iv_used_as_data;
     for (plan.reductions.items) |*r| {
-        if (r.elem.is_float or r.cond_sel != null) return .mixed_element_width;
+        if (r.elem.is_float) return .mixed_element_width;
         r.wide = null;
     }
     plan.wide_insts.clearRetainingCapacity();
@@ -374,12 +386,13 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
     const s = ctx.cm.scalar;
     var scalar_cost: u64 = 2 * s.alu_cost + s.branch_cost;
 
+    // `is_cmp`: an instruction that goes with the reduction itself.
     const Red = struct { r: *lv.Reduction, is_cmp: bool };
     const redOf = struct {
         fn f(p: *lv.Plan, iid: ids.InstId) ?Red {
             for (p.reductions.items) |*r| {
                 if (ids.InstId.eql(r.inst, iid)) return .{ .r = r, .is_cmp = false };
-                if (r.cmp) |c| if (ids.InstId.eql(c, iid)) return .{ .r = r, .is_cmp = true };
+                for ([_]?ids.InstId{ r.cmp, r.cond_sel }) |c| if (c != null and ids.InstId.eql(c.?, iid)) return .{ .r = r, .is_cmp = true };
             }
             return null;
         }
@@ -400,7 +413,12 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
         const res = func.instResults(iid) orelse return .unsupported_inst;
         if (redOf(plan, iid)) |red| {
             if (red.is_cmp) continue;
-            _ = a.val(red.r.other, red.r.elem.ty) orelse return .unsupported_carried_value;
+            const x = a.val(red.r.other, red.r.elem.ty) orelse return .unsupported_carried_value;
+            if (red.r.cond_sel != null) {
+                if ((ip.vals.get(key(red.r.cond_mask)) orelse return .unsupported_inst).bits != 1) return .unsupported_inst;
+                const id: i64 = @intCast(red.r.op.identity(64).int);
+                try ip.vals.put(alloc, key(addend(func, red.r).value), .{ .bits = x.bits, .r = Range.join(x.r, .{ .lo = id, .hi = id }) });
+            }
             continue;
         }
         switch (op) {
@@ -447,6 +465,10 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
                 const x = a.val(ops[0], va.valueType(func, ops[0].value)) orelse return .unsupported_inst;
                 const signed = op == .sext;
                 out.r = if (op == .trunc) x.r else x.as(signed) orelse (if (signed) Range.signedOf(x.bits) else if (x.bits < 64) Range.unsignedOf(x.bits) else null);
+            },
+            .booltoint => {
+                if (ops[0] != .value or (ip.vals.get(key(ops[0].value)) orelse return .unsupported_inst).bits != 1) return .unsupported_inst;
+                out.r = .{ .lo = 0, .hi = 1 };
             },
             .neg, .bit_not => {
                 const x = a.val(ops[0], ty) orelse return .unsupported_inst;
@@ -504,7 +526,16 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
         if (redOf(plan, iid)) |red| {
             if (red.is_cmp) continue;
             const r = red.r;
-            const x = a.val(r.other, r.elem.ty).?;
+            if (r.cond_sel != null) {
+                const w = ip.vals.get(key(r.cond_mask)).?.lanes;
+                try a.read(a.val(r.other, r.elem.ty).?, w, true);
+                var leaves: u32 = 0;
+                _ = lv.maskTree(func, r.cond_mask, b, lv.max_mask_depth, &leaves);
+                for (0..leaves) |_| try a.op(.vselect, w);
+                ip.vals.getPtr(key(addend(func, r).value)).?.lanes = w;
+                scalar_cost += s.alu_cost;
+            }
+            const x = a.val(addend(func, r), r.elem.ty).?;
             r.acc = null;
             if (r.op.isIntMinMax()) {
                 const signed = r.op == .min_s or r.op == .max_s;
@@ -596,8 +627,15 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
         } else switch (op) {
             .zext, .sext, .trunc => {
                 const x = a.val(ops[0], va.valueType(func, ops[0].value)).?;
+                if (x.lanes == 8 and heldBits(out.r, out.bits) == 8) step.bits = 8;
                 try a.read(x, step.bits, op == .sext);
                 a.width(step.bits);
+            },
+            .booltoint => {
+                step.bits = ip.vals.get(key(ops[0].value)).?.lanes;
+                var leaves: u32 = 0;
+                _ = lv.maskTree(func, ops[0].value, b, lv.max_mask_depth, &leaves);
+                for (0..leaves) |_| try a.op(.int_alu, step.bits);
             },
             .select => {
                 step.bits = ip.vals.get(key(ops[0].value)).?.lanes;
@@ -647,7 +685,7 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
             else => s.alu_cost,
         };
         out.lanes = step.bits;
-        if (op == .select and step.bits > out.bits) {
+        if ((op == .select or op == .booltoint) and step.bits > out.bits) {
             // Chosen by a compare in wider lanes.
             try a.read(.{ .bits = 64, .lanes = step.bits, .r = .{ .lo = 0, .hi = 0 } }, out.bits, false);
             out.lanes = out.bits;
@@ -750,12 +788,13 @@ fn loadedSource(ctx: *const lv.Ctx, plan: *const lv.Plan, o0: Operand) ?struct {
 
 /// The narrow value that the sum `r` adds, when it adds an extended one: its lanes and how they extend.
 fn sumSource(ctx: *const lv.Ctx, plan: *const lv.Plan, r: *const lv.Reduction) ?struct { o: Operand, ty: ids.TypeId, bits: u16, signed: bool } {
-    if (r.op != .add or r.other != .value) return null;
+    const other = addend(ctx.func, r);
+    if (r.op != .add or other != .value) return null;
     const vals = &plan.int.?.vals;
-    const x = vals.get(key(r.other.value)) orelse return null;
-    if (loadedSource(ctx, plan, r.other)) |u| return .{ .o = u.o, .ty = va.valueType(ctx.func, u.o.value), .bits = vals.get(key(u.o.value)).?.bits, .signed = u.signed };
+    const x = vals.get(key(other.value)) orelse return null;
+    if (loadedSource(ctx, plan, other)) |u| return .{ .o = u.o, .ty = va.valueType(ctx.func, u.o.value), .bits = vals.get(key(u.o.value)).?.bits, .signed = u.signed };
     if (x.lanes == 0 or x.lanes >= r.elem.bits) return null;
-    return .{ .o = r.other, .ty = r.elem.ty, .bits = x.lanes, .signed = x.r.?.lo < 0 or (ctx.target.arch == .x86_64 and x.lanes == 16 and x.r.?.fits(true, 16)) };
+    return .{ .o = other, .ty = r.elem.ty, .bits = x.lanes, .signed = x.r.?.lo < 0 or (ctx.target.arch == .x86_64 and x.lanes == 16 and x.r.?.fits(true, 16)) };
 }
 
 /// Cost of adding one vector of `bits`-bit lanes to a sum in lanes of `wide` bits.
@@ -881,8 +920,9 @@ fn markNeeded(ctx: *lv.Ctx, plan: *lv.Plan, body: []const ids.InstId) Error!void
         if (red) |r| {
             try ip.needed.put(ctx.allocator, ii, {});
             // The source of a widening sum is what its extensions read.
-            const o = if (r.op == .add) (if (loadedSource(ctx, plan, r.other)) |u| u.o else r.other) else r.other;
+            const o = if (r.op == .add and r.cond_sel == null) (if (loadedSource(ctx, plan, r.other)) |u| u.o else r.other) else r.other;
             try M.mark(ctx, &ip.needed, o);
+            if (r.cond_sel != null) try M.mark(ctx, &ip.needed, .{ .value = r.cond_mask });
             continue;
         }
         const op = va.opcodeOf(func, iid) orelse continue;
@@ -1044,8 +1084,20 @@ pub fn emitCopies(
             @memcpy(buf[0..src.len], src);
             const ops = buf[0..src.len];
             for (plan.reductions.items, 0..) |r, ri| {
-                if (r.cmp) |c| if (ids.InstId.eql(c, iid)) continue :body;
+                for ([_]?ids.InstId{ r.cmp, r.cond_sel }) |c| if (c != null and ids.InstId.eql(c.?, iid)) continue :body;
                 if (!ids.InstId.eql(r.inst, iid)) continue;
+                if (r.cond_sel != null) {
+                    const w = ip.vals.get(key(r.cond_mask)).?.lanes;
+                    const id = try lv.constSplat(ctx, vpre, try e.vecTy(w), intTy(w), @intCast(r.op.identity(64).int));
+                    const x = try e.get(r.other, r.elem.ty, w, true);
+                    var q: Parts = undefined;
+                    for (0..e.n(w)) |i| {
+                        const t: Operand = .{ .value = x[i] };
+                        const f: Operand = .{ .value = id };
+                        q[i] = try lv.emitMaskSelect(vb, r.cond_mask, if (r.cond_true) t else f, if (r.cond_true) f else t, try e.vecTy(w), MaskPart{ .masks = &e.masks, .part = i }, MaskPart.get);
+                    }
+                    try e.set(addend(func, &r).value, w, q);
+                }
                 const bits = if (r.acc) |a| a.bits else r.elem.bits;
                 const rop = if (r.acc) |a| a.op else r.op;
                 const vt = try e.vecTy(bits);
@@ -1069,7 +1121,7 @@ pub fn emitCopies(
                     acc_next.items[slot] = .{ .value = acc };
                     continue :body;
                 }
-                var p = try e.get(r.other, r.elem.ty, bits, true);
+                var p = try e.get(addend(func, &r), r.elem.ty, bits, true);
                 var n = e.n(bits);
                 while (n > 1) : (n /= 2) for (0..n / 2) |i| {
                     p[i] = try lv.emitCombine(vb, rop, .{ .value = p[2 * i] }, .{ .value = p[2 * i + 1] }, vt, vbits / bits);
@@ -1191,6 +1243,11 @@ pub fn emitCopies(
             }
             switch (op) {
                 .zext, .sext, .trunc => out = try e.get(ops[0], va.valueType(func, ops[0].value), bits, op == .sext),
+                .booltoint => {
+                    const one = try lv.constSplat(ctx, vpre, vt, intTy(bits), 1);
+                    const zero = try lv.constSplat(ctx, vpre, vt, intTy(bits), 0);
+                    for (0..n) |i| out[i] = try lv.emitMaskSelect(vb, ops[0].value, .{ .value = one }, .{ .value = zero }, vt, MaskPart{ .masks = &e.masks, .part = i }, MaskPart.get);
+                },
                 .select => {
                     const x = try e.get(ops[1], ty, bits, true);
                     const y = try e.get(ops[2], ty, bits, true);
