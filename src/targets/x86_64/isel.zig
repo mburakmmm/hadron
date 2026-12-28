@@ -62,6 +62,9 @@ pub const X86Op = enum(u16) {
     /// P6.R6: quotient and remainder of one divide. [def quotient fixed rax, early_clobber_def
     /// remainder, use a, use b, imm DivKind (sdiv|udiv), imm bits, imm div_facts.Fact]; clobbers rax, rdx.
     divrem_both,
+    /// P6.X: [early_clobber_def quotient, use high, use low, use divisor] of 128 by 64 bits, high below
+    /// divisor; clobbers rax, rdx.
+    div_step,
     /// [def dst, use a, imm UnaryKind, imm bits]
     unary,
     /// P6.R11: high half of an i128 `add` (`sub`: early_clobber_def dst).
@@ -431,7 +434,7 @@ fn halfLiteralBits(pool: *const types.TypePool, lit: module_mod.Literal, ty: ids
     };
 }
 
-pub const YBinKind = enum(u8) { addps, subps, mulps, divps, addpd, subpd, mulpd, divpd, paddd, psubd, pmulld, paddq, psubq, pand, pandn, por, pxor, paddb, psubb, paddw, psubw, pmullw, pmaddwd, pcmpeqb, pcmpeqw, pcmpeqd, pcmpeqq, pcmpgtb, pcmpgtw, pcmpgtd, pcmpgtq, pminsb, pminsw, pminsd, pminub, pminuw, pminud, pmaxsb, pmaxsw, pmaxsd, pmaxub, pmaxuw, pmaxud };
+pub const YBinKind = enum(u8) { addps, subps, mulps, divps, addpd, subpd, mulpd, divpd, paddd, psubd, pmulld, paddq, psubq, pand, pandn, por, pxor, paddb, psubb, paddw, psubw, pmullw, pmaddwd, pcmpeqb, pcmpeqw, pcmpeqd, pcmpeqq, pcmpgtb, pcmpgtw, pcmpgtd, pcmpgtq, pminsb, pminsw, pminsd, pminub, pminuw, pminud, pmaxsb, pmaxsw, pmaxsd, pmaxub, pmaxuw, pmaxud, pmuludq };
 
 /// Values held in two vregs: `i128` as a GPR pair, 256-bit vectors as two xmm halves.
 pub const WideKind = enum { none, int128, vec256 };
@@ -2187,7 +2190,14 @@ pub fn selectFunctionWith(
                         .{ .kind = .{ .reg = .{ .vreg = a2 } }, .role = .use, .constraint = .{ .fixed = gprPreg(regs[2]).preg } },
                     });
                 },
-                .call, .call_indirect => try selectCall(&ctx, blk, hop == .call_indirect, ops, results, extra),
+                .call, .call_indirect => if (hop == .call and mod.div_step.isValid() and ids.SymbolId.eql(extra.symbol, mod.div_step)) {
+                    var mi = targetInst(.div_step);
+                    mi.clobber_gpr_mask = rax_rdx_mask;
+                    mi.clobbers_flags = true;
+                    var u: [3]mir.MOperand = undefined;
+                    for (&u, ops[0..3]) |*x, o| x.* = use(try ctx.operand(blk, o, 64), .gpr64);
+                    _ = try mf.appendInst(blk, mi, &.{ ecDef(val_to_vreg[results[0].toIndex().?], .gpr64), u[0], u[1], u[2] });
+                } else try selectCall(&ctx, blk, hop == .call_indirect, ops, results, extra),
                 .switch_term => {
                     const cases = extra.switch_data.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
                     const bits = try ctx.valBits(ops[0].value);
@@ -3769,6 +3779,28 @@ fn selectYmm(
                     if (mc.adjust != 0) _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(shifted, .vec256), use(x, .vec256), imm(@backingInt(kind)) });
                     return true;
                 };
+                if (hop == .mul and !vi.fp and vi.eb == 8) {
+                    // lo(a)*lo(b) + ((hi(a)*lo(b) + lo(a)*hi(b)) << 32), modulo 2^64 in every lane.
+                    const a = yv(ctx, ops[0]);
+                    const b = yv(ctx, ops[1]);
+                    var t: [7]mir.VReg = undefined;
+                    for (&t) |*r| r.* = try mf.newVReg(.vec256);
+                    const Bin = struct {
+                        fn add(m: *mir.MFunction, at: mir.MBlockId, k: YBinKind, d: mir.VReg, x: mir.VReg, y: mir.VReg) !void {
+                            _ = try m.appendInst(at, targetInst(.ybin), &.{ def(d, .vec256), use(x, .vec256), use(y, .vec256), imm(@backingInt(k)) });
+                        }
+                    };
+                    const P = encoder.X64Buffer.PackedShift;
+                    _ = try mf.appendInst(blk, targetInst(.yshift_imm), &.{ def(t[0], .vec256), use(a, .vec256), imm(@backingInt(P.srlq)), imm(32) });
+                    try Bin.add(mf, blk, .pmuludq, t[1], t[0], b);
+                    _ = try mf.appendInst(blk, targetInst(.yshift_imm), &.{ def(t[2], .vec256), use(b, .vec256), imm(@backingInt(P.srlq)), imm(32) });
+                    try Bin.add(mf, blk, .pmuludq, t[3], a, t[2]);
+                    try Bin.add(mf, blk, .paddq, t[4], t[1], t[3]);
+                    _ = try mf.appendInst(blk, targetInst(.yshift_imm), &.{ def(t[5], .vec256), use(t[4], .vec256), imm(@backingInt(P.sllq)), imm(32) });
+                    try Bin.add(mf, blk, .pmuludq, t[6], a, b);
+                    try Bin.add(mf, blk, .paddq, dst, t[6], t[5]);
+                    return true;
+                }
                 const k: YBinKind = if (vi.fp) switch (hop) {
                     .fadd => if (vi.eb == 8) .addpd else .addps,
                     .fsub => if (vi.eb == 8) .subpd else .subps,

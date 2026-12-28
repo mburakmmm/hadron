@@ -343,7 +343,8 @@ pub const VectorCostModel = struct {
             .fp_alu => if (is_float) s.fp_alu_cost else null,
             .fp_div => if (is_float) s.fp_div_cost * 2 else null,
             .int_alu => if (!is_float) s.alu_cost else null,
-            .int_mul => if (!is_float and (elem_bits == 16 or elem_bits == 32)) s.mul_cost + 1 else null,
+            // P6.X: 64-bit lanes take three `vpmuludq` (two start per cycle, one `imul`) and five simple steps.
+            .int_mul => if (is_float or elem_bits == 8) null else if (elem_bits == 64) 2 * s.mul_cost + 5 * s.alu_cost else s.mul_cost + 1,
             .shift_imm => if (!is_float and elem_bits != 8) s.alu_cost else null,
             .ashr_imm => if (!is_float and (elem_bits == 16 or elem_bits == 32)) s.alu_cost else null,
             .shift_var => if (!is_float and elem_bits >= 32) s.alu_cost else null,
@@ -420,8 +421,9 @@ pub const VectorCostModel = struct {
             .int_mul => blk: {
                 if (is_float) break :blk null;
                 switch (self.target.arch) {
-                    // NEON has no `mul.2d`; emit.zig expands it to per-lane GPR multiplies.
-                    .aarch64 => break :blk if (elem_bits == 64) lanes * (s.mul_cost + 3) else s.mul_cost + 1,
+                    // NEON has no `mul.2d`; emit.zig expands it to per-lane GPR multiplies, with three moves
+                    // between the register files per lane (M4: a hash loop ran 2.2 times as long at one each).
+                    .aarch64 => break :blk if (elem_bits == 64) lanes * (s.mul_cost + 3 * 2) else s.mul_cost + 1,
                     // SSE2 has only `pmullw`; i32 needs SSE4.1 `pmulld`, otherwise the MIR backend
                     // combines two `pmuludq`; i8 widens to i16 lanes and i64 combines three `pmuludq`.
                     .x86_64 => {

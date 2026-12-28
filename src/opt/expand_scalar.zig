@@ -780,7 +780,10 @@ fn addText(gpa: std.mem.Allocator, mod: *module_mod.Module, comptime text: []con
         const name = try copySymbol(mod, &src, f.name);
         for (mod.functions.items) |*have| {
             if (ids.SymbolId.eql(have.name, name)) break;
-        } else try copyFunction(mod, &src, f, name);
+        } else {
+            try copyFunction(mod, &src, f, name);
+            if (std.mem.eql(u8, src.symbols.resolve(f.name).?, "__hadron_div_step")) mod.div_step = name;
+        }
     }
 }
 

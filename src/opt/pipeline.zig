@@ -372,57 +372,24 @@ pub fn runProfiled(
     // Headers of vectorized loops (their scalar epilogues): never unrolled.
     var vec_headers: unroll_mod.SkipSet = .empty;
     defer vec_headers.deinit(allocator);
+    var vec_opts: vectorize_mod.Options = .{
+        .enable_loop = policy.loop_vectorize,
+        .enable_slp = policy.slp_vectorize,
+        .loop = .{
+            .max_guard_pairs = policy.max_guard_pairs,
+            .allow_runtime_alias_guards = policy.max_guard_pairs > 0,
+            .max_body_insts = policy.max_loop_body_insts,
+            // Copies per trip: the CPU model's (P4.3), bounded by the level.
+            .interleave = @min(policy.interleave, cpu.interleave),
+            .wide_interleave_max_ops = @min(policy.wide_interleave_max_ops, cpu.wide_interleave_max_ops),
+            .wide_interleave_addr_regs = cpu.wide_interleave_addr_regs,
+            .vectorized_headers = &vec_headers,
+            .reading_loops_only = (level == .os or level == .oz),
+            .overlap_tail = !(level == .os or level == .oz),
+        },
+    };
     if (policy.loop_vectorize or policy.slp_vectorize) {
-        if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
-        const m_vec = profile_mod.begin(profile);
-        defer m_vec.end(.opt_vectorize);
-        var vb = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
-        const vs = vectorize_mod.run(allocator, mod, target, features, .{
-            .enable_loop = policy.loop_vectorize,
-            .enable_slp = policy.slp_vectorize,
-            .loop = .{
-                .max_guard_pairs = policy.max_guard_pairs,
-                .allow_runtime_alias_guards = policy.max_guard_pairs > 0,
-                .max_body_insts = policy.max_loop_body_insts,
-                // Copies per trip: the CPU model's (P4.3), bounded by the level.
-                .interleave = @min(policy.interleave, cpu.interleave),
-                .wide_interleave_max_ops = @min(policy.wide_interleave_max_ops, cpu.wide_interleave_max_ops),
-                .wide_interleave_addr_regs = cpu.wide_interleave_addr_regs,
-                .vectorized_headers = &vec_headers,
-                .reading_loops_only = (level == .os or level == .oz),
-                .overlap_tail = !(level == .os or level == .oz),
-            },
-        }, &vb, remarks) catch |err| switch (err) {
-            error.ModuleNotVerified, error.PostOptVerifyFailed => return error.PostOptVerifyFailed,
-            else => |e| return e,
-        };
-        metrics.loops_vectorized = vs.loops_vectorized;
-        metrics.slp_groups = vs.slp_groups;
-        metrics.total_rewrites += vb.rewrites;
-        if (vs.budget_exhausted) metrics.budget_exhausted = true;
-        if (vs.loops_vectorized + vs.slp_groups > 0) {
-            metrics.any_changed = true;
-            // Remove scalar address/arith leftovers of vectorized trees (effects-preserving DCE).
-            var am = analysis_mod.AnalysisManager.init(allocator);
-            defer am.deinit();
-            const has_vec_loop = try allocator.alloc(bool, mod.functions.items.len);
-            defer allocator.free(has_vec_loop);
-            @memset(has_vec_loop, false);
-            var headers = vec_headers.keyIterator();
-            while (headers.next()) |k| has_vec_loop[unroll_mod.skipFunction(k.*)] = true;
-            for (mod.functions.items, 0..) |*func, f_idx| {
-                if (func.is_declaration) continue;
-                const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
-                var db = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
-                _ = try dce_mod.run(allocator, &am, mod, fid, &db, remarks);
-                // Every copy of an interleaved body brings its own splats of the same constants.
-                if (has_vec_loop[f_idx] and try gvn_mod.run(allocator, &am, mod, fid, &db, remarks)) {
-                    _ = try dce_mod.run(allocator, &am, mod, fid, &db, remarks);
-                }
-                am.invalidateFunc(fid, .{});
-                try func.trimSlack(mod.ctx.allocator);
-            }
-        }
+        try vectorizeStage(allocator, mod, target, features, vec_opts, policy.budget_level, &metrics, remarks, profile);
     }
 
     // P6.R7: after the vectorizer, which converts whole loop bodies itself, and before the loop passes.
@@ -471,6 +438,14 @@ pub fn runProfiled(
             m_clean.end(.opt_scalar);
             metrics.rounds_executed += s3.rounds_executed;
             metrics.total_rewrites += s3.rewrites;
+            // P6.X: a loop around a fully unrolled one is an innermost loop now.
+            if (policy.loop_vectorize) {
+                var headers = vec_headers.keyIterator();
+                while (headers.next()) |k| only[unroll_mod.skipFunction(k.*)] = false;
+                vec_opts.enable_slp = false;
+                vec_opts.only = only;
+                try vectorizeStage(allocator, mod, target, features, vec_opts, policy.budget_level, &metrics, remarks, profile);
+            }
         }
     }
 
@@ -679,6 +654,55 @@ fn verifyOnly(allocator: std.mem.Allocator, mod: *module_mod.Module, only: []con
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.PostOptVerifyFailed,
     };
+}
+
+/// Runs the vectorizers as `opts` says and cleans up behind them.
+fn vectorizeStage(
+    allocator: std.mem.Allocator,
+    mod: *module_mod.Module,
+    target: target_mod.Target,
+    features: features_mod.TargetFeatures,
+    opts: vectorize_mod.Options,
+    budget_level: u32,
+    metrics: *PassMetrics,
+    remarks: ?*budget_mod.RemarkLog,
+    profile: ?*profile_mod.CompileProfile,
+) !void {
+    if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
+    const m_vec = profile_mod.begin(profile);
+    defer m_vec.end(.opt_vectorize);
+    var vb = budget_mod.WorkBudget.forOptLevel(budget_level);
+    const vs = vectorize_mod.run(allocator, mod, target, features, opts, &vb, remarks) catch |err| switch (err) {
+        error.ModuleNotVerified, error.PostOptVerifyFailed => return error.PostOptVerifyFailed,
+        else => |e| return e,
+    };
+    metrics.loops_vectorized += vs.loops_vectorized;
+    metrics.slp_groups += vs.slp_groups;
+    metrics.total_rewrites += vb.rewrites;
+    if (vs.budget_exhausted) metrics.budget_exhausted = true;
+    if (vs.loops_vectorized + vs.slp_groups == 0) return;
+    metrics.any_changed = true;
+    // Remove scalar address/arith leftovers of vectorized trees (effects-preserving DCE).
+    var am = analysis_mod.AnalysisManager.init(allocator);
+    defer am.deinit();
+    const has_vec_loop = try allocator.alloc(bool, mod.functions.items.len);
+    defer allocator.free(has_vec_loop);
+    @memset(has_vec_loop, false);
+    var headers = opts.loop.vectorized_headers.?.keyIterator();
+    while (headers.next()) |k| has_vec_loop[unroll_mod.skipFunction(k.*)] = true;
+    for (mod.functions.items, 0..) |*func, f_idx| {
+        if (func.is_declaration) continue;
+        if (opts.only) |o| if (!o[f_idx]) continue;
+        const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
+        var db = budget_mod.WorkBudget.forOptLevel(budget_level);
+        _ = try dce_mod.run(allocator, &am, mod, fid, &db, remarks);
+        // Every copy of an interleaved body brings its own splats of the same constants.
+        if (has_vec_loop[f_idx] and try gvn_mod.run(allocator, &am, mod, fid, &db, remarks)) {
+            _ = try dce_mod.run(allocator, &am, mod, fid, &db, remarks);
+        }
+        am.invalidateFunc(fid, .{});
+        try func.trimSlack(mod.ctx.allocator);
+    }
 }
 
 fn verifyTimed(allocator: std.mem.Allocator, mod: *module_mod.Module, profile: ?*profile_mod.CompileProfile) PipelineError!void {
@@ -997,4 +1021,55 @@ test "P6.R14 a short loop with a removed duplicate is still unrolled completely"
         try std.testing.expect(op != .branch);
     };
     try std.testing.expectEqual(4, stores);
+}
+
+test "P6.X a loop around a fully unrolled one is vectorized where products of 64-bit lanes are cheap" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const gpa = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @hash
+        \\func @mix(%a: ptr<host>, %n: isize) -> i64 [export] {
+        \\entry:
+        \\    jump lp(0, 0)
+        \\lp(%i: isize, %s: i64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p = ptrindex.i64 %a, %i
+        \\    %x = load.i64 %p [align(8)]
+        \\    jump in(0, %x)
+        \\in(%k: i64, %y: i64):
+        \\    %g = icmp.slt %k, 4
+        \\    branch %g, ib, od
+        \\ib:
+        \\    %u = lshr %y, 12
+        \\    %v = xor %y, %u
+        \\    %w = shl %v, 25
+        \\    %z = xor %v, %w
+        \\    %m = mul %z, 2685821657736338717
+        \\    %k1 = add %k, 1
+        \\    jump in(%k1, %m)
+        \\od:
+        \\    %s1 = add %s, %y
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %s1)
+        \\done:
+        \\    ret %s
+        \\}
+    ;
+    const t = target_mod.Target.x86_64_linux;
+    for ([_][]const u8{ "x86-64-v3", "x86-64" }, [_]bool{ true, false }) |cpu, want| {
+        var ctx = context.Context.init(gpa, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag_mod.DiagnosticBag.init(gpa, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier_mod.verify(&mod, &diags, .{});
+        const m = try runWithFeatures(gpa, &mod, t, try features_mod.parseCpuAndFeatures(t, cpu, null), .o2, null);
+        try std.testing.expectEqual(want, m.loops_vectorized == 1);
+        try verifier_mod.verify(&mod, &diags, .{});
+    }
 }

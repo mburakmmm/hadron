@@ -20,6 +20,8 @@ pub const Options = struct {
     enable_slp: bool = true,
     loop: loop_vec.Options = .{},
     slp: slp_vec.Options = .{},
+    /// Restricts the run to these functions (indices of `Module.functions`).
+    only: ?[]const bool = null,
 };
 
 pub const Stats = struct {
@@ -48,6 +50,7 @@ pub fn run(
     var stats: Stats = .{};
     for (0..mod.functions.items.len) |f_idx| {
         if (mod.functions.items[f_idx].is_declaration) continue;
+        if (opts.only) |o| if (!o[f_idx]) continue;
         const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
         var own = budget.renewed();
         if (opts.enable_loop) stats.loops_vectorized += try loop_vec.run(allocator, mod, fid, target, cm, opts.loop, &own, remarks);
@@ -836,8 +839,11 @@ test "H05 VectorCostModel: 256-bit AVX2 pricing follows the ymm lowering" {
     try testing.expectEqual(v3.vectorCost(.int_alu, 32, false, 4).?, v3.vectorCost(.int_alu, 32, false, 8).?);
     try testing.expectEqual(v3.vectorCost(.int_mul, 32, false, 4).?, v3.vectorCost(.int_mul, 32, false, 8).?);
     try testing.expectEqual(v3.vectorCost(.int_alu, 16, false, 8).?, v3.vectorCost(.int_alu, 16, false, 16).?);
-    // i64 multiplication has no VEX.256 form in the backend: split + join costs more than twice.
-    try testing.expect(v3.vectorCost(.int_mul, 64, false, 4).? > 2 * v3.vectorCost(.int_mul, 64, false, 2).?);
+    // i8 multiplication has no VEX.256 form in the backend: split + join costs more than twice.
+    try testing.expect(v3.vectorCost(.int_mul, 8, false, 32).? > 2 * v3.vectorCost(.int_mul, 8, false, 16).?);
+    // P6.X: i64 multiplication has one, dearer than one of i32 and cheaper than two halves.
+    try testing.expect(v3.vectorCost(.int_mul, 64, false, 4).? > v3.vectorCost(.int_mul, 32, false, 8).?);
+    try testing.expect(v3.vectorCost(.int_mul, 64, false, 4).? < 2 * v3.vectorCost(.int_mul, 64, false, 2).?);
     // Widths other than 128/256 and FP reductions stay unsupported.
     try testing.expectEqual(@as(?u32, null), v3.vectorCost(.int_alu, 32, false, 16));
     try testing.expectEqual(@as(?u32, null), v3.vectorCost(.reduce_add, 32, true, 8));

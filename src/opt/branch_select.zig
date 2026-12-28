@@ -543,9 +543,33 @@ fn plan(st: *State, x: ids.BlockId) error{OutOfMemory}!?Plan {
     if (w.overflow or !(w.loaded or (w.varying and p.t != null and p.f != null))) return null;
     if (w.loaded) {
         if (!try freeOfAddresses(st, st.loops[lp], p.m, a, b)) return null;
-        if (!st.opts.compared and st.compared and comparedLater(st, st.loops[lp])) return null;
+        if (!st.opts.compared and st.compared and !isMinMax(func, cond, selects, a, b) and comparedLater(st, st.loops[lp])) return null;
     }
     return p;
+}
+
+/// `x < y ? x : y` and its relatives: the branch follows the data, and the select is one instruction
+/// after a comparison both forms need.
+fn isMinMax(func: *const module_mod.Function, cond: Operand, selects: u32, a: []const Operand, b: []const Operand) bool {
+    if (selects != 1) return false;
+    const def = va.defInst(func, cond.value) orelse return false;
+    switch (va.opcodeOf(func, def) orelse return false) {
+        .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => {},
+        else => return false,
+    }
+    var buf: [4]Operand = undefined;
+    const ops = va.instOps(func, def, &buf) orelse return false;
+    for (a, b) |u, v| {
+        if (va.operandsIdentical(u, v)) continue;
+        return (sameValue(func, u, ops[0]) and sameValue(func, v, ops[1])) or (sameValue(func, u, ops[1]) and sameValue(func, v, ops[0]));
+    }
+    return false;
+}
+
+/// One value, or two equal constants.
+fn sameValue(func: *const module_mod.Function, x: Operand, y: Operand) bool {
+    if (va.operandsIdentical(x, y)) return true;
+    return (va.constIntOperand(func, x) orelse return false) == (va.constIntOperand(func, y) orelse return false);
 }
 
 fn argsOf(func: *const module_mod.Function, term: ids.InstId, p: Plan) struct { []const Operand, []const Operand } {
@@ -824,6 +848,11 @@ test "P6.R16a branch_select: a compared value may be merged when no later trip c
         .{ .body = "    branch %c, t, m(%v)\nt:\n    %w = add %v, 5\n    jump m(%w)\nm(%r: i64):\n    %d = icmp.slt %r, 0\n    %z = booltoint.i64 %d\n    %q = add %s, %z\n    jump lp(%i1, %q)", .selects = 1 },
         // The merged value goes around and is compared.
         .{ .body = "    branch %c, t, m(%v)\nt:\n    %w = add %s, 5\n    jump m(%w)\nm(%r: i64):\n    %d = icmp.slt %r, 0\n    %z = booltoint.i64 %d\n    %q = add %r, %z\n    jump lp(%i1, %q)", .selects = 0 },
+        // P6.X: so is the larger or smaller of the two compared values, but that is one instruction.
+        .{ .body = "    %b = icmp.sgt %v, %s\n    branch %b, t, f\nt:\n    jump m(%v)\nf:\n    jump m(%s)\nm(%r: i64):\n    jump lp(%i1, %r)", .selects = 1 },
+        .{ .body = "    branch %c, t, f\nt:\n    jump m(9)\nf:\n    jump m(%v)\nm(%r: i64):\n    %d = icmp.slt %r, %s\n    %z = booltoint.i64 %d\n    %q = add %r, %z\n    jump lp(%i1, %q)", .selects = 1 },
+        // Neither of the two compared values: the branch stays.
+        .{ .body = "    %b = icmp.sgt %v, %s\n    branch %b, t, f\nt:\n    jump m(%v)\nf:\n    jump m(%i)\nm(%r: i64):\n    jump lp(%i1, %r)", .selects = 0 },
     };
     for (cases, 0..) |c, k| {
         errdefer std.debug.print("case {d}\n", .{k});

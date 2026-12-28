@@ -856,6 +856,9 @@ pub const Module = struct {
     globals: std.ArrayList(Global) = .empty,
     global_init_pool: std.ArrayList(GlobalInit) = .empty,
     functions: std.ArrayList(Function) = .empty,
+    /// The 128/64-bit division step added by `opt/expand_scalar.zig`, or invalid. A function of that
+    /// name written by the user is not noted here.
+    div_step: ids.SymbolId = .invalid,
     revision: ids.Revision = .initial,
     verified_revision: ?ids.Revision = null,
 

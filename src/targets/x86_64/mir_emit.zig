@@ -525,6 +525,51 @@ const EmitCtx = struct {
     cold_minmax: std.ArrayList(ColdMinMax) = .empty,
     /// Displacement of the `lea` of the last `switch_target`, waiting for its table.
     table_lea: u32 = 0,
+    /// P6.X: the compare of the last `select_cmp`, `[op, <compare operands>]`, while the flags hold its answer.
+    asked: []const mir.MOperand = &.{},
+    asked_cond: encoder.Cond = .e,
+    /// Whether the selects behind the last compare reuse it (`sharesCompare`).
+    share: bool = false,
+
+    /// Two selects compare twice at the speed levels: i5-12450H runs a loop with one compare and two `cmov`
+    /// in a row 7 % slower than with a second compare (or any other instruction) between them.
+    fn sharesCompare(ec: *EmitCtx, mf: *const mir.MFunction, insts: []const mir.MInstId, size: bool) bool {
+        if (size) return true;
+        const before = ec.asked;
+        defer ec.asked = before;
+        ec.asked = mf.instOperands(insts[0])[4..];
+        var n: u32 = 0;
+        for (insts) |iid| {
+            const inst = mf.insts.items[iid.toIndex().?];
+            const ops = mf.instOperands(iid);
+            if (inst.folded) break;
+            if (inst.op == .target_op and inst.target_opcode == @backingInt(isel.X86Op.select_cmp)) {
+                if (!ec.asksAgain(ops[4..])) break;
+                n += 1;
+            }
+            if (n == 3) return true;
+            if (!ec.keepsAsked(inst, ops)) break;
+        }
+        return false;
+    }
+
+    /// Whether `inst` leaves the flags and the compared registers as they are.
+    fn keepsAsked(ec: *const EmitCtx, inst: mir.MInst, ops: []const mir.MOperand) bool {
+        switch (inst.op) {
+            .copy, .spill_store, .spill_reload => {},
+            .target_op => if (inst.target_opcode != @backingInt(isel.X86Op.select_cmp)) return false,
+            else => return false,
+        }
+        if (inst.op == .spill_store) return true;
+        for (ec.asked[1..]) |o| if (o.kind == .reg and std.meta.eql(o.kind.reg, ops[0].kind.reg)) return false;
+        return true;
+    }
+
+    fn asksAgain(ec: *const EmitCtx, cmp: []const mir.MOperand) bool {
+        if (ec.asked.len != cmp.len) return false;
+        for (ec.asked, cmp) |a, b| if (!std.meta.eql(a.kind, b.kind)) return false;
+        return true;
+    }
 };
 
 /// Common path of `canon_cold`: one test of the first one or two values, and a jump taken only when
@@ -847,7 +892,10 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const w = width(immOf(ops[3]));
             // The compare reads its inputs before `dst` is written (dst may share their registers).
             const cmp_op: isel.X86Op = @fromBackingInt(@intCast(immOf(ops[4])));
-            const cond = try emitSelectCompare(xb, cmp_op, ops[5..]);
+            // Neighbours that ask the same question share one compare.
+            const cond = if (ec.share and xb.mem_src == null and ec.asksAgain(ops[4..])) ec.asked_cond else try emitSelectCompare(xb, cmp_op, ops[5..]);
+            ec.asked = ops[4..];
+            ec.asked_cond = cond;
             if (dst == t and dst == f) {
                 // both arms already in dst
             } else if (dst == t) {
@@ -990,6 +1038,31 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             try emitDivide(xb, dst, try gpr(ops[1]), try gpr(ops[2]), signed, bits, @bitCast(@as(u8, @intCast(immOf(ops[5])))));
             try xb.movGpr(.w64, dst, if (kind == .srem or kind == .urem) .rdx else .rax);
             try canon(xb, bits, dst);
+        },
+        .div_step => {
+            const dst = try gpr(ops[0]);
+            const hi = try gpr(ops[1]);
+            const lo = try gpr(ops[2]);
+            var d = try gpr(ops[3]);
+            if (dst == hi or dst == lo or dst == d or dst == .rax or dst == .rdx) return error.UnsupportedInstruction;
+            if (d == .rax or d == .rdx) {
+                try xb.movGpr(.w64, dst, d);
+                d = dst;
+            }
+            if (lo != .rdx) {
+                if (hi != .rdx) try xb.movGpr(.w64, .rdx, hi);
+                if (lo != .rax) try xb.movGpr(.w64, .rax, lo);
+            } else if (hi != .rax) {
+                try xb.movGpr(.w64, .rax, lo);
+                try xb.movGpr(.w64, .rdx, hi);
+            } else {
+                // Both sit in the other's place, so the divisor does not: `dst` is free.
+                try xb.movGpr(.w64, dst, .rax);
+                try xb.movGpr(.w64, .rax, .rdx);
+                try xb.movGpr(.w64, .rdx, dst);
+            }
+            try xb.divGpr(.w64, d);
+            try xb.movGpr(.w64, dst, .rax);
         },
         .divrem_both => {
             // The quotient stays in rax; the remainder register is early-clobber like `dst` above.
@@ -2077,6 +2150,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 .paddd => try xb.vpaddd256(d, a, b),
                 .psubd => try xb.vpsubd256(d, a, b),
                 .pmulld => try xb.vpmulld256(d, a, b),
+                .pmuludq => try xb.vpint256(0xf4, d, a, b),
                 .paddq => try xb.vpaddq256(d, a, b),
                 .psubq => try xb.vpsubq256(d, a, b),
                 .pand => try xb.vpand256(d, a, b),
@@ -2622,12 +2696,13 @@ pub fn emitFunction(
         if (loop_heads.len > 0 and loop_heads[b_idx]) try xb.nopPad(calign.loopPadding(xb.currentOffset()));
         block_offsets[b_idx] = xb.currentOffset();
         xb.flags = null; // other blocks may jump here
+        ectx.asked = &.{};
         const framed = early == null or !early.?[b_idx];
         if (early != null and mir.MBlockId.eql(bid, mf.prologue_at.?)) try emitPrologue(&xb, fr, win);
         const next: ?u32 = if (pos + 1 < order.len) @intCast(order[pos + 1].toIndex().?) else null;
         var after_folded = false;
         if (xb.mem_src != null) return error.UnsupportedInstruction;
-        for (mf.blocks.items[b_idx].insts.items) |iid| {
+        for (mf.blocks.items[b_idx].insts.items, 0..) |iid, at| {
             const inst = mf.insts.items[iid.toIndex().?];
             const ops = mf.instOperands(iid);
             // The instruction behind a folded load must have used its address.
@@ -2635,8 +2710,14 @@ pub fn emitFunction(
             after_folded = inst.folded;
             if (inst.folded) {
                 xb.mem_src = try foldedAddress(inst, ops, &ectx);
+                ectx.asked = &.{};
                 continue;
             }
+            if (inst.op == .target_op and inst.target_opcode == @backingInt(isel.X86Op.select_cmp) and !(ectx.share and ectx.asksAgain(ops[4..])))
+                ectx.share = ectx.sharesCompare(mf, mf.blocks.items[b_idx].insts.items[at..], xb.size);
+            defer if (ectx.asked.len > 0 and !ectx.keepsAsked(inst, ops)) {
+                ectx.asked = &.{};
+            };
             switch (inst.op) {
                 .nop => {},
                 .copy => if (isFp(ops[0])) {

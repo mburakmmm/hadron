@@ -18,6 +18,9 @@ pub const InlineConfig = struct {
     /// constant argument names (a sort with its comparison): the copy calls it directly, and a
     /// small one is inlined in turn.
     callback_bonus_insts: u32 = 128,
+    /// P6.X: a callee this small costs about as much as the call; the growth of the caller does not
+    /// keep it out (`max_inlines_per_caller` still holds).
+    tiny_callee_insts: u32 = 8,
     /// Os/Oz (H07): size-driven decision. A copy shrinks code only when it is no larger than the
     /// call sequence it replaces: one instruction per argument, the call and the result. The
     /// single-call-site bonus does not apply, but `last_call_insts` does.
@@ -469,7 +472,7 @@ pub fn runTracked(
                         0;
                     const callback_bonus: u32 = if (callback) cfg_opts.callback_bonus_insts else 0;
                     const limit = cfg_opts.max_callee_insts + @max(single_bonus, callback_bonus);
-                    if (!last_call and (callee_sum.inst_count > limit or caller_growth + callee_sum.inst_count > cfg_opts.max_caller_growth_insts + 2 * callback_bonus)) {
+                    if (!last_call and (callee_sum.inst_count > limit or (callee_sum.inst_count > cfg_opts.tiny_callee_insts or cfg_opts.size_mode) and caller_growth + callee_sum.inst_count > cfg_opts.max_caller_growth_insts + 2 * callback_bonus)) {
                         if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "inline cost budget exceeded" });
                         continue;
                     }
@@ -847,6 +850,63 @@ test "P6.0b inliner: per-caller growth stays within max_caller_growth_insts" {
     }
     try std.testing.expect(n <= 41 + cfg.max_caller_growth_insts);
     try std.testing.expect(calls > 0 and calls < 40);
+}
+
+test "P6.X inliner: a callee as small as its call goes into a caller that has used up its growth, but not in size mode" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @tiny
+        \\func @small(%x: i64) -> i64 {
+        \\entry:
+        \\    %a = mul %x, 3
+        \\    %b = add %a, 1
+        \\    ret %b
+        \\}
+        \\func @large(%x: i64) -> i64 {
+        \\entry:
+        \\    %a = mul %x, 3
+        \\    %b = add %a, 1
+        \\    %c = mul %b, 5
+        \\    %d = add %c, 1
+        \\    %e = mul %d, 7
+        \\    %f = add %e, 1
+        \\    %g = mul %f, 9
+        \\    %h = add %g, 1
+        \\    ret %h
+        \\}
+        \\func @top(%x: i64) -> i64 [export] {
+        \\entry:
+        \\    %a = call @large(%x)
+        \\    %b = call @small(%a)
+        \\    %c = call @small(%b)
+        \\    %d = call @large(%c)
+        \\    ret %d
+        \\}
+    ;
+    for ([_]bool{ false, true }) |size| {
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var budget = budget_mod.WorkBudget.forOptLevel(3);
+        _ = try run(alloc, &mod, .{ .max_callee_insts = 64, .max_callee_blocks = 16, .single_site_bonus_insts = 0, .max_caller_growth_insts = 0, .max_inlines_per_caller = 128, .size_mode = size }, &budget, null);
+        try verifier.verify(&mod, &diags, .{});
+        const top = &mod.functions.items[mod.functions.items.len - 1]; // helpers without a call left are gone
+        var calls: usize = 0;
+        for (top.blocks.items) |blk| if (blk.alive) for (blk.insts.items) |iid| {
+            const inst = top.insts.items[iid.toIndex().?];
+            if (inst.alive and opcodes.fromId(inst.opcode) == .call) calls += 1;
+        };
+        try std.testing.expectEqual(@as(usize, if (size) 4 else 2), calls);
+    }
 }
 
 test "P6.R13 a call through a known function pointer becomes direct and is inlined" {

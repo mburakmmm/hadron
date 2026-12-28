@@ -52,6 +52,8 @@ const A64FusePolicy = struct {
     }
 };
 const X64FusePolicy = struct {
+    /// Neighbours with the same question share one compare (`EmitCtx.asksAgain`).
+    pub const max_select_users = 6;
     fp_selects: bool,
 
     pub fn fusable(_: X64FusePolicy, op: u16) bool {
@@ -161,13 +163,13 @@ const X64SchedPolicy = struct {
             .vmul8, .vmul32, .vmul64, .vsat => .{ .latency = cpu.vec_mul_lat },
             .ybin => if (ops.len > 3 and ops[3].kind == .imm_u64) switch (@as(x64_isel.YBinKind, @fromBackingInt(@intCast(ops[3].kind.imm_u64)))) {
                 .divps, .divpd => .{ .latency = cpu.fp_div_lat },
-                .mulps, .mulpd, .pmulld, .pmullw, .pmaddwd => .{ .latency = cpu.vec_mul_lat },
+                .mulps, .mulpd, .pmulld, .pmuludq, .pmullw, .pmaddwd => .{ .latency = cpu.vec_mul_lat },
                 .addps, .subps, .addpd, .subpd => .{ .latency = cpu.vec_fp_lat },
                 else => .{ .latency = cpu.vec_alu_lat },
             } else .{ .latency = cpu.vec_alu_lat },
             .vbin, .yblend, .vzero, .vneg, .vshift_imm, .yshift_imm, .vshift_var, .vmask, .vicmp, .vfcmp, .vselect, .vsat_imm, .vsplat, .vextract, .vinsert, .yshuffle, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16 => .{ .latency = cpu.vec_alu_lat },
             .mul_wide, .mul_high => .{ .latency = cpu.int_mul_lat },
-            .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .ovf, .sat, .sat_imm, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
+            .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .div_step, .ovf, .sat, .sat_imm, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
             .add_carry => .{ .latency = cpu.int_alu_lat, .reads_flags = true },
             else => .{ .latency = cpu.int_alu_lat },
         };
@@ -4590,6 +4592,84 @@ test "P6.R16b AArch64: select arms without a register, one compare for its neigh
             std.debug.print("function {d}: missing code\n", .{k});
             return error.TestUnexpectedResult;
         }
+    }
+}
+
+test "P6.X x86-64: three selects share one compare until something changes it, a 128/64-bit step is one div" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @one(%x: i64, %y: i64, %u: i64, %v: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %c = icmp.ult %x, %y
+        \\    %a = select %c, %u, %v
+        \\    %b = select %c, %v, %x
+        \\    %d = select %c, %y, %u
+        \\    %e = xor %a, %b
+        \\    %r = xor %e, %d
+        \\    ret %r
+        \\}
+        \\func @two(%x: i64, %y: i64, %u: i64, %v: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %c = icmp.ult %x, %y
+        \\    %a = select %c, %u, %v
+        \\    %k = add %a, %v
+        \\    %b = select %c, %k, %x
+        \\    ret %b
+        \\}
+        \\func @pair(%x: i64, %y: i64, %u: i64, %v: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %c = icmp.ult %x, %y
+        \\    %a = select %c, %u, %v
+        \\    %b = select %c, %v, %x
+        \\    %r = xor %a, %b
+        \\    ret %r
+        \\}
+        \\func @mod(%x: i64, %y: i64, %m: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %a = zext.i128 %x
+        \\    %b = zext.i128 %y
+        \\    %p = mul %a, %b
+        \\    %d = zext.i128 %m
+        \\    %q = urem %p, %d
+        \\    %r = trunc.i64 %q
+        \\    ret %r
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 32);
+    defer diags.deinit();
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try verifier.verify(&m, &diags, .{});
+    const t = target_mod.Target.x86_64_linux;
+    const feats = features_mod.TargetFeatures.baselineFor(t);
+    _ = try pipeline.runWithFeatures(alloc, &m, t, feats, .o2, null);
+    try std.testing.expect(m.div_step.isValid());
+    for (m.functions.items) |*f| {
+        const name = m.symbols.resolve(f.name).?;
+        var stats: X86MirStats = .{};
+        var code = try compileX86Function(alloc, t, feats.x86_64, &m, f, .{ .opt_level = 2 }, &stats);
+        defer code.deinit();
+        // `cmp rdi, rsi`; no boolean (`setb`) is made.
+        const cmps = std.mem.count(u8, code.code, &.{ 0x48, 0x39, 0xf7 });
+        if (std.mem.eql(u8, name, "one")) try std.testing.expectEqual(@as(usize, 1), cmps);
+        if (std.mem.eql(u8, name, "two")) try std.testing.expectEqual(@as(usize, 2), cmps); // the addition is in between
+        if (std.mem.eql(u8, name, "one") or std.mem.eql(u8, name, "two")) try std.testing.expect(std.mem.indexOf(u8, code.code, &.{ 0x0f, 0x92 }) == null);
+        if (std.mem.eql(u8, name, "pair")) { // shared at the size levels only
+            try std.testing.expectEqual(@as(usize, 2), cmps);
+            var small = try compileX86Function(alloc, t, feats.x86_64, &m, f, .{ .opt_level = 4 }, &stats);
+            defer small.deinit();
+            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, small.code, &.{ 0x48, 0x39, 0xf7 }));
+        }
+        for (code.fixups) |r| try std.testing.expect(!std.mem.eql(u8, r.symbol_name, "__hadron_div_step"));
     }
 }
 
