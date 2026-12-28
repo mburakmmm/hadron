@@ -26,8 +26,9 @@ pub const Suite = struct {
 };
 
 /// P6.M1: 48 programs, six per group, split three and three by a hash of the name before the first
-/// measurement. `field` is open for tuning; of `fieldcheck` only the geometric means are read, to
-/// see whether an improvement carries over to programs nobody looked at.
+/// measurement. Both are open for tuning: `fieldcheck`, which showed whether an improvement carries
+/// over to programs nobody looked at, since P6.Y (2026-12-28). `blind`, written before it was opened,
+/// has that task now: only its geometric means are read.
 const field_groups = [_][]const u8{ "fp", "hash", "parse", "dispatch", "struct", "multiword", "call", "narrow" };
 
 pub const suites = [_]Suite{
@@ -37,6 +38,7 @@ pub const suites = [_]Suite{
     .{ .name = "everyday", .hir = @embedFile("everyday/suite.hir"), .ref_c = @embedFile("everyday/ref.c"), .cases_h = @embedFile("everyday/cases.h"), .version = 1, .groups = &.{ "text", "data", "number", "picture" } },
     .{ .name = "field", .hir = @embedFile("field/suite.hir"), .ref_c = @embedFile("field/ref.c"), .cases_h = @embedFile("field/cases.h"), .version = 1, .groups = &field_groups },
     .{ .name = "fieldcheck", .hir = @embedFile("fieldcheck/suite.hir"), .ref_c = @embedFile("fieldcheck/ref.c"), .cases_h = @embedFile("fieldcheck/cases.h"), .version = 1, .groups = &field_groups },
+    .{ .name = "blind", .hir = @embedFile("blind/suite.hir"), .ref_c = @embedFile("blind/ref.c"), .cases_h = @embedFile("blind/cases.h"), .version = 1, .groups = &field_groups },
     // Ordinary programs written after `field` was tuned, to find causes that are not its own (P6.R16c). Open for tuning.
     .{ .name = "wild", .hir = @embedFile("wild/suite.hir"), .ref_c = @embedFile("wild/ref.c"), .cases_h = @embedFile("wild/cases.h"), .version = 1, .groups = &.{ "fp", "hash", "parse", "dispatch", "struct", "table", "call", "narrow", "multiword" } },
 };

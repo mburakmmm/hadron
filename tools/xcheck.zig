@@ -106,6 +106,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "everyday")) return "everyday_driver.c";
     if (std.mem.eql(u8, fixture, "field")) return "field_driver.c";
     if (std.mem.eql(u8, fixture, "fieldcheck")) return "fieldcheck_driver.c";
+    if (std.mem.eql(u8, fixture, "blind")) return "blind_driver.c";
     unreachable;
 }
 
@@ -405,6 +406,8 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(field_src);
     const fcheck_src = try writeSuiteDriver(allocator, io, out, "fieldcheck");
     defer allocator.free(fcheck_src);
+    const blind_src = try writeSuiteDriver(allocator, io, out, "blind");
+    defer allocator.free(blind_src);
 
     const Target = hadron.target.descriptor.Target;
     const targets = [_]Target{ Target.x86_64_linux, Target.x86_64_windows, Target.aarch64_linux, Target.aarch64_macos };
@@ -539,6 +542,7 @@ pub fn main(init: std.process.Init) !void {
                     // P6.M1 field programs, tuning and checking half.
                     .{ .name = "field", .src = field_src },
                     .{ .name = "fieldcheck", .src = fcheck_src },
+                    .{ .name = "blind", .src = blind_src },
                     .{ .name = "avx2_vec", .src = avx2_src },
                 };
                 // 256-bit HIR vectors are emitted only where the CPU profile enables AVX2.
