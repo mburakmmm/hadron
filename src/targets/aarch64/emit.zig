@@ -1855,6 +1855,44 @@ fn emitTargetOp(
         .vfmax32 => _ = try cb.emit(try encoder.fmaxVec(.s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
         .vfmax64 => _ = try cb.emit(try encoder.fmaxVec(.d64, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
 
+        .vwiden, .vmull => {
+            const flags = ops[ops.len - 1].kind.imm_u64;
+            const sz: encoder.VecSize = @fromBackingInt(@as(u2, @intCast(flags & 3)));
+            const signed = flags >> 8 & 1 != 0;
+            const high = flags >> 9 & 1 != 0;
+            const a = ops[1].kind.reg.preg;
+            _ = try cb.emit(if (aop == .vwiden)
+                try encoder.extendVec(sz, signed, high, ops[0].kind.reg.preg, a)
+            else
+                try encoder.mulLongVec(sz, signed, high, ops[0].kind.reg.preg, a, ops[2].kind.reg.preg));
+        },
+        .vmla => {
+            const flags = ops[4].kind.imm_u64;
+            const sz: encoder.VecSize = @fromBackingInt(@as(u2, @intCast(flags & 3)));
+            const dst = ops[0].kind.reg.preg;
+            const a = ops[1].kind.reg.preg;
+            const b = ops[2].kind.reg.preg;
+            const acc = ops[3].kind.reg.preg;
+            const clash = (abi.PReg.eql(dst, a) or abi.PReg.eql(dst, b)) and !abi.PReg.eql(dst, acc);
+            const t = if (clash) try pickFreeTempFp(ops, &.{ dst, a, b, acc }) else dst;
+            if (!abi.PReg.eql(t, acc)) _ = try cb.emit(try encoder.movVec16B(t, acc));
+            _ = try cb.emit(if (flags >> 10 & 1 != 0)
+                try encoder.mulAddLongVec(sz, flags >> 8 & 1 != 0, flags >> 9 & 1 != 0, t, a, b)
+            else
+                try encoder.mulAddVec(sz, flags >> 11 & 1 != 0, t, a, b));
+            if (!abi.PReg.eql(t, dst)) _ = try cb.emit(try encoder.movVec16B(dst, t));
+        },
+        .vnarrow => {
+            const flags = ops[3].kind.imm_u64;
+            const sz: encoder.VecSize = @fromBackingInt(@as(u2, @intCast(flags & 3)));
+            const kind: encoder.VecNarrow = @fromBackingInt(@as(u2, @intCast(flags >> 8 & 3)));
+            const dst = ops[0].kind.reg.preg;
+            _ = try cb.emit(try encoder.narrowVec(sz, kind, @intCast(flags >> 16), false, dst, ops[1].kind.reg.preg));
+            _ = try cb.emit(try encoder.narrowVec(sz, kind, @intCast(flags >> 16), true, dst, ops[2].kind.reg.preg));
+        },
+        .vabd => _ = try cb.emit(try encoder.absDiffVec(@fromBackingInt(@as(u2, @intCast(ops[3].kind.imm_u64))), ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2].kind.reg.preg)),
+        .vabs => _ = try cb.emit(try encoder.absVec(@fromBackingInt(@as(u2, @intCast(ops[2].kind.imm_u64))), ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+
         .vfmla32, .vfmla64 => {
             const fw: encoder.FpWidth = if (aop == .vfmla64) .d64 else .s32;
             const dst = ops[0].kind.reg.preg;

@@ -75,6 +75,8 @@ const Val = struct {
     lanes: u16 = 0,
     /// Set for constants.
     c: ?i64 = null,
+    /// A loaded value: its lanes are as wide as its type.
+    whole: bool = false,
 
     /// The value read as a signed or unsigned integer.
     fn as(self: Val, signed: bool) ?Range {
@@ -112,8 +114,17 @@ pub const IntPlan = struct {
     vals: std.AutoHashMapUnmanaged(u32, Val) = .empty,
     steps: std.AutoHashMapUnmanaged(u32, Step) = .empty,
     vec_bits: u16 = 128,
+    /// `select`s that compute an absolute value or difference.
+    abs: std.AutoHashMapUnmanaged(u32, Abs) = .empty,
+    /// `add`s and `sub`s of two products of words (x86-64).
+    dots: std.AutoHashMapUnmanaged(u32, Dot) = .empty,
+    /// Instructions whose result some vector operation reads, and those with an effect.
+    needed: std.AutoHashMapUnmanaged(u32, void) = .empty,
 
     pub fn deinit(self: *IntPlan, a: std.mem.Allocator) void {
+        self.abs.deinit(a);
+        self.dots.deinit(a);
+        self.needed.deinit(a);
         self.vals.deinit(a);
         self.steps.deinit(a);
     }
@@ -211,6 +222,10 @@ const A = struct {
     vec_cost: u64 = 0,
     /// Vector operations by (class, lane width); costed once the vector factor is known.
     ops: std.ArrayList(struct { class: cost_mod.VecOpClass, bits: u16 }) = .empty,
+    /// Widening sums, by the lanes added.
+    sums: std.ArrayList(struct { bits: u16, wide: u16, signed: bool }) = .empty,
+    /// Products of doubleword lanes that `pmaddwd` computes.
+    word_muls: u32 = 0,
     convs: std.ArrayList(struct { from: u16, to: u16, signed: bool }) = .empty,
     min_bits: u16 = 64,
     max_bits: u16 = 8,
@@ -218,6 +233,7 @@ const A = struct {
     fn deinit(self: *A) void {
         self.ops.deinit(self.ctx.allocator);
         self.convs.deinit(self.ctx.allocator);
+        self.sums.deinit(self.ctx.allocator);
     }
 
     fn val(self: *A, o: Operand, ty: ids.TypeId) ?Val {
@@ -402,7 +418,7 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
                 if (acc.reverse or intBits(ctx, acc.elem_ty) == null) return .mixed_element_width;
                 if (op == .store) {
                     _ = a.val(ops[1], acc.elem_ty) orelse return .unsupported_carried_value;
-                } else try ip.vals.put(alloc, key(res[0]), .{ .bits = bits });
+                } else try ip.vals.put(alloc, key(res[0]), .{ .bits = bits, .whole = true });
                 continue;
             },
             else => {},
@@ -440,6 +456,14 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
                 if (ops[0] != .value or (ip.vals.get(key(ops[0].value)) orelse return .unsupported_inst).bits != 1) return .unsupported_inst;
                 for (ops[1..]) |o| _ = a.val(o, ty) orelse return .unsupported_inst;
                 out.r = selectRange(&a, ops, ty);
+                if (absOf(&a, ops, ty)) |x| {
+                    try ip.abs.put(alloc, @intCast(iid.toIndex().?), x);
+                    const d = a.val(ops[1], ty).?.r;
+                    const e = a.val(ops[2], ty).?.r;
+                    // Both arms hold the difference, one of them negated.
+                    if (Range.join(d, e)) |r| out.r = .{ .lo = 0, .hi = @max(@as(i128, @intCast(@abs(r.lo))), @as(i128, @intCast(@abs(r.hi)))) };
+                    if (x.y != null) out.r = .{ .lo = 0, .hi = @min(Range.unsignedOf(x.bits).hi, if (out.r) |r| r.hi else Range.limit) };
+                }
             },
             .add, .sub, .mul, .bit_and, .bit_or, .bit_xor, .shl, .lshr, .ashr => {
                 const x = a.val(ops[0], ty) orelse return .unsupported_inst;
@@ -450,16 +474,19 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
                     y.c = @intCast(c);
                 }
                 out.r = binRange(op, x, y);
+                if (dotOf(&a, op, ops, ty, out.r)) |d| try ip.dots.put(alloc, @intCast(iid.toIndex().?), d);
             },
             else => return .unsupported_inst,
         }
         try ip.vals.put(alloc, key(res[0]), out);
     }
 
+    try markNeeded(ctx, plan, body);
     // Compares that are combined give their masks in lanes of one width.
     var joined: u16 = 0;
     for (body) |iid| {
         if (skip(ctx, plan, iid) or redOf(plan, iid) != null or !isIntCmp(va.opcodeOf(func, iid).?)) continue;
+        if (!ip.needed.contains(@intCast(iid.toIndex().?))) continue;
         const combined = for (ctx.ud.usesOf(func.instResults(iid).?[0])) |site| {
             if (lv.maskOp(func, site.inst) != null) break true;
         } else false;
@@ -487,6 +514,11 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
                 }
                 scalar_cost += 2 * s.alu_cost;
             } else scalar_cost += ctx.cm.scalarCost(r.op.costClass());
+            if (sumSource(ctx, plan, r)) |n| {
+                a.width(n.bits); // the sum itself is one vector, whatever its lanes
+                try a.sums.append(alloc, .{ .bits = n.bits, .wide = r.elem.bits, .signed = n.signed });
+                continue;
+            }
             const w = if (r.acc) |acc| acc.bits else r.elem.bits;
             try a.read(x, w, true);
             try a.op(r.op.costClass(), w);
@@ -511,6 +543,41 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
             else => {},
         }
         const out = ip.vals.getPtr(key(res[0])).?;
+        if (!ip.needed.contains(ii)) {
+            // Part of an operation on the source.
+            scalar_cost += if (op == .mul) ctx.cm.scalarCost(.int_mul) else s.alu_cost;
+            continue;
+        }
+        if (ip.abs.get(ii)) |x| {
+            const ty = va.valueType(func, res[0]);
+            for ([_]?Operand{ x.x, x.y }) |o| if (o) |p| {
+                const q = sameLow(ctx, plan, p, ty, x.bits);
+                try a.read(a.val(q.o, q.ty).?, x.bits, true);
+            };
+            try a.op(.int_alu, x.bits);
+            if (ctx.target.arch == .x86_64) {
+                if (x.y != null) for (0..2) |_| try a.op(.int_alu, x.bits) else try a.op(.int_minmax, x.bits);
+            }
+            scalar_cost += s.alu_cost;
+            out.lanes = x.bits;
+            try ip.steps.put(alloc, ii, .{ .bits = x.bits, .op = op });
+            continue;
+        }
+        if (ip.dots.get(ii)) |d| {
+            const ty = va.valueType(func, res[0]);
+            for (d.x ++ d.y, 0..) |o, i| if (i < 2 or d.c == null) {
+                const q = sameLow(ctx, plan, o, ty, 16);
+                try a.read(a.val(q.o, q.ty).?, 16, true);
+            };
+            a.width(16);
+            a.width(32);
+            a.word_muls += 1;
+            if (d.c == null) try a.op(.int_alu, 32);
+            scalar_cost += s.alu_cost;
+            out.lanes = 32;
+            try ip.steps.put(alloc, ii, .{ .bits = 32, .op = op });
+            continue;
+        }
         if (lv.maskOp(func, iid) != null) {
             out.lanes = joined;
             scalar_cost += s.alu_cost;
@@ -563,7 +630,15 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
                 } else {
                     try a.read(x, step.bits, true);
                     try a.read(a.val(ops[1], ty).?, step.bits, true);
-                    try a.op(if (op == .mul) .int_mul else .int_alu, step.bits);
+                    const words = op == .mul and step.bits == 32 and ctx.target.arch == .x86_64 and words: {
+                        const p = x.r orelse break :words false;
+                        const q = a.val(ops[1], ty).?.r orelse break :words false;
+                        break :words p.fits(true, 16) and q.fits(true, 16) and (p.lo >= 0 or q.lo >= 0);
+                    };
+                    if (words) {
+                        a.width(32);
+                        a.word_muls += 1;
+                    } else try a.op(if (op == .mul) .int_mul else .int_alu, step.bits);
                 }
             },
         }
@@ -594,10 +669,17 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
         if (vb == 256 and parts > 1 and (o.class == .load or o.class == .store)) vec_cost += parts * s.alu_cost;
         n_vec += parts;
     }
+    for (a.sums.items) |o| {
+        const parts = vf * o.bits / vb;
+        vec_cost += @as(u64, parts) * (sumCost(ctx, o.bits, o.wide, o.signed) orelse return .no_native_vector_op);
+        n_vec += parts;
+    }
+    vec_cost += @as(u64, a.word_muls) * (vf * 32 / vb) * (s.mul_cost + 1);
+    n_vec += a.word_muls * (vf * 32 / vb);
     for (a.convs.items) |c| {
         var w = c.from;
         while (w < c.to) : (w *= 2) {
-            vec_cost += @as(u64, vf * 2 * w / vb) * @as(u64, if (c.signed) 2 else 1) * s.alu_cost;
+            vec_cost += @as(u64, vf * 2 * w / vb) * @as(u64, if (c.signed and ctx.target.arch == .x86_64) 2 else 1) * s.alu_cost;
             n_vec += vf * 2 * w / vb;
         }
         while (w > c.to) : (w /= 2) {
@@ -624,6 +706,205 @@ const MaskPart = struct {
         return (self.masks.get(key(m)) orelse return null)[self.part];
     }
 };
+
+/// The value `o` of type `ty` read in lanes of `to` bits, without extensions and truncations that
+/// leave those bits alone.
+fn sameLow(ctx: *const lv.Ctx, plan: *const lv.Plan, o0: Operand, ty0: ids.TypeId, to: u16) struct { o: Operand, ty: ids.TypeId } {
+    var o = o0;
+    var ty = ty0;
+    while (o == .value and lv.definedInLoop(ctx.func, o.value, plan.header, plan.body)) {
+        const d = va.defInst(ctx.func, o.value) orelse break;
+        switch (va.opcodeOf(ctx.func, d) orelse break) {
+            .zext, .sext, .trunc => {},
+            else => break,
+        }
+        var os: [4]Operand = undefined;
+        const src = va.instOps(ctx.func, d, &os).?[0];
+        if (src != .value) break;
+        const from = va.valueType(ctx.func, src.value);
+        if (to > @min(intBits(ctx, ty) orelse break, intBits(ctx, from) orelse break)) break;
+        o = src;
+        ty = from;
+    }
+    return .{ .o = o, .ty = ty };
+}
+
+/// The loaded value that `o` extends, and whether its sign goes with it.
+fn loadedSource(ctx: *const lv.Ctx, plan: *const lv.Plan, o0: Operand) ?struct { o: Operand, signed: bool } {
+    var o = o0;
+    var signed: ?bool = null;
+    while (o == .value) {
+        if (plan.int.?.vals.get(key(o.value))) |v| if (v.whole) return if (signed) |g| .{ .o = o, .signed = g } else null;
+        const d = va.defInst(ctx.func, o.value) orelse return null;
+        switch (va.opcodeOf(ctx.func, d) orelse return null) {
+            // The sign of a zero-extended value is clear.
+            .zext => signed = false,
+            .sext => signed = if (signed == false) return null else true,
+            else => return null,
+        }
+        var os: [4]Operand = undefined;
+        o = va.instOps(ctx.func, d, &os).?[0];
+    }
+    return null;
+}
+
+/// The narrow value that the sum `r` adds, when it adds an extended one: its lanes and how they extend.
+fn sumSource(ctx: *const lv.Ctx, plan: *const lv.Plan, r: *const lv.Reduction) ?struct { o: Operand, ty: ids.TypeId, bits: u16, signed: bool } {
+    if (r.op != .add or r.other != .value) return null;
+    const vals = &plan.int.?.vals;
+    const x = vals.get(key(r.other.value)) orelse return null;
+    if (loadedSource(ctx, plan, r.other)) |u| return .{ .o = u.o, .ty = va.valueType(ctx.func, u.o.value), .bits = vals.get(key(u.o.value)).?.bits, .signed = u.signed };
+    if (x.lanes == 0 or x.lanes >= r.elem.bits) return null;
+    return .{ .o = r.other, .ty = r.elem.ty, .bits = x.lanes, .signed = x.r.?.lo < 0 or (ctx.target.arch == .x86_64 and x.lanes == 16 and x.r.?.fits(true, 16)) };
+}
+
+/// Cost of adding one vector of `bits`-bit lanes to a sum in lanes of `wide` bits.
+fn sumCost(ctx: *const lv.Ctx, bits: u16, wide: u16, signed: bool) ?u32 {
+    const s = ctx.cm.scalar;
+    if (ctx.target.arch == .x86_64) {
+        if (bits == 8 and !signed) return 2 * s.alu_cost + 1; // `psadbw`
+        if (bits == 16 and wide == 32 and signed) return s.mul_cost + s.alu_cost; // `pmaddwd` by ones
+    }
+    return ctx.cm.wideSumCost(bits, wide, 1, .{ signed, signed }, ctx.vec_bits);
+}
+
+/// `|x - y|` or `|x|`.
+const Abs = struct { x: Operand, y: ?Operand = null, bits: u16 };
+
+/// The absolute value that `select` `ops` of type `ty` computes: `d < 0 ? -d : d` for `d = x - y`, or
+/// `x < y ? y - x : x - y`. As a difference when `x` and `y` are unsigned and narrow.
+fn absOf(a: *A, ops: []const Operand, ty: ids.TypeId) ?Abs {
+    const func = a.ctx.func;
+    const B = struct {
+        fn of(f: *const module_mod.Function, o: Operand, op: opcodes.Opcode, buf: *[4]Operand) ?[]const Operand {
+            if (o != .value) return null;
+            const d = va.defInst(f, o.value) orelse return null;
+            if (va.opcodeOf(f, d) != op) return null;
+            return va.instOps(f, d, buf);
+        }
+        fn same(p: Operand, q: Operand) bool {
+            return p == .value and q == .value and ids.ValueId.eql(p.value, q.value);
+        }
+    };
+    const cmp = va.defInst(func, ops[0].value) orelse return null;
+    var cb: [4]Operand = undefined;
+    const c = va.instOps(func, cmp, &cb) orelse return null;
+    if (c.len != 2 or c[0] != .value) return null;
+    const pred = va.opcodeOf(func, cmp).?;
+    const below = switch (pred) {
+        .icmp_slt, .icmp_sle, .icmp_ult, .icmp_ule => true,
+        .icmp_sgt, .icmp_sge, .icmp_ugt, .icmp_uge => false,
+        else => return null,
+    };
+    // `neg` is chosen when the value is below zero, `pos` when it is above.
+    const neg = ops[if (below) 1 else 2];
+    const pos = ops[if (below) 2 else 1];
+    var nb: [4]Operand = undefined;
+    var pb: [4]Operand = undefined;
+    var out: Abs = .{ .x = pos, .bits = 0 };
+    const p = B.of(func, pos, .sub, &pb);
+    if (B.of(func, neg, .neg, &nb)) |n| {
+        if (!B.same(n[0], pos) or !B.same(c[0], pos) or !isSignedCmp(pred)) return null;
+        const k = va.constIntOperand(func, c[1]) orelse return null;
+        // At zero both arms are equal.
+        if (k != 0 and !(k == -1 and (pred == .icmp_sgt or pred == .icmp_sle)) and !(k == 1 and (pred == .icmp_slt or pred == .icmp_sge))) return null;
+    } else {
+        const n = B.of(func, neg, .sub, &nb) orelse return null;
+        const q = p orelse return null;
+        if (!B.same(n[0], q[1]) or !B.same(n[1], q[0]) or !B.same(c[0], q[0]) or !B.same(c[1], q[1])) return null;
+    }
+    const d = a.val(pos, ty) orelse return null;
+    if (p) |q| diff: {
+        const x = a.val(q[0], ty) orelse break :diff;
+        const y = a.val(q[1], ty) orelse break :diff;
+        const both = Range.join(x.as(false), y.as(false)) orelse break :diff;
+        // The compare and the difference have to see the integers themselves.
+        if (!both.fits(true, d.bits)) break :diff;
+        for ([_]u16{ 8, 16 }) |w| if (w < d.bits and both.fits(false, w)) return .{ .x = q[0], .y = q[1], .bits = w };
+    }
+    if (B.of(func, neg, .neg, &nb) == null) return null;
+    const r = d.as(true) orelse return null;
+    if (r.lo == Range.signedOf(d.bits).lo) return null;
+    out.bits = @max(lowBits(.{ .lo = @min(r.lo, -r.hi), .hi = @max(r.hi, -r.lo) }, d.bits), 16);
+    if (out.bits > d.bits or !(Range{ .lo = @min(r.lo, -r.hi), .hi = @max(r.hi, -r.lo) }).fits(true, out.bits)) return null;
+    return out;
+}
+
+/// `x[0] * y[0] + x[1] * y[1]` in 32-bit lanes with factors that are signed words; `y` may be constant.
+/// `pmaddwd` multiplies and adds the interleaved factors.
+const Dot = struct { x: [2]Operand, y: [2]Operand, c: ?[2]i64 };
+
+fn dotOf(a: *A, op: opcodes.Opcode, ops: []const Operand, ty: ids.TypeId, out: ?Range) ?Dot {
+    const func = a.ctx.func;
+    if (a.ctx.target.arch != .x86_64 or (op != .add and op != .sub)) return null;
+    const bits = intBits(a.ctx, ty) orelse return null;
+    if (bits < 32 or lowBits(out, bits) != 32) return null;
+    var d: Dot = undefined;
+    var cs: [2]?i64 = .{ null, null };
+    for (ops, 0..) |o, i| {
+        if (o != .value or !lv.definedInLoop(func, o.value, a.plan.header, a.plan.body)) return null;
+        const m = va.defInst(func, o.value) orelse return null;
+        if (va.opcodeOf(func, m) != .mul or a.ctx.ud.usesOf(o.value).len != 1) return null;
+        var os: [4]Operand = undefined;
+        const f = va.instOps(func, m, &os).?;
+        for (f) |v| if (!((a.val(v, ty) orelse return null).r orelse return null).fits(true, 16)) return null;
+        if (va.constIntOperand(func, f[0]) != null) return null;
+        d.x[i] = f[0];
+        d.y[i] = f[1];
+        cs[i] = va.constIntOperand(func, f[1]);
+    }
+    if ((cs[0] == null) != (cs[1] == null)) return null;
+    d.c = if (cs[0]) |c| .{ c, if (op == .sub) -cs[1].? else cs[1].? } else if (op == .add) null else return null;
+    return if (d.c != null and d.c.?[1] == 32768) null else d;
+}
+
+/// Marks the instructions of the body whose results are needed in vectors.
+fn markNeeded(ctx: *lv.Ctx, plan: *lv.Plan, body: []const ids.InstId) Error!void {
+    const func = ctx.func;
+    const ip = &plan.int.?;
+    const M = struct {
+        fn mark(c: *lv.Ctx, set: *std.AutoHashMapUnmanaged(u32, void), o: Operand) Error!void {
+            if (o != .value) return;
+            const d = va.defInst(c.func, o.value) orelse return;
+            try set.put(c.allocator, @intCast(d.toIndex().?), {});
+        }
+    };
+    var k = body.len;
+    while (k > 0) {
+        k -= 1;
+        const iid = body[k];
+        const ii: u32 = @intCast(iid.toIndex().?);
+        if (!func.insts.items[ii].alive) continue;
+        const red = for (plan.reductions.items) |*r| {
+            if (ids.InstId.eql(r.inst, iid)) break r;
+        } else null;
+        if (red) |r| {
+            try ip.needed.put(ctx.allocator, ii, {});
+            // The source of a widening sum is what its extensions read.
+            const o = if (r.op == .add) (if (loadedSource(ctx, plan, r.other)) |u| u.o else r.other) else r.other;
+            try M.mark(ctx, &ip.needed, o);
+            continue;
+        }
+        const op = va.opcodeOf(func, iid) orelse continue;
+        if (op != .store and !ip.needed.contains(ii)) continue;
+        try ip.needed.put(ctx.allocator, ii, {});
+        if (ip.abs.get(ii)) |x| {
+            const ty = va.valueType(func, func.instResults(iid).?[0]);
+            try M.mark(ctx, &ip.needed, sameLow(ctx, plan, x.x, ty, x.bits).o);
+            if (x.y) |y| try M.mark(ctx, &ip.needed, sameLow(ctx, plan, y, ty, x.bits).o);
+            continue;
+        }
+        if (ip.dots.get(ii)) |d| {
+            const ty = va.valueType(func, func.instResults(iid).?[0]);
+            for (d.x) |o| try M.mark(ctx, &ip.needed, sameLow(ctx, plan, o, ty, 16).o);
+            if (d.c == null) for (d.y) |o| try M.mark(ctx, &ip.needed, sameLow(ctx, plan, o, ty, 16).o);
+            continue;
+        }
+        var os: [4]Operand = undefined;
+        const ops = va.instOps(func, iid, &os) orelse continue;
+        for (ops) |o| try M.mark(ctx, &ip.needed, o);
+    }
+}
 
 const E = struct {
     ctx: *lv.Ctx,
@@ -694,6 +975,8 @@ const E = struct {
             return @splat(v);
         };
         if (self.map.get(.{ .v = k, .bits = to, .signed = ext and signed })) |p| return p;
+        const low = sameLow(self.ctx, self.plan, o, ty, to);
+        if (low.o != .value or key(low.o.value) != k) return self.get(low.o, low.ty, to, signed);
         var bits = val.lanes;
         var p = self.map.get(.{ .v = k, .bits = bits, .signed = false }).?;
         while (bits > to) : (bits /= 2) p = try self.narrow(p, bits);
@@ -702,6 +985,23 @@ const E = struct {
         while (bits < to) : (bits *= 2) p = try self.widen(p, bits, if (bits < tbits) val.r.?.lo < 0 else val.signFor(signed));
         try self.map.put(alloc, .{ .v = k, .bits = to, .signed = ext and signed }, p);
         return p;
+    }
+    /// The factor `c` as one half of the lanes of a vector of `bits / 2`-bit constants, extended like
+    /// `x`: `smull` and `umull` take it from there. Null when `x` is not a value in such lanes.
+    fn longFactor(self: *E, x: Operand, xty: ids.TypeId, c: i64, bits: u16) Error!?Parts {
+        if (self.ctx.target.arch != .aarch64 or bits < 16 or x != .value) return null;
+        const v = self.plan.int.?.vals.get(key(x.value)) orelse return null;
+        const half = bits / 2;
+        const src = sameLow(self.ctx, self.plan, x, xty, half);
+        if (src.o != .value) return null;
+        const u = self.plan.int.?.vals.get(key(src.o.value)) orelse return null;
+        // The extension that `get` makes, or that an earlier instruction made.
+        if (u.lanes != half and v.lanes != half) return null;
+        const signed = (v.r orelse return null).lo < 0;
+        if (!(Range{ .lo = c, .hi = c }).fits(signed, half) or !v.r.?.fits(signed, half)) return null;
+        const st: u7 = @intCast(128 - half);
+        const narrow_c = try lv.constSplat(self.ctx, self.vpre, try self.vecTy(half), intTy(half), @intCast((@as(i128, c) << st) >> st));
+        return try self.widen(@splat(narrow_c), half, signed);
     }
     fn set(self: *E, v: ids.ValueId, bits: u16, p: Parts) Error!void {
         try self.map.put(self.ctx.allocator, .{ .v = key(v), .bits = bits, .signed = false }, p);
@@ -749,6 +1049,26 @@ pub fn emitCopies(
                 const bits = if (r.acc) |a| a.bits else r.elem.bits;
                 const rop = if (r.acc) |a| a.op else r.op;
                 const vt = try e.vecTy(bits);
+                if (sumSource(ctx, plan, &r)) |from| {
+                    const slot = ri * copies + u;
+                    var acc = cur_vaccs[slot];
+                    const p = try e.get(from.o, from.ty, from.bits, from.signed);
+                    var rr = r;
+                    rr.wide = .{ .src = .{ from.o, from.o }, .elem = from.ty, .n = 1, .bits = from.bits, .signed = .{ from.signed, from.signed } };
+                    if (ctx.target.arch == .x86_64 and from.bits == 8 and !from.signed) {
+                        // `psadbw` gives sums in 64-bit lanes, far below 2^32: narrower lanes add them as well.
+                        rr.elem.ty = T.i64_id;
+                        rr.elem.bits = 64;
+                        for (p[0..e.n(8)]) |x| {
+                            const sum = try lv.emitWideSum(ctx, vpre, vb, rr, &.{x}, null);
+                            acc = try vb.binop(.add, .{ .value = acc }, .{ .value = try e.perm.cast(sum, vt) }, vt);
+                        }
+                    } else for (p[0..e.n(from.bits)]) |x| {
+                        acc = try lv.emitWideSum(ctx, vpre, vb, rr, &.{x}, acc);
+                    }
+                    acc_next.items[slot] = .{ .value = acc };
+                    continue :body;
+                }
                 var p = try e.get(r.other, r.elem.ty, bits, true);
                 var n = e.n(bits);
                 while (n > 1) : (n /= 2) for (0..n / 2) |i| {
@@ -805,7 +1125,7 @@ pub fn emitCopies(
                 else => {},
             }
             const res = func.instResults(iid).?[0];
-            if (lv.maskOp(func, iid) != null) continue;
+            if (lv.maskOp(func, iid) != null or !ip.needed.contains(ii)) continue;
             const step = ip.steps.get(ii).?;
             const bits = step.bits;
             const n = e.n(bits);
@@ -822,6 +1142,53 @@ pub fn emitCopies(
                 try e.masks.put(alloc, key(res), out);
                 continue;
             }
+            if (ip.abs.get(ii)) |a| {
+                const x = try e.get(a.x, ty, bits, true);
+                if (a.y) |yo| {
+                    const y = try e.get(yo, ty, bits, true);
+                    for (0..n) |i| {
+                        const p = try vb.binop(.sub_saturating_u, .{ .value = x[i] }, .{ .value = y[i] }, vt);
+                        const q = try vb.binop(.sub_saturating_u, .{ .value = y[i] }, .{ .value = x[i] }, vt);
+                        out[i] = try vb.binop(.bit_or, .{ .value = p }, .{ .value = q }, vt);
+                    }
+                } else {
+                    for (0..n) |i| {
+                        const m = try vb.value(.neg, T.void_id, &.{.{ .value = x[i] }}, vt, .none);
+                        out[i] = try lv.emitCombine(vb, .max_s, .{ .value = x[i] }, .{ .value = m }, vt, vbits / bits);
+                    }
+                }
+                try e.set(res, bits, out);
+                continue;
+            }
+            if (ip.dots.get(ii)) |d| {
+                const x = [2]Parts{ try e.get(d.x[0], ty, 16, true), try e.get(d.x[1], ty, 16, true) };
+                var y: [2]Parts = undefined;
+                const amt: Operand = .{ .value = try lv.constSplat(ctx, vpre, vt, T.i32_id, 16) };
+                if (d.c) |c| {
+                    const both: i32 = @bitCast((@as(u32, @as(u16, @bitCast(@as(i16, @intCast(c[1]))))) << 16) | @as(u16, @bitCast(@as(i16, @intCast(c[0])))));
+                    y[0] = @splat(try lv.constSplat(ctx, vpre, vt, T.i32_id, both));
+                } else for (d.y, &y) |o, *v| {
+                    v.* = try e.get(o, ty, 16, true);
+                }
+                for (0..n) |i| {
+                    const half: u32 = @intCast(i % 2);
+                    const f = [2]ids.ValueId{
+                        try e.perm.cast(try e.perm.zip(x[0][i / 2], x[1][i / 2], 16, half), vt),
+                        if (d.c != null) y[0][0] else try e.perm.cast(try e.perm.zip(y[0][i / 2], y[1][i / 2], 16, half), vt),
+                    };
+                    var lo: [2]ids.ValueId = undefined;
+                    var hi: [2]ids.ValueId = undefined;
+                    for (f, 0..) |v, j| {
+                        lo[j] = try vb.binop(.ashr, .{ .value = try vb.binop(.shl, .{ .value = v }, amt, vt) }, amt, vt);
+                        hi[j] = try vb.binop(.ashr, .{ .value = v }, amt, vt);
+                    }
+                    const p = try vb.binop(.mul, .{ .value = lo[0] }, .{ .value = lo[1] }, vt);
+                    const q = try vb.binop(.mul, .{ .value = hi[0] }, .{ .value = hi[1] }, vt);
+                    out[i] = try vb.binop(.add, .{ .value = p }, .{ .value = q }, vt);
+                }
+                try e.set(res, 32, out);
+                continue;
+            }
             switch (op) {
                 .zext, .sext, .trunc => out = try e.get(ops[0], va.valueType(func, ops[0].value), bits, op == .sext),
                 .select => {
@@ -835,7 +1202,10 @@ pub fn emitCopies(
                 },
                 else => {
                     const x = try e.get(ops[0], ty, bits, step.op != .lshr);
-                    const y = try e.get(ops[1], ty, bits, true);
+                    const y = if (op == .mul and va.constIntOperand(func, ops[1]) != null)
+                        try e.longFactor(ops[0], ty, va.constIntOperand(func, ops[1]).?, bits) orelse try e.get(ops[1], ty, bits, true)
+                    else
+                        try e.get(ops[1], ty, bits, true);
                     for (0..n) |i| out[i] = try vb.binop(step.op, .{ .value = x[i] }, .{ .value = y[i] }, vt);
                 },
             }

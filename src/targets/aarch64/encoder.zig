@@ -1182,6 +1182,56 @@ pub fn dotVec(signed: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeErro
     return 0x4e80_9400 | (if (signed) @as(u32, 0) else 0x2000_0000) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
 
+/// `sshll`/`ushll` (`high`: `sshll2`/`ushll2`) by 0: lanes of `sz` to lanes twice as wide.
+pub fn extendVec(sz: VecSize, signed: bool, high: bool, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    if (sz == .d2) return error.InvalidRegister;
+    const base: u32 = 0x0f00_a400 | (if (signed) @as(u32, 0) else 0x2000_0000) | (if (high) @as(u32, 0x4000_0000) else 0);
+    return base | (@as(u32, 8) << @backingInt(sz)) << 16 | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+/// `smlal`/`umlal` and the `2` forms.
+pub fn mulAddLongVec(sz: VecSize, signed: bool, high: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    return (try mulLongVec(sz, signed, high, rd, rn, rm)) ^ 0x4000;
+}
+
+/// `mla` or `mls`.
+pub fn mulAddVec(sz: VecSize, sub: bool, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    if (sz == .d2) return error.InvalidRegister;
+    const base: u32 = if (sub) 0x6e20_9400 else 0x4e20_9400;
+    return base | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+pub const VecNarrow = enum(u2) { trunc, signed, signed_to_unsigned };
+
+/// Right shift by `shift` (0: none) and narrowing of lanes twice as wide as `sz`, saturated as `kind`
+/// says: `shrn`, `sqshrn`, `sqshrun`, `xtn`, `sqxtn`, `sqxtun`; `high`: the `2` forms.
+pub fn narrowVec(sz: VecSize, kind: VecNarrow, shift: u8, high: bool, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    const bits = @as(u32, 8) << @backingInt(sz);
+    if (sz == .d2 or shift > bits) return error.InvalidRegister;
+    const q: u32 = if (high) 0x4000_0000 else 0;
+    const regs = (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+    if (shift == 0) return q | regs | (@as(u32, @backingInt(sz)) << 22) | switch (kind) {
+        .trunc => @as(u32, 0x0e21_2800),
+        .signed => 0x0e21_4800,
+        .signed_to_unsigned => 0x2e21_2800,
+    };
+    return q | regs | ((2 * bits - shift) << 16) | switch (kind) {
+        .trunc => @as(u32, 0x0f00_8400),
+        .signed => 0x0f00_9400,
+        .signed_to_unsigned => 0x2f00_8400,
+    };
+}
+
+/// `uabd`: absolute differences of unsigned lanes.
+pub fn absDiffVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
+    if (sz == .d2) return error.InvalidRegister;
+    return 0x6e20_7400 | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+pub fn absVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    return 0x4e20_b800 | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
 pub fn mulVec(sz: VecSize, rd: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     if (sz == .d2) return error.InvalidRegister; // AArch64 NEON has no 64-bit vector MUL.
     return 0x4e20_9c00 | (@as(u32, @backingInt(sz)) << 22) | (@as(u32, try fpEnc(rm)) << 16) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
@@ -1971,6 +2021,24 @@ test "aarch64 NEON vector encoding goldens verified against clang/objdump" {
     try std.testing.expectEqual(@as(u32, 0x4ea2c020), try mulLongVec(.s4, true, true, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x6e22c020), try mulLongVec(.b16, false, true, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x2ea2c020), try mulLongVec(.s4, false, false, v0, v1, v2));
+    // P6.Y2; words from clang.
+    try std.testing.expectEqual(@as(u32, 0x0f08a420), try extendVec(.b16, true, false, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x6f10a420), try extendVec(.h8, false, true, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x0e628020), try mulAddLongVec(.h8, true, false, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6e228020), try mulAddLongVec(.b16, false, true, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4e629420), try mulAddVec(.h8, false, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ea29420), try mulAddVec(.s4, true, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x0f189420), try narrowVec(.h8, .signed, 8, false, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x4f189420), try narrowVec(.h8, .signed, 8, true, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x2f0d8420), try narrowVec(.b16, .signed_to_unsigned, 3, false, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x0f098420), try narrowVec(.b16, .trunc, 7, false, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x4f218420), try narrowVec(.s4, .trunc, 31, true, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x0e614820), try narrowVec(.h8, .signed, 0, false, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x6e212820), try narrowVec(.b16, .signed_to_unsigned, 0, true, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x6e227420), try absDiffVec(.b16, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x6ea27420), try absDiffVec(.s4, v0, v1, v2));
+    try std.testing.expectEqual(@as(u32, 0x4e60b820), try absVec(.h8, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x4ee0b820), try absVec(.d2, v0, v1));
     try std.testing.expectEqual(@as(u32, 0x4ea2bc20), try addpVec(.s4, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4ee2bc20), try addpVec(.d2, v0, v1, v2));
     try std.testing.expectEqual(@as(u32, 0x4e829420), try dotVec(true, v0, v1, v2));

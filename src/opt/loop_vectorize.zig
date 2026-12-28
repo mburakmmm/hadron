@@ -1766,8 +1766,9 @@ pub fn constSplat(ctx: *Ctx, vpre: *va.Builder, vec_ty: ids.TypeId, elem_ty: ids
 }
 
 /// Adds the narrow elements `src` (their products when there are two) to the accumulator `acc0` of
-/// the widening reduction `r`, with the operations `target/pair_fold.zig` recognizes.
-fn emitWideSum(ctx: *Ctx, vpre: *va.Builder, vb: *va.Builder, r: Reduction, src: []const ids.ValueId, acc0: ids.ValueId) Error!ids.ValueId {
+/// the widening reduction `r`, with the operations `target/pair_fold.zig` recognizes. Without an
+/// accumulator the result is the vector of sums.
+pub fn emitWideSum(ctx: *Ctx, vpre: *va.Builder, vb: *va.Builder, r: Reduction, src: []const ids.ValueId, acc0: ?ids.ValueId) Error!ids.ValueId {
     const pool = &ctx.mod.types;
     const w = r.wide.?;
     const S = struct {
@@ -1830,7 +1831,7 @@ fn emitWideSum(ctx: *Ctx, vpre: *va.Builder, vb: *va.Builder, r: Reduction, src:
         }
     }
     const sum = if (n == 2) try s.add(parts[0], parts[1]) else parts[0];
-    return s.add(acc0, sum);
+    return s.add(acc0 orelse return sum, sum);
 }
 
 /// Body-local `const.T` values are not visible in the vector preheader; use their literal instead.
@@ -2503,8 +2504,25 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     const sat_op: opcodes.Opcode = if (plan.iv.signed) .sub_saturating_s else .sub_saturating_u;
     const lt_op: opcodes.Opcode = if (plan.iv.signed) .icmp_slt else .icmp_ult;
     const lim = try tripLimit(func, &vpre, plan, sat_op, bound, pre_args[plan.iv.param_idx], @as(i64, vf) * ic, true);
-    const c_run = try vh.binop(lt_op, .{ .value = vi }, .{ .value = lim }, types.TypePool.bool_id);
-    try vh.branch(c_run, vb_id, &.{}, vx_id, &.{});
+    // P6.Y2: a trip count of exactly one vector trip needs no loop: the body goes on to `vx`, which
+    // then receives the state as parameters of its own.
+    const once = plan.reserve == 0 and once: {
+        const lo = va.constIntOperand(func, pre_args[plan.iv.param_idx]) orelse break :once false;
+        const hi = va.constIntOperand(func, plan.iv.bound) orelse break :once false;
+        break :once lo >= 0 and hi <= std.math.maxInt(i32) and hi - lo == @as(i64, vf) * ic;
+    };
+    var xi = vi;
+    var xaccs = vaccs;
+    if (once) {
+        try vh.jump(vb_id, &.{});
+        xaccs = .empty;
+        xi = try func.addBlockParam(allocator, vx_id, iv_ty, &mod.types, limits);
+        for (vaccs.items) |v| try xaccs.append(allocator, try func.addBlockParam(allocator, vx_id, va.valueType(func, v), &mod.types, limits));
+    } else {
+        const c_run = try vh.binop(lt_op, .{ .value = vi }, .{ .value = lim }, types.TypePool.bool_id);
+        try vh.branch(c_run, vb_id, &.{}, vx_id, &.{});
+    }
+    defer if (once) xaccs.deinit(allocator);
 
     // Precompute hoisted step vectors in `vpre` (dominates both main loop and vector epilogue).
     var iv_vec_map: std.AutoHashMapUnmanaged(IvVecKey, IvVecInfo) = .empty;
@@ -2534,13 +2552,13 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     defer vb_args.deinit(allocator);
     try vb_args.append(allocator, .{ .value = vni });
     for (acc_next.items) |a| try vb_args.append(allocator, a);
-    try vb.jump(vh_id, vb_args.items);
+    try vb.jump(if (once) vx_id else vh_id, vb_args.items);
 
     var folded_vaccs: std.ArrayList(ids.ValueId) = .empty;
     defer folded_vaccs.deinit(allocator);
     for (plan.reductions.items, 0..) |r, ri| {
-        var vacc = vaccs.items[ri * ic];
-        for (1..ic) |u| vacc = try emitCombine(&vx, if (r.acc) |a| a.op else r.op, .{ .value = vacc }, .{ .value = vaccs.items[ri * ic + u] }, va.valueType(func, vacc), plan.accLanes(r));
+        var vacc = xaccs.items[ri * ic];
+        for (1..ic) |u| vacc = try emitCombine(&vx, if (r.acc) |a| a.op else r.op, .{ .value = vacc }, .{ .value = xaccs.items[ri * ic + u] }, va.valueType(func, vacc), plan.accLanes(r));
         try folded_vaccs.append(allocator, vacc);
     }
 
@@ -2558,14 +2576,14 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     const tail = ctx.opts.overlap_tail and hasOverlapTail(func, plan, pre_args);
     const tail_lim: ids.ValueId = if (!tail) .invalid else try tripLimit(func, &vpre, plan, sat_op, bound, pre_args[plan.iv.param_idx], vf, false);
     var tail_from: va.Builder = vx;
-    var tail_vi = vi;
+    var tail_vi = xi;
     if (!need_vec_epilogue) {
-        if (!tail) try emitHorizontalExit(allocator, func, plan, &vx, vi, folded_vaccs.items, pre_args);
+        if (!tail) try emitHorizontalExit(allocator, func, plan, &vx, xi, folded_vaccs.items, pre_args);
     } else {
         // Run an `ic=1` vector epilogue loop on the folded accumulators.
         var eh_args: std.ArrayList(Operand) = .empty;
         defer eh_args.deinit(allocator);
-        try eh_args.append(allocator, .{ .value = vi });
+        try eh_args.append(allocator, .{ .value = xi });
         for (folded_vaccs.items) |vacc| try eh_args.append(allocator, .{ .value = vacc });
 
         const eh_id = try func.createBlock(allocator, limits);

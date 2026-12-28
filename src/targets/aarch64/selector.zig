@@ -230,6 +230,19 @@ pub const AArch64Op = enum(u16) {
     vmulpair,
     /// [def dst, use a, use b, use acc, imm signed]: `sdot`/`udot`.
     vdot,
+    /// [def dst, use a, imm VecSize of a | signed << 8 | high << 9]: `sshll`/`ushll` by 0.
+    vwiden,
+    /// [def dst, use a, use b, imm as `vwiden`]: `smull`/`umull`.
+    vmull,
+    /// [def dst, use a, use b, use acc, imm VecSize | signed << 8 | high << 9 | long << 10 | sub << 11]:
+    /// `smlal`/`umlal` (`long`), `mla` or `mls`.
+    vmla,
+    /// [early_clobber_def dst, use a, use b, imm VecSize of dst | `VecNarrow` << 8 | shift << 16].
+    vnarrow,
+    /// [def dst, use a, use b, imm VecSize]: `uabd`.
+    vabd,
+    /// [def dst, use a, imm VecSize]
+    vabs,
     vmul,
     vneg,
     vand,
@@ -1584,7 +1597,27 @@ pub fn selectFunction(
                         _ = try mfunc.appendInst(cur_mblk, targetInst(.vmulpair, false), &.{ d, vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), t, flags });
                     },
                     .dot8 => _ = try mfunc.appendInst(cur_mblk, targetInst(.vdot, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), vregUse(val_to_vreg[m.acc.toIndex().?], .vec128), immOp(@intFromBool(m.signed)) }),
-                    .fp_wide, .fp_narrow, .mulhi, .masked_shift, .carry => unreachable,
+                    .widen, .mull, .mla => {
+                        const how = immOp(flags.kind.imm_u64 | (@as(u64, @intFromBool(m.high)) << 9) | (@as(u64, @intFromBool(m.kind == .mull)) << 10) | (@as(u64, @intFromBool(m.sub)) << 11));
+                        if (m.acc.isValid()) {
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.vmla, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), vregUse(val_to_vreg[m.acc.toIndex().?], .vec128), how });
+                        } else if (m.kind == .mull) {
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.vmull, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), how });
+                        } else _ = try mfunc.appendInst(cur_mblk, targetInst(.vwiden, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), how });
+                    },
+                    .narrow => {
+                        const kind: encoder.VecNarrow = switch (m.sat) {
+                            .none => .trunc,
+                            .signed => .signed,
+                            .unsigned => .signed_to_unsigned,
+                        };
+                        var d = vregDef(dst, .vec128);
+                        d.role = .early_clobber_def;
+                        _ = try mfunc.appendInst(cur_mblk, targetInst(.vnarrow, false), &.{ d, vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), immOp(@as(u64, @backingInt(sz)) | (@as(u64, @backingInt(kind)) << 8) | (@as(u64, m.shift) << 16)) });
+                    },
+                    .absdiff => _ = try mfunc.appendInst(cur_mblk, targetInst(.vabd, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), vregUse(val_to_vreg[m.b.toIndex().?], .vec128), immOp(@backingInt(sz)) }),
+                    .abs => _ = try mfunc.appendInst(cur_mblk, targetInst(.vabs, false), &.{ vregDef(dst, .vec128), vregUse(va, .vec128), immOp(if (m.bits == 64) @backingInt(encoder.VecSize.d2) else @backingInt(sz)) }),
+                    .fp_wide, .fp_narrow, .mulhi, .masked_shift, .carry, .sad => unreachable,
                 }
                 continue;
             };

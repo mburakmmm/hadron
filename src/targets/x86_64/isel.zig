@@ -434,7 +434,7 @@ fn halfLiteralBits(pool: *const types.TypePool, lit: module_mod.Literal, ty: ids
     };
 }
 
-pub const YBinKind = enum(u8) { addps, subps, mulps, divps, addpd, subpd, mulpd, divpd, paddd, psubd, pmulld, paddq, psubq, pand, pandn, por, pxor, paddb, psubb, paddw, psubw, pmullw, pmaddwd, pcmpeqb, pcmpeqw, pcmpeqd, pcmpeqq, pcmpgtb, pcmpgtw, pcmpgtd, pcmpgtq, pminsb, pminsw, pminsd, pminub, pminuw, pminud, pmaxsb, pmaxsw, pmaxsd, pmaxub, pmaxuw, pmaxud, pmuludq };
+pub const YBinKind = enum(u8) { addps, subps, mulps, divps, addpd, subpd, mulpd, divpd, paddd, psubd, pmulld, paddq, psubq, pand, pandn, por, pxor, paddb, psubb, paddw, psubw, pmullw, pmaddwd, pcmpeqb, pcmpeqw, pcmpeqd, pcmpeqq, pcmpgtb, pcmpgtw, pcmpgtd, pcmpgtq, pminsb, pminsw, pminsd, pminub, pminuw, pminud, pmaxsb, pmaxsw, pmaxsd, pmaxub, pmaxuw, pmaxud, pmuludq, psubusb, psubusw, packssdw, packsswb, packuswb, psadbw };
 
 /// Values held in two vregs: `i128` as a GPR pair, 256-bit vectors as two xmm halves.
 pub const WideKind = enum { none, int128, vec256 };
@@ -1582,7 +1582,7 @@ pub fn selectFunctionWith(
                     },
                     .fp_wide => _ = try mf.appendInst(blk, targetInst(.vfwide), &.{ def(dst, .vec128), use(val_to_vreg[m.a.toIndex().?], .vec128), imm(@intFromBool(m.high)) }),
                     .fp_narrow => _ = try mf.appendInst(blk, targetInst(.vfnarrow), &.{ ecDef(dst, .vec128), use(val_to_vreg[m.a.toIndex().?], .vec128), use(val_to_vreg[m.b.toIndex().?], .vec128), ecDef(try mf.newVReg(.vec128), .vec128) }),
-                    else => try selectMaddwd(&ctx, blk, m, results[0], &ones),
+                    else => try selectPair(&ctx, blk, m, results[0], &ones),
                 }
                 continue;
             };
@@ -3535,15 +3535,30 @@ fn isYmmValue(ctx: *const Ctx, v: ids.ValueId) bool {
 /// Vectors of words with value 1 of the current block, per register width.
 const WordOnes = struct { x: mir.VReg = .invalid, y: mir.VReg = .invalid };
 
-/// `pmaddwd` for a widening pairwise sum (`pair_fold.zig`); each half of a split 256-bit value is
+/// `pmaddwd` for a widening pairwise sum, `psadbw` and the `pack` instructions (`pair_fold.zig`); each half of a split 256-bit value is
 /// independent.
-fn selectMaddwd(ctx: *Ctx, blk: mir.MBlockId, m: pair_fold.Match, result: ids.ValueId, ones: *WordOnes) SelectError!void {
+fn selectPair(ctx: *Ctx, blk: mir.MBlockId, m: pair_fold.Match, result: ids.ValueId, ones: *WordOnes) SelectError!void {
     const mf = ctx.mf;
     const ri = result.toIndex().?;
     const ai = m.a.toIndex().?;
     const y = isYmmValue(ctx, result);
     const rc: mir.RegClass = if (y) .vec256 else .vec128;
-    if (!m.b.isValid()) {
+    const Op = struct { wide: YBinKind, opc: u8, comm: bool };
+    const op: Op = switch (m.kind) {
+        .sad => .{ .wide = .psadbw, .opc = 0xf6, .comm = true },
+        .narrow => if (m.bits == 16)
+            .{ .wide = .packssdw, .opc = 0x6b, .comm = false }
+        else if (m.sat == .signed)
+            .{ .wide = .packsswb, .opc = 0x63, .comm = false }
+        else
+            .{ .wide = .packuswb, .opc = 0x67, .comm = false },
+        else => .{ .wide = .pmaddwd, .opc = 0xf5, .comm = true },
+    };
+    var zero: mir.VReg = .invalid;
+    if (m.kind == .sad and !m.b.isValid()) {
+        zero = try mf.newVReg(rc);
+        _ = try mf.appendInst(blk, targetInst(.vzero), &.{ def(zero, rc), imm(0) });
+    } else if (!m.b.isValid()) {
         const slot = if (y) &ones.y else &ones.x;
         if (!slot.isValid()) {
             slot.* = try mf.newVReg(rc);
@@ -3553,11 +3568,12 @@ fn selectMaddwd(ctx: *Ctx, blk: mir.MBlockId, m: pair_fold.Match, result: ids.Va
     for ([_][]const mir.VReg{ ctx.val_to_vreg, ctx.val_hi }) |regs| {
         const dst = regs[ri];
         if (!dst.isValid()) break;
-        const b = if (m.b.isValid()) regs[m.b.toIndex().?] else if (y) ones.y else ones.x;
+        const b = if (m.b.isValid()) regs[m.b.toIndex().?] else if (zero.isValid()) zero else if (y) ones.y else ones.x;
         if (y) {
-            _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(regs[ai], .vec256), use(b, .vec256), imm(@backingInt(YBinKind.pmaddwd)) });
+            _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(regs[ai], .vec256), use(b, .vec256), imm(@backingInt(op.wide)) });
         } else {
-            _ = try mf.appendInst(blk, targetInst(.vbin), &.{ def(dst, .vec128), use(regs[ai], .vec128), use(b, .vec128), imm(1), imm(0), imm(0xf5), imm(1) });
+            const d = if (op.comm) def(dst, .vec128) else ecDef(dst, .vec128);
+            _ = try mf.appendInst(blk, targetInst(.vbin), &.{ d, use(regs[ai], .vec128), use(b, .vec128), imm(1), imm(0), imm(op.opc), imm(@intFromBool(op.comm)) });
         }
     }
 }
@@ -3768,7 +3784,7 @@ fn selectYmm(
                 _ = try mf.appendInst(blk, .{ .op = .copy }, &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256) });
                 return true;
             },
-            .fadd, .fsub, .fmul, .fdiv, .add, .sub, .mul, .bit_and, .bit_or, .bit_xor => {
+            .fadd, .fsub, .fmul, .fdiv, .add, .sub, .mul, .bit_and, .bit_or, .bit_xor, .sub_saturating_u => {
                 if (!res_y or !all_values) break :native;
                 const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
                 if (hop == .mul and features.avx2) if (vecMulConst(ctx.func, vi, ops)) |mc| if (vi.eb >= 4) {
@@ -3814,6 +3830,7 @@ fn selectYmm(
                     .bit_and => .pand,
                     .bit_or => .por,
                     .bit_xor => .pxor,
+                    .sub_saturating_u => if (vi.eb == 1) .psubusb else if (vi.eb == 2) .psubusw else break :native,
                     else => break :native,
                 };
                 _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), use(yv(ctx, ops[1]), .vec256), imm(@backingInt(k)) });

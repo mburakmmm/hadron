@@ -1,0 +1,3070 @@
+; P6.Y2: sample-processing integer loops (generated file).
+hir 0.1
+module @int_dsp
+
+func @dsp_0(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = icmp.sle %v1, 0
+    %v4 = const.i64 0
+    %v5 = select %v3, %v4, %v1
+    %v6 = icmp.sge %v5, 4294967295
+    %v7 = const.i64 4294967295
+    %v8 = select %v6, %v7, %v5
+    %rn = add %r, %v8
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_1(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i64 %v3
+    %v5 = mul %v2, %v4
+    %v6 = mul %v4, %v4
+    %v7 = add %v5, %v6
+    %v8 = ashr %v7, 15
+    %v9 = icmp.sle %v8, -129
+    %v10 = const.i64 -128
+    %v11 = select %v9, %v10, %v8
+    %v12 = icmp.sgt %v11, 127
+    %v13 = const.i64 127
+    %v14 = select %v12, %v13, %v11
+    %rn = add %r, %v14
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_2(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 24
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v1, -1
+    %v4 = mul %v2, 255
+    %v5 = sub %v3, %v4
+    %v6 = ashr %v5, 15
+    %v7 = icmp.sge %v6, 4294967295
+    %v8 = const.i64 4294967295
+    %v9 = icmp.slt %v6, 4294967295
+    %v10 = select %v9, %v6, %v8
+    %v11 = icmp.slt %v10, 0
+    %v12 = const.i64 0
+    %v13 = select %v11, %v12, %v10
+    %v14 = trunc.i32 %v13
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v14 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_3(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i16 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i16 %v3
+    %v5 = sub %v2, %v4
+    %v6 = neg %v5
+    %v7 = icmp.sle %v5, 0
+    %v8 = select %v7, %v6, %v5
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v8 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_4(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i32 %v3
+    %v5 = mul %v4, %v2
+    %v6 = sub %v2, %v5
+    %v7 = lshr %v6, 7
+    %v8 = icmp.sge %v7, 65535
+    %v9 = const.i32 65535
+    %v10 = select %v8, %v9, %v7
+    %v11 = icmp.sle %v10, 0
+    %v12 = const.i32 0
+    %v13 = icmp.sgt %v10, 0
+    %v14 = select %v13, %v10, %v12
+    %v15 = trunc.i16 %v14
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v15 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_5(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i16 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i16 %v3
+    %v5 = mul %v4, %v2
+    %v6 = sub %v2, %v5
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v6 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_6(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = icmp.sgt %v1, %v2
+    %v4 = sub %v1, %v2
+    %v5 = sub %v2, %v1
+    %v6 = select %v3, %v4, %v5
+    %v7 = ashr %v6, 4
+    %v8 = icmp.sge %v7, 128
+    %v9 = const.i32 128
+    %v10 = select %v8, %v9, %v7
+    %v11 = icmp.slt %v10, -127
+    %v12 = const.i32 -127
+    %v13 = select %v11, %v12, %v10
+    %v14 = trunc.i8 %v13
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v14 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_7(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 24
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = zext.i64 %v3
+    %v5 = icmp.sle %v2, 0
+    %v6 = neg %v2
+    %v7 = select %v5, %v6, %v2
+    %v8 = icmp.sge %v7, 255
+    %v9 = const.i64 255
+    %v10 = select %v8, %v9, %v7
+    %v11 = icmp.sle %v10, 3
+    %v12 = const.i64 3
+    %v13 = icmp.sgt %v10, 3
+    %v14 = select %v13, %v10, %v12
+    %v15 = trunc.i8 %v14
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v15 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_8(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i32 %v3
+    %v5 = icmp.sle %v2, 0
+    %v6 = const.i32 0
+    %v7 = icmp.sgt %v2, 0
+    %v8 = select %v7, %v2, %v6
+    %v9 = icmp.sge %v8, 255
+    %v10 = const.i32 255
+    %v11 = icmp.slt %v8, 255
+    %v12 = select %v11, %v8, %v10
+    %rn = add %r, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}
+func @dsp_9(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v2, %v1
+    %v4 = sub %v1, %v3
+    %v5 = ashr %v4, 2
+    %v6 = icmp.sle %v5, 0
+    %v7 = const.i64 0
+    %v8 = select %v6, %v7, %v5
+    %v9 = icmp.sge %v8, 4294967295
+    %v10 = const.i64 4294967295
+    %v11 = icmp.slt %v8, 4294967295
+    %v12 = select %v11, %v8, %v10
+    %rn = add %r, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_10(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i8 %b, %pb1i
+    %v2 = load.i8 %pb1 [align(1)]
+    %v3 = sext.i64 %v2
+    %v4 = mul %v3, %v1
+    %v5 = sub %v1, %v4
+    %v6 = icmp.sge %v5, 127
+    %v7 = const.i64 127
+    %v8 = icmp.slt %v5, 127
+    %v9 = select %v8, %v5, %v7
+    %v10 = icmp.sle %v9, -128
+    %v11 = const.i64 -128
+    %v12 = select %v10, %v11, %v9
+    %rn = add %r, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_11(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 24
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = sub %v1, %v2
+    %v4 = neg %v3
+    %v5 = icmp.sgt %v3, 0
+    %v6 = select %v5, %v3, %v4
+    %v7 = icmp.sle %v6, 0
+    %v8 = const.i64 0
+    %v9 = select %v7, %v8, %v6
+    %v10 = icmp.sge %v9, 255
+    %v11 = const.i64 255
+    %v12 = select %v10, %v11, %v9
+    %v13 = trunc.i8 %v12
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v13 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_12(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v1, 65535
+    %v4 = lshr %v3, 2
+    %v5 = trunc.i32 %v4
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v5 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_13(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i64 %v3
+    %v5 = mul %v4, %v2
+    %v6 = sub %v2, %v5
+    %v7 = icmp.sgt %v6, 32768
+    %v8 = const.i64 32768
+    %v9 = select %v7, %v8, %v6
+    %v10 = icmp.sle %v9, -32768
+    %v11 = const.i64 -32768
+    %v12 = select %v10, %v11, %v9
+    %rn = add %r, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_14(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i32 %v3
+    %v5 = mul %v4, %v2
+    %v6 = add %v2, %v5
+    %v7 = ashr %v6, 7
+    %v8 = icmp.sge %v7, 32767
+    %v9 = const.i32 32767
+    %v10 = select %v8, %v9, %v7
+    %v11 = icmp.slt %v10, -32768
+    %v12 = const.i32 -32768
+    %v13 = select %v11, %v12, %v10
+    %v14 = trunc.i16 %v13
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v14 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_15(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v2, %v1
+    %v4 = add %v1, %v3
+    %v5 = trunc.i16 %v4
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v5 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_16(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i64 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i64 %v3
+    %rn = add %r, %v2
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_17(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %rn = add %r, %v1
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}
+func @dsp_18(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i16 %b, %pb1i
+    %v2 = load.i16 %pb1 [align(2)]
+    %v3 = icmp.slt %v1, 0
+    %v4 = neg %v1
+    %v5 = select %v3, %v4, %v1
+    %v6 = ashr %v5, 7
+    %v7 = trunc.i8 %v6
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v7 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_19(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i32 %v3
+    %v5 = mul %v2, 181
+    %v6 = mul %v4, 181
+    %v7 = sub %v5, %v6
+    %v8 = mul %v2, -3
+    %v9 = sub %v7, %v8
+    %v10 = icmp.slt %v9, 0
+    %v11 = const.i32 0
+    %v12 = icmp.sge %v9, 0
+    %v13 = select %v12, %v9, %v11
+    %v14 = icmp.sge %v13, 65540
+    %v15 = const.i32 65540
+    %v16 = select %v14, %v15, %v13
+    %v17 = trunc.i16 %v16
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v17 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_20(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i16 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = mul %v2, %v3
+    %v5 = mul %v3, %v3
+    %v6 = add %v4, %v5
+    %v7 = zext.i32 %v6
+    %rn = add %r, %v7
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}
+func @dsp_21(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i32 %v3
+    %v5 = sub %v2, %v4
+    %v6 = neg %v5
+    %v7 = icmp.sle %v5, 0
+    %v8 = select %v7, %v6, %v5
+    %v9 = icmp.sgt %v8, 65540
+    %v10 = const.i32 65540
+    %v11 = icmp.sle %v8, 65540
+    %v12 = select %v11, %v8, %v10
+    %v13 = icmp.slt %v12, 0
+    %v14 = const.i32 0
+    %v15 = select %v13, %v14, %v12
+    %v16 = sext.i64 %v15
+    %rn = add %r, %v16
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_22(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, 32
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v1, %v2
+    %v4 = mul %v2, 16384
+    %v5 = sub %v3, %v4
+    %v6 = mul %v1, 1
+    %v7 = sub %v5, %v6
+    %v8 = lshr %v7, 15
+    %rn = add %r, %v8
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_23(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v1, %v2
+    %v4 = mul %v2, -43
+    %v5 = add %v3, %v4
+    %v6 = mul %v1, -3
+    %v7 = add %v5, %v6
+    %v8 = lshr %v7, 2
+    %v9 = icmp.sle %v8, -32768
+    %v10 = const.i64 -32768
+    %v11 = select %v9, %v10, %v8
+    %v12 = icmp.sgt %v11, 32768
+    %v13 = const.i64 32768
+    %v14 = select %v12, %v13, %v11
+    %v15 = trunc.i16 %v14
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v15 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_24(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i32 %v3
+    %v5 = icmp.sle %v2, 0
+    %v6 = neg %v2
+    %v7 = select %v5, %v6, %v2
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v7 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_25(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i32 %v3
+    %v5 = zext.i64 %v2
+    %rn = add %r, %v5
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_26(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i64 %v3
+    %v5 = icmp.slt %v2, -2147483648
+    %v6 = const.i64 -2147483648
+    %v7 = select %v5, %v6, %v2
+    %v8 = icmp.sgt %v7, 2147483646
+    %v9 = const.i64 2147483647
+    %v10 = select %v8, %v9, %v7
+    %rn = add %r, %v10
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_27(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i64 %v3
+    %v5 = icmp.sle %v2, 0
+    %v6 = neg %v2
+    %v7 = select %v5, %v6, %v2
+    %v8 = icmp.sle %v7, -128
+    %v9 = const.i64 -128
+    %v10 = select %v8, %v9, %v7
+    %v11 = icmp.sge %v10, 127
+    %v12 = const.i64 127
+    %v13 = icmp.slt %v10, 127
+    %v14 = select %v13, %v10, %v12
+    %v15 = trunc.i8 %v14
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v15 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_28(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i32 %v3
+    %v5 = sub %v2, %v4
+    %v6 = neg %v5
+    %v7 = icmp.sge %v5, -2
+    %v8 = select %v7, %v6, %v5
+    %v9 = ashr %v8, 15
+    %v10 = sext.i64 %v9
+    %rn = add %r, %v10
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_29(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i16 %b, %pb1i
+    %v2 = load.i16 %pb1 [align(2)]
+    %v3 = sext.i32 %v2
+    %v4 = mul %v1, 16384
+    %v5 = mul %v3, -1
+    %v6 = add %v4, %v5
+    %v7 = lshr %v6, 1
+    %v8 = icmp.sgt %v7, 255
+    %v9 = const.i32 255
+    %v10 = select %v8, %v9, %v7
+    %v11 = icmp.slt %v10, 0
+    %v12 = const.i32 0
+    %v13 = select %v11, %v12, %v10
+    %v14 = zext.i64 %v13
+    %rn = add %r, %v14
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_30(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v2, %v1
+    %v4 = sub %v1, %v3
+    %v5 = ashr %v4, 15
+    %v6 = trunc.i16 %v5
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v6 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_31(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i64 %v3
+    %v5 = icmp.uge %v2, %v4
+    %v6 = sub %v2, %v4
+    %v7 = sub %v4, %v2
+    %v8 = select %v5, %v6, %v7
+    %v9 = icmp.slt %v8, -2147483648
+    %v10 = const.i64 -2147483648
+    %v11 = select %v9, %v10, %v8
+    %v12 = trunc.i32 %v11
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v12 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_32(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i64 %v3
+    %v5 = sub %v2, %v4
+    %v6 = sub %v4, %v2
+    %v7 = icmp.sge %v5, 1
+    %v8 = select %v7, %v5, %v6
+    %v9 = ashr %v8, 2
+    %v10 = trunc.i32 %v9
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v10 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_33(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i32 %v3
+    %v5 = mul %v2, 7
+    %v6 = mul %v4, -77
+    %v7 = add %v5, %v6
+    %v8 = mul %v2, 65535
+    %v9 = sub %v7, %v8
+    %v10 = ashr %v9, 4
+    %v11 = icmp.sgt %v10, 65535
+    %v12 = const.i32 65535
+    %v13 = icmp.sle %v10, 65535
+    %v14 = select %v13, %v10, %v12
+    %v15 = icmp.slt %v14, 0
+    %v16 = const.i32 0
+    %v17 = select %v15, %v16, %v14
+    %v18 = trunc.i16 %v17
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v18 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_34(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i32 %v3
+    %v5 = sub %v2, %v4
+    %v6 = sub %v4, %v2
+    %v7 = icmp.slt %v5, 0
+    %v8 = select %v7, %v6, %v5
+    %v9 = ashr %v8, 8
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v9 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_35(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v1, 1
+    %v4 = mul %v2, 32767
+    %v5 = sub %v3, %v4
+    %v6 = trunc.i16 %v5
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v6 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_36(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i16 %b, %pb1i
+    %v2 = load.i16 %pb1 [align(2)]
+    %v3 = sub %v1, %v2
+    %v4 = sub %v2, %v1
+    %v5 = icmp.sge %v3, -2
+    %v6 = select %v5, %v4, %v3
+    %v7 = icmp.sge %v6, 127
+    %v8 = const.i16 127
+    %v9 = select %v7, %v8, %v6
+    %v10 = icmp.sle %v9, -128
+    %v11 = const.i16 -128
+    %v12 = icmp.sgt %v9, -128
+    %v13 = select %v12, %v9, %v11
+    %v14 = trunc.i8 %v13
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v14 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_37(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i8 %b, %pb1i
+    %v2 = load.i8 %pb1 [align(1)]
+    %v3 = sext.i64 %v2
+    %v4 = mul %v1, %v3
+    %v5 = ashr %v4, 1
+    %v6 = trunc.i16 %v5
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v6 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_38(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i64 %v3
+    %v5 = icmp.ugt %v2, %v4
+    %v6 = sub %v2, %v4
+    %v7 = sub %v4, %v2
+    %v8 = select %v5, %v6, %v7
+    %v9 = trunc.i8 %v8
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v9 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_39(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = icmp.sge %v1, %v2
+    %v4 = sub %v1, %v2
+    %v5 = sub %v2, %v1
+    %v6 = select %v3, %v4, %v5
+    %v7 = ashr %v6, 16
+    %v8 = trunc.i8 %v7
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v8 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_40(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = sext.i64 %v3
+    %v5 = sub %v2, %v4
+    %v6 = neg %v5
+    %v7 = icmp.sle %v5, 0
+    %v8 = select %v7, %v6, %v5
+    %v9 = ashr %v8, 1
+    %v10 = trunc.i8 %v9
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v10 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_41(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v1, %v2
+    %v4 = mul %v2, -77
+    %v5 = add %v3, %v4
+    %v6 = trunc.i8 %v5
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v6 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_42(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i64 %v3
+    %v5 = mul %v2, -1
+    %v6 = trunc.i16 %v5
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v6 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_43(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, 24
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = icmp.sle %v1, -32768
+    %v4 = const.i32 -32768
+    %v5 = select %v3, %v4, %v1
+    %v6 = icmp.sge %v5, 32767
+    %v7 = const.i32 32767
+    %v8 = icmp.slt %v5, 32767
+    %v9 = select %v8, %v5, %v7
+    %rn = add %r, %v9
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}
+func @dsp_44(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, 32
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = sext.i64 %v3
+    %v5 = sub %v2, %v4
+    %v6 = sub %v4, %v2
+    %v7 = icmp.slt %v5, 0
+    %v8 = select %v7, %v6, %v5
+    %v9 = icmp.sgt %v8, 2147483645
+    %v10 = const.i64 2147483646
+    %v11 = select %v9, %v10, %v8
+    %v12 = icmp.sle %v11, -2147483647
+    %v13 = const.i64 -2147483647
+    %v14 = select %v12, %v13, %v11
+    %rn = add %r, %v14
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_45(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = sext.i64 %v3
+    %v5 = mul %v2, 143
+    %v6 = mul %v4, 65535
+    %v7 = add %v5, %v6
+    %v8 = trunc.i8 %v7
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v8 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_46(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = mul %v1, 181
+    %v4 = mul %v2, -1
+    %v5 = sub %v3, %v4
+    %v6 = trunc.i16 %v5
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v6 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_47(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = mul %v2, %v1
+    %v4 = sub %v1, %v3
+    %v5 = ashr %v4, 4
+    %v6 = icmp.sgt %v5, 65536
+    %v7 = const.i32 65536
+    %v8 = select %v6, %v7, %v5
+    %v9 = icmp.sle %v8, -1
+    %v10 = const.i32 -1
+    %v11 = icmp.sgt %v8, -1
+    %v12 = select %v11, %v8, %v10
+    %v13 = zext.i64 %v12
+    %rn = add %r, %v13
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_48(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i64 %v3
+    %v5 = mul %v4, %v2
+    %v6 = add %v2, %v5
+    %v7 = icmp.sgt %v6, 256
+    %v8 = const.i64 256
+    %v9 = icmp.sle %v6, 256
+    %v10 = select %v9, %v6, %v8
+    %v11 = icmp.slt %v10, 0
+    %v12 = const.i64 0
+    %v13 = select %v11, %v12, %v10
+    %rn = add %r, %v13
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_49(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i64 %v3
+    %v5 = mul %v2, 77
+    %v6 = mul %v4, -43
+    %v7 = add %v5, %v6
+    %v8 = ashr %v7, 1
+    %v9 = icmp.sle %v8, 0
+    %v10 = const.i64 0
+    %v11 = select %v9, %v10, %v8
+    %v12 = icmp.sgt %v11, 4294967295
+    %v13 = const.i64 4294967295
+    %v14 = select %v12, %v13, %v11
+    %v15 = trunc.i32 %v14
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v15 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_50(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = sub %v1, %v2
+    %v4 = neg %v3
+    %v5 = icmp.sgt %v3, 0
+    %v6 = select %v5, %v3, %v4
+    %v7 = icmp.sle %v6, 0
+    %v8 = const.i32 0
+    %v9 = select %v7, %v8, %v6
+    %v10 = icmp.sgt %v9, 260
+    %v11 = const.i32 260
+    %v12 = select %v10, %v11, %v9
+    %v13 = trunc.i8 %v12
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v13 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_51(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i16 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i16 %v3
+    %v5 = icmp.sle %v2, 0
+    %v6 = neg %v2
+    %v7 = select %v5, %v6, %v2
+    %v8 = ashr %v7, 1
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v8 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_52(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i16 %b, %pb1i
+    %v2 = load.i16 %pb1 [align(2)]
+    %v3 = mul %v1, 143
+    %v4 = mul %v2, %v2
+    %v5 = add %v3, %v4
+    %v6 = lshr %v5, 8
+    %v7 = icmp.sgt %v6, 126
+    %v8 = const.i16 127
+    %v9 = select %v7, %v8, %v6
+    %v10 = icmp.sle %v9, -128
+    %v11 = const.i16 -128
+    %v12 = select %v10, %v11, %v9
+    %v13 = trunc.i8 %v12
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v13 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_53(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = sub %v1, %v2
+    %v4 = sub %v2, %v1
+    %v5 = icmp.sle %v3, 0
+    %v6 = select %v5, %v4, %v3
+    %rn = add %r, %v6
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_54(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i16 %b, %pb1i
+    %v2 = load.i16 %pb1 [align(2)]
+    %v3 = zext.i32 %v2
+    %v4 = icmp.slt %v1, 0
+    %v5 = neg %v1
+    %v6 = select %v4, %v5, %v1
+    %v7 = ashr %v6, 15
+    %v8 = icmp.sge %v7, 255
+    %v9 = const.i32 255
+    %v10 = icmp.slt %v7, 255
+    %v11 = select %v10, %v7, %v9
+    %v12 = icmp.sle %v11, 0
+    %v13 = const.i32 0
+    %v14 = icmp.sgt %v11, 0
+    %v15 = select %v14, %v11, %v13
+    %v16 = trunc.i8 %v15
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v16 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_55(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %rn = add %r, %v1
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}
+func @dsp_56(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = sext.i64 %v3
+    %rn = add %r, %v2
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_57(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 32
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i64 %v3
+    %v5 = mul %v4, %v2
+    %v6 = add %v2, %v5
+    %v7 = trunc.i16 %v6
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v7 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_58(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i64 %v3
+    %v5 = icmp.slt %v2, 0
+    %v6 = neg %v2
+    %v7 = select %v5, %v6, %v2
+    %v8 = ashr %v7, 2
+    %v9 = trunc.i32 %v8
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v9 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_59(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i32 %v3
+    %v5 = mul %v2, 256
+    %v6 = mul %v4, -32768
+    %v7 = sub %v5, %v6
+    %v8 = mul %v2, 32768
+    %v9 = add %v7, %v8
+    %v10 = icmp.sgt %v9, 255
+    %v11 = const.i32 255
+    %v12 = icmp.sle %v9, 255
+    %v13 = select %v12, %v9, %v11
+    %v14 = icmp.slt %v13, 0
+    %v15 = const.i32 0
+    %v16 = icmp.sge %v13, 0
+    %v17 = select %v16, %v13, %v15
+    %v18 = trunc.i8 %v17
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v18 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_60(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i16 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i16 %v3
+    %v5 = mul %v2, -3
+    %v6 = mul %v4, -77
+    %v7 = add %v5, %v6
+    %v8 = mul %v2, 32767
+    %v9 = add %v7, %v8
+    %v10 = ashr %v9, 15
+    %v11 = zext.i64 %v10
+    %rn = add %r, %v11
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_61(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i64 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i64 %v3
+    %v5 = icmp.slt %v2, -32768
+    %v6 = const.i64 -32768
+    %v7 = select %v5, %v6, %v2
+    %v8 = icmp.sgt %v7, 32767
+    %v9 = const.i64 32767
+    %v10 = select %v8, %v9, %v7
+    %rn = add %r, %v10
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_62(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i16 %b, %pb1i
+    %v2 = load.i16 %pb1 [align(2)]
+    %v3 = mul %v1, -3
+    %v4 = mul %v2, 1
+    %v5 = sub %v3, %v4
+    %v6 = ashr %v5, 15
+    %v7 = trunc.i8 %v6
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v7 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_63(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i64 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i64 %v3
+    %v5 = mul %v2, 181
+    %v6 = mul %v4, 143
+    %v7 = sub %v5, %v6
+    %v8 = mul %v2, 16384
+    %v9 = sub %v7, %v8
+    %v10 = trunc.i32 %v9
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v10 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_64(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i32 %v3
+    %v5 = mul %v2, %v4
+    %v6 = icmp.slt %v5, -128
+    %v7 = const.i32 -128
+    %v8 = icmp.sge %v5, -128
+    %v9 = select %v8, %v5, %v7
+    %v10 = icmp.sgt %v9, 127
+    %v11 = const.i32 127
+    %v12 = select %v10, %v11, %v9
+    %v13 = trunc.i8 %v12
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v13 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_65(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i32 %v3
+    %v5 = mul %v2, %v4
+    %v6 = ashr %v5, 16
+    %v7 = trunc.i8 %v6
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v7 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_66(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = mul %v2, 7
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v4 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_67(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = sub %v1, %v2
+    %v4 = neg %v3
+    %v5 = icmp.sgt %v3, 2
+    %v6 = select %v5, %v3, %v4
+    %v7 = lshr %v6, 1
+    %v8 = zext.i64 %v7
+    %rn = add %r, %v8
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_68(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i16 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i16 %v3
+    %v5 = icmp.sge %v2, %v4
+    %v6 = sub %v2, %v4
+    %v7 = sub %v4, %v2
+    %v8 = select %v5, %v7, %v6
+    %v9 = icmp.slt %v8, 0
+    %v10 = const.i16 0
+    %v11 = select %v9, %v10, %v8
+    %v12 = icmp.sgt %v11, 255
+    %v13 = const.i16 255
+    %v14 = icmp.sle %v11, 255
+    %v15 = select %v14, %v11, %v13
+    %v16 = trunc.i8 %v15
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v16 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_69(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, 24
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = sext.i64 %v3
+    %v5 = mul %v2, 32767
+    %v6 = mul %v4, -32768
+    %v7 = add %v5, %v6
+    %v8 = ashr %v7, 2
+    %rn = add %r, %v8
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_70(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v1, %v2
+    %v4 = lshr %v3, 16
+    %v5 = icmp.sgt %v4, 4294967295
+    %v6 = const.i64 4294967295
+    %v7 = select %v5, %v6, %v4
+    %v8 = trunc.i32 %v7
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v8 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_71(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i32 %v3
+    %v5 = sub %v2, %v4
+    %v6 = neg %v5
+    %v7 = icmp.slt %v5, 0
+    %v8 = select %v7, %v6, %v5
+    %v9 = ashr %v8, 1
+    %v10 = trunc.i16 %v9
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v10 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_72(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i8 %b, %pb1i
+    %v2 = load.i8 %pb1 [align(1)]
+    %v3 = sext.i16 %v2
+    %v4 = mul %v3, %v1
+    %v5 = add %v1, %v4
+    %v6 = ashr %v5, 7
+    %v7 = sext.i64 %v6
+    %rn = add %r, %v7
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_73(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = sub %v1, %v2
+    %v4 = sub %v2, %v1
+    %v5 = icmp.sge %v3, 2
+    %v6 = select %v5, %v3, %v4
+    %v7 = ashr %v6, 15
+    %v8 = trunc.i8 %v7
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v8 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_74(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, 24
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = sub %v1, %v2
+    %v4 = sub %v2, %v1
+    %v5 = icmp.sge %v3, 0
+    %v6 = select %v5, %v3, %v4
+    %v7 = ashr %v6, 8
+    %rn = add %r, %v7
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_75(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = mul %v1, %v2
+    %v4 = mul %v2, %v2
+    %v5 = add %v3, %v4
+    %v6 = mul %v1, -32768
+    %v7 = add %v5, %v6
+    %v8 = ashr %v7, 1
+    %v9 = trunc.i32 %v8
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v9 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_76(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 32
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i16 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i16 %v3
+    %v5 = mul %v4, %v2
+    %v6 = add %v2, %v5
+    %v7 = trunc.i8 %v6
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v7 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_77(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 4
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i32 %v3
+    %v5 = sub %v2, %v4
+    %v6 = sub %v4, %v2
+    %v7 = icmp.sle %v5, 0
+    %v8 = select %v7, %v6, %v5
+    %v9 = ashr %v8, 1
+    %v10 = icmp.sge %v9, 127
+    %v11 = const.i32 127
+    %v12 = icmp.slt %v9, 127
+    %v13 = select %v12, %v9, %v11
+    %v14 = icmp.sle %v13, -129
+    %v15 = const.i32 -128
+    %v16 = icmp.sgt %v13, -129
+    %v17 = select %v16, %v13, %v15
+    %v18 = trunc.i8 %v17
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v18 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_78(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 8
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i32 %v3
+    %v5 = sub %v2, %v4
+    %v6 = sub %v4, %v2
+    %v7 = icmp.sle %v5, 0
+    %v8 = select %v7, %v6, %v5
+    %v9 = ashr %v8, 16
+    %v10 = icmp.sle %v9, -1
+    %v11 = const.i32 0
+    %v12 = icmp.sgt %v9, -1
+    %v13 = select %v12, %v9, %v11
+    %v14 = icmp.sge %v13, 255
+    %v15 = const.i32 255
+    %v16 = select %v14, %v15, %v13
+    %v17 = trunc.i8 %v16
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v17 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_79(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i32 %v3
+    %v5 = mul %v2, 32768
+    %v6 = mul %v4, %v4
+    %v7 = add %v5, %v6
+    %v8 = ashr %v7, 1
+    %v9 = icmp.sgt %v8, 127
+    %v10 = const.i32 127
+    %v11 = select %v9, %v10, %v8
+    %v12 = zext.i64 %v11
+    %rn = add %r, %v12
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_80(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i64 %v3
+    %v5 = mul %v2, 7
+    %v6 = mul %v4, -32768
+    %v7 = add %v5, %v6
+    %rn = add %r, %v7
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_81(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i32 %v3
+    %v5 = sub %v2, %v4
+    %v6 = neg %v5
+    %v7 = icmp.sge %v5, 0
+    %v8 = select %v7, %v5, %v6
+    %v9 = sext.i64 %v8
+    %rn = add %r, %v9
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_82(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 16
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i32 %v3
+    %v5 = mul %v2, 7
+    %v6 = mul %v4, 143
+    %v7 = add %v5, %v6
+    %v8 = mul %v2, 181
+    %v9 = add %v7, %v8
+    %v10 = ashr %v9, 15
+    %v11 = icmp.sle %v10, 0
+    %v12 = const.i32 0
+    %v13 = icmp.sgt %v10, 0
+    %v14 = select %v13, %v10, %v12
+    %v15 = icmp.sge %v14, 65536
+    %v16 = const.i32 65536
+    %v17 = select %v15, %v16, %v14
+    %v18 = trunc.i16 %v17
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v18 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_83(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = mul %v2, %v3
+    %v5 = ashr %v4, 7
+    %v6 = icmp.sle %v5, -128
+    %v7 = const.i32 -128
+    %v8 = select %v6, %v7, %v5
+    %v9 = trunc.i8 %v8
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v9 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_84(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 24
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = icmp.slt %v1, 0
+    %v4 = neg %v1
+    %v5 = select %v3, %v4, %v1
+    %v6 = trunc.i32 %v5
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v6 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_85(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i16 %b, %pb1i
+    %v2 = load.i16 %pb1 [align(2)]
+    %v3 = sext.i64 %v2
+    %v4 = mul %v3, %v1
+    %v5 = sub %v1, %v4
+    %v6 = ashr %v5, 8
+    %v7 = icmp.sgt %v6, 127
+    %v8 = const.i64 127
+    %v9 = icmp.sle %v6, 127
+    %v10 = select %v9, %v6, %v8
+    %v11 = icmp.sle %v10, -125
+    %v12 = const.i64 -125
+    %v13 = icmp.sgt %v10, -125
+    %v14 = select %v13, %v10, %v12
+    %rn = add %r, %v14
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_86(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i32 %v3
+    %rn = add %r, %v2
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}
+func @dsp_87(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i32 %v3
+    %v5 = icmp.slt %v2, 0
+    %v6 = neg %v2
+    %v7 = select %v5, %v6, %v2
+    %v8 = ashr %v7, 4
+    %v9 = zext.i64 %v8
+    %rn = add %r, %v9
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_88(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i16 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i16 %v3
+    %v5 = mul %v2, 143
+    %v6 = trunc.i8 %v5
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v6 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_89(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = icmp.ult %v1, %v2
+    %v4 = sub %v1, %v2
+    %v5 = sub %v2, %v1
+    %v6 = select %v3, %v5, %v4
+    %v7 = ashr %v6, 7
+    %v8 = icmp.sge %v7, 65535
+    %v9 = const.i32 65535
+    %v10 = select %v8, %v9, %v7
+    %v11 = icmp.slt %v10, 0
+    %v12 = const.i32 0
+    %v13 = select %v11, %v12, %v10
+    %v14 = zext.i64 %v13
+    %rn = add %r, %v14
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_90(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i32 %v3
+    %v5 = zext.i64 %v2
+    %rn = add %r, %v5
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_91(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 24
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i32 %v3
+    %v5 = sub %v2, %v4
+    %v6 = sub %v4, %v2
+    %v7 = icmp.sgt %v5, 0
+    %v8 = select %v7, %v5, %v6
+    %v9 = trunc.i16 %v8
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v9 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_92(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = icmp.slt %v2, 0
+    %v5 = neg %v2
+    %v6 = select %v4, %v5, %v2
+    %v7 = trunc.i8 %v6
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v7 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_93(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = mul %v1, 7
+    %v4 = mul %v2, 65535
+    %v5 = add %v3, %v4
+    %v6 = icmp.sle %v5, 1
+    %v7 = const.i32 1
+    %v8 = select %v6, %v7, %v5
+    %v9 = icmp.sge %v8, 256
+    %v10 = const.i32 256
+    %v11 = select %v9, %v10, %v8
+    %rn = add %r, %v11
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}
+func @dsp_94(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i64 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i64 %v3
+    %v5 = sub %v2, %v4
+    %v6 = neg %v5
+    %v7 = icmp.slt %v5, 1
+    %v8 = select %v7, %v6, %v5
+    %v9 = ashr %v8, 15
+    %v10 = icmp.slt %v9, 0
+    %v11 = const.i64 0
+    %v12 = select %v10, %v11, %v9
+    %v13 = icmp.sge %v12, 255
+    %v14 = const.i64 255
+    %v15 = select %v13, %v14, %v12
+    %v16 = trunc.i8 %v15
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v16 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_95(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i8 %b, %pb1i
+    %v2 = load.i8 %pb1 [align(1)]
+    %v3 = zext.i64 %v2
+    %v4 = mul %v1, 32768
+    %v5 = mul %v3, %v3
+    %v6 = add %v4, %v5
+    %v7 = icmp.slt %v6, 0
+    %v8 = const.i64 0
+    %v9 = icmp.sge %v6, 0
+    %v10 = select %v9, %v6, %v8
+    %v11 = icmp.sge %v10, 4294967295
+    %v12 = const.i64 4294967295
+    %v13 = select %v11, %v12, %v10
+    %rn = add %r, %v13
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_96(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = icmp.sle %v1, 0
+    %v4 = neg %v1
+    %v5 = select %v3, %v4, %v1
+    %v6 = lshr %v5, 1
+    %v7 = icmp.sgt %v6, 32766
+    %v8 = const.i64 32767
+    %v9 = icmp.sle %v6, 32766
+    %v10 = select %v9, %v6, %v8
+    %v11 = icmp.sle %v10, -32768
+    %v12 = const.i64 -32768
+    %v13 = icmp.sgt %v10, -32768
+    %v14 = select %v13, %v10, %v12
+    %rn = add %r, %v14
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_97(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i32 %v3
+    %v5 = mul %v2, 1
+    %v6 = mul %v4, 3
+    %v7 = add %v5, %v6
+    %v8 = lshr %v7, 16
+    %v9 = icmp.sle %v8, 3
+    %v10 = const.i32 3
+    %v11 = select %v9, %v10, %v8
+    %v12 = icmp.sgt %v11, 65535
+    %v13 = const.i32 65535
+    %v14 = select %v12, %v13, %v11
+    %v15 = trunc.i16 %v14
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v15 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_98(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i16 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i16 %v3
+    %v5 = sub %v2, %v4
+    %v6 = neg %v5
+    %v7 = icmp.sgt %v5, -2
+    %v8 = select %v7, %v5, %v6
+    %v9 = icmp.slt %v8, 0
+    %v10 = const.i16 0
+    %v11 = select %v9, %v10, %v8
+    %v12 = icmp.sgt %v11, 255
+    %v13 = const.i16 255
+    %v14 = icmp.sle %v11, 255
+    %v15 = select %v14, %v11, %v13
+    %v16 = sext.i64 %v15
+    %rn = add %r, %v16
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_99(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = zext.i32 %v3
+    %v5 = mul %v2, %v4
+    %v6 = mul %v4, 16384
+    %v7 = add %v5, %v6
+    %v8 = trunc.i16 %v7
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v8 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_100(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 4
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = sext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i16 %b, %pb2i
+    %v3 = load.i16 %pb2 [align(2)]
+    %v4 = sext.i32 %v3
+    %v5 = mul %v4, %v2
+    %v6 = add %v2, %v5
+    %v7 = trunc.i16 %v6
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v7 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_101(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = sub %v1, %v2
+    %v4 = neg %v3
+    %v5 = icmp.slt %v3, 2
+    %v6 = select %v5, %v4, %v3
+    %v7 = icmp.sge %v6, 4294967295
+    %v8 = const.i64 4294967295
+    %v9 = select %v7, %v8, %v6
+    %v10 = trunc.i32 %v9
+    %pd = ptrindex.i32 %d, %i
+    store %pd, %v10 [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_102(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 8
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i64 %a, %pa0i
+    %v1 = load.i64 %pa0 [align(8)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i64 %b, %pb1i
+    %v2 = load.i64 %pb1 [align(8)]
+    %v3 = sub %v1, %v2
+    %v4 = neg %v3
+    %v5 = icmp.sgt %v3, 0
+    %v6 = select %v5, %v3, %v4
+    %v7 = lshr %v6, 7
+    %v8 = icmp.sge %v7, 65535
+    %v9 = const.i64 65535
+    %v10 = icmp.slt %v7, 65535
+    %v11 = select %v10, %v7, %v9
+    %v12 = icmp.sle %v11, 0
+    %v13 = const.i64 0
+    %v14 = icmp.sgt %v11, 0
+    %v15 = select %v14, %v11, %v13
+    %v16 = trunc.i16 %v15
+    %pd = ptrindex.i16 %d, %i
+    store %pd, %v16 [align(2)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_103(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %pb1i = add %i, 0
+    %pb1 = ptrindex.i16 %b, %pb1i
+    %v2 = load.i16 %pb1 [align(2)]
+    %v3 = icmp.sge %v1, %v2
+    %v4 = sub %v1, %v2
+    %v5 = sub %v2, %v1
+    %v6 = select %v3, %v4, %v5
+    %v7 = ashr %v6, 15
+    %v8 = zext.i32 %v7
+    %rn = add %r, %v8
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}
+func @dsp_104(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 1
+    %pa0 = ptrindex.i16 %a, %pa0i
+    %v1 = load.i16 %pa0 [align(2)]
+    %v2 = zext.i32 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = mul %v3, %v2
+    %v5 = sub %v2, %v4
+    %rn = add %r, %v5
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}
+func @dsp_105(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 24
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = zext.i16 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = zext.i16 %v3
+    %v5 = mul %v2, 77
+    %v6 = ashr %v5, 15
+    %v7 = icmp.sle %v6, -128
+    %v8 = const.i16 -128
+    %v9 = select %v7, %v8, %v6
+    %v10 = trunc.i8 %v9
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v10 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_106(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 2
+    %pb2 = ptrindex.i32 %b, %pb2i
+    %v3 = load.i32 %pb2 [align(4)]
+    %v4 = sext.i64 %v3
+    %v5 = icmp.slt %v2, 0
+    %v6 = neg %v2
+    %v7 = select %v5, %v6, %v2
+    %v8 = ashr %v7, 16
+    %v9 = icmp.sgt %v8, 32768
+    %v10 = const.i64 32768
+    %v11 = icmp.sle %v8, 32768
+    %v12 = select %v11, %v8, %v10
+    %v13 = icmp.slt %v12, -32768
+    %v14 = const.i64 -32768
+    %v15 = select %v13, %v14, %v12
+    %rn = add %r, %v15
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_107(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, %k64)
+lp(%i: isize, %r: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i8 %a, %pa0i
+    %v1 = load.i8 %pa0 [align(1)]
+    %v2 = sext.i64 %v1
+    %pb2i = add %i, 0
+    %pb2 = ptrindex.i8 %b, %pb2i
+    %v3 = load.i8 %pb2 [align(1)]
+    %v4 = sext.i64 %v3
+    %rn = add %r, %v2
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    ret %r
+}
+func @dsp_108(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 3
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = mul %v1, -1
+    %v4 = mul %v2, 255
+    %v5 = add %v3, %v4
+    %v6 = mul %v1, 255
+    %v7 = add %v5, %v6
+    %v8 = trunc.i8 %v7
+    %pd = ptrindex.i8 %d, %i
+    store %pd, %v8 [align(1)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+func @dsp_109(%a: ptr, %b: ptr, %d: ptr, %n: isize, %k64: i64) -> i64 [cc(c), export] {
+entry:
+    %k32 = trunc.i32 %k64
+    jump lp(0, %k32)
+lp(%i: isize, %r: i32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %pa0i = add %i, 0
+    %pa0 = ptrindex.i32 %a, %pa0i
+    %v1 = load.i32 %pa0 [align(4)]
+    %pb1i = add %i, 2
+    %pb1 = ptrindex.i32 %b, %pb1i
+    %v2 = load.i32 %pb1 [align(4)]
+    %v3 = mul %v1, 7
+    %v4 = lshr %v3, 8
+    %v5 = icmp.sle %v4, 0
+    %v6 = const.i32 0
+    %v7 = icmp.sgt %v4, 0
+    %v8 = select %v7, %v4, %v6
+    %v9 = icmp.sge %v8, 255
+    %v10 = const.i32 255
+    %v11 = select %v9, %v10, %v8
+    %rn = add %r, %v11
+    %i1 = add %i, 1
+    jump lp(%i1, %rn)
+done:
+    %z = zext.i64 %r
+    ret %z
+}

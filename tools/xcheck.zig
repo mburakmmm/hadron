@@ -71,6 +71,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "narrow_const")) return "narrow_const_driver.c";
     if (std.mem.eql(u8, fixture, "vec_select")) return "vec_select_driver.c";
     if (std.mem.eql(u8, fixture, "known_trip")) return "known_trip_driver.c";
+    if (std.mem.eql(u8, fixture, "int_dsp")) return "int_dsp_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_width")) return "mixed_width_driver.c";
     if (std.mem.eql(u8, fixture, "mask_tree")) return "mask_tree_driver.c";
     if (std.mem.eql(u8, fixture, "div_chain")) return "div_chain_driver.c";
@@ -251,6 +252,11 @@ pub fn main(init: std.process.Init) !void {
     const kt_driver = try cwd.readFileAlloc(io, "tests/fixtures/known_trip_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(kt_driver);
     try out.writeFile(io, .{ .sub_path = "known_trip_driver.c", .data = kt_driver });
+    const id_src = try cwd.readFileAlloc(io, "tests/fixtures/int_dsp.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(id_src);
+    const id_driver = try cwd.readFileAlloc(io, "tests/fixtures/int_dsp_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(id_driver);
+    try out.writeFile(io, .{ .sub_path = "int_dsp_driver.c", .data = id_driver });
     const mw_src = try cwd.readFileAlloc(io, "tests/fixtures/mixed_width.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(mw_src);
     const mw_driver = try cwd.readFileAlloc(io, "tests/fixtures/mixed_width_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -492,6 +498,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "narrow_const", .src = nrw_src },
                     .{ .name = "vec_select", .src = vs_src },
                     .{ .name = "known_trip", .src = kt_src },
+                    // P6.Y2 sample-processing loops: differences, dot products, clamps, narrowing, sums.
+                    .{ .name = "int_dsp", .src = id_src },
                     .{ .name = "mixed_width", .src = mw_src },
                     .{ .name = "mask_tree", .src = mt_src },
                     .{ .name = "div_chain", .src = dvc_src },

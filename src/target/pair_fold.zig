@@ -29,6 +29,17 @@
 //!                0 or 1. The root is the last `add` or `sub`; the carry is written as
 //!                `or (a + b <u b), (a + b + c <u c)`, or `(a <u b) or (a - b <u c)`; without `c` one
 //!                comparison is enough: AArch64 `adcs`/`sbcs`, x86-64 `adc`/`sbb`
+//! - P6.Y2, integer lanes of `M` and `2M` bits (`half(x)` is one half of the lanes of `x`, extended: a
+//!                `shuffle` that interleaves `x` with itself and `ashr`, or with zeros or its signs):
+//!   - `widen`:   `half(x)`                              AArch64 `sshll`/`ushll` and the `2` forms
+//!   - `mull`:    `half(x) * half(y)`, also added        AArch64 `smull`/`umull`, `smlal`/`umlal`
+//!   - `mla`:     `acc + a * b`, `acc - a * b`           AArch64 `mla`, `mls`
+//!   - `narrow`:  the low halves of the lanes of two vectors, after a clamp to the range of an `M`-bit
+//!                integer and a right shift              AArch64 `sqshrn`, `sqshrun`, `shrn`;
+//!                                                       x86-64 `packssdw`, `packsswb`, `packuswb`
+//!   - `absdiff`: `(a -sat b) | (b -sat a)`, unsigned    AArch64 `uabd`
+//!   - `abs`:     `max(x, -x)`                           AArch64 `abs`
+//!   - `sad`:     sums of eight unsigned bytes in 64-bit lanes, three `pair`s   x86-64 `psadbw`
 //! Instructions that only feed a match are not selected. Without a match the plain operations are.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
@@ -39,7 +50,7 @@ const addr_fold = @import("addr_fold.zig");
 
 const Func = module_mod.Function;
 
-pub const Kind = enum { pair, mulpair, dot8, fp_wide, fp_narrow, mulhi, masked_shift, carry };
+pub const Kind = enum { pair, mulpair, dot8, fp_wide, fp_narrow, mulhi, masked_shift, carry, widen, mull, mla, narrow, absdiff, abs, sad };
 
 pub const Match = struct {
     kind: Kind,
@@ -62,7 +73,12 @@ pub const Match = struct {
     out: ids.ValueId = .invalid,
     /// `carry`: `out` has one reader.
     once: bool = false,
+    /// `narrow`: how values that do not fit are treated, and the shift before that.
+    sat: Sat = .none,
+    shift: u8 = 0,
 };
+
+pub const Sat = enum { none, signed, unsigned };
 
 pub const Isa = union(enum) {
     aarch64: struct { dotprod: bool },
@@ -239,11 +255,234 @@ const Matcher = struct {
         return null;
     }
 
+    /// The operands of the `vselect` defining `v`.
+    fn selectOf(self: Matcher, v: ids.ValueId) ?[3]ids.ValueId {
+        const iid = self.defOf(v, .vselect) orelse return null;
+        var buf: [3]module_mod.Operand = undefined;
+        const ops = addr_fold.instOps(self.func, iid, &buf) orelse return null;
+        if (ops.len != 3) return null;
+        var out: [3]ids.ValueId = undefined;
+        for (ops, &out) |o, *x| x.* = if (o == .value) o.value else return null;
+        return out;
+    }
+
+    /// The constant in all lanes of `v`, read as signed.
+    fn splatOf(self: Matcher, v: ids.ValueId) ?i64 {
+        const bits = self.laneBits(v) orelse return null;
+        const c = addr_fold.splatIntConstOf(self.func, .{ .value = v }) orelse return null;
+        const sh: u7 = @intCast(128 - bits);
+        return @intCast((c << sh) >> sh);
+    }
+
+    /// `v = min(x, k)` or `max(x, k)`, signed.
+    fn clampStep(self: Matcher, v: ids.ValueId) ?struct { x: ids.ValueId, k: i64, is_min: bool } {
+        const s = self.selectOf(v) orelse return null;
+        const c = self.def(s[0]) orelse return null;
+        const above = switch (c.op) {
+            .icmp_sgt, .icmp_sge => true,
+            .icmp_slt, .icmp_sle => false,
+            else => return null,
+        };
+        if (c.n != 2 or c.ops[0] != .value or c.ops[1] != .value) return null;
+        const x = c.ops[0].value;
+        const at = self.splatOf(c.ops[1].value) orelse return null;
+        const first = ids.ValueId.eql(s[2], x); // the constant is taken when the compare holds
+        if (!first and !ids.ValueId.eql(s[1], x)) return null;
+        const k = self.splatOf(s[if (first) 1 else 2]) orelse return null;
+        // `x > 7 ? 7 : x` and `x > 7 ? 8 : x`... both are `min`: 8 is the smallest value above 7.
+        const near = if (c.op == .icmp_sgt or c.op == .icmp_sle) at +| 1 else at -| 1;
+        if (k != at and k != near) return null;
+        return .{ .x = x, .k = k, .is_min = first == above };
+    }
+
+    const Fit = struct { x: ids.ValueId, unsigned: bool, clamped: bool };
+
+    /// `v` as `x` clamped to the signed or unsigned `bits / 2`-bit integers; `x` may lie in them anyway.
+    fn fit(self: Matcher, v: ids.ValueId, bits: u16) ?Fit {
+        var lo: ?i64 = null;
+        var hi: ?i64 = null;
+        var x = v;
+        while (self.clampStep(x)) |s| : (x = s.x) {
+            const slot = if (s.is_min) &hi else &lo;
+            if (slot.* != null) break;
+            slot.* = s.k;
+        }
+        const r = self.range(x, bits, 3);
+        const half: u6 = @intCast(bits / 2);
+        for ([_]bool{ false, true }) |unsigned| {
+            const min: i64 = if (unsigned) 0 else -(@as(i64, 1) << (half - 1));
+            const max: i64 = min + (@as(i64, 1) << half) - 1;
+            // A clamp to a smaller interval has to stay.
+            if (if (lo) |l| l != min and !(l < min and r.lo >= min) else r.lo < min) continue;
+            if (if (hi) |h| h != max and !(h > max and r.hi <= max) else r.hi > max) continue;
+            return .{ .x = x, .unsigned = unsigned, .clamped = lo != null or hi != null };
+        }
+        const w = self.range(v, bits, 3);
+        const min = -(@as(i64, 1) << (half - 1));
+        if (w.lo >= min and w.hi < -min) return .{ .x = v, .unsigned = false, .clamped = false };
+        if (w.lo >= 0 and w.hi < -2 * min) return .{ .x = v, .unsigned = true, .clamped = false };
+        return null;
+    }
+
+    const Lanes = struct { a: ids.ValueId, b: ids.ValueId, bits: u16, second: bool };
+
+    /// The integer `shuffle` behind `v` when it interleaves (`zip`) the lower or upper (`second`) halves
+    /// of two vectors, or takes the even or odd (`second`) lanes of one and then the other, in every
+    /// 128-bit column.
+    fn lanesOf(self: Matcher, v: ids.ValueId, zip: bool) ?Lanes {
+        const p = self.peel(v);
+        const bits = self.laneBits(p) orelse return null;
+        const s = self.shuffleOf(p) orelse return null;
+        const n: u32 = @intCast(s.mask.len);
+        const l = 128 / @as(u32, bits);
+        if (n != l and n != 2 * l) return null;
+        const second = s.mask[0] != 0;
+        for (s.mask, 0..) |m, i| {
+            const k: u32 = @intCast(i % l);
+            const from_b = if (zip) k % 2 else k / (l / 2);
+            const at = if (zip) k / 2 + @as(u32, if (second) l / 2 else 0) else 2 * (k % (l / 2)) + @intFromBool(second);
+            if (m != @as(u32, @intCast(i)) - k + at + from_b * n) return null;
+        }
+        return .{ .a = self.peel(s.ops[0]), .b = self.peel(s.ops[1]), .bits = bits, .second = second };
+    }
+
+    const Ext = struct { x: ids.ValueId, signed: bool, high: bool };
+
+    /// `v`, lanes of `2 * bits`, as one half of the lanes of `x`, extended.
+    fn extended(self: Matcher, v: ids.ValueId, bits: u16) ?Ext {
+        if (self.shiftBy(v, .ashr, bits)) |s| {
+            const z = self.lanesOf(s, true) orelse return null;
+            return if (z.bits == bits and ids.ValueId.eql(z.a, z.b)) .{ .x = z.a, .signed = true, .high = z.second } else null;
+        }
+        const z = self.lanesOf(v, true) orelse return null;
+        if (z.bits != bits) return null;
+        if (self.splatOf(z.b) == 0) return .{ .x = z.a, .signed = false, .high = z.second };
+        if (self.laneBits(z.b) != bits) return null;
+        const sign = self.shiftBy(z.b, .ashr, bits - 1) orelse return null;
+        return if (ids.ValueId.eql(self.peel(sign), z.a)) .{ .x = z.a, .signed = true, .high = z.second } else null;
+    }
+
+    fn widen(self: Matcher, v: ids.ValueId) ?Match {
+        const own = self.laneBits(v) orelse return null;
+        // Extensions with zeros are the `shuffle` itself, in the lanes of `x`.
+        const bits = if (self.defOf(v, .shuffle) != null) own else own / 2;
+        if (bits < 8 or bits > 32) return null;
+        const e = self.extended(v, bits) orelse return null;
+        return .{ .kind = .widen, .signed = e.signed, .bits = bits, .a = e.x, .high = e.high };
+    }
+
+    fn mull(self: Matcher, v: ids.ValueId) ?Match {
+        const bits = (self.laneBits(v) orelse return null) / 2;
+        const f = self.binary(v, .mul) orelse return null;
+        if (bits < 8) return null;
+        const a = self.extended(f[0], bits) orelse return null;
+        const b = self.extended(f[1], bits) orelse return null;
+        if (a.signed != b.signed or a.high != b.high) return null;
+        return .{ .kind = .mull, .signed = a.signed, .bits = bits, .a = a.x, .b = b.x, .high = a.high };
+    }
+
+    /// Low halves of the lanes of two vectors.
+    fn narrowed(self: Matcher, v: ids.ValueId, isa: Isa) ?Match {
+        const u = self.lanesOf(v, false) orelse return null;
+        if (u.second or u.bits > 32 or !ids.ValueId.eql(self.peel(v), v)) return null;
+        const bits = 2 * u.bits;
+        if (self.laneBits(u.a) != bits or self.laneBits(u.b) != bits) return null;
+        var m: Match = .{ .kind = .narrow, .signed = false, .bits = u.bits, .a = u.a, .b = u.b };
+        if (self.fit(u.a, bits)) |p| if (self.fit(u.b, bits)) |q| if (p.unsigned == q.unsigned and (isa == .x86_64 or (p.clamped and q.clamped))) {
+            m.a = p.x;
+            m.b = q.x;
+            m.sat = if (p.unsigned) .unsigned else .signed;
+        };
+        if (isa == .x86_64) return if (u.bits == 32 or m.sat == .none or (u.bits == 16 and m.sat == .unsigned)) null else m;
+        var k = u.bits;
+        while (k > 0) : (k -= 1) {
+            const x = self.shiftBy(m.a, .ashr, k) orelse if (m.sat == .none) self.shiftBy(m.a, .lshr, k) else null;
+            const y = self.shiftBy(m.b, .ashr, k) orelse if (m.sat == .none) self.shiftBy(m.b, .lshr, k) else null;
+            if (x == null or y == null) continue;
+            m.a = x.?;
+            m.b = y.?;
+            m.shift = @intCast(k);
+            break;
+        }
+        return if (m.sat == .none and m.shift == 0) null else m;
+    }
+
+    fn absDiff(self: Matcher, v: ids.ValueId) ?Match {
+        const bits = self.laneBits(v) orelse return null;
+        const t = self.binary(v, .bit_or) orelse return null;
+        const p = self.binary(self.peel(t[0]), .sub_saturating_u) orelse return null;
+        const q = self.binary(self.peel(t[1]), .sub_saturating_u) orelse return null;
+        if (bits > 32 or self.laneBits(self.peel(t[0])) != bits or self.laneBits(self.peel(t[1])) != bits) return null;
+        if (!ids.ValueId.eql(p[0], q[1]) or !ids.ValueId.eql(p[1], q[0])) return null;
+        return .{ .kind = .absdiff, .signed = false, .bits = bits, .a = p[0], .b = p[1] };
+    }
+
+    fn absolute(self: Matcher, v: ids.ValueId) ?Match {
+        const bits = self.laneBits(v) orelse return null;
+        const s = self.selectOf(v) orelse return null;
+        const c = self.def(s[0]) orelse return null;
+        if (c.n != 2 or c.ops[0] != .value or c.ops[1] != .value) return null;
+        for (0..2) |i| {
+            const x = s[1 + i];
+            const y = s[2 - i];
+            const d = self.def(y) orelse continue;
+            if (d.op != .neg or d.n != 1 or d.ops[0] != .value or !ids.ValueId.eql(d.ops[0].value, x)) continue;
+            // `x` is chosen when the compare gives `i == 0`: that has to mean "not negative". At zero
+            // and at the smallest value both arms are equal.
+            const l = c.ops[0].value;
+            const r = c.ops[1].value;
+            const above = switch (c.op) {
+                .icmp_sgt, .icmp_sge => true,
+                .icmp_slt, .icmp_sle => false,
+                else => return null,
+            };
+            const by_zero = ids.ValueId.eql(l, x) and self.splatOf(r) == 0;
+            const by_neg = ids.ValueId.eql(l, x) and ids.ValueId.eql(r, y);
+            const swapped = ids.ValueId.eql(l, y) and ids.ValueId.eql(r, x);
+            if (!((by_zero or by_neg) and above == (i == 0)) and !(swapped and above == (i == 1))) return null;
+            return .{ .kind = .abs, .signed = true, .bits = bits, .a = x };
+        }
+        return null;
+    }
+
+    /// Three unsigned `pair`s from bytes to 64-bit lanes.
+    fn byteSum(self: Matcher, v: ids.ValueId) ?Match {
+        var x = v;
+        for ([_]u16{ 32, 16, 8 }) |b| {
+            const p = self.pair(x) orelse return null;
+            if (p.bits != b or p.signed) return null;
+            x = p.a;
+        }
+        if (self.absDiff(x)) |d| return .{ .kind = .sad, .signed = false, .bits = 8, .a = self.peel(d.a), .b = self.peel(d.b) };
+        return .{ .kind = .sad, .signed = false, .bits = 8, .a = x };
+    }
+
+    /// Doubleword products of factors that are words, one of them not negative.
+    fn wordProduct(self: Matcher, v: ids.ValueId) ?Match {
+        if (self.laneBits(v) != 32) return null;
+        const f = self.binary(v, .mul) orelse return null;
+        const a = self.range(f[0], 32, 3);
+        const b = self.range(f[1], 32, 3);
+        if (@min(a.lo, b.lo) < -32768 or @max(a.hi, b.hi) > 32767 or @max(a.lo, b.lo) < 0) return null;
+        for (f) |x| if (self.splatOf(x)) |c| if (addr_fold.shiftAddConst(c, 32)) |k| if (k.adjust == 0) return null;
+        return .{ .kind = .mulpair, .signed = true, .bits = 16, .a = f[0], .b = f[1] };
+    }
+
     /// Bounds of the lanes of `v` read as signed `bits`-bit integers.
     fn range(self: Matcher, v: ids.ValueId, bits: u16, depth: u8) Range {
-        const min = -(@as(i64, 1) << @intCast(bits - 1));
-        const full: Range = .{ .lo = min, .hi = -min - 1 };
+        const min = @as(i64, std.math.minInt(i64)) >> @intCast(64 - bits);
+        const full: Range = .{ .lo = min, .hi = ~min };
         if (depth == 0 or self.laneBits(v) != bits) return full;
+        if (self.splatOf(v)) |c| return .{ .lo = c, .hi = c };
+        if (bits < 64) if (self.clampStep(v)) |s| {
+            const r = self.range(s.x, bits, depth - 1);
+            return if (s.is_min) .{ .lo = @min(r.lo, s.k), .hi = @min(r.hi, s.k) } else .{ .lo = @max(r.lo, s.k), .hi = @max(r.hi, s.k) };
+        };
+        if (bits > 8) if (self.extended(v, bits / 2)) |e| {
+            const r = self.range(e.x, bits / 2, depth - 1);
+            if (e.signed or r.lo >= 0) return r;
+            return .{ .lo = 0, .hi = (@as(i64, 1) << @intCast(bits / 2)) - 1 };
+        };
         const d = self.def(v) orelse return full;
         if (d.n != 2) return full;
         const c = addr_fold.splatIntConstOf(self.func, d.ops[1]);
@@ -252,17 +491,17 @@ const Matcher = struct {
                 const amt = c orelse return full;
                 if (amt <= 0 or amt >= bits) return full;
                 const k: u6 = @intCast(amt);
-                return if (d.op == .ashr) .{ .lo = min >> k, .hi = full.hi >> k } else .{ .lo = 0, .hi = ((@as(i64, 1) << @intCast(bits)) - 1) >> k };
+                return if (d.op == .ashr) .{ .lo = min >> k, .hi = full.hi >> k } else .{ .lo = 0, .hi = full.hi >> (k - 1) };
             },
             .bit_and => {
                 const m = c orelse addr_fold.splatIntConstOf(self.func, d.ops[0]) orelse return full;
                 return if (m >= 0 and m <= full.hi) .{ .lo = 0, .hi = @intCast(m) } else full;
             },
-            .add => {
-                if (d.ops[0] != .value or d.ops[1] != .value) return full;
+            .add, .sub => {
+                if (d.ops[0] != .value or d.ops[1] != .value or bits == 64) return full;
                 const a = self.range(d.ops[0].value, bits, depth - 1);
                 const b = self.range(d.ops[1].value, bits, depth - 1);
-                const r: Range = .{ .lo = a.lo + b.lo, .hi = a.hi + b.hi };
+                const r: Range = if (d.op == .add) .{ .lo = a.lo + b.lo, .hi = a.hi + b.hi } else .{ .lo = a.lo - b.hi, .hi = a.hi - b.lo };
                 return if (r.lo >= full.lo and r.hi <= full.hi) r else full;
             },
             else => return full,
@@ -576,15 +815,37 @@ const Matcher = struct {
         return null;
     }
 
+    /// `acc + p` or (`sub`) `acc - p` for a product `p`.
+    fn mulAcc(self: Matcher, p: ids.ValueId, acc: ids.ValueId, sub: bool) ?Match {
+        const bits = self.laneBits(p) orelse return null;
+        if (!sub) if (self.mull(p)) |m| {
+            var out = m;
+            out.acc = acc;
+            return out;
+        };
+        const f = self.binary(p, .mul) orelse return null;
+        if (bits == 64) return null;
+        return .{ .kind = .mla, .signed = false, .bits = bits, .a = f[0], .b = f[1], .acc = acc, .sub = sub };
+    }
+
     fn root(self: Matcher, v: ids.ValueId, isa: Isa) ?Match {
         if (self.def(v)) |d| switch (d.op) {
             .trunc => return self.mulHigh(v),
-            .shl, .lshr, .ashr => return self.maskedShift(v, d),
+            .shl, .lshr => return self.maskedShift(v, d),
+            .ashr => return self.maskedShift(v, d) orelse if (isa == .aarch64) self.widen(v) else null,
+            .mul => return if (isa == .aarch64) self.mull(v) else self.wordProduct(v),
+            .bit_or => return if (isa == .aarch64) self.absDiff(v) else null,
+            .sub => {
+                const t = self.binary(v, .sub) orelse return null;
+                if (isa != .aarch64) return null;
+                return self.mulAcc(t[1], t[0], true);
+            },
+            .shuffle => if (self.laneBits(v) != null) return self.narrowed(v, isa) orelse if (isa == .aarch64) self.widen(v) else null,
             else => {},
-        };
+        } else return if (isa == .aarch64) self.absolute(v) else null; // more than two operands
         if (self.fpWide(v) orelse self.fpNarrow(v)) |m| return m;
         switch (isa) {
-            .x86_64 => return self.asMaddwd(self.mulpair(v) orelse self.pair(v) orelse return null),
+            .x86_64 => if (self.byteSum(v)) |m| return m else return self.asMaddwd(self.mulpair(v) orelse self.pair(v) orelse return null),
             .aarch64 => |a| {
                 if (self.pair(v) orelse self.mulpair(v)) |m| return m;
                 if (a.dotprod) if (self.dot8(v)) |m| return m;
@@ -594,6 +855,8 @@ const Matcher = struct {
                     m.acc = t[i];
                     return m;
                 };
+                for (0..2) |i| if (self.mulAcc(t[1 - i], t[i], false)) |m| if (m.kind == .mull) return m;
+                for (0..2) |i| if (self.mulAcc(t[1 - i], t[i], false)) |m| return m;
                 return null;
             },
         }
@@ -611,6 +874,7 @@ fn sameOperand(a: module_mod.Operand, b: module_mod.Operand) bool {
 fn removable(op: opcodes.Opcode) bool {
     return switch (op) {
         .add, .mul, .shl, .ashr, .lshr, .bit_and, .bitcast, .splat, .const_op, .shuffle, .fptrunc, .zext, .sext, .sub, .booltoint, .icmp_ult, .icmp_ugt, .bit_or, .bit_xor => true,
+        .vselect, .neg, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .sub_saturating_u => true,
         else => false,
     };
 }
@@ -631,6 +895,12 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
         if (inst.alive and opcodes.fromId(inst.opcode) == .booltoint) break true;
     } else false;
 
+    // Integer vectors: every pattern over them loads, splats or takes one as a parameter.
+    const has_vec = for (func.values.items) |v| {
+        const t = pool.get(v.ty) orelse continue;
+        if (t == .vec) break true;
+    } else false;
+
     for (func.block_order.items) |bid| {
         const blk = &func.blocks.items[bid.toIndex().?];
         if (!blk.alive) continue;
@@ -645,7 +915,8 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
             const op = opcodes.fromId(inst.opcode) orelse continue;
             switch (op) {
                 .add, .fpext, .shuffle, .trunc, .shl, .lshr, .ashr, .booltoint => {},
-                .bit_or, .bit_xor, .sub => if (!has_bits) continue,
+                .bit_or, .bit_xor, .sub => if (!has_bits and !has_vec) continue,
+                .mul, .vselect => if (!has_vec) continue,
                 else => continue,
             }
             const res = (func.instResults(iid) orelse continue)[0];
@@ -675,11 +946,18 @@ pub fn compute(allocator: std.mem.Allocator, func: *const module_mod.Function, p
                 continue;
             }
             switch (op) {
-                .booltoint, .bit_or, .bit_xor, .sub => continue,
+                .booltoint, .bit_xor => continue,
+                .bit_or, .sub, .mul, .vselect => if (m.laneBits(res) == null) continue,
                 else => {},
             }
             const match = m.root(res, isa) orelse continue;
             if (uses.len == 0) uses = try addr_fold.countUses(allocator, func);
+            if (match.kind == .mla) {
+                // With another reader the product is computed anyway.
+                const t = m.def(res).?.ops;
+                const p = if (ids.ValueId.eql(t[0].value, match.acc)) t[1].value else t[0].value;
+                if (uses[p.toIndex().?] != 1) continue;
+            }
             if (match.kind == .mulhi) {
                 // A product with another reader is computed in full anyway, and that gives the high half.
                 const h = m.def(m.def(res).?.ops[0].value).?;
@@ -704,7 +982,21 @@ fn drop(allocator: std.mem.Allocator, func: *const module_mod.Function, folds: *
         const d = func.values.items[vi].def;
         if (d != .inst_result) continue;
         const di: u32 = @intCast(d.inst_result.inst.toIndex().?);
-        if (folds.roots.contains(di) or !removable(opcodes.fromId(func.insts.items[di].opcode).?)) continue;
+        if (!removable(opcodes.fromId(func.insts.items[di].opcode).?)) continue;
+        if (folds.roots.get(di)) |m| {
+            // A match in an earlier block whose only readers were part of a later match.
+            switch (m.kind) {
+                .widen, .mull, .mla, .narrow, .absdiff, .abs => {},
+                else => continue,
+            }
+            _ = folds.roots.remove(di);
+            try folds.skip.put(allocator, di, {});
+            for ([_]ids.ValueId{ m.a, m.b, m.acc }) |o| if (o.isValid()) {
+                uses[o.toIndex().?] -= 1;
+                if (uses[o.toIndex().?] == 0) try work.append(allocator, o);
+            };
+            continue;
+        }
         const gop = try folds.skip.getOrPut(allocator, di);
         if (!gop.found_existing) try release(allocator, func, d.inst_result.inst, uses, work);
     }
@@ -865,6 +1157,115 @@ test "compute drops the check of shift amounts masked below the width only" {
             defer folds.deinit(a);
             try std.testing.expectEqual(case.match, folds.roots.count() == 1);
             try std.testing.expectEqual(case.skipped, folds.skip.count());
+        }
+    }
+}
+
+test "P6.Y2 narrow and wide lanes: matched forms, near misses, absorbed instructions" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const a = std.testing.allocator;
+    // `%lo`, `%hi`: halves of the words %x and %y, extended with their signs; `%zl`: with zeros.
+    const head =
+        \\hir 0.1
+        \\module @t
+        \\requires [simd]
+        \\func @f(%a: ptr, %b: ptr, %o: ptr) -> void {
+        \\entry:
+        \\    %x = load.vec<8, i16> %a [align(2)]
+        \\    %y = load.vec<8, i16> %b [align(2)]
+        \\    %w = load.vec<4, i32> %a [align(4)]
+        \\    %v = load.vec<4, i32> %b [align(4)]
+        \\    %c16 = const.i32 16
+        \\    %s16 = splat.vec<4, i32> %c16
+        \\    %c0 = const.i16 0
+        \\    %z = splat.vec<8, i16> %c0
+        \\    %xz = shuffle %x, %x, [0, 8, 1, 9, 2, 10, 3, 11]
+        \\    %yz = shuffle %y, %y, [0, 8, 1, 9, 2, 10, 3, 11]
+        \\    %yh = shuffle %y, %y, [4, 12, 5, 13, 6, 14, 7, 15]
+        \\    %xb = bitcast.vec<4, i32> %xz
+        \\    %yb = bitcast.vec<4, i32> %yz
+        \\    %yc = bitcast.vec<4, i32> %yh
+        \\    %lo = ashr %xb, %s16
+        \\    %yl = ashr %yb, %s16
+        \\    %hi = ashr %yc, %s16
+        \\    %cx = const.i32 32767
+        \\    %cn = const.i32 -32768
+        \\    %max = splat.vec<4, i32> %cx
+        \\    %min = splat.vec<4, i32> %cn
+        \\
+    ;
+    const clamp = struct {
+        fn of(comptime v: []const u8, comptime n: []const u8) []const u8 {
+            return comptime "    %m" ++ n ++ " = icmp.sgt %" ++ v ++ ", %max\n    %t" ++ n ++ " = vselect %m" ++ n ++ ", %max, %" ++ v ++
+                "\n    %n" ++ n ++ " = icmp.slt %t" ++ n ++ ", %min\n    %c" ++ n ++ " = vselect %n" ++ n ++ ", %min, %t" ++ n ++
+                "\n    %b" ++ n ++ " = bitcast.vec<8, i16> %c" ++ n ++ "\n";
+        }
+    }.of;
+    const Case = struct { body: []const u8, arm: ?Kind, x86: ?Kind = null, sat: Sat = .none, shift: u8 = 0, acc: bool = false };
+    const cases = comptime [_]Case{
+        .{ .body = "    %r = mul %lo, %yl\n", .arm = .mull },
+        .{ .body = "    %p = mul %lo, %yl\n    %r = add %w, %p\n", .arm = .mull, .acc = true },
+        .{ .body = "    %p = mul %w, %v\n    %r = sub %v, %p\n", .arm = .mla, .acc = true },
+        // The product is read again: nothing to gain.
+        .{ .body = "    %p = mul %w, %v\n    %q = add %v, %p\n    %r = xor %q, %p\n", .arm = null },
+        .{ .body = "    %e = shuffle %x, %z, [4, 12, 5, 13, 6, 14, 7, 15]\n    %r = xor %e, %y\n", .arm = .widen },
+        // Lanes that are not neighbours.
+        .{ .body = "    %e = shuffle %x, %z, [0, 8, 2, 10, 4, 12, 6, 14]\n    %r = xor %e, %y\n", .arm = null },
+        .{ .body = clamp("w", "1") ++ clamp("v", "2") ++ "    %r = shuffle %b1, %b2, [0, 2, 4, 6, 8, 10, 12, 14]\n", .arm = .narrow, .x86 = .narrow, .sat = .signed },
+        .{ .body = "    %c8 = const.i32 8\n    %s8 = splat.vec<4, i32> %c8\n    %w8 = ashr %w, %s8\n    %v8 = ashr %v, %s8\n" ++ clamp("w8", "1") ++ clamp("v8", "2") ++
+            "    %r = shuffle %b1, %b2, [0, 2, 4, 6, 8, 10, 12, 14]\n", .arm = .narrow, .x86 = .narrow, .sat = .signed, .shift = 8 },
+        // Odd lanes are the upper halves of the clamped values.
+        .{ .body = clamp("w", "1") ++ clamp("v", "2") ++ "    %r = shuffle %b1, %b2, [1, 3, 5, 7, 9, 11, 13, 15]\n", .arm = null },
+        // Doublewords below 2^63 clamped to 2^32: no saturation of words, whatever the shift.
+        .{ .body = "    %wq = bitcast.vec<2, i64> %w\n    %vq = bitcast.vec<2, i64> %v\n    %c1 = const.i64 1\n    %s1 = splat.vec<2, i64> %c1\n    %ck = const.i64 4294967296\n    %k = splat.vec<2, i64> %ck\n" ++
+            "    %p = lshr %wq, %s1\n    %q = lshr %vq, %s1\n    %mp = icmp.sgt %p, %k\n    %mq = icmp.sgt %q, %k\n    %cp = vselect %mp, %k, %p\n    %cq = vselect %mq, %k, %q\n" ++
+            "    %bp = bitcast.vec<4, i32> %cp\n    %bq = bitcast.vec<4, i32> %cq\n    %r = shuffle %bp, %bq, [0, 2, 4, 6]\n", .arm = null },
+        // One side is not clamped.
+        .{ .body = clamp("w", "1") ++ "    %b2 = bitcast.vec<8, i16> %v\n    %r = shuffle %b1, %b2, [0, 2, 4, 6, 8, 10, 12, 14]\n", .arm = null },
+        .{ .body = "    %p = sub.saturating.u %x, %y\n    %q = sub.saturating.u %y, %x\n    %r = or %p, %q\n", .arm = .absdiff },
+        .{ .body = "    %p = sub.saturating.u %x, %y\n    %q = sub.saturating.u %x, %y\n    %r = or %p, %q\n", .arm = null },
+        .{ .body = "    %n = neg %w\n    %m = icmp.sgt %w, %n\n    %r = vselect %m, %w, %n\n", .arm = .abs },
+        // `-|x|`.
+        .{ .body = "    %n = neg %w\n    %m = icmp.slt %w, %n\n    %r = vselect %m, %w, %n\n", .arm = null },
+    };
+    for (cases, 0..) |case, ci| {
+        errdefer std.debug.print("case {d}\n", .{ci});
+        var ctx = context.Context.init(a, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(a, 16);
+        defer diags.deinit();
+        const src = try std.mem.concat(a, u8, &.{ head, case.body, "    store %o, %r [align(2)]\n    ret\n}\n" });
+        defer a.free(src);
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        const func = &mod.functions.items[0];
+        const m: Matcher = .{ .func = func, .pool = &mod.types };
+        // The value stored last.
+        const insts = func.blocks.items[0].insts.items;
+        const r = func.instResults(insts[insts.len - 3]).?[0];
+        for ([_]Isa{ .{ .aarch64 = .{ .dotprod = false } }, .x86_64 }, [_]?Kind{ case.arm, case.x86 }) |isa, want| {
+            var folds = try compute(a, func, &mod.types, isa);
+            defer folds.deinit(a);
+            const at: u32 = @intCast(insts[insts.len - 3].toIndex().?);
+            const got = folds.roots.get(at) orelse blk: {
+                // `xor` cases match its operand.
+                const d = m.def(r) orelse break :blk null;
+                if (d.op != .bit_xor) break :blk null;
+                break :blk folds.roots.get(@intCast(func.values.items[d.ops[0].value.toIndex().?].def.inst_result.inst.toIndex().?));
+            };
+            if (want == null) {
+                try std.testing.expect(got == null);
+                continue;
+            }
+            try std.testing.expectEqual(want.?, got.?.kind);
+            if (isa == .x86_64) continue;
+            try std.testing.expectEqual(case.sat, got.?.sat);
+            try std.testing.expectEqual(case.shift, got.?.shift);
+            try std.testing.expectEqual(case.acc, got.?.acc.isValid());
         }
     }
 }
