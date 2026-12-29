@@ -612,7 +612,7 @@ pub fn runProfiled(
             if (mod.functions.items[f_idx].is_declaration) continue;
             var rb = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
             defer metrics.total_rewrites += rb.rewrites;
-            if (try rotate_mod.run(allocator, mod, f_idx, target, .{ .max_loop_insts = 0, .max_latches = 1, .moves_only = true }, &rb, remarks) == 0) continue;
+            if (try rotate_mod.run(allocator, mod, f_idx, target, .{ .max_loop_insts = 0, .max_latches = 1, .max_live = 6, .moves_only = true }, &rb, remarks) == 0) continue;
             changed[f_idx] = true;
             metrics.any_changed = true;
             try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);

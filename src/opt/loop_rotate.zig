@@ -49,7 +49,7 @@ pub const Options = struct {
     /// The same limit for a loop with one latch and a known first test: the test only moves.
     max_moved_insts: u32 = 256,
     /// Largest number of header values passed on to the body and the exit.
-    max_live: u32 = 6,
+    max_live: u32 = 8,
     /// P6.S3: the size levels move a test whose first answer is known, which saves the jump back, and
     /// copy none. A call in the loop does not matter then: no value gets a second home.
     moves_only: bool = false,

@@ -88,6 +88,10 @@ pub fn classifyInst(func: *const module_mod.Function, inst_id: ids.InstId) Effec
         .sdiv, .udiv, .srem, .urem => if (safeDivisor(func, inst_id)) {
             flags.may_trap = false;
         },
+        // P6.V2: a guard on a constant `true`, as `expand.zig` leaves behind known nonzero divisors.
+        .guard => if (alwaysTrue(func, inst_id)) {
+            flags.may_trap = false;
+        },
         .call, .call_indirect => {
             flags.reads_memory = true;
             flags.writes_memory = true;
@@ -146,6 +150,21 @@ fn shiftInRange(func: *const module_mod.Function, inst_id: ids.InstId) bool {
     return addr_fold.maskedAmount(func, amount_op, @intCast(width)) != null;
 }
 
+fn alwaysTrue(func: *const module_mod.Function, inst_id: ids.InstId) bool {
+    var op: module_mod.Operand = if (func.instRichOperands(inst_id)) |rich| (if (rich.len > 0) rich[0] else return false) else if (func.instOperands(inst_id)) |plain| (if (plain.len > 0) .{ .value = plain[0] } else return false) else return false;
+    if (op == .value) {
+        const def = func.values.items[op.value.toIndex() orelse return false].def;
+        if (def != .inst_result) return false;
+        const at = def.inst_result.inst;
+        const inst = func.insts.items[at.toIndex() orelse return false];
+        if (!inst.alive or opcodes.fromId(inst.opcode) != .const_op) return false;
+        const rich = func.instRichOperands(at) orelse return false;
+        if (rich.len != 1) return false;
+        op = rich[0];
+    }
+    return op == .literal and op.literal == .boolean and op.literal.boolean;
+}
+
 /// Whether the divisor is a constant other than 0 and -1 (all bits of the type set).
 fn safeDivisor(func: *const module_mod.Function, inst_id: ids.InstId) bool {
     const res = func.instResults(inst_id) orelse return false;
@@ -163,7 +182,7 @@ fn safeDivisor(func: *const module_mod.Function, inst_id: ids.InstId) bool {
     return low != 0 and low != mask;
 }
 
-test "P6.R15 effects: a division by a constant other than 0 and -1 cannot trap" {
+test "P6.R15 effects: a division by a constant other than 0 and -1 cannot trap, nor a guard on true" {
     const context = @import("../core/context.zig");
     const diag = @import("../core/diag.zig");
     const parser = @import("../hir/parser.zig");
@@ -182,12 +201,14 @@ test "P6.R15 effects: a division by a constant other than 0 and -1 cannot trap" 
         \\    %r3 = srem %a, -1
         \\    %r4 = udiv %a, %b
         \\    %r5 = sdiv %c, -3
+        \\    guard true, DIVISION_BY_ZERO
+        \\    guard false, DIVISION_BY_ZERO
         \\    ret %a
         \\}
     , &diags);
     defer m.deinit();
     const func = &m.functions.items[0];
-    for ([_]bool{ false, false, true, true, true, false }, 0..) |w, k| {
+    for ([_]bool{ false, false, true, true, true, false, false, true }, 0..) |w, k| {
         try std.testing.expectEqual(w, classifyInst(func, func.blocks.items[0].insts.items[k]).may_trap);
     }
 }
