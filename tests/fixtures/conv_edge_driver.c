@@ -28,6 +28,9 @@ int64_t sat_s64(int64_t);
 int64_t sat_u64(int64_t);
 int64_t cvt_s32(int64_t);
 int64_t cvt_u64(int64_t);
+int64_t cvt_s64(int64_t);
+int64_t cvtf_s32(int32_t);
+int64_t cvtf_s64(int32_t);
 int64_t satf_s32(int32_t);
 int64_t satf_u64(int32_t);
 int32_t u64_f32(int64_t);
@@ -160,6 +163,10 @@ int main(void) {
         if (!isnan(x) && x > -2147483649.0 && x < 2147483648.0)
             check("cvt_s32", x, (uint64_t)cvt_s32(xb), (uint64_t)(int64_t)(int32_t)x);
         if (!isnan(x) && x > -1.0 && x < two64) check("cvt_u64", x, (uint64_t)cvt_u64(xb), (uint64_t)x);
+        if (x >= -two63 && x < two63) check("cvt_s64", x, (uint64_t)cvt_s64(xb), (uint64_t)(int64_t)x);
+        if (xf >= -2147483648.0f && xf < 2147483648.0f)
+            check("cvtf_s32", x, (uint64_t)cvtf_s32(bits_of_f(xf)), (uint64_t)(int64_t)(int32_t)xf);
+        if (xf >= -0x1p63f && xf < 0x1p63f) check("cvtf_s64", x, (uint64_t)cvtf_s64(bits_of_f(xf)), (uint64_t)(int64_t)xf);
     }
 
     const uint64_t ints[] = {
@@ -251,6 +258,30 @@ int main(void) {
                 failures++;
                 printf("conv_edge mismatch: %s(%a) did not trap\n", which == 0 ? "cvt_s32" : "cvt_u64", x);
             }
+        }
+    }
+#endif
+
+#ifndef _WIN32
+    /* P6.V2: the signed conversions whose bounds are whole numbers of the source type, one step outside. */
+    const double wide_traps[] = { NAN, -NAN, INFINITY, -INFINITY, two63, nextafter(-two63, -INFINITY), 1e300, -1e300 };
+    const float narrow_traps[] = { NAN, INFINITY, -INFINITY, 0x1p31f, -0x1.000002p31f, 0x1p63f, -0x1.000002p63f };
+    for (unsigned i = 0; i < 8 + 2 * 7; i++) {
+        const float xf = i < 8 ? 0.0f : narrow_traps[(i - 8) % 7];
+        const int to64 = i >= 8 + 7;
+        if (to64 && fabsf(xf) < 0x1p63f) continue;
+        fflush(stdout);
+        pid_t pid = fork();
+        if (pid == 0) {
+            volatile int64_t r = i < 8 ? cvt_s64(bits_of(wide_traps[i])) : to64 ? cvtf_s64(bits_of_f(xf)) : cvtf_s32(bits_of_f(xf));
+            (void)r;
+            _exit(0);
+        }
+        int status = 0;
+        checks++;
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFSIGNALED(status)) {
+            failures++;
+            printf("conv_edge mismatch: trap case %u did not trap\n", i);
         }
     }
 #endif

@@ -2214,7 +2214,7 @@ pub fn selectFunctionWith(
                     const list = try allocator.alloc(switch_lower.Case, cases.len);
                     defer allocator.free(list);
                     for (cases, list, 0..) |c, *l, k| l.* = .{ .value = switch_lower.pattern(c.value, bits) orelse return error.MirUnsupported, .edge = @intCast(k) };
-                    try switch_lower.lower(&sw, allocator, &mf, blk, list);
+                    try switch_lower.lower(&sw, allocator, &mf, blk, list, switch_lower.table_min_cases);
                 },
                 .fence => {
                     if (extra != .atomic_attrs) return error.MirUnsupported;

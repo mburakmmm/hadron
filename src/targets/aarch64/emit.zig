@@ -1473,15 +1473,29 @@ fn emitTargetOp(
             const dst_w: encoder.Width = if (aop == .fcvtzs64 or aop == .fcvtzu64) .x64 else .w32;
             const is_signed = (aop == .fcvtzs32 or aop == .fcvtzs64);
 
+            // P6.V2: in range means an exponent below that of the upper bound; the lower bound itself is
+            // the one other value that fits. An infinity or a NaN has the largest exponent.
+            if (is_signed and dst_bits >= @as(u8, if (src_bits == 64) 53 else 24)) {
+                const t = (try pickFreeTempGpr(cb, ops, &.{dst}));
+                const mant: u6 = if (src_bits == 64) 52 else 23;
+                const bias: u32 = if (src_bits == 64) 1023 else 127;
+                const low: u64 = if (src_bits == 64) @bitCast(-std.math.ldexp(@as(f64, 1.0), dst_bits - 1)) else @as(u32, @bitCast(-std.math.ldexp(@as(f32, 1.0), dst_bits - 1)));
+                _ = try cb.emit(try encoder.fmovToGpr(src_w, fw, dst, src));
+                _ = try cb.emit(try encoder.ubfx(src_w, t, dst, mant, if (src_bits == 64) 11 else 8));
+                _ = try cb.emit(try encoder.cmpImm(.w32, t, bias + dst_bits - 1));
+                try emitImm64(cb, src_w, t, low);
+                _ = try cb.emit(try encoder.ccmpReg(src_w, dst, t, 0b0100, .cs));
+                try trapIf(cb, .{ .cond = .ne });
+                _ = try cb.emit(try encoder.fcvtzs(dst_w, fw, dst, src));
+                return;
+            }
+
             const t_int = (try pickFreeTempFp(ops, &.{src}));
             const t_bnd = (try pickFreeTempFp(ops, &.{ src, t_int }));
             const t_g = (try pickFreeTempGpr(cb, ops, &.{dst}));
 
-            // The truncated value must lie in [min_bound, upper_excl). `lt` also holds for a NaN. No
-            // fraction can push a value over a bound whose neighbours are whole numbers.
-            const whole = is_signed and dst_bits >= @as(u8, if (src_bits == 64) 53 else 24);
-            const t_trunc = if (whole) src else t_int;
-            if (!whole) _ = try cb.emit(try encoder.frintz(fw, t_int, src));
+            // The truncated value must lie in [min_bound, upper_excl). `lt` also holds for a NaN.
+            _ = try cb.emit(try encoder.frintz(fw, t_int, src));
             const min_f: f64 = if (is_signed) -std.math.ldexp(@as(f64, 1.0), dst_bits - 1) else 0.0;
             const upper_f: f64 = if (is_signed) std.math.ldexp(@as(f64, 1.0), dst_bits - 1) else std.math.ldexp(@as(f64, 1.0), dst_bits);
             const min_bits: u64 = if (src_bits == 64) @bitCast(min_f) else @as(u32, @bitCast(@as(f32, @floatCast(min_f))));
@@ -1489,12 +1503,12 @@ fn emitTargetOp(
 
             try emitImm64(cb, src_w, t_g, min_bits);
             _ = try cb.emit(try encoder.fmovFromGpr(fw, src_w, t_bnd, t_g));
-            _ = try cb.emit(try encoder.fcmp(fw, t_trunc, t_bnd));
+            _ = try cb.emit(try encoder.fcmp(fw, t_int, t_bnd));
             try trapIf(cb, .{ .cond = .lt });
 
             try emitImm64(cb, src_w, t_g, upper_bits);
             _ = try cb.emit(try encoder.fmovFromGpr(fw, src_w, t_bnd, t_g));
-            _ = try cb.emit(try encoder.fcmp(fw, t_trunc, t_bnd));
+            _ = try cb.emit(try encoder.fcmp(fw, t_int, t_bnd));
             try trapIf(cb, .{ .cond = .ge });
 
             const word = if (is_signed) try encoder.fcvtzs(dst_w, fw, dst, src) else try encoder.fcvtzu(dst_w, fw, dst, src);

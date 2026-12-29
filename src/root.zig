@@ -132,6 +132,7 @@ pub const opt = struct {
     pub const slp_vectorize = @import("opt/slp_vectorize.zig");
     pub const loop_unroll = @import("opt/loop_unroll.zig");
     pub const lsr = @import("opt/lsr.zig");
+    pub const lsr_stride = @import("opt/lsr_stride.zig");
     pub const loop_split = @import("opt/loop_split.zig");
     pub const select_operand = @import("opt/select_operand.zig");
     pub const cmp_sink = @import("opt/cmp_sink.zig");

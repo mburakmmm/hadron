@@ -10,6 +10,7 @@ const mir = @import("../mir/mir.zig");
 const expand = @import("../opt/expand.zig");
 const regalloc = @import("../mir/regalloc.zig");
 const selector = @import("../targets/aarch64/selector.zig");
+const switch_lower = @import("../mir/switch_lower.zig");
 const aarch64_combines = @import("../targets/aarch64/combines.zig");
 const mir_dce = @import("../mir/dce.zig");
 const copy_prop = @import("../mir/copy_prop.zig");
@@ -670,7 +671,9 @@ fn selectA64(
     regs: RegInfo,
 ) !struct { mir.MFunction, regalloc.RegAllocResult } {
     const m_isel = profile_mod.begin(opts.profile);
-    var mf = try selector.selectFunction(allocator, target, features.aarch64, mod, func);
+    var mf = try selector.selectFunctionWith(allocator, target, features.aarch64, mod, func, .{
+        .min_table_cases = if (opts.opt_level == 2 or opts.opt_level == 3) 10 else switch_lower.table_min_cases,
+    });
     errdefer mf.deinit();
     m_isel.end(.isel);
     if (opts.profile) |p| p.mir_insts += mf.insts.items.len;

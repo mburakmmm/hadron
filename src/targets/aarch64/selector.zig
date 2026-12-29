@@ -1285,6 +1285,23 @@ pub fn selectFunction(
     mod: *const module_mod.Module,
     func: *const module_mod.Function,
 ) SelectError!mir.MFunction {
+    return selectFunctionWith(allocator, target, features, mod, func, .{});
+}
+
+pub const Options = struct {
+    /// P6.V2: fewest cases of a jump table. An indirect jump that follows its data is predicted worse
+    /// than the few compares of a small switch.
+    min_table_cases: u32 = switch_lower.table_min_cases,
+};
+
+pub fn selectFunctionWith(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    features: features_mod.AArch64Features,
+    mod: *const module_mod.Module,
+    func: *const module_mod.Function,
+    opts: Options,
+) SelectError!mir.MFunction {
     if (!mod.isVerified()) return error.ModuleNotVerified;
     if (target.arch != .aarch64) return error.UnsupportedTarget;
     if (func.is_declaration) return error.FunctionIsDeclaration;
@@ -3702,7 +3719,7 @@ pub fn selectFunction(
                     const list = try allocator.alloc(switch_lower.Case, cases.len);
                     defer allocator.free(list);
                     for (cases, list, 0..) |c, *l, k| l.* = .{ .value = switch_lower.pattern(c.value, bits) orelse return error.UnsupportedInstruction, .edge = @intCast(k) };
-                    try switch_lower.lower(&sw, allocator, &mfunc, cur_mblk, list);
+                    try switch_lower.lower(&sw, allocator, &mfunc, cur_mblk, list, opts.min_table_cases);
                 },
 
                 .trap => {

@@ -23,7 +23,7 @@ const chain_max = 3;
 /// Below this, a search takes at most four compares and is as fast. It is much faster where the
 /// processor learns the outcomes of compares but not the targets of an indirect jump (`switch`, six
 /// cases of random data: 5.7 against 21 us on an i5-12450H, 5.5 against 12.6 us on an M4).
-const table_min_cases = 8;
+pub const table_min_cases = 8;
 /// A table entry has 4 bytes and a compare with its branch 12 to 14: a table with this many entries
 /// per case is still no larger.
 const table_max_sparsity = 3;
@@ -52,9 +52,10 @@ fn less(_: void, a: Case, b: Case) bool {
 
 /// Ends `blk` with the branches of a switch. Blocks made here follow `blk` in the layout. `cases` is
 /// reordered.
-pub fn lower(ctx: anytype, allocator: std.mem.Allocator, mf: *mir.MFunction, blk: mir.MBlockId, cases: []Case) !void {
+/// `min_table`: fewest cases of a jump table.
+pub fn lower(ctx: anytype, allocator: std.mem.Allocator, mf: *mir.MFunction, blk: mir.MBlockId, cases: []Case, min_table: u32) !void {
     const old_len = mf.block_order.items.len;
-    var l: Lower(@TypeOf(ctx)) = .{ .ctx = ctx, .allocator = allocator, .mf = mf };
+    var l: Lower(@TypeOf(ctx)) = .{ .ctx = ctx, .allocator = allocator, .mf = mf, .min_table = min_table };
     defer l.args_a.deinit(allocator);
     defer l.args_b.deinit(allocator);
     if (cases.len == 0) {
@@ -79,6 +80,7 @@ fn Lower(comptime Ctx: type) type {
         ctx: Ctx,
         allocator: std.mem.Allocator,
         mf: *mir.MFunction,
+        min_table: u32,
         args_a: std.ArrayList(mir.VReg) = .empty,
         args_b: std.ArrayList(mir.VReg) = .empty,
 
@@ -124,7 +126,7 @@ fn Lower(comptime Ctx: type) type {
         }
 
         fn table(l: *Self, b: mir.MBlockId, cases: []const Case) !bool {
-            if (cases.len < table_min_cases) return false;
+            if (cases.len < l.min_table) return false;
             var min = cases[0].value;
             const top = cases[cases.len - 1].value;
             // A few unused entries at the start save the subtraction.
@@ -269,7 +271,7 @@ test "P6.R9 switch lowering: every value reaches its case, by table, search or c
         var fake: Fake = .{ .mf = &mf, .blocks = blocks[0 .. set.v.len + 1], .scr = try mf.newVReg(.gpr64) };
         var cases: [12]Case = undefined;
         for (set.v, 0..) |v, i| cases[i] = .{ .value = v, .edge = @intCast(i) };
-        try lower(&fake, alloc, &mf, entry, cases[0..set.v.len]);
+        try lower(&fake, alloc, &mf, entry, cases[0..set.v.len], table_min_cases);
         var tables: usize = 0;
         for (mf.insts.items) |inst| tables += @intFromBool(inst.op == .jump_table);
         try std.testing.expectEqual(@as(usize, @intFromBool(set.table)), tables);

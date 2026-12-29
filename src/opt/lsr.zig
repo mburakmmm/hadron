@@ -275,7 +275,7 @@ fn opWeight(func: *const module_mod.Function, iid: ids.InstId) u32 {
 
 /// Weight of the chain instructions that die once the group's addresses no longer use them: those
 /// whose every use is another dying chain instruction or a rewritten address.
-fn deadChainWeight(
+pub fn deadChainWeight(
     allocator: std.mem.Allocator,
     func: *const module_mod.Function,
     ud: *const use_def_mod.UseDefAnalysis,

@@ -78,6 +78,28 @@ entry:
     ret %r
 }
 
+func @cvt_s64(%a: i64) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f64 %a
+    %r = fptosi.i64 %x
+    ret %r
+}
+
+func @cvtf_s32(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %r = fptosi.i32 %x
+    %e = sext.i64 %r
+    ret %e
+}
+
+func @cvtf_s64(%a: i32) -> i64 [cc(c), export] {
+entry:
+    %x = bitcast.f32 %a
+    %r = fptosi.i64 %x
+    ret %r
+}
+
 func @satf_s32(%a: i32) -> i64 [cc(c), export] {
 entry:
     %x = bitcast.f32 %a

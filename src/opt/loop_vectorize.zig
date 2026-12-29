@@ -78,6 +78,8 @@ pub const Options = struct {
     /// When set, receives the header of every vectorized loop (now its scalar epilogue), keyed by
     /// `loop_unroll.skipKey`, so later loop passes leave those short loops alone.
     vectorized_headers: ?*unroll_mod.SkipSet = null,
+    /// P6.V2: out-set of the loops replaced by a single vector trip, which is no loop.
+    one_trip_headers: ?*unroll_mod.SkipSet = null,
     /// M05P/P4.4: if-convert multi-block bodies of canonical counted loops (`if_convert.zig`)
     /// before analysis.
     if_convert: bool = true,
@@ -2900,6 +2902,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     var xi = vi;
     var xaccs = vaccs;
     if (once) {
+        if (ctx.opts.one_trip_headers) |set| try set.put(allocator, unroll_mod.skipKey(ctx.func_id.toIndex().?, plan.header), {});
         try vh.jump(vb_id, &.{});
         xaccs = .empty;
         xi = try func.addBlockParam(allocator, vx_id, iv_ty, &mod.types, limits);

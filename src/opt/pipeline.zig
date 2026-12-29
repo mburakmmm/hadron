@@ -17,6 +17,7 @@ const vectorize_mod = @import("vectorize.zig");
 const loop_vec_mod = @import("loop_vectorize.zig");
 const unroll_mod = @import("loop_unroll.zig");
 const lsr_mod = @import("lsr.zig");
+const lsr_stride_mod = @import("lsr_stride.zig");
 const loop_split_mod = @import("loop_split.zig");
 const cmp_sink_mod = @import("cmp_sink.zig");
 const select_operand_mod = @import("select_operand.zig");
@@ -407,6 +408,8 @@ pub fn runProfiled(
     // Headers of vectorized loops (their scalar epilogues): never unrolled.
     var vec_headers: unroll_mod.SkipSet = .empty;
     defer vec_headers.deinit(allocator);
+    var one_trip: unroll_mod.SkipSet = .empty;
+    defer one_trip.deinit(allocator);
     var vec_opts: vectorize_mod.Options = .{
         .enable_loop = policy.loop_vectorize,
         .enable_slp = policy.slp_vectorize,
@@ -419,6 +422,7 @@ pub fn runProfiled(
             .wide_interleave_max_ops = @min(policy.wide_interleave_max_ops, cpu.wide_interleave_max_ops),
             .wide_interleave_addr_regs = cpu.wide_interleave_addr_regs,
             .vectorized_headers = &vec_headers,
+            .one_trip_headers = if (level == .o2 or level == .o3) &one_trip else null,
             .reading_loops_only = (level == .os or level == .oz),
             .min_gain = policy.min_gain,
             .overlap_tail = !(level == .os or level == .oz),
@@ -426,6 +430,19 @@ pub fn runProfiled(
     };
     if (policy.loop_vectorize or policy.slp_vectorize) {
         try vectorizeStage(allocator, mod, target, features, vec_opts, policy.budget_level, &metrics, remarks, profile);
+    }
+    // P6.V2: a loop around a single vector trip is an innermost loop once the trip is part of its body.
+    if (one_trip.count() > 0) {
+        const m_clean = profile_mod.begin(profile);
+        const only = try allocator.alloc(bool, mod.functions.items.len);
+        defer allocator.free(only);
+        @memset(only, false);
+        var headers = one_trip.keyIterator();
+        while (headers.next()) |k| only[unroll_mod.skipFunction(k.*)] = true;
+        try verifyOnly(allocator, mod, only);
+        const s = try o1_mod.runO1(allocator, mod, target, .{ .only = only, .max_rounds = 1, .sccp = false, .budget_level = policy.budget_level, .enable_inline = false, .tail_recursion = null }, remarks);
+        m_clean.end(.opt_scalar);
+        metrics.total_rewrites += s.rewrites;
     }
 
     // P6.R7: after the vectorizer, which converts whole loop bodies itself, and before the loop passes.
@@ -483,6 +500,27 @@ pub fn runProfiled(
                 try vectorizeStage(allocator, mod, target, features, vec_opts, policy.budget_level, &metrics, remarks, profile);
             }
         }
+    }
+
+    // P6.V2: before partial unrolling, whose copies then step from one address to the next.
+    // The addresses of the first trip cost code in front of the loop: not at the size levels.
+    if (level == .o2 or level == .o3) {
+        const m_lsr = profile_mod.begin(profile);
+        var am = analysis_mod.AnalysisManager.init(allocator);
+        defer am.deinit();
+        for (mod.functions.items, 0..) |func, f_idx| {
+            if (func.is_declaration) continue;
+            const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
+            var b = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
+            if (try lsr_stride_mod.run(allocator, &am, mod, fid, target, &b, remarks) == 0) continue;
+            metrics.any_changed = true;
+            metrics.loops_strength_reduced += 1;
+            _ = try dce_mod.run(allocator, &am, mod, fid, &b, remarks);
+            metrics.total_rewrites += b.rewrites;
+            am.invalidateFunc(fid, .{});
+            try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
+        }
+        m_lsr.end(.opt_scalar);
     }
 
     if (policy.unroll_max_insts > 0) {
