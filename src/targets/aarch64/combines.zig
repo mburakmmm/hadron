@@ -27,9 +27,9 @@ fn instDefsVReg(mfunc: *const mir.MFunction, inst_id: mir.MInstId, target_v: mir
 /// 1) Redundant unconstrained self-copy elimination (`copy v, v` / `copy p, p`)
 /// 2) Fused multiply-subtract combining (`mul32/64 t, a, b` + `sub32/64 dst, c, t` -> `msub32/64 dst, a, b, c`)
 /// when `t` has a single def and single use and none of `a`, `b`, `c` are redefined in between.
-pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflow, OutOfMemory }!u32 {
+pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction, with_or: bool) error{ IdOverflow, OutOfMemory }!u32 {
     var combined: u32 = try dropUnreadExtensions(allocator, mfunc);
-    combined += try dropKnownExtensions(allocator, mfunc);
+    combined += try dropKnownExtensions(allocator, mfunc, with_or);
 
     // Pass 1: Self-copy elimination.
     for (mfunc.block_order.items) |bid| {
@@ -294,7 +294,7 @@ fn dropUnreadExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction) err
 /// P5.3: extensions that change nothing: of a value that already is that narrow (`ldrb`, a shifted
 /// byte), and in `x - '0' <u 10` with a byte `x`. There the 32-bit difference passes the test exactly
 /// when the 8-bit one does, as long as no byte wraps into the range (`'0' + 10 <= 256`).
-fn dropKnownExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{OutOfMemory}!u32 {
+fn dropKnownExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction, with_or: bool) error{OutOfMemory}!u32 {
     var has = false;
     for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
         has = has or extensionBits(mfunc, iid) != null;
@@ -319,7 +319,7 @@ fn dropKnownExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction) erro
     for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
         const w = extensionBits(mfunc, iid) orelse continue;
         const src = mfunc.instOperands(iid)[1].kind.reg.vreg;
-        if (knownBits(mfunc, made, src, 4) > w) continue;
+        if (knownBits(mfunc, made, src, 4, with_or) > w) continue;
         const inst = &mfunc.insts.items[iid.toIndex().?];
         inst.* = .{ .op = .copy, .operands = inst.operands };
         dropped += 1;
@@ -344,7 +344,7 @@ fn dropKnownExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction) erro
         if (si.op != .target_op or si.target_opcode != @backingInt(selector.AArch64Op.sub_imm32)) continue;
         const s = mfunc.instOperands(sub);
         if (s.len > 3 and s[3].kind == .imm_u64 and s[3].kind.imm_u64 != 0) continue;
-        if (s[1].kind != .reg or s[1].kind.reg != .vreg or knownBits(mfunc, made, s[1].kind.reg.vreg, 4) > w) continue;
+        if (s[1].kind != .reg or s[1].kind.reg != .vreg or knownBits(mfunc, made, s[1].kind.reg.vreg, 4, with_or) > w) continue;
         if (s[2].kind.imm_u64 + cmp[2].kind.imm_u64 + extra > @as(u64, 1) << @intCast(w)) continue;
         const inst_e = &mfunc.insts.items[ext.toIndex().?];
         inst_e.* = .{ .op = .copy, .operands = inst_e.operands };
@@ -366,28 +366,30 @@ fn extensionBits(mfunc: *const mir.MFunction, iid: mir.MInstId) ?u8 {
     return w;
 }
 
-/// How many low bits of `v` can be set, from the instructions that made it.
-fn knownBits(mfunc: *const mir.MFunction, made: []const mir.MInstId, v: mir.VReg, depth: u32) u8 {
+/// How many low bits of `v` can be set, from the instructions that made it. `with_or`: also through
+/// `x | 32` and `x ^ 1` (P6.V2, not at O1).
+fn knownBits(mfunc: *const mir.MFunction, made: []const mir.MInstId, v: mir.VReg, depth: u32, with_or: bool) u8 {
     const iid = made[v.toIndex().?];
     if (!iid.isValid() or depth == 0) return 64;
     const inst = mfunc.insts.items[iid.toIndex().?];
     const ops = mfunc.instOperands(iid);
     const of = struct {
-        fn f(m: *const mir.MFunction, d: []const mir.MInstId, o: mir.MOperand, k: u32) u8 {
-            return if (o.kind == .reg and o.kind.reg == .vreg) knownBits(m, d, o.kind.reg.vreg, k) else 64;
+        fn f(m: *const mir.MFunction, d: []const mir.MInstId, o: mir.MOperand, k: u32, w: bool) u8 {
+            return if (o.kind == .reg and o.kind.reg == .vreg) knownBits(m, d, o.kind.reg.vreg, k, w) else 64;
         }
     }.f;
-    if (inst.op == .copy) return of(mfunc, made, ops[1], depth - 1);
+    if (inst.op == .copy) return of(mfunc, made, ops[1], depth - 1, with_or);
     if (inst.op != .target_op) return 64;
     return switch (@as(selector.AArch64Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
         .ldr8, .uxtb32 => 8,
         .ldr16, .uxth32 => 16,
         .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64 => 1,
-        .and32 => @min(of(mfunc, made, ops[1], depth - 1), of(mfunc, made, ops[2], depth - 1)),
-        .orr32, .eor32 => @max(of(mfunc, made, ops[1], depth - 1), of(mfunc, made, ops[2], depth - 1)),
+        .and32 => @min(of(mfunc, made, ops[1], depth - 1, with_or), of(mfunc, made, ops[2], depth - 1, with_or)),
+        .orr32, .eor32 => @max(of(mfunc, made, ops[1], depth - 1, with_or), of(mfunc, made, ops[2], depth - 1, with_or)),
+        .orr_imm32, .eor_imm32 => if (!with_or) 64 else @max(of(mfunc, made, ops[1], depth - 1, with_or), @as(u8, @intCast(64 - @clz(ops[2].kind.imm_u64)))),
         .and_imm32 => @intCast(64 - @clz(ops[2].kind.imm_u64)),
         .shift_imm => switch (@as(selector.ShiftImmKind, @fromBackingInt(@intCast(@as(u8, @intCast(ops[2].kind.imm_u64)))))) {
-            .lsr => of(mfunc, made, ops[1], depth - 1) -| @as(u8, @intCast(ops[3].kind.imm_u64)),
+            .lsr => of(mfunc, made, ops[1], depth - 1, with_or) -| @as(u8, @intCast(ops[3].kind.imm_u64)),
             .ubfx => @intCast(ops[3].kind.imm_u64 >> 8),
             else => 64,
         },
@@ -1261,7 +1263,7 @@ test "aarch64 combines fuse mul+sub into msub, remove self-copies, and preserve 
         .{ .kind = .{ .reg = .{ .vreg = vdst } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
     });
 
-    const n_comb = try run(std.testing.allocator, &mf);
+    const n_comb = try run(std.testing.allocator, &mf, false);
     try std.testing.expectEqual(@as(u32, 2), n_comb);
     try std.testing.expectEqual(@as(usize, 5), mf.blocks.items[b0.toIndex().?].insts.items.len);
     const fused_iid = mf.blocks.items[b0.toIndex().?].insts.items[3];
@@ -1319,7 +1321,7 @@ test "M05P/P4.2 aarch64 combines: single-use vcmp + vbsl of its own operands bec
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = ret_v } }, .role = .use, .constraint = .{ .fixed = abi.PReg.fp(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         if (c.want) |want| {
             try std.testing.expectEqual(@as(usize, 2), insts.len);
@@ -1363,7 +1365,7 @@ test "M05P/A64Q combines: mul+add->madd and shift_imm+alu->alu_shift" {
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(@as(usize, 2), insts.len);
         try std.testing.expectEqual(@backingInt(selector.AArch64Op.madd64), mf.insts.items[insts[0].toIndex().?].target_opcode);
@@ -1387,7 +1389,7 @@ test "M05P/A64Q combines: mul+add->madd and shift_imm+alu->alu_shift" {
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(@as(usize, 2), insts.len);
         try std.testing.expectEqual(@backingInt(selector.AArch64Op.alu_shift64), mf.insts.items[insts[0].toIndex().?].target_opcode);
@@ -1411,7 +1413,7 @@ test "M05P/A64Q combines: mul+add->madd and shift_imm+alu->alu_shift" {
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(@as(usize, 3), insts.len);
         try std.testing.expectEqual(@backingInt(selector.AArch64Op.shift_imm), mf.insts.items[insts[0].toIndex().?].target_opcode);
@@ -1436,7 +1438,7 @@ test "M05P/A64Q combines: mul+add->madd and shift_imm+alu->alu_shift" {
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(@as(usize, 4), insts.len);
         try std.testing.expectEqual(@backingInt(selector.AArch64Op.shift_imm), mf.insts.items[insts[0].toIndex().?].target_opcode);
@@ -1461,7 +1463,7 @@ test "M05P/A64Q combines: mul+add->madd and shift_imm+alu->alu_shift" {
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = d2 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(@as(usize, 4), insts.len);
         try std.testing.expectEqual(@backingInt(selector.AArch64Op.shift_imm), mf.insts.items[insts[0].toIndex().?].target_opcode);
@@ -1495,7 +1497,7 @@ test "M05P/A64Q2 combines: same-block div CSE and add_imm chain folding" {
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = q2 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(@backingInt(selector.AArch64Op.sdiv64), mf.insts.items[insts[0].toIndex().?].target_opcode);
         try std.testing.expectEqual(mir.MOp.copy, mf.insts.items[insts[1].toIndex().?].op);
@@ -1517,7 +1519,7 @@ test "M05P/A64Q2 combines: same-block div CSE and add_imm chain folding" {
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = q2 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(mir.MOp.target_op, mf.insts.items[insts[2].toIndex().?].op);
         try std.testing.expectEqual(@backingInt(selector.AArch64Op.sdiv64), mf.insts.items[insts[2].toIndex().?].target_opcode);
@@ -1541,7 +1543,7 @@ test "M05P/A64Q2 combines: same-block div CSE and add_imm chain folding" {
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = x4 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(@as(usize, 2), insts.len);
         try std.testing.expectEqual(add_id, mf.insts.items[insts[0].toIndex().?].target_opcode);
@@ -1562,7 +1564,7 @@ test "M05P/A64Q2 combines: same-block div CSE and add_imm chain folding" {
         _ = try mf.appendInst(b0, .{ .op = .ret, .is_terminator = true }, &.{
             .{ .kind = .{ .reg = .{ .vreg = x2 } }, .role = .use, .constraint = .{ .fixed = abi.PReg.gpr(0) } },
         });
-        _ = try run(std.testing.allocator, &mf);
+        _ = try run(std.testing.allocator, &mf, false);
         const insts = mf.blocks.items[b0.toIndex().?].insts.items;
         try std.testing.expectEqual(@as(usize, 3), insts.len);
     }
@@ -1619,9 +1621,12 @@ test "P5.3 combines: zero operands, constant splats and extensions of narrow val
         try std.testing.expectEqual(7, mf.blocks.items[0].insts.items.len); // the 7 is gone
     }
     // `(u8)(x - k) <u c`: the extension goes when `x` is a byte and `k + c` is at most 256.
-    const Case = struct { load: selector.AArch64Op, k: u64, c: u64, cond: encoder.Cond, goes: bool };
+    const Case = struct { load: selector.AArch64Op, k: u64, c: u64, cond: encoder.Cond, goes: bool, bit: u64 = 0, with_or: bool = true };
     for ([_]Case{
         .{ .load = .ldr8, .k = 48, .c = 10, .cond = .cc, .goes = true },
+        .{ .load = .ldr8, .k = 97, .c = 26, .cond = .cc, .goes = true, .bit = 0x20 },
+        .{ .load = .ldr8, .k = 97, .c = 26, .cond = .cc, .goes = false, .bit = 0x20, .with_or = false },
+        .{ .load = .ldr8, .k = 97, .c = 26, .cond = .cc, .goes = false, .bit = 0x100 },
         .{ .load = .ldr8, .k = 48, .c = 208, .cond = .cs, .goes = true },
         .{ .load = .ldr8, .k = 48, .c = 208, .cond = .hi, .goes = false },
         .{ .load = .ldr8, .k = 48, .c = 209, .cond = .cc, .goes = false },
@@ -1636,11 +1641,13 @@ test "P5.3 combines: zero operands, constant splats and extensions of narrow val
         for (&r) |*x| x.* = try mf.newVReg(.gpr32);
         _ = try mf.appendInst(b, op(c.load), &.{ reg(r[0], .def, .gpr32), reg(p, .use, .gpr64) });
         const known = try mf.appendInst(b, op(.uxtb32), &.{ reg(r[1], .def, .gpr32), reg(r[0], .use, .gpr32) });
-        _ = try mf.appendInst(b, op(.sub_imm32), &.{ reg(r[2], .def, .gpr32), reg(r[0], .use, .gpr32), num(c.k), num(0) });
+        const low = try mf.newVReg(.gpr32);
+        if (c.bit != 0) _ = try mf.appendInst(b, op(.orr_imm32), &.{ reg(low, .def, .gpr32), reg(r[0], .use, .gpr32), num(c.bit) });
+        _ = try mf.appendInst(b, op(.sub_imm32), &.{ reg(r[2], .def, .gpr32), reg(if (c.bit != 0) low else r[0], .use, .gpr32), num(c.k), num(0) });
         const ext = try mf.appendInst(b, op(.uxtb32), &.{ reg(r[3], .def, .gpr32), reg(r[2], .use, .gpr32) });
         _ = try mf.appendInst(b, op(.cmp_set_imm32), &.{ reg(r[4], .def, .gpr32), reg(r[3], .use, .gpr32), num(c.c), num(0), num(0), num(@backingInt(c.cond)) });
         _ = try mf.appendInst(b, .{ .op = .ret, .is_terminator = true }, &.{ reg(r[1], .use, .gpr32), reg(r[4], .use, .gpr32) });
-        _ = try dropKnownExtensions(alloc, &mf);
+        _ = try dropKnownExtensions(alloc, &mf, c.with_or);
         try std.testing.expectEqual(!c.goes, isOp(&mf, ext, .uxtb32));
         try std.testing.expectEqual(c.load == .ldr16, isOp(&mf, known, .uxtb32));
     }

@@ -676,7 +676,7 @@ fn selectA64(
     if (opts.opt_level >= 1) {
         const m_comb = profile_mod.begin(opts.profile);
         _ = try copy_prop.run(allocator, &mf);
-        _ = try aarch64_combines.run(allocator, &mf);
+        _ = try aarch64_combines.run(allocator, &mf, opts.opt_level != 1);
         // A chain reads up to eight registers: not in a function that ran out of spill scratches.
         if (regs.n_gpr_scratch < 5) _ = try aarch64_combines.foldChains(allocator, &mf);
         _ = try aarch64_combines.foldZeros(allocator, &mf);
