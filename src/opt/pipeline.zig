@@ -96,6 +96,7 @@ pub const LevelPolicy = struct {
     /// P6.R11: loops that run at most 16 times and make at most this many instructions become
     /// straight code (0 = none).
     full_unroll_insts: u32 = 0,
+    full_unroll_calls: bool = false,
     /// P6.Z3: loops of at most this many instructions are divided where a condition on their counter
     /// changes (0 = none).
     split_max_insts: u32 = 0,
@@ -189,6 +190,7 @@ pub const LevelPolicy = struct {
                 .unroll_max_insts = 24,
                 .split_max_insts = 64,
                 .full_unroll_insts = 160,
+                .full_unroll_calls = true,
             },
             .o3 => .{
                 .o1_rounds = 3,
@@ -217,6 +219,7 @@ pub const LevelPolicy = struct {
                 .rotate_max_insts = 24,
                 .branch_select = true,
                 .full_unroll_insts = 256,
+                .full_unroll_calls = true,
             },
             .os => .{
                 .rotate_moves = true,
@@ -476,7 +479,7 @@ pub fn runProfiled(
             if (mod.functions.items[f_idx].is_declaration) continue;
             var own = ub.renewed();
             defer ub.record(own);
-            const n = try unroll_mod.run(allocator, mod, f_idx, .{ .full_trip = 16, .max_unrolled_insts = policy.full_unroll_insts }, &vec_headers, &own, remarks);
+            const n = try unroll_mod.run(allocator, mod, f_idx, .{ .full_trip = 16, .full_calls = policy.full_unroll_calls, .max_unrolled_insts = policy.full_unroll_insts }, &vec_headers, &own, remarks);
             o.* = n > 0;
             n_full += n;
         }

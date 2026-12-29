@@ -90,7 +90,7 @@ fn onlyPred(cfg: *const cfg_mod.CfgAnalysis, b: ids.BlockId, h: ids.BlockId) boo
     return p.len == 1 and p[0] == h.toIndex().?;
 }
 
-fn usesValue(func: *const module_mod.Function, iid: ids.InstId, v: ids.ValueId) bool {
+pub fn usesValue(func: *const module_mod.Function, iid: ids.InstId, v: ids.ValueId) bool {
     if (!func.insts.items[iid.toIndex().?].alive) return false;
     var it: OperandIter = .init(func, iid);
     while (it.next()) |list| switch (list) {
@@ -100,7 +100,7 @@ fn usesValue(func: *const module_mod.Function, iid: ids.InstId, v: ids.ValueId) 
     return false;
 }
 
-fn replaceIn(func: *module_mod.Function, iid: ids.InstId, old: ids.ValueId, new: ids.ValueId) void {
+pub fn replaceIn(func: *module_mod.Function, iid: ids.InstId, old: ids.ValueId, new: ids.ValueId) void {
     var it: OperandIter = .init(func, iid);
     while (it.next()) |list| switch (list) {
         .values => |vals| for (vals) |*x| if (ids.ValueId.eql(x.*, old)) {

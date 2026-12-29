@@ -38,6 +38,8 @@ const types = @import("../hir/types.zig");
 const cfg_mod = @import("cfg.zig");
 const loops_mod = @import("loops.zig");
 const loop_carry_mod = @import("loop_carry.zig");
+const loop_rotate_mod = @import("loop_rotate.zig");
+const lsr_mod = @import("lsr.zig");
 const target_mod = @import("../target/target.zig");
 const use_def_mod = @import("use_def.zig");
 const budget_mod = @import("budget.zig");
@@ -55,6 +57,9 @@ pub const Options = struct {
     max_unrolled_insts: u32 = 64,
     /// Only loops of a known trip count up to this one, replaced by straight code (0 = off).
     full_trip: u32 = 0,
+    /// P6.V2: such loops may also call functions, and what is read behind an early exit is handed over
+    /// to it as a parameter.
+    full_calls: bool = false,
     /// Copies get their own registers to collect in only while all of them together stay within this
     /// number, and in bodies short enough for the copies to wait for each other at all. 0: never (x86-64,
     /// where it gained nothing and took registers from other values).
@@ -489,6 +494,8 @@ fn copies(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_m
 
 /// Largest number of blocks in a body that is copied block by block.
 const max_blocks = 24;
+/// Instructions a call counts for.
+const call_weight = 4;
 
 /// Whether operand `o` is defined in one of `set`.
 pub fn definedIn(func: *const module_mod.Function, o: Operand, set: []const ids.BlockId) bool {
@@ -503,7 +510,7 @@ pub fn contains(set: []const ids.BlockId, b: ids.BlockId) bool {
 }
 
 /// A short counted loop of known length whose body has several blocks.
-fn analyzeBlocks(arena: std.mem.Allocator, func: *const module_mod.Function, pool: *const types.TypePool, cfg: *const cfg_mod.CfgAnalysis, li: *const loops_mod.LoopInfo, lp: loops_mod.NaturalLoop, opts: Options) error{OutOfMemory}!?Candidate {
+fn analyzeBlocks(arena: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, pool: *const types.TypePool, cfg: *const cfg_mod.CfgAnalysis, li: *const loops_mod.LoopInfo, lp: loops_mod.NaturalLoop, opts: Options) Error!?Candidate {
     const pre = lp.preheader orelse return null;
     if (lp.latches.len != 1 or lp.body_blocks.len < 3 or lp.body_blocks.len > max_blocks + 1) return null;
     const h = lp.header;
@@ -560,7 +567,11 @@ fn analyzeBlocks(arena: std.mem.Allocator, func: *const module_mod.Function, poo
             if (!func.insts.items[iid.toIndex().?].alive) continue;
             const op = va.opcodeOf(func, iid) orelse return null;
             switch (op) {
-                .call, .call_indirect, .stackalloc, .memcpy, .memmove, .memset => return null,
+                // P6.V2: each copy has branches of its own around the call, which are predicted apart.
+                .call => if (opts.full_calls) {
+                    n += call_weight - 1;
+                } else return null,
+                .call_indirect, .stackalloc, .memcpy, .memmove, .memset => return null,
                 .jump => continue,
                 .branch, .switch_term => {},
                 else => if (opcodes.info(op).is_terminator) return null,
@@ -570,8 +581,46 @@ fn analyzeBlocks(arena: std.mem.Allocator, func: *const module_mod.Function, poo
         for (cfg.succs(b)) |t| leaves = leaves or !contains(lp.body_blocks, @fromBackingInt(t));
     }
     if (blocks.items.len + 1 != lp.body_blocks.len or n * trip > opts.max_unrolled_insts) return null;
-    if (leaves and readOutside(func, cfg, lp.body_blocks)) return null;
+    if (leaves and readOutside(func, cfg, lp.body_blocks)) {
+        if (!opts.full_calls) return null;
+        try closeExits(arena, mod, func, cfg, lp.body_blocks);
+        if (readOutside(func, cfg, lp.body_blocks)) return null;
+    }
     return .{ .header = h, .body = latch, .pre = pre, .pre_term = pre_term, .iv_idx = ivk, .iv_ty = iv_ty, .signed = cmp_op == .icmp_slt, .bound = cmp_ops[1], .factor = @intCast(trip), .full = true, .blocks = blocks.items };
+}
+
+/// Hands values of the blocks `set` that are read behind an exit to it as parameters. Only for exits
+/// with one way in; `cfg` stays valid.
+fn closeExits(arena: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, set: []const ids.BlockId) Error!void {
+    for (cfg.rpo) |e| {
+        const exit: ids.BlockId = @fromBackingInt(e);
+        const preds = cfg.preds(exit);
+        if (contains(set, exit) or preds.len != 1 or !contains(set, @fromBackingInt(preds[0]))) continue;
+        const from: ids.BlockId = @fromBackingInt(preds[0]);
+        if (lsr_mod.edgeArgs(func, from, exit) == null) continue;
+        for (set) |b| {
+            const blk = &func.blocks.items[b.toIndex().?];
+            var vals: std.ArrayList(ids.ValueId) = .empty;
+            try vals.appendSlice(arena, blk.params.items);
+            for (blk.insts.items) |iid| try vals.appendSlice(arena, func.instResults(iid) orelse &.{});
+            for (vals.items) |v| {
+                var param: ?ids.ValueId = null;
+                for (cfg.rpo) |r| {
+                    const at: ids.BlockId = @fromBackingInt(r);
+                    if (contains(set, at) or !cfg.dominates(exit, at)) continue;
+                    for (func.blocks.items[r].insts.items) |iid| {
+                        if (!loop_rotate_mod.usesValue(func, iid, v)) continue;
+                        if (param == null) {
+                            param = try func.addBlockParam(mod.ctx.allocator, exit, va.valueType(func, v), &mod.types, mod.ctx.limits);
+                            try lsr_mod.extendEdge(mod.ctx.allocator, func, from, exit, &.{.{ .value = v }});
+                            _ = mod.bumpRevision();
+                        }
+                        loop_rotate_mod.replaceIn(func, iid, v, param.?);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Whether a block outside `set` reads a value defined inside, other than through its parameters.
@@ -752,7 +801,7 @@ pub fn run(
                 if (loop_carry_mod.feedsNextTrip(mod, func, t, &cfg, in_loop, c.header, c.body, c.pre)) continue;
             };
             try cands.append(allocator, c);
-        } else if (opts.full_trip != 0) if (try analyzeBlocks(arena_state.allocator(), func, &mod.types, &cfg, &li, lp, opts)) |c| try cands.append(allocator, c);
+        } else if (opts.full_trip != 0) if (try analyzeBlocks(arena_state.allocator(), mod, func, &mod.types, &cfg, &li, lp, opts)) |c| try cands.append(allocator, c);
     }
     var covered: std.ArrayList(loop_vec_mod.FullExit) = .empty;
     defer covered.deinit(allocator);
@@ -1384,4 +1433,79 @@ test "P6.V1 partial unrolling leaves loops alone whose trips read what the previ
             try verifier.verify(&mod, &diags, .{});
         }
     }
+}
+
+test "P6.V2 short loops with a call and values read behind an early exit unroll completely" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const text =
+        \\hir 0.1
+        \\module @m
+        \\func @g(%x: i32) -> i32 {
+        \\entry:
+        \\    %r = mul %x, %x
+        \\    ret %r
+        \\}
+        \\func @f(%m: i32) -> i32 {
+        \\entry:
+        \\    jump lp(0, 0)
+        \\lp(%i: i32, %s: i32):
+        \\    %go = icmp.slt %i, 4
+        \\    branch %go, body, done(%s)
+        \\body:
+        \\    %b = and %m, %i
+        \\    %z = icmp.eq %b, 0
+        \\    branch %z, take, next(%s)
+        \\take:
+        \\    %c = call @g(%i)
+        \\    %t = add %s, %c
+        \\    %big = icmp.sgt %t, 9
+        \\    branch %big, out, next(%t)
+        \\next(%s1: i32):
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %s1)
+        \\out:
+        \\    %u = add %t, %c
+        \\    ret %u
+        \\done(%r: i32):
+        \\    ret %r
+        \\}
+    ;
+    const alloc = testing.allocator;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, text, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    var budget = budget_mod.WorkBudget.forOptLevel(3);
+    try testing.expectEqual(@as(u32, 1), try run(alloc, &mod, 1, .{ .full_trip = 9, .full_calls = true, .max_unrolled_insts = 144 }, null, &budget, null));
+    try verifier.verify(&mod, &diags, .{});
+    // Four copies, and the loop behind them whose test is false by then (removed afterwards).
+    var calls: usize = 0;
+    const func = &mod.functions.items[1];
+    var cfg = try cfg_mod.CfgAnalysis.compute(alloc, func);
+    defer cfg.deinit(alloc);
+    for (cfg.rpo) |r| {
+        for (func.blocks.items[r].insts.items) |iid| calls += @intFromBool(func.insts.items[iid.toIndex().?].alive and va.opcodeOf(func, iid) == .call);
+    }
+    try testing.expectEqual(@as(usize, 5), calls);
+    const interp = @import("../interp/interp.zig");
+    var base = try parser.parse(&ctx, text, &diags);
+    defer base.deinit();
+    try verifier.verify(&base, &diags, .{});
+    var early: usize = 0;
+    for (0..8) |m| {
+        const args = [_]interp.RuntimeValue{.{ .i32_val = @intCast(m) }};
+        var want = try interp.runFunction(alloc, &base, "f", &args, .{ .target = .x86_64_linux });
+        defer want.deinit();
+        var got = try interp.runFunction(alloc, &mod, "f", &args, .{ .target = .x86_64_linux });
+        defer got.deinit();
+        try testing.expectEqual(want.status.returned[0].i32_val, got.status.returned[0].i32_val);
+        early += @intFromBool(want.status.returned[0].i32_val > 9);
+    }
+    try testing.expect(early > 0 and early < 8);
 }
