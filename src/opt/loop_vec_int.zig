@@ -731,6 +731,7 @@ pub fn analyze(ctx: *lv.Ctx, plan: *lv.Plan, vec_ops: *u32) Error!?Reject {
     }
     vec_ops.* = n_vec;
     if (vec_cost >= scalar_cost * vf) return .unprofitable;
+    plan.gain = scalar_cost * vf * 100 / vec_cost;
     return null;
 }
 

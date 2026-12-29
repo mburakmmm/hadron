@@ -14,6 +14,7 @@ const inliner_mod = @import("inliner.zig");
 const analysis_mod = @import("analysis_manager.zig");
 const dce_mod = @import("dce.zig");
 const vectorize_mod = @import("vectorize.zig");
+const loop_vec_mod = @import("loop_vectorize.zig");
 const unroll_mod = @import("loop_unroll.zig");
 const lsr_mod = @import("lsr.zig");
 const call_sink_mod = @import("call_sink.zig");
@@ -77,6 +78,8 @@ pub const LevelPolicy = struct {
     slp_vectorize: bool,
     max_guard_pairs: u32,
     max_loop_body_insts: u32,
+    /// P6.Z1: smallest gain of a vector loop at the size levels.
+    min_gain: ?loop_vec_mod.MinGain = null,
     /// O2 and O3 (H06, P6.R11): most vector iterations per vector-loop trip, with split reduction
     /// accumulators; the CPU model may choose fewer.
     interleave: u32 = 1,
@@ -105,18 +108,18 @@ pub const LevelPolicy = struct {
     branch_select: bool = false,
 
     /// `forLevel`, and at Os what the code size of the target leaves room for (P5.3, measured against
-    /// clang -Os): selects and strength reduction on both, short vector loops only on AArch64, whose
-    /// vector code is about as long as its scalar code.
+    /// clang -Os): selects, strength reduction and vector loops that gain enough for their bytes. On
+    /// AArch64 a vector operation is about as long as a scalar one, so there only guards count;
+    /// x86-64 pays per operation (P6.Z1: open sets in total at most 1.20 times clang).
     pub fn forTarget(level: OptLevel, arch: target_mod.Arch) LevelPolicy {
         var p = forLevel(level);
         if (level == .os) {
             p.branch_select = true;
             p.lsr = true;
-            if (arch == .aarch64) {
-                p.loop_vectorize = true;
-                p.max_guard_pairs = 0;
-                p.max_loop_body_insts = 32;
-            }
+            p.loop_vectorize = true;
+            p.max_guard_pairs = 2;
+            p.max_loop_body_insts = 64;
+            p.min_gain = if (arch == .x86_64) .{ .base = 100, .per_op = 28, .guarded = 0 } else .{ .base = 100, .per_op = 0, .guarded = 60 };
         }
         return p;
     }
@@ -385,6 +388,7 @@ pub fn runProfiled(
             .wide_interleave_addr_regs = cpu.wide_interleave_addr_regs,
             .vectorized_headers = &vec_headers,
             .reading_loops_only = (level == .os or level == .oz),
+            .min_gain = policy.min_gain,
             .overlap_tail = !(level == .os or level == .oz),
         },
     };
@@ -811,9 +815,9 @@ test "V06 O1/O2/O3/Os/Oz pipelines: interpreter differential, determinism and si
             // Finished functions keep no growth slack (P6.S1: peak heap).
             for (m.functions.items) |*f| try testing.expect(!f.hasSlack());
             const pol = LevelPolicy.forTarget(lvl, tgt.arch);
-            // Os on AArch64 takes only the loops that read and need no alias check.
+            // Os takes only the loops that read and gain enough for their size.
             if (!pol.loop_vectorize) try testing.expectEqual(@as(u32, 0), pm.loops_vectorized);
-            if (pol.loop_vectorize) try testing.expect(if (lvl == .os) pm.loops_vectorized == 3 else pm.loops_vectorized >= 5);
+            if (pol.loop_vectorize) try testing.expect(if (lvl == .os) pm.loops_vectorized == @as(u32, if (tgt.arch == .aarch64) 5 else 4) else pm.loops_vectorized >= 5);
             if (!pol.slp_vectorize) try testing.expectEqual(@as(u32, 0), pm.slp_groups);
             try testing.expectEqual(pm.loops_vectorized + pm.slp_groups > 0, m.requires_simd);
 

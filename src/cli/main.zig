@@ -1568,7 +1568,7 @@ test "cli explain and builds across O1/O2/O3/Os/Oz with vectorizer policies" {
     const cases = [_]ExplainCase{
         .{ .opt = "--opt=O2", .label = "\"opt_level\":\"o2\"", .loops = "\"loops_vectorized\":1", .slp_or_egraph = "\"egraph_applied\":1" },
         .{ .opt = "--opt=O3", .label = "\"opt_level\":\"o3\"", .loops = "\"loops_vectorized\":1", .slp_or_egraph = "\"egraph_applied\":1" },
-        .{ .opt = "--opt=Os", .label = "\"opt_level\":\"os\"", .loops = "\"loops_vectorized\":0", .slp_or_egraph = "\"egraph_applied\":1" },
+        .{ .opt = "--opt=Os", .label = "\"opt_level\":\"os\"", .loops = "\"loops_vectorized\":1", .slp_or_egraph = "\"egraph_applied\":1" },
         .{ .opt = "--opt=Oz", .label = "\"opt_level\":\"oz\"", .loops = "\"loops_vectorized\":0", .slp_or_egraph = "\"egraph_applied\":1" },
         .{ .opt = "--opt=O1", .label = "\"opt_level\":\"o1\"", .loops = "\"loops_vectorized\":1", .slp_or_egraph = "\"egraph_applied\":0" },
     };

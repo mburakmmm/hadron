@@ -240,6 +240,34 @@ pub const Function = struct {
         return func;
     }
 
+    /// A copy with the same ids that shares no memory with this function.
+    pub fn clone(self: *const Function, allocator: std.mem.Allocator) error{OutOfMemory}!Function {
+        var c: Function = .{ .name = self.name, .cc = self.cc, .is_declaration = self.is_declaration };
+        errdefer c.deinit(allocator);
+        inline for (@typeInfo(Function).@"struct".field_names) |name| {
+            if (comptime std.mem.eql(u8, name, "blocks")) continue;
+            const from = &@field(self, name);
+            if (comptime isList(@TypeOf(from.*))) {
+                @field(c, name) = try from.clone(allocator);
+            } else @field(c, name) = from.*;
+        }
+        try c.blocks.ensureTotalCapacityPrecise(allocator, self.blocks.items.len);
+        for (self.blocks.items) |b| {
+            var params = try b.params.clone(allocator);
+            errdefer params.deinit(allocator);
+            const insts = try b.insts.clone(allocator);
+            var nb = b;
+            nb.params = params;
+            nb.insts = insts;
+            c.blocks.appendAssumeCapacity(nb);
+        }
+        return c;
+    }
+
+    fn isList(comptime T: type) bool {
+        return @typeInfo(T) == .@"struct" and @hasField(T, "items");
+    }
+
     pub fn deinit(self: *Function, allocator: std.mem.Allocator) void {
         for (self.blocks.items) |*blk| {
             blk.deinit(allocator);

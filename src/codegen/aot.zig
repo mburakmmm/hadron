@@ -2237,7 +2237,7 @@ test "V05/V06 vectorizer and O1/O2/O3/Os/Oz pipelines: native Apple Silicon exec
                 try std.testing.expect(m.requires_simd);
             },
             .os, .oz => {
-                try std.testing.expectEqual(@as(u32, if (lvl == .os) 3 else 0), pm.loops_vectorized);
+                try std.testing.expectEqual(@as(u32, if (lvl == .os) 5 else 0), pm.loops_vectorized);
                 try std.testing.expect(pm.slp_groups >= 1);
             },
             else => {
@@ -2979,7 +2979,7 @@ test "P6.R9 vector saturation, permutes and constant products, copysign and atom
     }
 }
 
-test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O1-O3 only; native results match the C oracle at O0-Oz; out-of-range loops still trap" {
+test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm except at O0 and Oz; native results match the C oracle at O0-Oz; out-of-range loops still trap" {
     const context = @import("../core/context.zig");
     const diag = @import("../core/diag.zig");
     const parser = @import("../hir/parser.zig");
@@ -3020,7 +3020,7 @@ test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O1-O3 
             }
             // 15 hand-written vector shifts at every level; only the loop vectorizer adds more (SLP
             // does not group shifts), at least one per vectorized kernel (56).
-            if (lvl == .o1 or lvl == .o2 or lvl == .o3) try std.testing.expect(vsh >= 15 + 56) else try std.testing.expectEqual(@as(usize, 15), vsh);
+            if (lvl == .o1 or lvl == .o2 or lvl == .o3) try std.testing.expect(vsh >= 15 + 56) else try std.testing.expectEqual(@as(usize, if (lvl == .os) 62 else 15), vsh);
             if (!native or t.os != .macos) continue;
 
             try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });
@@ -3075,7 +3075,7 @@ test "M05P/P4.4 vector shifts: loop-vectorized NEON SHL/USHR/SSHR #imm at O1-O3 
     }
 }
 
-test "M05P/P4.4 if-conversion: hammock loop bodies become NEON BSL selects at O1-O3 only; native results match the C oracle at O0-Oz" {
+test "M05P/P4.4 if-conversion: hammock loop bodies become NEON BSL selects except at O0 and Oz; native results match the C oracle at O0-Oz" {
     const context = @import("../core/context.zig");
     const diag = @import("../core/diag.zig");
     const parser = @import("../hir/parser.zig");
@@ -3115,7 +3115,7 @@ test "M05P/P4.4 if-conversion: hammock loop bodies become NEON BSL selects at O1
                 if (form == 0x6e60_1c00 or form == 0x6ea0_1c00 or form == 0x6ee0_1c00) bsl += 1;
             }
             // Os vectorizes the three loops that only read (P5.3).
-            if (lvl == .o1 or lvl == .o2 or lvl == .o3) try std.testing.expect(bsl >= 20) else try std.testing.expectEqual(@as(usize, if (lvl == .os) 3 else 0), bsl);
+            if (lvl != .o0 and lvl != .oz) try std.testing.expect(bsl >= 20) else try std.testing.expectEqual(@as(usize, 0), bsl);
             if (!native or t.os != .macos) continue;
 
             try tmp.dir.writeFile(io, .{ .sub_path = "m.o", .data = obj });

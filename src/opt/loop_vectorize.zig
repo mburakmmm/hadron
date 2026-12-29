@@ -88,7 +88,13 @@ pub const Options = struct {
     /// several times as long as the loop and most fills are short (open sets, i5-12450H: 8 of 8
     /// such programs no faster, the loops that read gain 1.4 to 6 times).
     reading_loops_only: bool = false,
+    /// P6.Z1: smallest gain of a vector loop at the size levels; null takes every gain.
+    min_gain: ?MinGain = null,
 };
+
+/// Smallest ratio of scalar to vector cost, in percent. It grows with the length of the vector loop,
+/// so that a long one has to bring more than a short one.
+pub const MinGain = struct { base: u32, per_op: u32, guarded: u32 };
 
 pub const Error = module_mod.ModuleError || error{OutOfMemory};
 
@@ -451,6 +457,8 @@ const GuardPair = struct {
 const AddrInfo = struct { base: ids.ValueId, offset: i64, base_off: ?ids.ValueId = null, reverse: bool = false, stride: u8 = 1, elem_ty: ids.TypeId };
 
 pub const Plan = struct {
+    /// Scalar over vector cost of the same work, in percent.
+    gain: u64 = 0,
     header: ids.BlockId,
     body: ids.BlockId,
     pre: ids.BlockId,
@@ -1193,6 +1201,15 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         }
     }
     if (plan.guards.items.len > 0 and !ids.TypeId.eql(plan.iv.ty, types.TypePool.isize_id)) return .alias_unproven;
+    if (ctx.opts.min_gain) |m| {
+        const guarded = if (plan.guards.items.len > 0) m.guarded else 0;
+        // x86-64 needs a dozen instructions for the NaN rule of a lane minimum, and as many to fold it.
+        var ops = n_ops;
+        if (ctx.target.arch == .x86_64) for (plan.reductions.items) |r| {
+            if (r.op == .fmin or r.op == .fmax) ops += 6;
+        };
+        if (plan.gain < m.base + m.per_op * ops + guarded) return .unprofitable;
+    }
     return null;
 }
 
@@ -1513,6 +1530,7 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
     if (groups.check(plan)) |why| return why;
     vec_cost += groups.cost(ctx, plan) * s.alu_cost;
     if (vec_cost >= scalar_cost * vf) return .unprofitable;
+    plan.gain = scalar_cost * vf * 100 / vec_cost;
     n_ops.* = @intCast(classes.items.len);
     return null;
 }
@@ -2522,7 +2540,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
 
     // P6.Y3: too few iterations for one vector go straight to the scalar loop. They would otherwise
     // set up the constants and accumulators, and fold those behind the loop, for nothing.
-    const check = plan.reductions.items.len != 0 and
+    const check = plan.reductions.items.len != 0 and !ctx.opts.reading_loops_only and
         (va.constIntOperand(func, plan.pre_args[plan.iv.param_idx]) == null or va.constIntOperand(func, plan.iv.bound) == null);
     const first_id: ids.BlockId = if (check) try func.createBlock(allocator, limits) else .invalid;
     const vpre_id = try func.createBlock(allocator, limits);
@@ -2830,6 +2848,11 @@ pub fn run(
     defer done_headers.deinit(allocator);
     var transformed: u32 = 0;
     var simplified = false;
+    // P6.Z1: the function before the body of loop `converted` lost its branches, which it gets back
+    // if it stays scalar. Only for loops that run slower without them.
+    var before: ?module_mod.Function = null;
+    var converted: u32 = undefined;
+    defer if (before) |*f| f.deinit(allocator);
     var full_exits: std.ArrayList(FullExit) = .empty;
     defer full_exits.deinit(allocator);
 
@@ -2859,11 +2882,18 @@ pub fn run(
         for (li.loops) |lp| {
             const hk: u32 = @intCast(lp.header.toIndex().?);
             if (done_headers.contains(hk)) continue;
+            // The converted loop comes first in the round after its conversion. Should another one
+            // come first, the conversion stands: the copy would undo that loop's changes as well.
+            if (before != null and converted != hk) {
+                before.?.deinit(allocator);
+                before = null;
+            }
             try done_headers.put(allocator, hk, {});
             if (!budget.consumeVisit(@max(1, lp.body_blocks.len))) break :outer;
 
             if (opts.if_convert and lp.body_blocks.len > 2 and canonicalHeader(func, lp.header)) {
-                if (try if_convert_mod.convertLoop(allocator, mod, func, &cfg, lp, .{})) {
+                if (try if_convert_mod.convertLoop(allocator, mod, func, &cfg, lp, .{}, &before)) {
+                    converted = hk;
                     if (!budget.consumeRewrite(1)) break :outer;
                     // Analyse the now single-block body in the next round.
                     _ = done_headers.remove(hk);
@@ -2906,6 +2936,13 @@ pub fn run(
             }
             if (!found) {
                 if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = func_id, .kind = .missed, .reason = first_why.?.text() });
+                if (before) |f| {
+                    func.deinit(allocator);
+                    func.* = f;
+                    before = null;
+                    _ = mod.bumpRevision();
+                    continue :outer;
+                }
                 continue;
             }
             if (!budget.consumeRewrite(1) or !budget.consumeGrowth(4 + plan.accesses.items.len * 3 * plan.ic + plan.guards.items.len * 16)) {
@@ -2924,6 +2961,8 @@ pub fn run(
             mod.requires_simd = true;
             _ = mod.bumpRevision();
             transformed += 1;
+            if (before) |*f| f.deinit(allocator);
+            before = null;
             if (remarks) |rl| try rl.record(.{
                 .pass_id = pass_id,
                 .func = func_id,
@@ -3193,5 +3232,86 @@ test "P6.Y3 counts, conditional sums, selects of other widths and sums in progra
             try std.testing.expectEqual(@as(u32, @intFromBool(c.vector)), stats.loops_vectorized);
             try verifier.verify(&m, &diags, .{});
         }
+    }
+}
+
+test "P6.Z1 a loop that stays scalar gets its branches back, and the gain must pay for guards and operations" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const printer = @import("../hir/printer.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    // @f: a slow operation behind a branch, no guard. @g: a copy loop that needs a guard.
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: ptr, %n: isize) -> void [cc(c), export] {
+        \\entry:
+        \\    jump lp(0)
+        \\lp(%i: isize):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p = ptrindex.f32 %a, %i
+        \\    %x = load.f32 %p [align(4)]
+        \\    %c = fcmp.ogt %x, 1.0
+        \\    branch %c, big, put(%x)
+        \\big:
+        \\    %r = fsqrt %x
+        \\    jump put(%r)
+        \\put(%v: f32):
+        \\    store %p, %v [align(4)]
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1)
+        \\done:
+        \\    ret
+        \\}
+        \\func @g(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+        \\entry:
+        \\    jump lp(0)
+        \\lp(%i: isize):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p = ptrindex.i32 %a, %i
+        \\    %x = load.i32 %p [align(4)]
+        \\    %y = add %x, 7
+        \\    %q = ptrindex.i32 %b, %i
+        \\    store %q, %y [align(4)]
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1)
+        \\done:
+        \\    ret
+        \\}
+    ;
+    const t = target_mod.Target.aarch64_macos;
+    const cases = [_]struct { gain: ?MinGain, f: u32, g: u32 }{
+        .{ .gain = null, .f = 1, .g = 1 },
+        .{ .gain = .{ .base = 100, .per_op = 0, .guarded = 0 }, .f = 1, .g = 1 },
+        .{ .gain = .{ .base = 100, .per_op = 0, .guarded = 5000 }, .f = 1, .g = 0 },
+        .{ .gain = .{ .base = 100, .per_op = 2000, .guarded = 0 }, .f = 0, .g = 0 },
+    };
+    for (cases) |c| {
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var before: std.Io.Writer.Allocating = .init(alloc);
+        defer before.deinit();
+        try printer.printModule(&mod, &before.writer);
+        for ([_]u32{ c.f, c.g }, 0..) |want, i| {
+            var b = budget_mod.WorkBudget.forOptLevel(2);
+            try std.testing.expectEqual(want, try run(alloc, &mod, @fromBackingInt(@as(u32, @intCast(i))), t, cost_mod.VectorCostModel.init(t, .baselineFor(t)), .{ .min_gain = c.gain }, &b, null));
+        }
+        try verifier.verify(&mod, &diags, .{});
+        if (c.f + c.g > 0) continue;
+        var after: std.Io.Writer.Allocating = .init(alloc);
+        defer after.deinit();
+        try printer.printModule(&mod, &after.writer);
+        try std.testing.expectEqualStrings(before.written(), after.written());
     }
 }

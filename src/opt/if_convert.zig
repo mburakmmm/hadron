@@ -512,7 +512,7 @@ fn initSim(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp
 
 /// Simulates the whole collapse; returns the steps when the body becomes one block that jumps to
 /// the header and every speculated instruction is safe.
-fn plan(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp: loops_mod.NaturalLoop, limits: Limits, steps: *[2 * max_region]Step) ?usize {
+fn plan(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp: loops_mod.NaturalLoop, limits: Limits, steps: *[2 * max_region]Step, scalar_branches: *bool) ?usize {
     var sim = initSim(func, cfg, lp, limits) orelse return null;
     var n_steps: usize = 0;
     while (nextStep(&sim)) |st| {
@@ -555,7 +555,51 @@ fn plan(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp: l
             }
         }
     }
+    scalar_branches.* = scalarBranches(func, &sim, lp);
     return n_steps;
+}
+
+/// P6.Z1: whether the scalar form of the loop is better off with its branches: an arm holds a slow
+/// operation, or every condition compares the loop counter with a constant, which the CPU predicts.
+fn scalarBranches(func: *const module_mod.Function, sim: *const Sim, lp: loops_mod.NaturalLoop) bool {
+    const counter: ?ids.ValueId = blk: {
+        const t = lastLive(func, lp.header) orelse break :blk null;
+        var os: [4]Operand = undefined;
+        const ops = va.instOps(func, t, &os) orelse break :blk null;
+        if (ops.len == 0 or ops[0] != .value) break :blk null;
+        break :blk compared(func, ops[0].value, false);
+    };
+    var on_counter = counter != null;
+    for (0..sim.n) |i| {
+        for (func.blocks.items[sim.blocks[i].toIndex().?].insts.items) |iid| {
+            if (!func.insts.items[iid.toIndex().?].alive) continue;
+            switch (va.opcodeOf(func, iid) orelse continue) {
+                .fsqrt, .fdiv => if (sim.speculated[i]) return true,
+                .branch => {
+                    var os: [4]Operand = undefined;
+                    const ops = va.instOps(func, iid, &os) orelse continue;
+                    const of = if (ops[0] == .value) compared(func, ops[0].value, true) else null;
+                    if (of == null or counter == null or !ids.ValueId.eql(of.?, counter.?)) on_counter = false;
+                },
+                else => {},
+            }
+        }
+    }
+    return on_counter;
+}
+
+/// The `x` of `icmp x, y`.
+fn compared(func: *const module_mod.Function, cond: ids.ValueId, constant_only: bool) ?ids.ValueId {
+    const def = switch (func.values.items[cond.toIndex().?].def) {
+        .inst_result => |d| d.inst,
+        else => return null,
+    };
+    const op = va.opcodeOf(func, def) orelse return null;
+    if (!std.mem.startsWith(u8, @tagName(op), "icmp_")) return null;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, def, &os) orelse return null;
+    if (ops[0] != .value or (constant_only and va.constIntOperand(func, ops[1]) == null)) return null;
+    return ops[0].value;
 }
 
 /// Materializes `op` as a value in block `blk` (literals become `const` instructions).
@@ -626,7 +670,8 @@ pub fn jumpWithSelects(allocator: std.mem.Allocator, mod: *module_mod.Module, fu
     _ = try func.appendRichInst(allocator, x, opcodes.info(.jump).id, types.TypePool.void_id, &.{}, &.{}, &.{}, .{ .jump = .{ .target = m, .args = span } }, func.span, false, &mod.types, mod.ctx.limits);
 }
 
-/// If-converts the body of `lp` in place. Returns true when the body became a single block.
+/// If-converts the body of `lp` in place. Returns true when the body became a single block; `before`
+/// then holds the function as it was if the loop should keep its branches unless it is vectorized.
 pub fn convertLoop(
     allocator: std.mem.Allocator,
     mod: *module_mod.Module,
@@ -634,10 +679,14 @@ pub fn convertLoop(
     cfg: *const cfg_mod.CfgAnalysis,
     lp: loops_mod.NaturalLoop,
     limits: Limits,
+    before: *?module_mod.Function,
 ) !bool {
     var steps: [2 * max_region]Step = undefined;
-    const n_steps = plan(func, cfg, lp, limits, &steps) orelse return false;
+    var scalar_branches: bool = undefined;
+    const n_steps = plan(func, cfg, lp, limits, &steps, &scalar_branches) orelse return false;
     var sim = initSim(func, cfg, lp, limits).?;
+    std.debug.assert(before.* == null);
+    if (scalar_branches) before.* = try func.clone(allocator);
     try passEmpty(allocator, func, cfg, lp);
     try castOnEdges(allocator, mod, func, lp);
     for (steps[0..n_steps]) |st| {
