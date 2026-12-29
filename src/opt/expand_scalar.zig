@@ -494,60 +494,56 @@ pub const Scalar = struct {
 // ---- runtime functions
 
 /// Quotient of two 128-bit integers (divisor not zero): low half returned, high half stored.
-/// One or two 128/64 steps with 32-bit digits (Knuth, algorithm D).
+/// One or two 128/64 steps with 32-bit digits (Knuth, algorithm D). A digit's first guess is at most
+/// two too large; its product with the low half of the divisor stays below 2^64 (P6.V2).
 const udiv128_text =
     \\func @__hadron_div_step(%u1: i64, %u0: i64, %d: i64) -> i64 {
     \\entry:
-    \\    %s = clz %d
+    \\    %lead = clz %d
+    \\    %s = and %lead, 63
     \\    %v = shl %d, %s
     \\    %top = lshr %v, 32
-    \\    %uh = zext.i128 %u1
-    \\    %ul = zext.i128 %u0
-    \\    %u2 = shl %uh, 64
-    \\    %u3 = or %u2, %ul
-    \\    %sw = zext.i128 %s
-    \\    %u = shl %u3, %sw
-    \\    %vw = zext.i128 %v
-    \\    %n1 = lshr %u, 32
-    \\    %h1 = lshr %u, 64
-    \\    %h1n = trunc.i64 %h1
-    \\    %n1n = trunc.i64 %n1
-    \\    %qa = call @__hadron_div_digit(%h1n, %top, %n1n, %v)
-    \\    %qaw = zext.i128 %qa
-    \\    %pa = mul %qaw, %vw
-    \\    %ra = sub %n1, %pa
-    \\    %ran = trunc.i64 %ra
-    \\    %ras = shl %ra, 32
-    \\    %un = trunc.i64 %u
-    \\    %u4 = and %un, 4294967295
-    \\    %u4w = zext.i128 %u4
-    \\    %n0 = or %ras, %u4w
-    \\    %n0n = trunc.i64 %n0
-    \\    %qb = call @__hadron_div_digit(%ran, %top, %n0n, %v)
+    \\    %low = and %v, 4294967295
+    \\    %back = xor %s, 63
+    \\    %hs = shl %u1, %s
+    \\    %l1 = lshr %u0, 1
+    \\    %l2 = lshr %l1, %back
+    \\    %h = or %hs, %l2
+    \\    %l = shl %u0, %s
+    \\    %n1 = lshr %l, 32
+    \\    %n0 = and %l, 4294967295
+    \\    %qa = call @__hadron_div_digit(%h, %top, %low, %n1)
+    \\    %h32 = shl %h, 32
+    \\    %hn = or %h32, %n1
+    \\    %pa = mul %qa, %v
+    \\    %r = sub %hn, %pa
+    \\    %qb = call @__hadron_div_digit(%r, %top, %low, %n0)
     \\    %q1 = shl %qa, 32
     \\    %q = or %q1, %qb
     \\    ret %q
     \\}
-    \\func @__hadron_div_digit(%h: i64, %top: i64, %nl: i64, %vl: i64) -> i64 {
+    \\func @__hadron_div_digit(%h: i64, %top: i64, %low: i64, %n: i64) -> i64 {
     \\entry:
-    \\    %v = zext.i128 %vl
-    \\    %nh = lshr %h, 32
-    \\    %nhw = zext.i128 %nh
-    \\    %nh2 = shl %nhw, 64
-    \\    %nlw = zext.i128 %nl
-    \\    %n = or %nh2, %nlw
     \\    %q0 = udiv %h, %top
-    \\    %w0 = zext.i128 %q0
-    \\    %p0 = mul %w0, %v
-    \\    %c0 = icmp.ugt %p0, %n
-    \\    %k0 = booltoint.i64 %c0
-    \\    %q1 = sub %q0, %k0
-    \\    %w1 = zext.i128 %q1
-    \\    %p1 = mul %w1, %v
-    \\    %c1 = icmp.ugt %p1, %n
+    \\    %b0 = mul %q0, %top
+    \\    %r0 = sub %h, %b0
+    \\    %p0 = mul %q0, %low
+    \\    %s0 = shl %r0, 32
+    \\    %t0 = or %s0, %n
+    \\    %c0 = icmp.ugt %p0, %t0
+    \\    %r1 = add %r0, %top
+    \\    %p1 = sub %p0, %low
+    \\    %s1 = shl %r1, 32
+    \\    %t1 = or %s1, %n
+    \\    %c1 = icmp.ugt %p1, %t1
+    \\    %f1 = icmp.ult %r1, 4294967296
     \\    %k1 = booltoint.i64 %c1
-    \\    %q2 = sub %q1, %k1
-    \\    ret %q2
+    \\    %k2 = booltoint.i64 %f1
+    \\    %k3 = and %k1, %k2
+    \\    %k4 = add %k3, 1
+    \\    %k = select %c0, %k4, 0
+    \\    %q = sub %q0, %k
+    \\    ret %q
     \\}
     \\func @__hadron_umod64(%al: i64, %ah: i64, %b: i64) -> i64 {
     \\entry:

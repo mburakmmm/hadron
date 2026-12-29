@@ -717,10 +717,10 @@ fn compileA64(
     if (opts.opt_level >= 1) {
         const m_pp = profile_mod.begin(opts.profile);
         _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-        _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level));
+        _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level), opts.opt_level == 2 or opts.opt_level == 3);
         // ip0 (x16) and ip1 may be needed by the epilogue, x30 is restored by it.
         _ = try tail_call.run(allocator, &mf, a64_abi.caller_saved_gpr_mask & ~@as(u32, 7 << 16 | 1 << 30));
-        if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false);
+        if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false, false);
         m_pp.end(.mir_combine);
     }
     if (opts.opt_level == 2 or opts.opt_level == 3) {
@@ -786,9 +786,9 @@ fn compileX86Mir(
     if (opts.opt_level >= 1) {
         const m_pp = profile_mod.begin(opts.profile);
         _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-        _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level));
+        _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level), opts.opt_level == 2 or opts.opt_level == 3);
         _ = try tail_call.run(allocator, &mf, ri.caller_saved_gpr);
-        if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false);
+        if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false, false);
         m_pp.end(.mir_combine);
     }
     if (opts.opt_level == 2 or opts.opt_level == 3) {
@@ -4424,7 +4424,7 @@ test "P6.R3 sibling calls: jumps on all targets at O1, calls where the frame or 
             };
             defer mf.deinit();
             _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-            _ = try jump_thread.run(alloc, &mf, false);
+            _ = try jump_thread.run(alloc, &mf, false, false);
             const n = try tail_call.run(alloc, &mf, if (t.arch == .aarch64) a64_abi.caller_saved_gpr_mask else regs.caller_saved_gpr);
             var calls: u32 = 0;
             for (mf.block_order.items) |b| for (mf.blocks.items[b.toIndex().?].insts.items) |iid| {
@@ -4472,7 +4472,7 @@ test "P6.R3 early returns: the prologue moves behind them unless they need the f
             };
             defer mf.deinit();
             _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-            _ = try jump_thread.run(alloc, &mf, false);
+            _ = try jump_thread.run(alloc, &mf, false, false);
             const stack_op: u16 = if (t.arch == .aarch64) @intCast(@backingInt(selector.AArch64Op.load_in_stack)) else @intCast(@backingInt(x64_isel.X86Op.load_in_stack));
             const early = try shrink_wrap.check(alloc, &mf, regs.callee_gpr, regs.callee_fp, stack_op);
             errdefer std.debug.print("{s} {t} {t} O{d}\n", .{ name, t.arch, t.abi, level });

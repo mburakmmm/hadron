@@ -171,7 +171,8 @@ pub const LevelPolicy = struct {
                 .o1_rounds = 2,
                 .budget_level = 2,
                 .enable_inline = true,
-                .inline_config = .{},
+                // P6.V2: a function used once moves to its call.
+                .inline_config = .{ .last_call_insts = 256 },
                 .egraph = true,
                 .egraph_limits = .{},
                 .loop_vectorize = true,
@@ -198,6 +199,7 @@ pub const LevelPolicy = struct {
                     .single_site_bonus_insts = 32,
                     .max_caller_growth_insts = 512,
                     .max_inlines_per_caller = 128,
+                    .last_call_insts = 256,
                 },
                 .egraph = true,
                 .egraph_limits = .{ .max_enodes = 4096, .max_eclasses = 2048, .max_iterations = 8 },
@@ -435,7 +437,7 @@ pub fn runProfiled(
             if (func.is_declaration) continue;
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
             var b = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
-            if (try branch_select_mod.run(allocator, mod, f_idx, target, .{ .compared = cpu.select_compared, .max_chain_tests = if (target.arch == .aarch64) 8 else 3 }, &b) == 0) continue;
+            if (try branch_select_mod.run(allocator, mod, f_idx, target, .{ .compared = cpu.select_compared, .extremes = level == .o2 or level == .o3, .max_chain_tests = if (target.arch == .aarch64) 8 else 3 }, &b) == 0) continue;
             metrics.any_changed = true;
             metrics.total_rewrites += b.rewrites;
             _ = try dce_mod.run(allocator, &am, mod, fid, &b, remarks);

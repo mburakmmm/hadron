@@ -14,7 +14,9 @@
 //!     a `select` there makes every trip wait for the loads of the trip before, which a branch
 //!     avoids (searches, interpreters, list walks; see `select_branch.zig`);
 //!   * a test of a loop value alone counts only with work on both sides: `if (state == 0) ...` in a
-//!     scanner is mostly predicted. Tests of overflow flags stay branches too: overflow is rare.
+//!     scanner is mostly predicted. The larger or smaller of two values is the exception (P6.V2, O2 and
+//!     O3): dynamic programming takes several per trip, and each follows the data. Tests of overflow
+//!     flags stay branches too: overflow is rare.
 //!
 //! P6.R16c: a chain of branches that share a target tests once.
 //!
@@ -50,6 +52,8 @@ pub const Options = struct {
     max_loop_insts: u32 = 128,
     /// Whether merged values that go around the loop may be compared in it (`CpuModel.select_compared`).
     compared: bool = true,
+    /// Take the larger or smaller of two values of the loop even if neither was loaded in this trip.
+    extremes: bool = false,
     /// Operations other than tests of a block that joins the branch in front of it, and its tests.
     max_chain_cost: u32 = 3,
     max_chain_tests: u32 = 3,
@@ -540,8 +544,9 @@ fn plan(st: *State, x: ids.BlockId) error{OutOfMemory}!?Plan {
     if (cond != .value) return null;
     var w: Walk = .{ .st = st, .lp = st.loops[lp] };
     w.visit(cond, 8);
-    if (w.overflow or !(w.loaded or (w.varying and p.t != null and p.f != null))) return null;
-    if (w.loaded) {
+    const extreme = st.opts.extremes and w.varying and isMinMax(func, cond, selects, a, b);
+    if (w.overflow or !(w.loaded or extreme or (w.varying and p.t != null and p.f != null))) return null;
+    if (w.loaded or extreme) {
         if (!try freeOfAddresses(st, st.loops[lp], p.m, a, b)) return null;
         if (!st.opts.compared and st.compared and !isMinMax(func, cond, selects, a, b) and comparedLater(st, st.loops[lp])) return null;
     }
@@ -805,6 +810,14 @@ test "P6.R7 branch_select: cheap branches on data become selects, counters, sear
             errdefer std.debug.print("{s} {t}: {d}\n", .{ w.name, t.arch, n });
             try std.testing.expectEqual(if (t.arch == .x86_64) w.x86 else w.arm, n);
         }
+        try verifier.verify(&mod, &diags, .{});
+    }
+    // P6.V2: `extremes` also takes the running maximum of `bs_runs`.
+    {
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        var b = budget_mod.WorkBudget.forOptLevel(2);
+        try std.testing.expectEqual(@as(u32, 2), try run(alloc, &mod, 0, .x86_64_linux, .{ .extremes = true }, &b));
         try verifier.verify(&mod, &diags, .{});
     }
     // Where compared values keep their branch: `bs_runs` compares the merged run length.

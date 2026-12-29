@@ -1227,3 +1227,29 @@ test "P5.4 a function whose last call was inlined is freed at once: the peak sta
     // With the bodies kept to the end it is 1.8 times.
     try std.testing.expect(counter.peak * 10 < before * 12);
 }
+
+test "P6.V2 a local function used once moves to its call, one used twice stays" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const al = std.testing.allocator;
+    for ([_]bool{ true, false }) |once| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(al);
+        try text.appendSlice(al, "hir 0.1\nmodule @m\nfunc @big(%x: i64) -> i64 {\nentry:\n    %v0 = add %x, 1\n");
+        for (1..90) |i| try text.print(al, "    %v{d} = {s} %v{d}, {d}\n", .{ i, if (i % 2 == 0) "add" else "xor", i - 1, i + 3 });
+        try text.appendSlice(al, "    ret %v89\n}\nfunc @f(%x: i64) -> i64 [cc(c), export] {\nentry:\n    %r = call @big(%x)\n");
+        try text.appendSlice(al, if (once) "    ret %r\n}\n" else "    %q = call @big(%r)\n    ret %q\n}\n");
+        var ctx = context.Context.init(al, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(al, 4);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, text.items, &diags);
+        defer mod.deinit();
+        var budget = budget_mod.WorkBudget.forOptLevel(2);
+        try std.testing.expectEqual(once, try run(al, &mod, .{ .last_call_insts = 256 }, &budget, null));
+        try std.testing.expectEqual(@as(usize, if (once) 1 else 2), mod.functions.items.len);
+        try verifier.verify(&mod, &diags, .{});
+    }
+}

@@ -415,12 +415,55 @@ fn loopDepths(allocator: std.mem.Allocator, mf: *const mir.MFunction) error{OutO
     return depth;
 }
 
+/// P6.V2: a loop of one block that stands apart from the path around it moves into that path.
+///
+///     A: ..; branch L, S     S: ..     L: ..; branch L, S    =>    A: ..; branch L, S    L: ..    S: ..
+///
+/// Inlined scans (`while (a[i] < x) i++`) end up like this, two jumps for every visit. Arms without a
+/// loop stay apart: moving all of them made 20 of 166 programs slower on an M4, `runs` by half.
+fn loopsInPlace(allocator: std.mem.Allocator, mf: *mir.MFunction) error{OutOfMemory}!u32 {
+    const order = mf.block_order.items;
+    if (order.len < 4) return 0;
+    var preds: []u32 = &.{};
+    defer allocator.free(preds);
+    var moved: u32 = 0;
+    var at: usize = order.len;
+    while (at > 3) {
+        at -= 1;
+        const l = order[at];
+        if (mf.prologue_at) |p| if (p == l) continue;
+        const succs = mf.blocks.items[l.toIndex().?].succ_edges.items;
+        if (succs.len != 2) continue;
+        const s = if (succs[0].target == l) succs[1].target else if (succs[1].target == l) succs[0].target else continue;
+        if (s == l or (at + 1 < order.len and order[at + 1] == s) or fallsInto(mf, order[at - 1], l)) continue;
+        if (mf.prologue_at) |p| if (p == s) continue;
+        const i = std.mem.indexOfScalar(mir.MBlockId, order[1..at], s) orelse continue;
+        const before = mf.blocks.items[order[i].toIndex().?].succ_edges.items;
+        if (before.len != 2 or !(before[0].target == s and before[1].target == l or before[0].target == l and before[1].target == s)) continue;
+        if (preds.len == 0) {
+            preds = try allocator.alloc(u32, mf.blocks.items.len);
+            @memset(preds, 0);
+            for (order) |b| for (mf.blocks.items[b.toIndex().?].succ_edges.items) |e| {
+                preds[e.target.toIndex().?] += 1;
+            };
+        }
+        if (preds[l.toIndex().?] != 2) continue; // itself and the block in front
+        std.mem.copyBackwards(mir.MBlockId, order[i + 2 .. at + 1], order[i + 1 .. at]);
+        order[i + 1] = l;
+        moved += 1;
+        at += 1; // another block stands here now
+    }
+    return moved;
+}
+
 /// Returns the number of blocks removed from the layout. Requires lowered block parameters.
-/// `tests_last`: also move the tests of counted loops behind their bodies.
-pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, tests_last: bool) error{OutOfMemory}!u32 {
+/// `tests_last`: also move the tests of counted loops behind their bodies. `inner_loops`: also
+/// `loopsInPlace`.
+pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, tests_last: bool, inner_loops: bool) error{OutOfMemory}!u32 {
     if (mf.block_order.items.len < 2) return 0;
     const removed = try skipJumps(allocator, mf);
     _ = try joinChains(allocator, mf);
+    if (inner_loops) _ = try loopsInPlace(allocator, mf);
     if (tests_last) _ = try testsLast(allocator, mf);
     return removed;
 }
@@ -508,14 +551,14 @@ test "P6.R4 jump_thread: empty edge blocks are skipped; copies, chains, cycles a
     _ = try mf.appendInst(b[7], jump, &.{Op.blk(b[6])});
     for ([_][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 1, 3 }, .{ 2, 4 }, .{ 3, 5 }, .{ 4, 5 }, .{ 6, 7 }, .{ 7, 6 } }) |e| try mf.addEdge(b[e[0]], b[e[1]], &.{});
 
-    try std.testing.expectEqual(@as(u32, 3), try run(alloc, &mf, true));
+    try std.testing.expectEqual(@as(u32, 3), try run(alloc, &mf, true, false));
     try std.testing.expectEqualSlices(mir.MBlockId, &.{ b[0], b[1], b[3], b[5], b[6] }, mf.block_order.items);
     const br = mf.instOperands(mf.blocks.items[1].insts.items[0]);
     try std.testing.expect(mir.MBlockId.eql(br[1].kind.block, b[5]) and mir.MBlockId.eql(br[2].kind.block, b[3]));
     try std.testing.expect(mir.MBlockId.eql(mf.blocks.items[1].succ_edges.items[0].target, b[5]));
     try std.testing.expect(mir.MBlockId.eql(mf.instOperands(mf.blocks.items[6].insts.items[0])[0].kind.block, b[6])); // still endless
     try mir.verifyMir(&mf, .{});
-    try std.testing.expectEqual(@as(u32, 0), try run(alloc, &mf, true));
+    try std.testing.expectEqual(@as(u32, 0), try run(alloc, &mf, true, false));
 }
 
 test "P6.S3 the test of a counted loop moves behind the body, unless the data decides something in it" {
@@ -555,7 +598,7 @@ test "P6.S3 the test of a counted loop moves behind the body, unless the data de
             for (e[1..]) |t| try mf.addEdge(b[e[0]], b[t], &.{});
         }
         _ = try mf.appendInst(b[6], .{ .op = .ret, .is_terminator = true }, &.{});
-        try std.testing.expectEqual(@as(u32, 0), try run(alloc, &mf, true));
+        try std.testing.expectEqual(@as(u32, 0), try run(alloc, &mf, true, false));
         for (c.order, mf.block_order.items) |want, got| try std.testing.expect(got == b[want]);
         try mir.verifyMir(&mf, .{});
     }
@@ -594,7 +637,7 @@ test "P6.R11 back-edge copies move in front of the branch unless the exit or the
         };
         _ = try mf.appendInst(b[3], .{ .op = .ret, .is_terminator = true }, &.{});
         for ([_][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 1, 3 }, .{ 2, 1 } }) |e| try mf.addEdge(b[e[0]], b[e[1]], &.{});
-        try std.testing.expectEqual(@as(u32, if (c.moved) 1 else 0), try run(alloc, &mf, true));
+        try std.testing.expectEqual(@as(u32, if (c.moved) 1 else 0), try run(alloc, &mf, true, false));
         try std.testing.expectEqual(@as(usize, if (c.moved) 2 else 1), mf.blocks.items[b[1].toIndex().?].insts.items.len);
         try mir.verifyMir(&mf, .{});
     }
@@ -638,4 +681,40 @@ test "P6.R16a pieces that end in a jump move in front of its target, inner loops
     for ([_]usize{ 0, 1, 5, 6, 3, 4, 2, 7 }, mf.block_order.items) |k, o| try std.testing.expect(o == b[k]);
     try mir.verifyMir(&mf, .{});
     try std.testing.expectEqual(@as(u32, 0), try joinChains(alloc, &mf));
+}
+
+test "P6.V2 a one-block loop beside its path moves into it, an arm does not" {
+    const abi = @import("../targets/aarch64/abi.zig");
+    const alloc = std.testing.allocator;
+    const Op = struct {
+        fn blk(t: mir.MBlockId) mir.MOperand {
+            return .{ .kind = .{ .block = t }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+        fn reg(i: u8) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .preg = abi.PReg.gpr(i) } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    };
+    for ([_]bool{ true, false }) |loops| {
+        var mf = mir.MFunction.init(alloc, .invalid);
+        defer mf.deinit();
+        var b: [6]mir.MBlockId = undefined;
+        for (&b) |*x| x.* = try mf.createBlock();
+        // b0 -> b1; b1 -> b4 | b2; b2 -> b1 | b3; b3 returns; b4 -> (b4 |) b2; b5 -> b3 is unreachable.
+        const edges = [_][3]usize{ .{ 0, 1, 1 }, .{ 1, 4, 2 }, .{ 2, 1, 3 }, .{ 4, if (loops) 4 else 2, 2 }, .{ 5, 3, 3 } };
+        for (edges) |e| {
+            if (e[1] == e[2]) {
+                _ = try mf.appendInst(b[e[0]], .{ .op = .jump, .is_terminator = true }, &.{Op.blk(b[e[1]])});
+                try mf.addEdge(b[e[0]], b[e[1]], &.{});
+            } else {
+                _ = try mf.appendInst(b[e[0]], .{ .op = .branch_cond, .is_terminator = true }, &.{ Op.reg(0), Op.blk(b[e[1]]), Op.blk(b[e[2]]) });
+                for (e[1..]) |t| try mf.addEdge(b[e[0]], b[t], &.{});
+            }
+        }
+        _ = try mf.appendInst(b[3], .{ .op = .ret, .is_terminator = true }, &.{});
+        for ([_]usize{ 0, 1, 2, 3, 5, 4 }, mf.block_order.items) |k, *o| o.* = b[k];
+        try std.testing.expectEqual(@as(u32, if (loops) 1 else 0), try loopsInPlace(alloc, &mf));
+        const want = if (loops) [_]usize{ 0, 1, 4, 2, 3, 5 } else [_]usize{ 0, 1, 2, 3, 5, 4 };
+        for (want, mf.block_order.items) |k, o| try std.testing.expect(o == b[k]);
+        try std.testing.expectEqual(@as(u32, 0), try loopsInPlace(alloc, &mf));
+    }
 }
