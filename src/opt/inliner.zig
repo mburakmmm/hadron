@@ -428,7 +428,8 @@ pub fn runTracked(
                     const iid = blk.insts.items[pi];
                     const inst = caller.insts.items[iid.toIndex().?];
                     if (!inst.alive) continue;
-                    if (opcodes.fromId(inst.opcode) == .call_indirect) {
+                    const was_indirect = opcodes.fromId(inst.opcode) == .call_indirect;
+                    if (was_indirect) {
                         const known = knownCallee(caller, iid) orelse continue;
                         const target_idx = sym_to_func.get(known.raw()) orelse continue;
                         if (!budget.consumeRewrite(1)) break :outer_blk;
@@ -472,7 +473,9 @@ pub fn runTracked(
                         0;
                     const callback_bonus: u32 = if (callback) cfg_opts.callback_bonus_insts else 0;
                     const limit = cfg_opts.max_callee_insts + @max(single_bonus, callback_bonus);
-                    if (!last_call and (callee_sum.inst_count > limit or (callee_sum.inst_count > cfg_opts.tiny_callee_insts or cfg_opts.size_mode) and caller_growth + callee_sum.inst_count > cfg_opts.max_caller_growth_insts + 2 * callback_bonus)) {
+                    // P6.Z6: the callback itself was the reason for the copy around it.
+                    const growth_bonus = if (was_indirect and !cfg_opts.size_mode) cfg_opts.callback_bonus_insts else callback_bonus;
+                    if (!last_call and (callee_sum.inst_count > limit or (callee_sum.inst_count > cfg_opts.tiny_callee_insts or cfg_opts.size_mode) and caller_growth + callee_sum.inst_count > cfg_opts.max_caller_growth_insts + 2 * growth_bonus)) {
                         if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "inline cost budget exceeded" });
                         continue;
                     }
@@ -1025,6 +1028,57 @@ test "P6.R16c a larger callee is inlined where a constant argument names the fun
         if (inst.alive and (opcodes.fromId(inst.opcode) == .call or opcodes.fromId(inst.opcode) == .call_indirect)) n.* += 1;
     };
     try std.testing.expectEqual([2]u32{ 0, 1 }, calls);
+}
+
+test "P6.Z6 every call through a known pointer is inlined, although the copy around it used up the growth" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    var src: std.Io.Writer.Allocating = .init(alloc);
+    defer src.deinit();
+    const w = &src.writer;
+    try w.writeAll("hir 0.1\nmodule @callback\nfunc @pick(%v0: i64) -> i64 [cc(c)] {\nentry:\n");
+    for (1..20) |i| try w.print("    %v{d} = mul %v{d}, 7\n", .{ i, i - 1 });
+    try w.writeAll("    ret %v19\n}\nfunc @apply(%f: fnptr<(i64)->i64, c>, %v0: i64) -> i64 {\nentry:\n");
+    for (1..80) |i| try w.print("    %v{d} = mul %v{d}, 31\n", .{ i, i - 1 });
+    try w.writeAll(
+        \\    %a = call.indirect %f(%v79)
+        \\    %b = call.indirect %f(%a)
+        \\    %c = call.indirect %f(%b)
+        \\    %d = call.indirect %f(%c)
+        \\    ret %d
+        \\}
+        \\func @known(%x: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %p = addr @pick
+        \\    %r = call @apply(%p, %x)
+        \\    ret %r
+        \\}
+        \\
+    );
+    // Without a pointer the growth still counts: six copies of 20 instructions, not eight.
+    try w.writeAll("func @plain(%r0: i64) -> i64 [cc(c), export] {\nentry:\n");
+    for (1..9) |i| try w.print("    %r{d} = call @pick(%r{d})\n", .{ i, i - 1 });
+    try w.writeAll("    ret %r8\n}\n");
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src.written(), &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    var budget = budget_mod.WorkBudget.forOptLevel(2);
+    try std.testing.expect(try run(alloc, &mod, .{}, &budget, null));
+    try verifier.verify(&mod, &diags, .{});
+    for (mod.functions.items) |*f| {
+        const name = mod.symbols.resolve(f.name).?;
+        const want: u32 = if (std.mem.eql(u8, name, "known")) 0 else if (std.mem.eql(u8, name, "plain")) 2 else continue;
+        var calls: u32 = 0;
+        for (f.insts.items) |inst| calls += @intFromBool(inst.alive and (opcodes.fromId(inst.opcode) == .call or opcodes.fromId(inst.opcode) == .call_indirect));
+        try std.testing.expectEqual(want, calls);
+    }
 }
 
 test "P5.3 inlined module-local functions leave the module, whatever names them stays" {

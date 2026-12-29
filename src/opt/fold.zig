@@ -11,6 +11,7 @@ const interp_mod = @import("../interp/interp.zig");
 const math_helpers = @import("../target/math_helpers.zig");
 const budget_mod = @import("budget.zig");
 const use_def_mod = @import("use_def.zig");
+const vec_analysis = @import("vec_analysis.zig");
 
 pub const RuntimeValue = value_mod.RuntimeValue;
 
@@ -614,6 +615,36 @@ pub fn runPeepholes(
                 break :blk2 scratch[0..v_ops.len];
             };
 
+            // P6.Z6: constant offsets from one pointer are one offset; inlining and unrolling stack them.
+            // Leaving out the address in between only gives more programs a meaning (HIR.md 6.1).
+            if ((hop == .ptrindex or hop == .ptradd) and ops.len == 2 and ops[0] == .value) {
+                const c = vec_analysis.constIntOperand(func, ops[1]) orelse continue;
+                if (c == 0) {
+                    if (!budget.consumeRewrite(1)) continue;
+                    _ = use_def_mod.replaceAllUses(func, res_val, ops[0].value);
+                    func.insts.items[i_idx].alive = false;
+                    any_changed = true;
+                    continue;
+                }
+                const d = vec_analysis.defInst(func, ops[0].value) orelse continue;
+                const di = func.insts.items[d.toIndex().?];
+                if (opcodes.fromId(di.opcode) != hop or !ids.TypeId.eql(di.ty, inst.ty)) continue;
+                var ds: [4]module_mod.Operand = undefined;
+                const dops = vec_analysis.instOps(func, d, &ds) orelse continue;
+                if (dops.len != 2 or dops[0] != .value) continue;
+                const base = dops[0];
+                const sum = std.math.add(i64, c, vec_analysis.constIntOperand(func, dops[1]) orelse continue) catch continue;
+                // The offset in bytes stays far from the end of any address.
+                if (sum < -(1 << 24) or sum > 1 << 24) continue;
+                if (func.rich_operand_pool.items.len + 2 > std.math.maxInt(u32) or !budget.consumeRewrite(1)) continue;
+                const start: u32 = @intCast(func.rich_operand_pool.items.len);
+                try func.rich_operand_pool.appendSlice(allocator, &.{ base, .{ .literal = .{ .int = sum } } });
+                func.insts.items[i_idx].operands = .{ .start = start, .len = 2 };
+                func.insts.items[i_idx].uses_rich_operands = true;
+                any_changed = true;
+                continue;
+            }
+
             // 2. Select algebraic simplification: select c, x, x -> x
             if (hop == .select and ops.len == 3) {
                 // `select` of a constant condition is one of its arms.
@@ -940,4 +971,60 @@ test "P6.R16a constants added in steps are added once, and a comparison looks th
         try std.testing.expectEqual(!w[2], ids.ValueId.eql(ops[0].value, f.instResults(x).?[0]));
         try std.testing.expectEqual(@as(u8, @truncate(@as(u128, @bitCast(w[1])))), @as(u8, @truncate(@as(u128, @bitCast(ops[1].literal.int)))));
     }
+}
+
+test "P6.Z6 constant offsets from one pointer are added once" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%p: ptr, %i: isize) -> i32 {
+        \\entry:
+        \\    %a = ptrindex.i32 %p, 5
+        \\    %b = ptrindex.i32 %a, -2
+        \\    %c = ptrindex.i32 %b, 0
+        \\    %d = ptrindex.i64 %a, 1
+        \\    %e = ptrindex.i32 %p, %i
+        \\    %g = ptrindex.i32 %e, 4
+        \\    %h = ptrindex.i32 %a, 16777216
+        \\    %v = load.i32 %c
+        \\    %w = load.i32 %d
+        \\    %x = load.i32 %g
+        \\    %y = load.i32 %h
+        \\    %s = add %v, %w
+        \\    %t = add %s, %x
+        \\    %u = add %t, %y
+        \\    ret %u
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    const f = &mod.functions.items[0];
+    var at: [11]ids.InstId = undefined;
+    @memcpy(&at, f.blocks.items[0].insts.items[0..11]);
+    var budget = budget_mod.WorkBudget.forOptLevel(1);
+    try std.testing.expect(try runPeepholes(alloc, &mod, @fromBackingInt(0), target_mod.Target.aarch64_macos, &budget, null));
+    try verifier.verify(&mod, &diags, .{});
+    const base = struct {
+        fn of(func: *const module_mod.Function, i: ids.InstId) ids.ValueId {
+            var buf: [4]module_mod.Operand = undefined;
+            return vec_analysis.instOps(func, i, &buf).?[0].value;
+        }
+    }.of;
+    const p = f.params.items[0];
+    // `%b` is `%p + 3`, and `%c` is gone.
+    try std.testing.expectEqual(p, base(f, at[1]));
+    try std.testing.expectEqual(@as(i128, 3), f.instRichOperands(at[1]).?[1].literal.int);
+    try std.testing.expect(!f.insts.items[at[2].toIndex().?].alive);
+    try std.testing.expectEqual(f.instResults(at[1]).?[0], base(f, at[7]));
+    // Another element size, an index that is not constant, a sum that is too large.
+    for ([_]usize{ 3, 5, 6 }, [_]usize{ 0, 4, 0 }) |i, d| try std.testing.expectEqual(f.instResults(at[d]).?[0], base(f, at[i]));
 }
