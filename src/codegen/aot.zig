@@ -193,12 +193,6 @@ const xcheck = @import("xcheck.zig");
 const profile_mod = @import("../core/profile.zig");
 const code_align = @import("../target/code_align.zig");
 
-/// P6.S3: at O2 and O3 the loops worth it were rotated before (P6.R4); moving the tests of the others
-/// changed no geomean there and slowed `stencil` by 3 % on Windows.
-fn testsLast(opt_level: u8) bool {
-    return opt_level != 2 and opt_level != 3;
-}
-
 pub const AotOptions = struct {
     opt_level: u8 = 0,
     /// Forces the x86-64 per-value stack-slot backend (measurement/differential baseline only).
@@ -720,7 +714,7 @@ fn compileA64(
     if (opts.opt_level >= 1) {
         const m_pp = profile_mod.begin(opts.profile);
         _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-        _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level), opts.opt_level == 2 or opts.opt_level == 3);
+        _ = try jump_thread.run(allocator, &mf, true, opts.opt_level == 2 or opts.opt_level == 3);
         // ip0 (x16) and ip1 may be needed by the epilogue, x30 is restored by it.
         _ = try tail_call.run(allocator, &mf, a64_abi.caller_saved_gpr_mask & ~@as(u32, 7 << 16 | 1 << 30));
         if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false, false);
@@ -789,7 +783,7 @@ fn compileX86Mir(
     if (opts.opt_level >= 1) {
         const m_pp = profile_mod.begin(opts.profile);
         _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
-        _ = try jump_thread.run(allocator, &mf, testsLast(opts.opt_level), opts.opt_level == 2 or opts.opt_level == 3);
+        _ = try jump_thread.run(allocator, &mf, true, opts.opt_level == 2 or opts.opt_level == 3);
         _ = try tail_call.run(allocator, &mf, ri.caller_saved_gpr);
         if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false, false);
         m_pp.end(.mir_combine);

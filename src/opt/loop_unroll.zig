@@ -510,6 +510,38 @@ pub fn contains(set: []const ids.BlockId, b: ids.BlockId) bool {
 }
 
 /// A short counted loop of known length whose body has several blocks.
+/// How often the body of a loop runs whose counter starts at `first`, moves by `step` and goes on while
+/// `op(counter, bound)` is `go`. Null above `most`, for no trip, and where a number leaves -100..100,
+/// which every type holds: 0..100 for the unsigned compares.
+fn tripsOf(op: opcodes.Opcode, go: bool, first: i64, bound: i64, step: i64, most: u32) ?u32 {
+    const low: i64 = switch (op) {
+        .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_eq, .icmp_ne => -100,
+        .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => 0,
+        else => return null,
+    };
+    if (step == 1 and go and (op == .icmp_slt or op == .icmp_ult)) {
+        const trip = @as(i128, bound) - first;
+        return if (trip < 1 or trip > most or (low == 0 and first < 0)) null else @intCast(trip);
+    }
+    if (bound < low or bound > 100) return null;
+    var x = first;
+    var n: u32 = 0;
+    while (true) : (n += 1) {
+        if (x < low or x > 100) return null;
+        const holds = switch (op) {
+            .icmp_slt, .icmp_ult => x < bound,
+            .icmp_sle, .icmp_ule => x <= bound,
+            .icmp_sgt, .icmp_ugt => x > bound,
+            .icmp_sge, .icmp_uge => x >= bound,
+            .icmp_eq => x == bound,
+            else => x != bound,
+        };
+        if (holds != go) return if (n == 0) null else n;
+        if (n == most) return null;
+        x += step;
+    }
+}
+
 fn analyzeBlocks(arena: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, pool: *const types.TypePool, cfg: *const cfg_mod.CfgAnalysis, li: *const loops_mod.LoopInfo, lp: loops_mod.NaturalLoop, opts: Options) Error!?Candidate {
     const pre = lp.preheader orelse return null;
     if (lp.latches.len != 1 or lp.body_blocks.len < 3 or lp.body_blocks.len > max_blocks + 1) return null;
@@ -525,14 +557,16 @@ fn analyzeBlocks(arena: std.mem.Allocator, mod: *module_mod.Module, func: *modul
         .branch => |x| x,
         else => return null,
     };
-    if (!contains(lp.body_blocks, br.then_edge.target) or br.then_edge.args.len != 0 or contains(lp.body_blocks, br.else_edge.target)) return null;
-    if (func.blocks.items[br.then_edge.target.toIndex().?].params.items.len != 0) return null;
+    // The body is behind `then`; behind `else` only with the rules of P6.V2.
+    const then_in = contains(lp.body_blocks, br.then_edge.target);
+    if (then_in == contains(lp.body_blocks, br.else_edge.target) or (!then_in and !opts.full_calls)) return null;
+    const into = if (then_in) br.then_edge else br.else_edge;
+    if (into.args.len != 0 or func.blocks.items[into.target.toIndex().?].params.items.len != 0) return null;
     const cmp_iid = h_blk.insts.items[0];
     const cmp_op = va.opcodeOf(func, cmp_iid) orelse return null;
-    if (cmp_op != .icmp_slt and cmp_op != .icmp_ult) return null;
     var cs: [4]Operand = undefined;
     const cmp_ops = va.instOps(func, cmp_iid, &cs) orelse return null;
-    if (cmp_ops[0] != .value) return null;
+    if (cmp_ops.len != 2 or cmp_ops[0] != .value) return null;
     const iv = cmp_ops[0].value;
     const ivk = for (h_blk.params.items, 0..) |p, k| {
         if (ids.ValueId.eql(p, iv)) break k;
@@ -541,20 +575,23 @@ fn analyzeBlocks(arena: std.mem.Allocator, mod: *module_mod.Module, func: *modul
     if (!va.isIntType(pool, iv_ty)) return null;
     const ic = va.constIntOperand(func, pre_args[ivk]) orelse return null;
     const nc = va.constIntOperand(func, cmp_ops[1]) orelse return null;
-    if (cmp_op == .icmp_ult and (ic < 0 or nc < 0)) return null;
-    const trip = @as(i128, nc) - ic;
-    if (trip < 1 or trip > opts.full_trip) return null;
 
-    // Unit-stride induction.
+    // A constant step.
     if (latch_args[ivk] != .value) return null;
     const inc = va.defInst(func, latch_args[ivk].value) orelse return null;
-    if (va.opcodeOf(func, inc) != .add) return null;
+    const inc_op = va.opcodeOf(func, inc) orelse return null;
+    if (inc_op != .add and inc_op != .sub) return null;
     var is: [4]Operand = undefined;
     const iops = va.instOps(func, inc, &is) orelse return null;
-    if (iops[0] != .value or !ids.ValueId.eql(iops[0].value, iv) or va.constIntOperand(func, iops[1]) != 1) return null;
+    if (iops[0] != .value or !ids.ValueId.eql(iops[0].value, iv)) return null;
+    const by = va.constIntOperand(func, iops[1]) orelse return null;
+    if (by < -max_step or by > max_step) return null;
+    const step = if (inc_op == .add) by else -by;
+    if (!opts.full_calls and (step != 1 or (cmp_op != .icmp_slt and cmp_op != .icmp_ult))) return null;
+    const trip = tripsOf(cmp_op, then_in, ic, nc, step, opts.full_trip) orelse return null;
 
     for (li.loops) |other| {
-        if (!ids.BlockId.eql(other.header, h) and contains(lp.body_blocks, other.header)) return null;
+        if (!opts.full_calls and !ids.BlockId.eql(other.header, h) and contains(lp.body_blocks, other.header)) return null;
     }
     var n: i128 = 0;
     var leaves = false;
@@ -586,7 +623,7 @@ fn analyzeBlocks(arena: std.mem.Allocator, mod: *module_mod.Module, func: *modul
         try closeExits(arena, mod, func, cfg, lp.body_blocks);
         if (readOutside(func, cfg, lp.body_blocks)) return null;
     }
-    return .{ .header = h, .body = latch, .pre = pre, .pre_term = pre_term, .iv_idx = ivk, .iv_ty = iv_ty, .signed = cmp_op == .icmp_slt, .bound = cmp_ops[1], .factor = @intCast(trip), .full = true, .blocks = blocks.items };
+    return .{ .header = h, .body = latch, .pre = pre, .pre_term = pre_term, .iv_idx = ivk, .iv_ty = iv_ty, .signed = cmp_op == .icmp_slt, .bound = cmp_ops[1], .factor = trip, .full = true, .blocks = blocks.items };
 }
 
 /// Hands values of the blocks `set` that are read behind an exit to it as parameters. Only for exits
@@ -658,7 +695,9 @@ fn transformBlocks(allocator: std.mem.Allocator, mod: *module_mod.Module, func: 
     const limits = mod.ctx.limits;
     const gpa = mod.ctx.allocator;
     const h = c.header.toIndex().?;
-    const first_body = func.instExtra(terminator(func, c.header).?).?.branch.then_edge.target;
+    const br = func.instExtra(terminator(func, c.header).?).?.branch;
+    const then_in = contains(c.blocks, br.then_edge.target);
+    const first_body = if (then_in) br.then_edge.target else br.else_edge.target;
     // The first trip's values, typed: `entry(init...)`.
     const entry = try func.createBlock(gpa, limits);
     var cur: std.ArrayList(Operand) = .empty;
@@ -676,10 +715,10 @@ fn transformBlocks(allocator: std.mem.Allocator, mod: *module_mod.Module, func: 
     const new = try allocator.alloc(ids.BlockId, c.blocks.len);
     defer allocator.free(new);
     var from = entry; // still without a terminator
-    // GVN lets the body read the test of the header, which is true there.
+    // GVN lets the body read the test of the header, which has one value there.
     const going = func.instResults(func.blocks.items[h].insts.items[0]).?[0];
     var b0: va.Builder = .{ .allocator = gpa, .mod = mod, .func = func, .block = entry };
-    const yes: Operand = .{ .value = try b0.constant(types.TypePool.bool_id, .{ .boolean = true }) };
+    const yes: Operand = .{ .value = try b0.constant(types.TypePool.bool_id, .{ .boolean = then_in }) };
 
     for (0..c.factor) |_| {
         map.clearRetainingCapacity();
@@ -786,7 +825,7 @@ pub fn run(
     var ud = try use_def_mod.UseDefAnalysis.compute(allocator, func);
     defer ud.deinit(allocator);
 
-    // Candidate loops are disjoint (each is an innermost loop), so one
+    // Candidate loops are disjoint, so one
     // snapshot of the loop forest stays valid while they are rewritten.
     var cands: std.ArrayList(Candidate) = .empty;
     defer cands.deinit(allocator);
@@ -803,6 +842,17 @@ pub fn run(
             try cands.append(allocator, c);
         } else if (opts.full_trip != 0) if (try analyzeBlocks(arena_state.allocator(), mod, func, &mod.types, &cfg, &li, lp, opts)) |c| try cands.append(allocator, c);
     }
+    // Of nested candidates the inner one stays.
+    var kept: usize = 0;
+    for (cands.items) |c| {
+        const outer = for (cands.items) |o| {
+            if (contains(c.blocks, o.header)) break true;
+        } else false;
+        if (outer) continue;
+        cands.items[kept] = c;
+        kept += 1;
+    }
+    cands.shrinkRetainingCapacity(kept);
     var covered: std.ArrayList(loop_vec_mod.FullExit) = .empty;
     defer covered.deinit(allocator);
     var done: u32 = 0;
@@ -1508,4 +1558,84 @@ test "P6.V2 short loops with a call and values read behind an early exit unroll 
         early += @intFromBool(want.status.returned[0].i32_val > 9);
     }
     try testing.expect(early > 0 and early < 8);
+}
+
+test "P6.V2 trips of short loops: every compare, both directions, and what does not fit" {
+    const E = struct { opcodes.Opcode, bool, i64, i64, i64, ?u32 };
+    for ([_]E{
+        .{ .icmp_slt, true, 0, 9, 1, 9 },
+        .{ .icmp_slt, true, 1000, 1009, 1, 9 },
+        .{ .icmp_slt, true, 0, 17, 1, null },
+        .{ .icmp_slt, true, 3, 3, 1, null },
+        .{ .icmp_sge, true, 7, 0, -1, 8 },
+        .{ .icmp_slt, false, 7, 0, -1, 8 },
+        .{ .icmp_sgt, true, 8, 0, -3, 3 },
+        .{ .icmp_ne, true, 6, 0, -2, 3 },
+        .{ .icmp_ne, true, 5, 0, -2, null }, // never meets the bound in range
+        .{ .icmp_eq, false, 0, 4, 1, 4 },
+        .{ .icmp_uge, true, 3, 0, -1, null }, // below zero there is no end
+        .{ .icmp_ugt, true, 3, 0, -1, 3 },
+        .{ .icmp_ult, true, -1, 5, 1, null },
+        .{ .icmp_sle, true, 120, 127, 1, null },
+        .{ .icmp_sge, true, 5, 0, 0, null },
+        .{ .fcmp_olt, true, 0, 5, 1, null },
+    }) |e| try testing.expectEqual(e[5], tripsOf(e[0], e[1], e[2], e[3], e[4], 16));
+}
+
+test "P6.V2 a short loop that counts down around another loop unrolls completely" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+    const text =
+        \\hir 0.1
+        \\module @m
+        \\func @f(%m: i32) -> i32 {
+        \\entry:
+        \\    jump lp(7, %m)
+        \\lp(%i: i32, %s: i32):
+        \\    %end = icmp.slt %i, 0
+        \\    branch %end, done(%s), body
+        \\body:
+        \\    jump in(%s, 0)
+        \\in(%a: i32, %k: i32):
+        \\    %b = mul %a, 3
+        \\    %c = add %b, %i
+        \\    %d = and %c, 1023
+        \\    %k1 = add %k, 1
+        \\    %e = icmp.sgt %d, 300
+        \\    branch %e, in(%d, %k1), next
+        \\next:
+        \\    %t = add %d, %k1
+        \\    %i1 = sub %i, 1
+        \\    jump lp(%i1, %t)
+        \\done(%r: i32):
+        \\    ret %r
+        \\}
+    ;
+    const alloc = testing.allocator;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var base = try parser.parse(&ctx, text, &diags);
+    defer base.deinit();
+    try verifier.verify(&base, &diags, .{});
+    for ([_]bool{ false, true }) |on| {
+        var mod = try parser.parse(&ctx, text, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var budget = budget_mod.WorkBudget.forOptLevel(3);
+        try testing.expectEqual(@as(u32, @intFromBool(on)), try run(alloc, &mod, 0, .{ .full_trip = 16, .full_calls = on, .max_unrolled_insts = 160 }, null, &budget, null));
+        try verifier.verify(&mod, &diags, .{});
+        for (0..40) |m| {
+            const args = [_]interp.RuntimeValue{.{ .i32_val = @intCast(m * 37) }};
+            var want = try interp.runFunction(alloc, &base, "f", &args, .{ .target = .x86_64_linux });
+            defer want.deinit();
+            var got = try interp.runFunction(alloc, &mod, "f", &args, .{ .target = .x86_64_linux });
+            defer got.deinit();
+            try testing.expectEqual(want.status.returned[0].i32_val, got.status.returned[0].i32_val);
+        }
+    }
 }
