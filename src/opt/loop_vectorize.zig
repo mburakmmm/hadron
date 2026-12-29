@@ -349,6 +349,8 @@ const IndexOff = struct {
     base_off: ?ids.ValueId = null,
     reverse: bool = false,
     stride: u8 = 1,
+    /// P6.Z2: the index is taken modulo this power of two (0 = it is not), see `periodOf`.
+    period: u32 = 0,
 };
 
 const IvConv = struct {
@@ -424,6 +426,8 @@ pub const Access = struct {
     /// Elements between two iterations; above 1 for channels (`vec_groups.zig`). 0 is a load of the
     /// same address in every iteration: a scalar load per vector trip, broadcast to the lanes.
     stride: u8 = 1,
+    /// See `IndexOff.period`.
+    period: u32 = 0,
     elem_ty: ids.TypeId,
     size: u64,
     pos: u32,
@@ -438,7 +442,7 @@ pub const Access = struct {
     /// They differ by a constant number of elements.
     pub fn sameRow(a: Access, b: Access) bool {
         const same_off = if (a.base_off) |x| (if (b.base_off) |y| ids.ValueId.eql(x, y) else false) else b.base_off == null;
-        return ids.ValueId.eql(a.base, b.base) and same_off and a.size == b.size and a.stride == b.stride;
+        return ids.ValueId.eql(a.base, b.base) and same_off and a.size == b.size and a.stride == b.stride and a.period == b.period;
     }
 };
 
@@ -454,7 +458,7 @@ const GuardPair = struct {
         r.* = .{ @min(r[0], off), @max(r[1], off) };
     }
 };
-const AddrInfo = struct { base: ids.ValueId, offset: i64, base_off: ?ids.ValueId = null, reverse: bool = false, stride: u8 = 1, elem_ty: ids.TypeId };
+const AddrInfo = struct { base: ids.ValueId, offset: i64, base_off: ?ids.ValueId = null, reverse: bool = false, stride: u8 = 1, period: u32 = 0, elem_ty: ids.TypeId };
 
 pub const Plan = struct {
     /// Scalar over vector cost of the same work, in percent.
@@ -1063,6 +1067,11 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
             if (stride == 1 or !try noteStride(ctx, plan, site.inst, .{ .stride = stride })) return .iv_used_as_data;
             continue;
         }
+        if (op == .srem or op == .urem or op == .bit_and) {
+            const n = periodOf(ctx, plan, op, site) orelse return .iv_used_as_data;
+            if (!try noteStride(ctx, plan, site.inst, .{ .period = n })) return .iv_used_as_data;
+            continue;
+        }
         if (op == .sext or op == .zext or op == .trunc) {
             if (!ids.BlockId.eql(func.insts.items[site.inst.toIndex().?].block, b)) return .iv_used_as_data;
             const dst_ty = func.insts.items[site.inst.toIndex().?].ty;
@@ -1133,15 +1142,26 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         }
     }
 
+    // Every vector load of an index taken modulo a power of two must end before the index wraps.
+    var periodic = false;
+    for (plan.accesses.items) |a| {
+        if (a.period == 0) continue;
+        periodic = true;
+        const start = va.constIntOperand(func, init_op) orelse return .non_affine_address;
+        if (@mod(start, vf) != 0 or a.period % vf != 0) return .non_affine_address;
+        if (@mod(start, vf * plan.ic) != 0 or a.period % (vf * plan.ic) != 0) plan.ic = 1;
+    }
+
     // Dependence analysis over every pair with at least one store.
     const accs = plan.accesses.items;
-    plan.repeatable = plan.reductions.items.len == 0;
+    // An overlapping last trip starts anywhere.
+    plan.repeatable = plan.reductions.items.len == 0 and !periodic;
     for (accs, 0..) |x, xi| {
         for (accs[xi + 1 ..], xi + 1..) |y, yi| {
             if (!x.is_store and !y.is_store) continue;
             // x precedes y in body order.
             var same_base = ids.ValueId.eql(x.base, y.base);
-            const strided = x.stride != 1 or y.stride != 1;
+            const strided = x.stride != 1 or y.stride != 1 or x.period != 0 or y.period != 0;
             // `groups.check` accepts such a row only when every iteration keeps to its own elements.
             if (strided and x.sameRow(y)) {
                 if (x.is_store != y.is_store) plan.repeatable = false;
@@ -1535,6 +1555,23 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
     return null;
 }
 
+/// The period of `iv % 2^k` or `iv & (2^k - 1)`. The remainder of a signed counter that starts at 0
+/// or later is that of an unsigned one.
+fn periodOf(ctx: *const Ctx, plan: *const Plan, op: opcodes.Opcode, site: use_def_mod.UseSite) ?u32 {
+    const func = ctx.func;
+    if (site.slot != 0) return null;
+    if (op == .srem) {
+        const start = va.constIntOperand(func, plan.pre_args[plan.iv.param_idx]) orelse return null;
+        if (start < 0 or !plan.iv.signed) return null;
+    }
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, site.inst, &os) orelse return null;
+    const c = va.constIntOperand(func, ops[1]) orelse return null;
+    const n = if (op == .bit_and) std.math.add(i64, c, 1) catch return null else c;
+    if (n < 2 or n > 1 << 30 or !std.math.isPowerOfTwo(n)) return null;
+    return @intCast(n);
+}
+
 /// Records the index values computed from `%v` = `stride * iv + off.offset (+ off.base_off)`, which
 /// must be used as indices only.
 fn noteStride(ctx: *Ctx, plan: *Plan, def: ids.InstId, off: IndexOff) Error!bool {
@@ -1647,7 +1684,7 @@ pub fn noteAddress(ctx: *Ctx, plan: *Plan, iid: ids.InstId, ops: []const Operand
         // An address relative to another one of this iteration.
         const from = plan.addr_info.get(@intCast((va.defInst(func, base) orelse return .non_affine_address).toIndex().?)) orelse return .non_affine_address;
         if (op != .ptrindex or from.reverse or !ids.TypeId.eql(from.elem_ty, elem_ty)) return .non_affine_address;
-        ioff = .{ .offset = from.offset, .base_off = from.base_off, .stride = from.stride };
+        ioff = .{ .offset = from.offset, .base_off = from.base_off, .stride = from.stride, .period = from.period };
         base = from.base;
         if (va.constIntOperand(func, ops[1])) |c| {
             ioff.offset = std.math.add(i64, ioff.offset, c) catch return .non_affine_address;
@@ -1673,7 +1710,7 @@ pub fn noteAddress(ctx: *Ctx, plan: *Plan, iid: ids.InstId, ops: []const Operand
             if ((va.elemSize(ctx.mod, ctx.target, elem_ty) orelse return .non_affine_address) != 1) return .non_affine_address;
         }
     }
-    try plan.addr_info.put(ctx.allocator, ii, .{ .base = base, .offset = ioff.offset, .base_off = ioff.base_off, .reverse = ioff.reverse, .stride = ioff.stride, .elem_ty = elem_ty });
+    try plan.addr_info.put(ctx.allocator, ii, .{ .base = base, .offset = ioff.offset, .base_off = ioff.base_off, .reverse = ioff.reverse, .stride = ioff.stride, .period = ioff.period, .elem_ty = elem_ty });
     return null;
 }
 
@@ -1689,7 +1726,7 @@ pub fn noteAccess(ctx: *Ctx, plan: *Plan, iid: ids.InstId, ops: []const Operand,
         (if (is_store) return .non_affine_address else AddrInfo{ .base = ops[0].value, .offset = 0, .stride = 0, .elem_ty = val_ty })
     else
         plan.addr_info.get(@intCast((va.defInst(func, ops[0].value) orelse return .non_affine_address).toIndex().?)) orelse return .non_affine_address;
-    if (info.reverse and is_store) return .non_affine_address;
+    if ((info.reverse or info.period != 0) and is_store) return .non_affine_address;
     if (!ids.TypeId.eql(val_ty, info.elem_ty)) return .non_affine_address;
     const ei = va.elemInfo(&ctx.mod.types, ctx.target, val_ty) orelse return .unsupported_inst;
     bits.* = ei.bits;
@@ -1701,6 +1738,7 @@ pub fn noteAccess(ctx: *Ctx, plan: *Plan, iid: ids.InstId, ops: []const Operand,
         .base_off = info.base_off,
         .reverse = info.reverse,
         .stride = info.stride,
+        .period = info.period,
         .elem_ty = val_ty,
         .size = va.elemSize(ctx.mod, ctx.target, val_ty) orelse return .unsupported_inst,
         .pos = pos,
@@ -2131,6 +2169,12 @@ fn emitBodyCopies(
                         try vmap.put(allocator, @intCast(res.toIndex().?), vl);
                         continue;
                     }
+                    if (info.period != 0) {
+                        const addr = try groups.addressIn(vb, accessOf(plan, iid), iv_ty, cur_vi, info.offset + lane_base);
+                        const vl = try vb.value(.load, vt, &.{.{ .value = addr }}, vt, .{ .mem_attrs = ma });
+                        try vmap.put(allocator, @intCast(func.instResults(iid).?[0].toIndex().?), vl);
+                        continue;
+                    }
                     const base_vi: ids.ValueId = if (info.base_off) |bo| try vb.binop(.add, .{ .value = bo }, .{ .value = cur_vi }, iv_ty) else cur_vi;
                     const off = info.offset + lane_base;
                     const idx: ids.ValueId = if (off == 0) base_vi else try vb.binop(.add, .{ .value = base_vi }, .{ .literal = .{ .int = off } }, iv_ty);
@@ -2480,12 +2524,12 @@ fn coversTrips(func: *const module_mod.Function, plan: *const Plan) bool {
 }
 
 /// A vector loop that covers every trip: `from` jumps to the header of the scalar loop, whose test fails.
-const FullExit = struct { from: ids.BlockId, header: ids.BlockId, body: ids.BlockId, guarded: bool };
+pub const FullExit = struct { from: ids.BlockId, header: ids.BlockId, body: ids.BlockId, guarded: bool };
 
 /// Lets the vector loops of `exits` continue behind their scalar loops, and removes scalar loops that
 /// nothing enters any more. Runs after all loops are vectorized: until then a scalar loop's exit edge
 /// is the only entry of the next loop's preheader.
-fn skipScalarLoops(allocator: std.mem.Allocator, func: *module_mod.Function, exits: []const FullExit) Error!void {
+pub fn skipScalarLoops(allocator: std.mem.Allocator, func: *module_mod.Function, exits: []const FullExit) Error!void {
     var args: std.ArrayList(Operand) = .empty;
     defer args.deinit(allocator);
     for (exits) |x| {
@@ -2758,7 +2802,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         };
         const bound_v: ids.ValueId = bound.value;
         // One `ptrtoint` per base and one byte range per (base, offset, size).
-        const RangeKey = struct { base: u32, base_off: ?u32, lo: i64, hi: i64, size: u64, stride: u8 };
+        const RangeKey = struct { base: u32, base_off: ?u32, lo: i64, hi: i64, size: u64, stride: u8, period: u32 };
         var addr_cache: std.AutoHashMapUnmanaged(u32, ids.ValueId) = .empty;
         defer addr_cache.deinit(allocator);
         var range_cache: std.AutoHashMapUnmanaged(RangeKey, [2]ids.ValueId) = .empty;
@@ -2777,6 +2821,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
                     .hi = offs[pi][1],
                     .size = acc.size,
                     .stride = acc.stride,
+                    .period = acc.period,
                 };
                 if (range_cache.get(key)) |r| {
                     starts[pi] = r[0];
@@ -2791,8 +2836,9 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
                 // Strided: `[stride*init + o, stride*(n-1) + o + 1)`.
                 const st: Operand = .{ .literal = .{ .int = acc.stride } };
                 const end_off = offs[pi][1] + 1 - @as(i64, acc.stride);
-                var lo_i = if (acc.stride == 1) init_v else try vpre.binop(.mul, .{ .value = init_v }, st, isz);
-                var hi_i = if (acc.stride == 1) bound_v else try vpre.binop(.mul, .{ .value = bound_v }, st, isz);
+                // A periodic index stays in `[0, period)`.
+                var lo_i = if (acc.period != 0) try vpre.constant(isz, .{ .int = 0 }) else if (acc.stride == 1) init_v else try vpre.binop(.mul, .{ .value = init_v }, st, isz);
+                var hi_i = if (acc.period != 0) try vpre.constant(isz, .{ .int = acc.period }) else if (acc.stride == 1) bound_v else try vpre.binop(.mul, .{ .value = bound_v }, st, isz);
                 if (offs[pi][0] != 0) lo_i = try vpre.binop(.add, .{ .value = lo_i }, .{ .literal = .{ .int = offs[pi][0] } }, isz);
                 if (end_off != 0) hi_i = try vpre.binop(.add, .{ .value = hi_i }, .{ .literal = .{ .int = end_off } }, isz);
                 if (acc.base_off) |o| {
@@ -2957,7 +3003,11 @@ pub fn run(
             if (opts.vectorized_headers) |set| try set.put(allocator, unroll_mod.skipKey(f_idx, lp.header), {});
             // New vector loop headers are never re-vectorized.
             var nb = first_new_block;
-            while (nb < mod.functions.items[f_idx].blocks.items.len) : (nb += 1) try done_headers.put(allocator, @intCast(nb), {});
+            while (nb < mod.functions.items[f_idx].blocks.items.len) : (nb += 1) {
+                try done_headers.put(allocator, @intCast(nb), {});
+                // Nor unrolled: the cost model chose their copies.
+                if (opts.vectorized_headers) |set| try set.put(allocator, unroll_mod.skipKey(f_idx, @fromBackingInt(@intCast(nb))), {});
+            }
             mod.requires_simd = true;
             _ = mod.bumpRevision();
             transformed += 1;
@@ -3313,5 +3363,73 @@ test "P6.Z1 a loop that stays scalar gets its branches back, and the gain must p
         defer after.deinit();
         try printer.printModule(&mod, &after.writer);
         try std.testing.expectEqualStrings(before.written(), after.written());
+    }
+}
+
+test "P6.Z2 an index modulo a power of two loads whole vectors only when they never cross its end" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const features_mod = @import("../target/features.zig");
+    const vectorize = @import("vectorize.zig");
+    const alloc = std.testing.allocator;
+    const Case = struct { start: []const u8 = "0", index: []const u8, to: []const u8 = "%i", vector: bool };
+    for ([_]Case{
+        .{ .index = "srem %i, 64", .vector = true },
+        .{ .index = "urem %i, 64", .vector = true },
+        .{ .index = "and %i, 63", .vector = true },
+        .{ .start = "32", .index = "srem %i, 64", .vector = true },
+        // Not a power of two, or a mask with a hole.
+        .{ .index = "srem %i, 48", .vector = false },
+        .{ .index = "and %i, 62", .vector = false },
+        // Shorter than a vector; a vector would cross the end; the start is not known.
+        .{ .index = "srem %i, 2", .vector = false },
+        .{ .start = "3", .index = "srem %i, 64", .vector = false },
+        .{ .start = "%n0", .index = "and %i, 63", .vector = false },
+        // The remainder of a negative number is negative.
+        .{ .start = "-32", .index = "srem %i, 64", .vector = false },
+        // Iterations write the same element again.
+        .{ .index = "srem %i, 64", .to = "%j", .vector = false },
+    }, 0..) |c, ci| {
+        const src = try std.fmt.allocPrint(alloc,
+            \\hir 0.1
+            \\module @m
+            \\func @f(%a: ptr, %b: ptr, %d: ptr, %n: isize, %n0: isize) -> void {{
+            \\entry:
+            \\    jump h({s})
+            \\h(%i: isize):
+            \\    %go = icmp.slt %i, %n
+            \\    branch %go, b, x
+            \\b:
+            \\    %j = {s}
+            \\    %p = ptrindex.i32 %a, %i
+            \\    %v = load.i32 %p [align(4)]
+            \\    %q = ptrindex.i32 %b, %j
+            \\    %w = load.i32 %q [align(4)]
+            \\    %s = xor %v, %w
+            \\    %o = ptrindex.i32 %d, {s}
+            \\    store %o, %s [align(4)]
+            \\    %i1 = add %i, 1
+            \\    jump h(%i1)
+            \\x:
+            \\    ret
+            \\}}
+        , .{ c.start, c.index, c.to });
+        defer alloc.free(src);
+        for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| {
+            errdefer std.debug.print("case {d} {t}\n", .{ ci, t.arch });
+            var ctx = context.Context.init(alloc, .{});
+            defer ctx.deinit() catch unreachable;
+            var diags = diag.DiagnosticBag.init(alloc, 16);
+            defer diags.deinit();
+            var m = try parser.parse(&ctx, src, &diags);
+            defer m.deinit();
+            try verifier.verify(&m, &diags, .{});
+            var budget = budget_mod.WorkBudget.forOptLevel(2);
+            const stats = try vectorize.run(alloc, &m, t, features_mod.TargetFeatures.baselineFor(t), .{}, &budget, null);
+            try std.testing.expectEqual(@as(u32, @intFromBool(c.vector)), stats.loops_vectorized);
+            try verifier.verify(&m, &diags, .{});
+        }
     }
 }

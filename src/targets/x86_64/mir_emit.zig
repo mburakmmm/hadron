@@ -1754,21 +1754,19 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             try xb.sse66(null, @intCast(immOf(ops[2])), dst, try xmm(ops[1]));
         },
         .vmask => {
+            // All ones, for `fneg` only the top bit of every lane, for `fabs` all but that.
             const dst = try xmm(ops[0]);
             const a = try xmm(ops[1]);
-            const g = try gpr(ops[2]);
-            const is64 = immOf(ops[4]) != 0;
-            switch (@as(isel.VMaskKind, @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3]))))))) {
-                .not => {
-                    try xb.sse66(null, 0x76, dst, dst); // pcmpeqd: all ones
-                    try xb.pxor(dst, a);
-                },
+            const is64 = immOf(ops[3]) != 0;
+            try xb.sse66(null, 0x76, dst, dst); // pcmpeqd
+            switch (@as(isel.VMaskKind, @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[2]))))))) {
+                .not => try xb.pxor(dst, a),
                 .fneg => {
-                    try broadcastConst(xb, dst, g, if (is64) 0x8000_0000_0000_0000 else 0x8000_0000_8000_0000);
+                    try xb.psImm(if (is64) .sllq else .slld, dst, if (is64) 63 else 31);
                     try xb.pxor(dst, a);
                 },
                 .fabs => {
-                    try broadcastConst(xb, dst, g, if (is64) 0x7fff_ffff_ffff_ffff else 0x7fff_ffff_7fff_ffff);
+                    try xb.psImm(if (is64) .srlq else .srld, dst, 1);
                     try xb.pand(dst, a);
                 },
             }

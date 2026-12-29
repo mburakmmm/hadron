@@ -2,7 +2,9 @@
 //!
 //! Shape (the same canonical form the loop vectorizer accepts): a preheader `P`, a header `H` that
 //! holds exactly `%c = icmp.slt|ult %iv, %n` and `branch %c, B, X(...)`, one body block `B` that
-//! ends in `jump H(...)`, a unit-stride induction `%iv' = add %iv, 1` and a loop-invariant bound.
+//! ends in `jump H(...)`, an induction `%iv' = add %iv, S` with a constant `S` from 1 to 64 and a
+//! loop-invariant bound. Below `S` is 1; otherwise `U-1` reads `(U-1)*S`, and copy k starts at `%iv + k*S`.
+//! When the bounds are constants and the copies cover every trip, the original loop goes (P6.Z2).
 //!
 //! Transform with factor `U`:
 //!
@@ -38,6 +40,7 @@ const loops_mod = @import("loops.zig");
 const use_def_mod = @import("use_def.zig");
 const budget_mod = @import("budget.zig");
 const va = @import("vec_analysis.zig");
+const loop_vec_mod = @import("loop_vectorize.zig");
 
 const Operand = module_mod.Operand;
 
@@ -73,6 +76,7 @@ pub fn skipFunction(key: u64) usize {
 }
 
 const max_collect = 2;
+const max_step = 64;
 
 const Candidate = struct {
     header: ids.BlockId,
@@ -84,6 +88,8 @@ const Candidate = struct {
     signed: bool,
     bound: Operand,
     factor: u32,
+    /// What the counter advances by.
+    step: i64 = 1,
     full: bool = false,
     /// Parameters that only collect a sum, product or bitwise result (P6.R16c): each copy of the body
     /// has its own, so the copies do not wait for each other. Combined after the unrolled loop.
@@ -156,7 +162,7 @@ fn analyze(func: *const module_mod.Function, pool: *const types.TypePool, ud: *c
     const iv_ty = va.valueType(func, iv);
     if (!va.isIntType(pool, iv_ty)) return null;
 
-    // Unit-stride induction: latch value `add %iv, 1` (either order) defined in the body.
+    // Induction: latch value `add %iv, step` (either order) defined in the body.
     const la = latch_args[ivk];
     if (la != .value or !inBlock(func, la.value, b)) return null;
     const inc = va.defInst(func, la.value) orelse return null;
@@ -164,14 +170,15 @@ fn analyze(func: *const module_mod.Function, pool: *const types.TypePool, ud: *c
     var is: [4]Operand = undefined;
     const iops = va.instOps(func, inc, &is) orelse return null;
     if (iops.len != 2) return null;
-    const one = struct {
-        fn f(fc: *const module_mod.Function, o: Operand) bool {
-            return (va.constIntOperand(fc, o) orelse return false) == 1;
-        }
-    }.f;
-    const ok_inc = (iops[0] == .value and ids.ValueId.eql(iops[0].value, iv) and one(func, iops[1])) or
-        (iops[1] == .value and ids.ValueId.eql(iops[1].value, iv) and one(func, iops[0]));
-    if (!ok_inc) return null;
+    const other = if (iops[0] == .value and ids.ValueId.eql(iops[0].value, iv)) iops[1] else iops[0];
+    if (!(iops[0] == .value and ids.ValueId.eql(iops[0].value, iv)) and !(iops[1] == .value and ids.ValueId.eql(iops[1].value, iv))) return null;
+    const step = va.constIntOperand(func, other) orelse return null;
+    if (step < 1 or step > max_step) return null;
+    // `(factor - 1) * step` has to fit the type.
+    if (step != 1) switch (pool.get(iv_ty) orelse return null) {
+        .i32, .i64, .isize => {},
+        else => return null,
+    };
 
     // Body: plain instructions only. Calls gain nothing from unrolling; `stackalloc` would change
     // how many allocations are live per trip.
@@ -200,7 +207,9 @@ fn analyze(func: *const module_mod.Function, pool: *const types.TypePool, ud: *c
         const nc = va.constIntOperand(func, cmp_ops[1]) orelse return null;
         // Negative numbers are large unsigned ones: not a short loop.
         if (cmp_op == .icmp_ult and (ic < 0 or nc < 0)) return null;
-        const trip = @as(i128, nc) - ic;
+        // A counter near the end of its type could wrap and go on.
+        if (step != 1 and (nc > 1 << 30 or ic < -(1 << 30))) return null;
+        const trip = @divFloor(@as(i128, nc) - ic + step - 1, step);
         if (trip < 1 or trip > opts.full_trip or trip * n_body > opts.max_unrolled_insts) return null;
         return .{ .header = h, .body = b, .pre = pre, .pre_term = pre_term, .iv_idx = ivk, .iv_ty = iv_ty, .signed = cmp_op == .icmp_slt, .bound = cmp_ops[1], .factor = @intCast(trip), .full = true };
     }
@@ -222,7 +231,7 @@ fn analyze(func: *const module_mod.Function, pool: *const types.TypePool, ud: *c
     // A constant trip count shorter than one unrolled trip gains nothing.
     if (va.constIntOperand(func, pre_args[ivk])) |ic| {
         if (va.constIntOperand(func, cmp_ops[1])) |nc| {
-            if (@as(i128, nc) - @as(i128, ic) < factor) return null;
+            if (@as(i128, nc) - @as(i128, ic) < @as(i128, factor) * step) return null;
         }
     }
     return .{
@@ -235,6 +244,7 @@ fn analyze(func: *const module_mod.Function, pool: *const types.TypePool, ud: *c
         .signed = cmp_op == .icmp_slt,
         .bound = cmp_ops[1],
         .factor = factor,
+        .step = step,
         .collect = collect,
         .n_collect = n_collect,
     };
@@ -288,7 +298,9 @@ fn mapOperand(map: *const std.AutoHashMapUnmanaged(u32, Operand), op: Operand) O
     };
 }
 
-fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, c: Candidate) Error!void {
+/// Returns the block that enters the loop `c.header` again when the trip count is known and the copies
+/// cover all of it (P6.Z2).
+fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, c: Candidate) Error!?ids.BlockId {
     const limits = mod.ctx.limits;
     const h = c.header;
     const uh = try func.createBlock(allocator, limits);
@@ -317,7 +329,7 @@ fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modul
         try copies(allocator, mod, func, c, uh, param_ops.items, h);
         const old = func.instExtra(c.pre_term).?.jump;
         func.inst_extras.items[c.pre_term.toIndex().?] = .{ .jump = .{ .target = uh, .args = old.args } };
-        return;
+        return null;
     }
     const ub = try func.createBlock(allocator, limits);
 
@@ -333,7 +345,17 @@ fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modul
         },
         else => c.bound,
     };
-    const lim = try bp.binop(if (c.signed) .sub_saturating_s else .sub_saturating_u, bound, .{ .literal = .{ .int = c.factor - 1 } }, c.iv_ty);
+    const old = func.instExtra(c.pre_term).?.jump;
+    const back = (c.factor - 1) * c.step;
+    const known: ?i64 = if (va.constIntOperand(func, c.bound)) |n| (if (n >= c.factor * c.step and n <= std.math.maxInt(i32)) n else null) else null;
+    const covers = if (known) |n| covers: {
+        const start = va.constIntOperand(func, old.args.slice(Operand, func.edge_arg_pool.items)[c.iv_idx]) orelse break :covers false;
+        break :covers start >= 0 and start < n and @rem(n - start, c.factor * c.step) == 0;
+    } else false;
+    const lim = if (known) |n|
+        try bp.constant(c.iv_ty, .{ .int = n - back })
+    else
+        try bp.binop(if (c.signed) .sub_saturating_s else .sub_saturating_u, bound, .{ .literal = .{ .int = back } }, c.iv_ty);
     {
         // Move the appended instructions (after the terminator) in front of it, in order.
         const pre_insts = &func.blocks.items[c.pre.toIndex().?].insts;
@@ -346,13 +368,14 @@ fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modul
     var bh: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = uh };
     const ivu: Operand = .{ .value = params.items[c.iv_idx] };
     const go = try bh.binop(if (c.signed) .icmp_slt else .icmp_ult, ivu, .{ .value = lim }, types.TypePool.bool_id);
-    const old = func.instExtra(c.pre_term).?.jump;
+    var from: ?ids.BlockId = null;
     var enter = old.args;
-    if (c.n_collect == 0) {
+    if (c.n_collect == 0 and !covers) {
         try bh.branch(go, ub, &.{}, h, param_ops.items);
     } else {
         // `ue` combines what the copies collected.
         const ue = try func.createBlock(allocator, limits);
+        if (covers) from = ue;
         try bh.branch(go, ub, &.{}, ue, &.{});
         var be: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = ue };
         var args: std.ArrayList(Operand) = .empty;
@@ -374,6 +397,7 @@ fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modul
 
     // The preheader enters the unrolled loop with the original initial values.
     func.inst_extras.items[c.pre_term.toIndex().?] = .{ .jump = .{ .target = uh, .args = enter } };
+    return from;
 }
 
 /// Appends `factor` copies of B to `ub`, the first with the header parameters `first`, and a jump to
@@ -416,7 +440,7 @@ fn copies(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_m
             if (iid == iv_step and !c.full) {
                 // `%iv + k` instead of a chain of k additions: addresses of the copies differ from the
                 // first one's by a constant and do not wait for each other.
-                try ops_buf.appendSlice(allocator, &.{ first[c.iv_idx], .{ .literal = .{ .int = u + 1 } } });
+                try ops_buf.appendSlice(allocator, &.{ first[c.iv_idx], .{ .literal = .{ .int = (u + 1) * c.step } } });
             } else if (func.instRichOperands(iid)) |rich| {
                 for (rich) |o| try ops_buf.append(allocator, mapOperand(&map, o));
             } else if (func.instOperands(iid)) |vals| {
@@ -707,6 +731,8 @@ pub fn run(
             try cands.append(allocator, c)
         else if (opts.full_trip != 0) if (try analyzeBlocks(arena_state.allocator(), func, &mod.types, &cfg, &li, lp, opts)) |c| try cands.append(allocator, c);
     }
+    var covered: std.ArrayList(loop_vec_mod.FullExit) = .empty;
+    defer covered.deinit(allocator);
     var done: u32 = 0;
     for (cands.items) |c| {
         var n_body: u64 = 0;
@@ -715,10 +741,12 @@ pub fn run(
             if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = @fromBackingInt(@intCast(func_idx)), .kind = .budget_exhausted, .reason = "budget exhausted before loop unrolling" });
             break;
         }
-        if (c.blocks.len > 0) try transformBlocks(allocator, mod, func, c) else try transform(allocator, mod, func, c);
+        if (c.blocks.len > 0) try transformBlocks(allocator, mod, func, c) else if (try transform(allocator, mod, func, c)) |from|
+            try covered.append(allocator, .{ .from = from, .header = c.header, .body = c.body, .guarded = false });
         done += 1;
         if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = @fromBackingInt(@intCast(func_idx)), .kind = .applied, .reason = if (c.full) "unrolled short counted loop completely" else if (c.factor == 4) "unrolled counted loop by 4 with scalar remainder" else "unrolled counted loop by 2 with scalar remainder" });
     }
+    try loop_vec_mod.skipScalarLoops(allocator, func, covered.items);
     if (done > 0) _ = mod.bumpRevision();
     return done;
 }
@@ -995,8 +1023,19 @@ test "H06 unroll: counted loops unroll by 4 with scalar remainder; FP order, tra
             }
         }
     }
-    try testing.expectEqual(@as(u32, 6), n_sat);
-    try testing.expectEqual(@as(u32, 6), n_guard_hdr);
+    // The bound of `lit` is a literal: its limit is the constant 10 - 3 (P6.Z2).
+    try testing.expectEqual(@as(u32, 5), n_sat);
+    try testing.expectEqual(@as(u32, 5), n_guard_hdr);
+    var n_const_hdr: u32 = 0;
+    const lit = for (un.functions.items) |*f| {
+        if (std.mem.eql(u8, un.symbols.resolve(f.name) orelse "", "lit")) break f;
+    } else return error.TestUnexpectedResult;
+    for (lit.blocks.items) |blk| {
+        if (blk.insts.items.len != 2 or va.opcodeOf(lit, blk.insts.items[0]) != .icmp_slt) continue;
+        var gs: [4]Operand = undefined;
+        n_const_hdr += @intFromBool(va.constIntOperand(lit, va.instOps(lit, blk.insts.items[0], &gs).?[1]) == 7);
+    }
+    try testing.expectEqual(@as(u32, 1), n_const_hdr);
 
     var sb = try interp.runFunction(testing.allocator, &base, "short", &.{}, .{ .target = tgt });
     defer sb.deinit();
@@ -1152,4 +1191,73 @@ test "P6.R16c unroll: collected values split over the copies, short loops with b
             try expectSame(rb, ru);
         }
     };
+}
+
+test "P6.Z2 unroll: larger steps, and copies that cover a known trip count leave no loop behind" {
+    const context = @import("../core/context.zig");
+    const interp = @import("../interp/interp.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const diag_mod = @import("../core/diag.zig");
+    const target_mod = @import("../target/target.zig");
+    const alloc = testing.allocator;
+    const Case = struct { ty: []const u8 = "isize", start: []const u8 = "0", bound: []const u8, step: []const u8, done: u32 = 1, gone: bool = false };
+    for ([_]Case{
+        .{ .bound = "%n", .step = "3" },
+        .{ .start = "%n", .bound = "50", .step = "4" },
+        .{ .bound = "48", .step = "4", .gone = true },
+        .{ .bound = "50", .step = "4" },
+        .{ .bound = "32", .step = "1", .gone = true },
+        .{ .bound = "33", .step = "1" },
+        // Shorter than one trip of four copies.
+        .{ .bound = "12", .step = "4", .done = 0 },
+        .{ .bound = "%n", .step = "65", .done = 0 },
+        .{ .bound = "%n", .step = "-1", .done = 0 },
+        // `3 * 64` does not fit.
+        .{ .ty = "i8", .bound = "%n", .step = "64", .done = 0 },
+    }, 0..) |c, ci| {
+        errdefer std.debug.print("case {d}\n", .{ci});
+        const src = try std.fmt.allocPrint(alloc,
+            \\hir 0.1
+            \\module @t
+            \\func @f(%n: {0s}, %k: i64) -> i64 {{
+            \\entry:
+            \\    jump lp({1s}, %k)
+            \\lp(%i: {0s}, %s: i64):
+            \\    %go = icmp.slt %i, {2s}
+            \\    branch %go, b, done
+            \\b:
+            \\    %m = mul %s, 31
+            \\    %c = icmp.eq %i, 8
+            \\    %z = booltoint.i64 %c
+            \\    %s1 = add %m, %z
+            \\    %i1 = add %i, {3s}
+            \\    jump lp(%i1, %s1)
+            \\done:
+            \\    ret %s
+            \\}}
+        , .{ c.ty, c.start, c.bound, c.step });
+        defer alloc.free(src);
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var base = try parseVerified(&ctx, src);
+        defer base.deinit();
+        var un = try parseVerified(&ctx, src);
+        defer un.deinit();
+        var budget = budget_mod.WorkBudget.forOptLevel(3);
+        try testing.expectEqual(c.done, try run(alloc, &un, 0, .{}, null, &budget, null));
+        if (c.done == 0) continue;
+        try testing.expectEqual(!c.gone, un.functions.items[0].blocks.items[1].alive);
+        var diags = diag_mod.DiagnosticBag.init(alloc, 32);
+        defer diags.deinit();
+        try verifier.verify(&un, &diags, .{});
+        for ([_]i64{ std.math.minInt(i64), -5, 0, 1, 11, 12, 13, 24, 37, 38, 39, 50, 51 }) |n| {
+            if (n < -5 and c.start[0] == '%') continue;
+            const args = [_]interp.RuntimeValue{ .{ .isize_val = @bitCast(n) }, .{ .i64_val = 7 } };
+            var rb = try interp.runFunction(alloc, &base, "f", &args, .{ .target = target_mod.Target.x86_64_linux });
+            defer rb.deinit();
+            var ru = try interp.runFunction(alloc, &un, "f", &args, .{ .target = target_mod.Target.x86_64_linux });
+            defer ru.deinit();
+            try expectSame(rb, ru);
+        }
+    }
 }

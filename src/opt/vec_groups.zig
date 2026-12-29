@@ -52,6 +52,16 @@ pub fn channel(plan: *const lv.Plan, x: lv.Access) usize {
     return @intCast(@mod(x.offset - rowStart(plan, x), x.stride));
 }
 
+/// Address of element `stride * vi + off` of the row of `x`; a periodic index wraps before `off`.
+pub fn addressIn(vb: anytype, x: lv.Access, iv_ty: ids.TypeId, vi: ids.ValueId, off: i64) Error!ids.ValueId {
+    var idx = vi;
+    if (x.period != 0) idx = try vb.binop(.bit_and, .{ .value = idx }, .{ .literal = .{ .int = x.period - 1 } }, iv_ty);
+    if (x.stride != 1) idx = try vb.binop(.mul, .{ .value = idx }, .{ .literal = .{ .int = x.stride } }, iv_ty);
+    if (x.base_off) |bo| idx = try vb.binop(.add, .{ .value = bo }, .{ .value = idx }, iv_ty);
+    if (off != 0) idx = try vb.binop(.add, .{ .value = idx }, .{ .literal = .{ .int = off } }, iv_ty);
+    return vb.value(.ptrindex, x.elem_ty, &.{ .{ .value = x.base }, .{ .value = idx } }, x.addr_res_ty, .none);
+}
+
 /// Both load, or both store, channels of one window.
 pub fn sameWindow(plan: *const lv.Plan, x: lv.Access, y: lv.Access) bool {
     return x.is_store == y.is_store and x.sameRow(y) and window(plan, x) == window(plan, y);
@@ -202,12 +212,7 @@ pub const Perm = struct {
     }
     /// Address of element `stride * vi + off` of the row of `x`.
     pub fn address(self: *const Perm, x: lv.Access, vi: ids.ValueId, off: i64) Error!ids.ValueId {
-        const iv_ty = self.plan.iv.ty;
-        var idx = vi;
-        if (x.stride != 1) idx = try self.vb.binop(.mul, .{ .value = idx }, .{ .literal = .{ .int = x.stride } }, iv_ty);
-        if (x.base_off) |bo| idx = try self.vb.binop(.add, .{ .value = bo }, .{ .value = idx }, iv_ty);
-        if (off != 0) idx = try self.vb.binop(.add, .{ .value = idx }, .{ .literal = .{ .int = off } }, iv_ty);
-        return self.vb.value(.ptrindex, x.elem_ty, &.{ .{ .value = x.base }, .{ .value = idx } }, x.addr_res_ty, .none);
+        return addressIn(self.vb, x, self.plan.iv.ty, vi, off);
     }
 
     /// Address and attributes of vector `k` of the window of `x`, for the iterations from `vi + first`.

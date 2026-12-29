@@ -17,6 +17,7 @@ const vectorize_mod = @import("vectorize.zig");
 const loop_vec_mod = @import("loop_vectorize.zig");
 const unroll_mod = @import("loop_unroll.zig");
 const lsr_mod = @import("lsr.zig");
+const reduce_sink_mod = @import("reduce_sink.zig");
 const call_sink_mod = @import("call_sink.zig");
 const select_branch_mod = @import("select_branch.zig");
 const branch_select_mod = @import("branch_select.zig");
@@ -491,6 +492,20 @@ pub fn runProfiled(
     if (policy.loop_vectorize) for (mod.functions.items) |*func| {
         if (!func.is_declaration) try func.compact(mod.ctx.allocator);
     };
+
+    // P6.Z2: before the loops are rotated, while their tests are in the header.
+    if (policy.lsr and metrics.loops_vectorized > 0) {
+        const m_sink = profile_mod.begin(profile);
+        for (mod.functions.items, 0..) |func, f_idx| {
+            if (func.is_declaration) continue;
+            const n = try reduce_sink_mod.run(allocator, mod, f_idx);
+            if (n == 0) continue;
+            changed[f_idx] = true;
+            metrics.any_changed = true;
+            metrics.total_rewrites += n;
+        }
+        m_sink.end(.opt_scalar);
+    }
 
     if (policy.lsr) {
         const m_lsr = profile_mod.begin(profile);

@@ -157,7 +157,7 @@ pub const X86Op = enum(u16) {
     /// P6.R15: [def dst(vec128 or vec256), use a, use amounts, imm opcode, imm is64, imm is256]: AVX2
     /// `vpsllv/vpsrlv{d,q}` and `vpsravd`, every lane by its own amount.
     vshift_var,
-    /// [early_clobber_def dst, use a, early_clobber_def g(gpr64), imm VMaskKind, imm is64]
+    /// [early_clobber_def dst, use a, imm VMaskKind, imm is64]
     vmask,
     /// [def dst, use a, imm is64]
     vsqrt,
@@ -2696,8 +2696,7 @@ fn selectVectorOrGap(
                 .fneg => .fneg,
                 else => .fabs,
             };
-            const g = try mf.newVReg(.gpr64);
-            _ = try mf.appendInst(blk, targetInst(.vmask), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), ecDef(g, .gpr64), imm(@backingInt(kind)), imm(@intFromBool(vi.eb == 8)) });
+            _ = try mf.appendInst(blk, targetInst(.vmask), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), imm(@backingInt(kind)), imm(@intFromBool(vi.eb == 8)) });
         },
         .fsqrt => {
             const vi = res_vi orelse return error.MirUnsupported;
@@ -3848,6 +3847,21 @@ fn selectYmm(
                 _ = try mf.appendInst(blk, targetInst(.yshift_imm), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), imm(@backingInt(sh.kind)), imm(sh.amount) });
                 return true;
             },
+            .fneg, .fabs => {
+                // The lowest bit of every lane is one in `vones16`: shifted to the top it is the sign.
+                if (!res_y or !all_values or !features.avx2) break :native;
+                const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
+                if (!vi.fp) break :native;
+                const P = encoder.X64Buffer.PackedShift;
+                const neg = hop == .fneg;
+                const sh: P = if (vi.eb == 8) .sllq else .slld;
+                const ones = try mf.newVReg(.vec256);
+                const mask = try mf.newVReg(.vec256);
+                _ = try mf.appendInst(blk, targetInst(.vones16), &.{ def(ones, .vec256), imm(1) });
+                _ = try mf.appendInst(blk, targetInst(.yshift_imm), &.{ def(mask, .vec256), use(ones, .vec256), imm(@backingInt(sh)), imm(8 * @as(u64, vi.eb) - 1) });
+                _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(mask, .vec256), use(yv(ctx, ops[0]), .vec256), imm(@backingInt(if (neg) YBinKind.pxor else .pandn)) });
+                return true;
+            },
             .fsqrt => {
                 if (!res_y or !all_values) break :native;
                 const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
@@ -4252,4 +4266,56 @@ test "P6.R16d selection: independent results share a NaN test, a compare comes a
     };
     try std.testing.expect(compared);
     try std.testing.expectEqual(@as(u64, 2), tested);
+}
+
+test "P6.Z2 selection: with AVX2 the signs of 256 bits change in one register" {
+    const context = @import("../../core/context.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+    const diag = @import("../../core/diag.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%p: ptr) -> void {
+        \\entry:
+        \\    %x = load.vec<4, f64> %p [align(8)]
+        \\    %n = fneg %x
+        \\    %a = fabs %x
+        \\    %s = fmul %n, %a
+        \\    store %p, %s [align(8)]
+        \\    ret
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    const target = target_mod.Target.x86_64_linux;
+    var feats = features_mod.TargetFeatures.baselineFor(target).x86_64;
+    feats.avx = true;
+    feats.avx2 = true;
+    var mf = try selectFunction(alloc, target, feats, &mod, &mod.functions.items[0], false);
+    defer mf.deinit();
+    var shifts: u32 = 0;
+    var masks: u32 = 0;
+    for (mf.blocks.items) |blk| for (blk.insts.items) |iid| {
+        const inst = mf.insts.items[iid.toIndex().?];
+        if (inst.op != .target_op) continue;
+        switch (@as(X86Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+            .yshift_imm => {
+                shifts += 1;
+                // Both masks are the sign bits: 1 in every 16 bits, shifted left by 63.
+                const ops = mf.instOperands(iid);
+                try std.testing.expectEqual(@as(u64, @backingInt(encoder.X64Buffer.PackedShift.sllq)), ops[2].kind.imm_u64);
+                try std.testing.expectEqual(@as(u64, 63), ops[3].kind.imm_u64);
+            },
+            .vmask => masks += 1,
+            else => {},
+        }
+    };
+    try std.testing.expectEqual([2]u32{ 2, 0 }, [2]u32{ shifts, masks });
 }

@@ -229,13 +229,18 @@ pub fn edgeArgs(func: *const module_mod.Function, pred: ids.BlockId, header: ids
 
 /// Appends `extra_args` to the (single) edge from `pred` to `header`.
 pub fn extendEdge(allocator: std.mem.Allocator, func: *module_mod.Function, pred: ids.BlockId, header: ids.BlockId, extra_args: []const Operand) module_mod.ModuleError!void {
-    const term = terminatorOf(func, pred).?;
     const old = edgeArgs(func, pred, header).?;
     var list: std.ArrayList(Operand) = .empty;
     defer list.deinit(allocator);
     try list.appendSlice(allocator, old);
     try list.appendSlice(allocator, extra_args);
-    const span = try func.appendEdgeArgs(allocator, list.items);
+    try setEdgeArgs(allocator, func, pred, header, list.items);
+}
+
+/// Replaces the arguments of the (single) edge from `pred` to `header`.
+pub fn setEdgeArgs(allocator: std.mem.Allocator, func: *module_mod.Function, pred: ids.BlockId, header: ids.BlockId, args: []const Operand) module_mod.ModuleError!void {
+    const term = terminatorOf(func, pred).?;
+    const span = try func.appendEdgeArgs(allocator, args);
     const slot = &func.inst_extras.items[term.toIndex().?];
     switch (slot.*) {
         .jump => |*e| e.args = span,
