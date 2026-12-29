@@ -2,6 +2,8 @@ const std = @import("std");
 const ids = @import("../../core/ids.zig");
 const types = @import("../../hir/types.zig");
 const fp_canon = @import("../../target/fp_canon.zig");
+const cfg_mod = @import("../../opt/cfg.zig");
+const loops_mod = @import("../../opt/loops.zig");
 const div_facts_mod = @import("../../opt/div_facts.zig");
 const opcodes = @import("../../hir/opcodes.zig");
 const module_mod = @import("../../hir/module.zig");
@@ -270,6 +272,10 @@ pub const AArch64Op = enum(u16) {
     fcanon64,
     vfcanon32,
     vfcanon64,
+    /// P6.V2: def = FPCR, which then has its default-NaN bit set: every NaN result is the canonical
+    /// one. `default_nan_off` puts the old FPCR back.
+    default_nan_on,
+    default_nan_off,
     vfneg32,
     vfneg64,
     vfabs32,
@@ -1292,7 +1298,61 @@ pub const Options = struct {
     /// P6.V2: fewest cases of a jump table. An indirect jump that follows its data is predicted worse
     /// than the few compares of a small switch.
     min_table_cases: u32 = switch_lower.table_min_cases,
+    /// P6.V2: a function without calls that canonicalizes NaNs in nested loops lets the hardware do it
+    /// (FPCR.DN) and restores FPCR before it returns. The switch costs about 17 ns on an M4.
+    default_nan: bool = false,
 };
+
+/// Whether one of the values marked in `plan` is made in a loop inside another loop. Loops of the control
+/// flow, not of the layout: the way back from a vector loop to a join in front of it is no loop.
+fn inNestedLoop(allocator: std.mem.Allocator, func: *const module_mod.Function, plan: []const bool) error{OutOfMemory}!bool {
+    var cfg = try cfg_mod.CfgAnalysis.compute(allocator, func);
+    defer cfg.deinit(allocator);
+    if (!cfg.has_cycle or cfg.is_irreducible) return false;
+    var li = try loops_mod.LoopInfo.compute(allocator, func, &cfg);
+    defer li.deinit(allocator);
+    if (li.skipped_irreducible) return false;
+    const depth = try allocator.alloc(u8, func.blocks.items.len);
+    defer allocator.free(depth);
+    @memset(depth, 0);
+    for (li.loops) |lp| {
+        // The switch must not run again.
+        if (lp.header == func.block_order.items[0]) return false;
+        for (lp.body_blocks) |b| depth[b.toIndex().?] +|= 1;
+    }
+    // Around another loop it runs too seldom to pay.
+    for (li.loops) |lp| {
+        const inner = for (lp.body_blocks) |b| {
+            if (depth[b.toIndex().?] > depth[lp.header.toIndex().?]) break false;
+        } else true;
+        if (!inner) for (lp.body_blocks) |b| {
+            if (depth[b.toIndex().?] == depth[lp.header.toIndex().?]) depth[b.toIndex().?] = 0;
+        };
+    }
+    for (plan, func.values.items[0..plan.len]) |needed, v| {
+        if (!needed) continue;
+        const b = switch (v.def) {
+            .block_param => |bp| bp.block,
+            .inst_result => |ir| func.insts.items[ir.inst.toIndex().?].block,
+            .func_param => continue,
+        };
+        if (depth[b.toIndex().?] > 1) return true;
+    }
+    return false;
+}
+
+/// Whether other code runs before `func` returns.
+fn leavesFunction(func: *const module_mod.Function) bool {
+    for (func.block_order.items) |bid| for (func.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const inst = func.insts.items[iid.toIndex().?];
+        if (!inst.alive) continue;
+        switch (opcodes.fromId(inst.opcode) orelse return true) {
+            .call, .call_indirect, .memcpy, .memmove, .memset => return true,
+            else => {},
+        }
+    };
+    return false;
+}
 
 pub fn selectFunctionWith(
     allocator: std.mem.Allocator,
@@ -1430,7 +1490,14 @@ pub fn selectFunctionWith(
     defer allocator.free(nan_plan);
     // M05P/P3.5: materialize canonical-NaN constants once in the entry block when used in a loop
     // or >= 2 times.
-    const hoist = fp_canon.computeHoistNeeds(mod, func, nan_plan);
+    var hoist = fp_canon.computeHoistNeeds(mod, func, nan_plan);
+    var old_fpcr: mir.VReg = .invalid;
+    if (opts.default_nan and hoist.any() and !leavesFunction(func) and try inNestedLoop(allocator, func, nan_plan)) {
+        @memset(nan_plan, false);
+        hoist = .{};
+        old_fpcr = try mfunc.newVReg(.gpr64);
+        _ = try mfunc.appendInst(entry_mblk, targetInst(.default_nan_on, true), &.{vregDef(old_fpcr, .gpr64)});
+    }
     var canon_f32: mir.VReg = .invalid;
     var canon_f64: mir.VReg = .invalid;
     var canon_vf32: mir.VReg = .invalid;
@@ -3667,6 +3734,7 @@ pub fn selectFunctionWith(
                             .constraint = .{ .fixed = loc.reg },
                         });
                     }
+                    if (old_fpcr != mir.VReg.invalid) _ = try mfunc.appendInst(cur_mblk, targetInst(.default_nan_off, true), &.{vregUse(old_fpcr, .gpr64)});
                     _ = try mfunc.appendInst(cur_mblk, .{ .op = .ret, .is_terminator = true }, ret_mops.items);
                 },
 

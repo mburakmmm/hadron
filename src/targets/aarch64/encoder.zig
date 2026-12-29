@@ -1641,6 +1641,16 @@ pub fn dmb(crm: u4) u32 {
     return 0xd503_30bf | (@as(u32, crm) << 8);
 }
 
+/// `mrs xt, fpcr`
+pub fn mrsFpcr(rt: abi.PReg) u32 {
+    return 0xd53b_4400 | @as(u32, rt.index);
+}
+
+/// `msr fpcr, xt`
+pub fn msrFpcr(rt: abi.PReg) u32 {
+    return 0xd51b_4400 | @as(u32, rt.index);
+}
+
 pub fn clrex() u32 {
     return 0xd503_3f5f;
 }

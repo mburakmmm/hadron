@@ -78,6 +78,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "div_chain")) return "div_chain_driver.c";
     if (std.mem.eql(u8, fixture, "tests_last")) return "tests_last_driver.c";
     if (std.mem.eql(u8, fixture, "call_cycle")) return "call_cycle_driver.c";
+    if (std.mem.eql(u8, fixture, "nan_mode")) return "nan_mode_driver.c";
     if (std.mem.eql(u8, fixture, "callback")) return "callback_driver.c";
     if (std.mem.eql(u8, fixture, "carry_chain")) return "carry_chain_driver.c";
     if (std.mem.eql(u8, fixture, "channels")) return "channels_driver.c";
@@ -285,9 +286,14 @@ pub fn main(init: std.process.Init) !void {
     try out.writeFile(io, .{ .sub_path = "tests_last_driver.c", .data = tl_driver });
     const cy_src = try cwd.readFileAlloc(io, "tests/fixtures/call_cycle.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(cy_src);
+    const nm_src = try cwd.readFileAlloc(io, "tests/fixtures/nan_mode.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(nm_src);
     const cy_driver = try cwd.readFileAlloc(io, "tests/fixtures/call_cycle_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(cy_driver);
     try out.writeFile(io, .{ .sub_path = "call_cycle_driver.c", .data = cy_driver });
+    const nm_driver = try cwd.readFileAlloc(io, "tests/fixtures/nan_mode_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(nm_driver);
+    try out.writeFile(io, .{ .sub_path = "nan_mode_driver.c", .data = nm_driver });
     const ch_src = try cwd.readFileAlloc(io, "tests/fixtures/channels.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(ch_src);
     const ch_driver = try cwd.readFileAlloc(io, "tests/fixtures/channels_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -513,6 +519,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "div_chain", .src = dvc_src },
                     .{ .name = "tests_last", .src = tl_src },
                     .{ .name = "call_cycle", .src = cy_src },
+                    .{ .name = "nan_mode", .src = nm_src },
                     // P6.R13 calls through known function pointers.
                     .{ .name = "callback", .src = cb_src },
                     .{ .name = "carry_chain", .src = cc_src },

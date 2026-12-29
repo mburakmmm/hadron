@@ -1,0 +1,103 @@
+hir 0.1
+module @nan_mode requires [simd]
+
+; NaN results in nested loops: on AArch64 the hardware makes them canonical at O2/O3 (FPCR.DN).
+
+; b[i*n+j] = a[i*n+j] * x - y and c = the bits of a; leaves early at a row that starts with -1.
+func @nm_rows64(%a: ptr, %b: ptr, %c: ptr, %n: isize, %x: f64, %y: f64) -> i64 [cc(c), export] {
+entry:
+    jump rows(0)
+rows(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, row, done
+row:
+    %at = mul %i, %n
+    %first = ptrindex.f64 %a, %at
+    %f = load.f64 %first [align(8)]
+    %stop = fcmp.oeq %f, -1.0
+    branch %stop, early, cols(0)
+cols(%j: isize):
+    %gj = icmp.slt %j, %n
+    branch %gj, col, next
+col:
+    %k = add %at, %j
+    %pa = ptrindex.f64 %a, %k
+    %pb = ptrindex.f64 %b, %k
+    %pc = ptrindex.f64 %c, %k
+    %v = load.f64 %pa [align(8)]
+    store %pc, %v [align(8)]
+    %m = fmul %v, %x
+    %s = fsub %m, %y
+    store %pb, %s [align(8)]
+    %j1 = add %j, 1
+    jump cols(%j1)
+next:
+    %i1 = add %i, 1
+    jump rows(%i1)
+early:
+    %r = sext.i64 %i
+    ret %r
+done:
+    ret -1
+}
+
+func @nm_rows32(%a: ptr, %b: ptr, %n: isize, %x: f32) -> f32 [cc(c), export] {
+entry:
+    jump rows(0, 0.0)
+rows(%i: isize, %t: f32):
+    %go = icmp.slt %i, %n
+    branch %go, row, done
+row:
+    %at = mul %i, %n
+    jump cols(0, %t)
+cols(%j: isize, %u: f32):
+    %gj = icmp.slt %j, %n
+    branch %gj, col, next
+col:
+    %k = add %at, %j
+    %pa = ptrindex.f32 %a, %k
+    %pb = ptrindex.f32 %b, %k
+    %v = load.f32 %pa [align(4)]
+    %m = fdiv %v, %x
+    %s = fmax %m, %v
+    store %pb, %s [align(4)]
+    %u1 = fadd %u, %s
+    %j1 = add %j, 1
+    jump cols(%j1, %u1)
+next:
+    %i1 = add %i, 1
+    jump rows(%i1, %u)
+done:
+    ret %t
+}
+
+; One state that every step stores and the next one reads.
+func @nm_state(%a: ptr, %b: ptr, %n: isize, %x: f64) -> f64 [cc(c), export] {
+entry:
+    jump rows(0, 0.0)
+rows(%i: isize, %t: f64):
+    %go = icmp.slt %i, %n
+    branch %go, row, done
+row:
+    %at = mul %i, %n
+    jump cols(0, %t)
+cols(%j: isize, %u: f64):
+    %gj = icmp.slt %j, %n
+    branch %gj, col, next
+col:
+    %k = add %at, %j
+    %pa = ptrindex.f64 %a, %k
+    %pb = ptrindex.f64 %b, %k
+    %v = load.f64 %pa [align(8)]
+    %m = fmul %u, %x
+    %u1 = fadd %m, %v
+    %q = fsqrt %u1
+    store %pb, %q [align(8)]
+    %j1 = add %j, 1
+    jump cols(%j1, %u1)
+next:
+    %i1 = add %i, 1
+    jump rows(%i1, %u)
+done:
+    ret %t
+}

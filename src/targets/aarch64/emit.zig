@@ -1816,6 +1816,14 @@ fn emitTargetOp(
                 _ = try cb.emit(try encoder.fcsel(fw, dst, tf, src, .vs));
             }
         },
+        .default_nan_on => {
+            const old = ops[0].kind.reg.preg;
+            const t = try pickFreeTempGpr(cb, ops, &.{});
+            _ = try cb.emit(encoder.mrsFpcr(old));
+            _ = try cb.emit(try encoder.orrImm(.x64, t, old, encoder.encodeLogicalImm(.x64, 1 << 25).?));
+            _ = try cb.emit(encoder.msrFpcr(t));
+        },
+        .default_nan_off => _ = try cb.emit(encoder.msrFpcr(ops[0].kind.reg.preg)),
         .vfcanon32, .vfcanon64 => {
             // mask = (src == src) per lane; dst = mask ? src : splat(canonical qNaN)
             const dst = ops[0].kind.reg.preg;

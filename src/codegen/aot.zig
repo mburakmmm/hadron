@@ -667,6 +667,7 @@ fn selectA64(
     const m_isel = profile_mod.begin(opts.profile);
     var mf = try selector.selectFunctionWith(allocator, target, features.aarch64, mod, func, .{
         .min_table_cases = if (opts.opt_level == 2 or opts.opt_level == 3) 10 else switch_lower.table_min_cases,
+        .default_nan = opts.opt_level == 2 or opts.opt_level == 3,
     });
     errdefer mf.deinit();
     m_isel.end(.isel);
@@ -2939,7 +2940,7 @@ test "P6.R9 vector saturation, permutes and constant products, copysign and atom
     defer ctx.deinit() catch unreachable;
     var diags = diag.DiagnosticBag.init(alloc, 32);
     defer diags.deinit();
-    for ([_][]const u8{ "vec_sat", "vec_perm", "atomics_ops", "wide_sum", "mixed_fp" }) |fixture| {
+    for ([_][]const u8{ "vec_sat", "vec_perm", "atomics_ops", "wide_sum", "mixed_fp", "nan_mode" }) |fixture| {
         const hir_path = try std.fmt.allocPrint(alloc, "tests/fixtures/{s}.hir", .{fixture});
         defer alloc.free(hir_path);
         const c_path = try std.fmt.allocPrint(alloc, "tests/fixtures/{s}_driver.c", .{fixture});
