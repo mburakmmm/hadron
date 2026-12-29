@@ -535,7 +535,7 @@ pub fn runProfiled(
             if (func.is_declaration) continue;
             var own = ub.renewed();
             defer ub.record(own);
-            const unrolled = try unroll_mod.run(allocator, mod, f_idx, .{ .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = @min(policy.unroll_max_insts, cpu.unroll_max_insts), .max_collect_regs = if (target.arch == .aarch64) 8 else 0 }, &vec_headers, &own, remarks);
+            const unrolled = try unroll_mod.run(allocator, mod, f_idx, .{ .target = target, .max_factor = cpu.unroll_max_factor, .max_unrolled_insts = @min(policy.unroll_max_insts, cpu.unroll_max_insts), .max_collect_regs = if (target.arch == .aarch64) 8 else 0 }, &vec_headers, &own, remarks);
             n_unrolled += unrolled;
             only[f_idx] = unrolled > 0;
             if (unrolled > 0) try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);

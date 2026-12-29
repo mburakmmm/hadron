@@ -44,7 +44,7 @@ const V = ids.ValueId;
 pub const pass_id = "O2-CARRY";
 
 /// Each carried value occupies a register for the whole loop.
-const max_carried = 4;
+const max_carried = 8;
 const max_accesses = 64;
 
 /// `base + aff` bytes. The terms of `aff` are values from outside the loop or header parameters.
@@ -232,6 +232,44 @@ const Loop = struct {
         return .{ .value = v };
     }
 };
+
+/// Whether the loop `header`, `body` (one latch, two blocks) reads what its previous trip wrote: such
+/// trips wait for each other, and copies of the body (`loop_unroll.zig`) would hide the value from
+/// this pass. An integer read from the neighbouring element does not count: the wait is a cycle or
+/// two, less than the rest of the trip, which copies do shorten.
+pub fn feedsNextTrip(mod: *const module_mod.Module, func: *const module_mod.Function, target: target_mod.Target, cfg: *const cfg_mod.CfgAnalysis, in_loop: []const bool, header: ids.BlockId, body: ids.BlockId, outside: ids.BlockId) bool {
+    const latch_args = lsr.edgeArgs(func, body, header) orelse return false;
+    var l: Loop = .{ .mod = mod, .func = func, .target = target, .in_loop = in_loop, .header = header, .params = func.blocks.items[header.toIndex().?].params.items, .latch_args = latch_args, .cfg = cfg, .outside = outside };
+    const Cell = struct { addr: Addr, ty: ids.TypeId };
+    var loads: [16]Cell = undefined;
+    var n: usize = 0;
+    // A load of the same trip that follows the store takes the value directly, so only loads in
+    // front of a store count for a fixed address.
+    for (func.blocks.items[body.toIndex().?].insts.items) |iid| {
+        const op = va.opcodeOf(func, iid) orelse continue;
+        if (op != .load and op != .store) continue;
+        const p = alias_mod.AliasAnalysis.instPtrOperand(func, iid, 0) orelse continue;
+        const addr = l.address(p) orelse continue;
+        if (op == .load) {
+            if (n == loads.len) return false;
+            loads[n] = .{ .addr = addr, .ty = func.insts.items[iid.toIndex().?].ty };
+            n += 1;
+            continue;
+        }
+        const val = alias_mod.AliasAnalysis.instAnyOperand(func, iid, 1) orelse continue;
+        if (val != .value) continue;
+        for (loads[0..n]) |r| {
+            if (!sameBase(r.addr, addr) or !ids.TypeId.eql(r.ty, va.valueType(func, val.value))) continue;
+            const move = l.shift(r.addr) orelse continue;
+            const float = switch (mod.types.get(r.ty) orelse continue) {
+                .f32, .f64 => true,
+                else => false,
+            };
+            if (addr.aff.c -% r.addr.aff.c == move and (float or move == 0)) return true;
+        }
+    }
+    return false;
+}
 
 fn sameBase(a: Addr, b: Addr) bool {
     return ids.ValueId.eql(a.base, b.base) and a.aff.sameShape(b.aff);

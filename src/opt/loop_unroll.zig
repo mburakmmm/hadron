@@ -37,6 +37,8 @@ const opcodes = @import("../hir/opcodes.zig");
 const types = @import("../hir/types.zig");
 const cfg_mod = @import("cfg.zig");
 const loops_mod = @import("loops.zig");
+const loop_carry_mod = @import("loop_carry.zig");
+const target_mod = @import("../target/target.zig");
 const use_def_mod = @import("use_def.zig");
 const budget_mod = @import("budget.zig");
 const va = @import("vec_analysis.zig");
@@ -58,6 +60,9 @@ pub const Options = struct {
     /// where it gained nothing and took registers from other values).
     max_collect_regs: u32 = 8,
     max_collect_body: usize = 12,
+    /// P6.V1: partial unrolling leaves loops alone whose trips read what the previous one wrote
+    /// (`loop_carry.feedsNextTrip`). Null: not checked.
+    target: ?target_mod.Target = null,
 };
 
 pub const Error = module_mod.ModuleError || error{OutOfMemory};
@@ -736,11 +741,18 @@ pub fn run(
     // snapshot of the loop forest stays valid while they are rewritten.
     var cands: std.ArrayList(Candidate) = .empty;
     defer cands.deinit(allocator);
+    const in_loop = try arena_state.allocator().alloc(bool, func.blocks.items.len);
     for (li.loops) |lp| {
         if (skip) |s| if (s.contains(skipKey(func_idx, lp.header))) continue;
-        if (analyze(func, &mod.types, &ud, lp, opts)) |c|
-            try cands.append(allocator, c)
-        else if (opts.full_trip != 0) if (try analyzeBlocks(arena_state.allocator(), func, &mod.types, &cfg, &li, lp, opts)) |c| try cands.append(allocator, c);
+        if (analyze(func, &mod.types, &ud, lp, opts)) |c| {
+            if (opts.target) |t| if (!c.full) {
+                @memset(in_loop, false);
+                in_loop[c.header.toIndex().?] = true;
+                in_loop[c.body.toIndex().?] = true;
+                if (loop_carry_mod.feedsNextTrip(mod, func, t, &cfg, in_loop, c.header, c.body, c.pre)) continue;
+            };
+            try cands.append(allocator, c);
+        } else if (opts.full_trip != 0) if (try analyzeBlocks(arena_state.allocator(), func, &mod.types, &cfg, &li, lp, opts)) |c| try cands.append(allocator, c);
     }
     var covered: std.ArrayList(loop_vec_mod.FullExit) = .empty;
     defer covered.deinit(allocator);
@@ -936,7 +948,6 @@ test "H06 unroll: counted loops unroll by 4 with scalar remainder; FP order, tra
     const interp = @import("../interp/interp.zig");
     const verifier = @import("../hir/verifier.zig");
     const diag_mod = @import("../core/diag.zig");
-    const target_mod = @import("../target/target.zig");
     var ctx = context.Context.init(testing.allocator, .{});
     defer ctx.deinit() catch unreachable;
     const tgt = target_mod.Target.x86_64_linux;
@@ -1109,7 +1120,6 @@ test "P6.R16c unroll: collected values split over the copies, short loops with b
     const interp = @import("../interp/interp.zig");
     const verifier = @import("../hir/verifier.zig");
     const diag_mod = @import("../core/diag.zig");
-    const target_mod = @import("../target/target.zig");
     const src =
         \\hir 0.1
         \\module @collect
@@ -1209,7 +1219,6 @@ test "P6.Z2 unroll: larger steps, and copies that cover a known trip count leave
     const interp = @import("../interp/interp.zig");
     const verifier = @import("../hir/verifier.zig");
     const diag_mod = @import("../core/diag.zig");
-    const target_mod = @import("../target/target.zig");
     const alloc = testing.allocator;
     const Case = struct { ty: []const u8 = "isize", start: []const u8 = "0", bound: []const u8, step: []const u8, done: u32 = 1, gone: bool = false };
     for ([_]Case{
@@ -1278,7 +1287,6 @@ test "P6.Z3 a loop with several blocks whose body reads the test of the header u
     const interp = @import("../interp/interp.zig");
     const verifier = @import("../hir/verifier.zig");
     const diag_mod = @import("../core/diag.zig");
-    const target_mod = @import("../target/target.zig");
     const src =
         \\hir 0.1
         \\module @m
@@ -1322,5 +1330,58 @@ test "P6.Z3 a loop with several blocks whose body reads the test of the header u
         var b = try interp.runFunction(testing.allocator, &un, "f", &args, .{ .target = target_mod.Target.x86_64_linux });
         defer b.deinit();
         try testing.expectEqual(a.status.returned[0].i64_val, b.status.returned[0].i64_val);
+    }
+}
+
+test "P6.V1 partial unrolling leaves loops alone whose trips read what the previous one wrote" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    // Per case: element type, operation, address of the load, unrolled with the check.
+    const text =
+        \\hir 0.1
+        \\module @m
+        \\func @f(%a: ptr, %x: {0s}, %n: isize) -> void {{
+        \\entry:
+        \\    jump lp(1)
+        \\lp(%i: isize):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %j = sub %i, {2s}
+        \\    %p = ptrindex.{0s} %a, {3s}
+        \\    %v = load.{0s} %p [align(4)]
+        \\    %w = {1s} %v, %x
+        \\    %q = ptrindex.{0s} %a, {4s}
+        \\    store %q, %w [align(4)]
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1)
+        \\done:
+        \\    ret
+        \\}}
+    ;
+    const alloc = testing.allocator;
+    inline for (.{
+        .{ "f32", "fmul", "1", "%j", "%i", false }, // the value of the trip before
+        .{ "f32", "fmul", "2", "%j", "%i", true }, // of the one before that
+        .{ "f32", "fmul", "1", "%i", "%i", true }, // no trip waits
+        .{ "i32", "add", "1", "%j", "%i", true }, // a short wait
+        .{ "i32", "add", "1", "0", "0", false }, // one cell for all trips
+    }) |c| {
+        const src = std.fmt.comptimePrint(text, .{ c[0], c[1], c[2], c[3], c[4] });
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        for ([_]?target_mod.Target{ null, .x86_64_linux }) |target| {
+            var mod = try parser.parse(&ctx, src, &diags);
+            defer mod.deinit();
+            try verifier.verify(&mod, &diags, .{});
+            var budget = budget_mod.WorkBudget.forOptLevel(3);
+            const n = try run(alloc, &mod, 0, .{ .target = target }, null, &budget, null);
+            try testing.expectEqual(@as(u32, @intFromBool(c[5] or target == null)), n);
+            try verifier.verify(&mod, &diags, .{});
+        }
     }
 }
