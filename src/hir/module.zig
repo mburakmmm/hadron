@@ -64,6 +64,9 @@ pub const SwitchCase = struct {
 pub const MemAttrs = struct {
     align_bytes: ?u32 = null,
     is_volatile: bool = false,
+    /// Only between the loop vectorizer and `opt/cond_store.zig`: a store of `select c, a, b` that
+    /// must leave the lanes alone which take the first (or second) value.
+    kept: enum(u8) { none, first, second } = .none,
 };
 
 pub const AtomicOrder = enum(u8) {

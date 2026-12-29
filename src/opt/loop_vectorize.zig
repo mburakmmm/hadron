@@ -88,6 +88,8 @@ pub const Options = struct {
     /// several times as long as the loop and most fills are short (open sets, i5-12450H: 8 of 8
     /// such programs no faster, the loops that read gain 1.4 to 6 times).
     reading_loops_only: bool = false,
+    /// P6.Z2: loops that count down by one (`countUp`).
+    count_down: bool = true,
     /// P6.Z1: smallest gain of a vector loop at the size levels; null takes every gain.
     min_gain: ?MinGain = null,
 };
@@ -442,7 +444,7 @@ pub const Access = struct {
     /// They differ by a constant number of elements.
     pub fn sameRow(a: Access, b: Access) bool {
         const same_off = if (a.base_off) |x| (if (b.base_off) |y| ids.ValueId.eql(x, y) else false) else b.base_off == null;
-        return ids.ValueId.eql(a.base, b.base) and same_off and a.size == b.size and a.stride == b.stride and a.period == b.period;
+        return ids.ValueId.eql(a.base, b.base) and same_off and a.size == b.size and a.stride == b.stride and a.period == b.period and a.reverse == b.reverse;
     }
 };
 
@@ -452,6 +454,9 @@ const GuardPair = struct {
     b: u32,
     off_a: [2]i64,
     off_b: [2]i64,
+    /// Both walk over one array in the same direction: they may overlap, unless `b` touches an element
+    /// fewer than `vf` iterations before `a` does.
+    near: bool = false,
 
     /// Adds an access at `off` when it differs from the noted range in its offset only.
     fn widen(r: *[2]i64, off: i64) void {
@@ -497,6 +502,9 @@ pub const Plan = struct {
     ic: u32 = 1,
     /// Dependences allow every store of an interleaved trip to run after all its copies.
     sink_stores: bool = true,
+    /// Every access runs from high to low addresses: lane 0 holds the last iteration of a vector, and
+    /// no vector is reversed.
+    down: bool = false,
     /// Running an iteration twice changes nothing: no reduction, and no load reads what a store wrote.
     repeatable: bool = false,
 
@@ -529,11 +537,13 @@ pub const Plan = struct {
         const x = self.accesses.items[a];
         const y = self.accesses.items[b];
         for (self.guards.items) |g| {
+            if (g.near) continue;
             const p = self.accesses.items[g.a];
             const q = self.accesses.items[g.b];
             if ((p.sameRange(x) and q.sameRange(y)) or (p.sameRange(y) and q.sameRange(x))) return null;
         }
         for (self.guards.items) |*g| {
+            if (g.near) continue;
             const p = self.accesses.items[g.a];
             const q = self.accesses.items[g.b];
             if (p.sameRow(x) and q.sameRow(y)) {
@@ -549,6 +559,22 @@ pub const Plan = struct {
         }
         if (self.guards.items.len >= ctx.opts.max_guard_pairs) return .too_many_guards;
         try self.guards.append(ctx.allocator, .{ .a = @intCast(a), .b = @intCast(b), .off_a = @splat(x.offset), .off_b = @splat(y.offset) });
+        return null;
+    }
+
+    /// Requires that `b` (behind `a` in the body) keeps its distance, see `GuardPair.near`.
+    fn addNear(self: *Plan, ctx: *const Ctx, a: usize, b: usize) Error!?Reject {
+        if (!ctx.opts.allow_runtime_alias_guards) return .alias_unproven;
+        const x = self.accesses.items[a];
+        const y = self.accesses.items[b];
+        for (self.guards.items) |g| {
+            if (!g.near) continue;
+            const p = self.accesses.items[g.a];
+            const q = self.accesses.items[g.b];
+            if (p.sameRow(x) and q.sameRow(y) and p.offset -% q.offset == x.offset -% y.offset) return null;
+        }
+        if (self.guards.items.len >= ctx.opts.max_guard_pairs) return .too_many_guards;
+        try self.guards.append(ctx.allocator, .{ .a = @intCast(a), .b = @intCast(b), .off_a = @splat(x.offset), .off_b = @splat(y.offset), .near = true });
         return null;
     }
 
@@ -847,6 +873,177 @@ fn canonicalHeader(func: *const module_mod.Function, h: ids.BlockId) bool {
     return (op == .icmp_ult or op == .icmp_slt) and va.opcodeOf(func, live[1]) == .branch;
 }
 
+const Down = struct { slot: usize, iv: ids.ValueId, bound: Operand, equal: bool, cmp: ids.InstId, term: ids.InstId, body_is_then: bool };
+
+/// The test of a header `iv > n` or `iv >= n` (or its opposite with the edges swapped).
+fn downHeader(func: *const module_mod.Function, lp: loops_mod.NaturalLoop) ?Down {
+    var live: [2]ids.InstId = undefined;
+    var n: usize = 0;
+    for (func.blocks.items[lp.header.toIndex().?].insts.items) |iid| {
+        if (!func.insts.items[iid.toIndex().?].alive) continue;
+        if (n == 2) return null;
+        live[n] = iid;
+        n += 1;
+    }
+    if (n != 2 or va.opcodeOf(func, live[1]) != .branch) return null;
+    const op = va.opcodeOf(func, live[0]) orelse return null;
+    const stays = switch (op) {
+        .icmp_sgt, .icmp_sge => true,
+        .icmp_slt, .icmp_sle => false,
+        else => return null,
+    };
+    var ts: [4]Operand = undefined;
+    const test_op = (va.instOps(func, live[1], &ts) orelse return null)[0];
+    if (test_op != .value or !ids.ValueId.eql(test_op.value, func.instResults(live[0]).?[0])) return null;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, live[0], &os) orelse return null;
+    if (ops[0] != .value) return null;
+    const slot = for (func.blocks.items[lp.header.toIndex().?].params.items, 0..) |p, k| {
+        if (ids.ValueId.eql(p, ops[0].value)) break k;
+    } else return null;
+    const br = func.instExtra(live[1]).?.branch;
+    const body = if (stays) br.then_edge else br.else_edge;
+    if (body.args.len != 0 or !inLoop(lp, body.target)) return null;
+    return .{ .slot = slot, .iv = ops[0].value, .bound = ops[1], .equal = op == .icmp_sge or op == .icmp_slt, .cmp = live[0], .term = live[1], .body_is_then = stays };
+}
+
+fn inLoop(lp: loops_mod.NaturalLoop, b: ids.BlockId) bool {
+    return for (lp.body_blocks) |x| {
+        if (ids.BlockId.eql(x, b)) break true;
+    } else false;
+}
+
+/// Whether `lp` counts an index down by one and `countUp` can turn it around: nothing behind the loop
+/// reads the counter, and the loop loads or stores and calls nothing.
+fn downward(func: *const module_mod.Function, ud: *const use_def_mod.UseDefAnalysis, lp: loops_mod.NaturalLoop) bool {
+    const pre = lp.preheader orelse return false;
+    if (lp.latches.len != 1 or lp.body_blocks.len > 12 or ids.BlockId.eql(lp.latches[0], lp.header)) return false;
+    const d = downHeader(func, lp) orelse return false;
+    if (!ids.TypeId.eql(va.valueType(func, d.iv), types.TypePool.isize_id)) return false;
+    if (d.bound == .value) for (lp.body_blocks) |b| if (inBlock(func, d.bound.value, b)) return false;
+    // `iv >= min` never ends.
+    if (va.constIntOperand(func, d.bound) == std.math.minInt(i64)) return false;
+    _ = edgeArgsTo(func, terminator(func, pre) orelse return false, lp.header) orelse return false;
+    const latch = edgeArgsTo(func, terminator(func, lp.latches[0]) orelse return false, lp.header) orelse return false;
+    if (latch[d.slot] != .value) return false;
+    const dec = va.defInst(func, latch[d.slot].value) orelse return false;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, dec, &os) orelse return false;
+    if (ops.len != 2 or ops[0] != .value or !ids.ValueId.eql(ops[0].value, d.iv)) return false;
+    const step = va.constIntOperand(func, ops[1]) orelse return false;
+    const op = va.opcodeOf(func, dec);
+    if (!(op == .sub and step == 1) and !(op == .add and step == -1)) return false;
+    var indexed = false;
+    for (ud.usesOf(d.iv)) |u| {
+        if (ids.InstId.eql(u.inst, d.cmp)) continue;
+        if (ids.InstId.eql(u.inst, d.term) or !inLoop(lp, func.insts.items[u.inst.toIndex().?].block)) return false;
+        indexed = indexed or isAddrOp(va.opcodeOf(func, u.inst));
+    }
+    if (!indexed) return false;
+    var touches = false;
+    for (lp.body_blocks) |b| for (func.blocks.items[b.toIndex().?].insts.items) |iid| {
+        if (!func.insts.items[iid.toIndex().?].alive) continue;
+        switch (va.opcodeOf(func, iid) orelse return false) {
+            .load, .store => touches = true,
+            .call, .call_indirect => return false,
+            else => {},
+        }
+    };
+    return touches;
+}
+
+/// `for (iv = s; iv >= n; iv--)` becomes `for (k = 0; k < t; k++)` over `iv = s - k`, with
+/// `t = s >= n ? s - n + 1 : 0` as an unsigned number. Rows at `iv ± inv` start from their own `s`.
+fn countUp(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, lp: loops_mod.NaturalLoop) Error!void {
+    const T = types.TypePool;
+    const isz = T.isize_id;
+    const d = downHeader(func, lp).?;
+    const pre = lp.preheader.?;
+    const pre_term = terminator(func, pre).?;
+    const latch_term = terminator(func, lp.latches[0]).?;
+    const zero: Operand = .{ .literal = .{ .int = 0 } };
+    const one: Operand = .{ .literal = .{ .int = 1 } };
+    // `appendRichInst` reads its operands before it grows the pools they may point into.
+    const start = edgeArgsTo(func, pre_term, lp.header).?[d.slot];
+    var pb: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = pre, .cursor = func.blocks.items[pre.toIndex().?].insts.items.len - 1 };
+    const s = try asIndex(&pb, start);
+    const n = try asIndex(&pb, d.bound);
+    const some = try pb.binop(if (d.equal) .icmp_sge else .icmp_sgt, .{ .value = s }, .{ .value = n }, T.bool_id);
+    var dist = try pb.binop(.sub, .{ .value = s }, .{ .value = n }, isz);
+    if (d.equal) dist = try pb.binop(.add, .{ .value = dist }, one, isz);
+    const trips = try pb.value(.select, isz, &.{ .{ .value = some }, .{ .value = dist }, .{ .value = try pb.constant(isz, .{ .int = 0 }) } }, isz, .none);
+
+    const br = func.instExtra(d.term).?.branch;
+    const body = if (d.body_is_then) br.then_edge.target else br.else_edge.target;
+    const exit = if (d.body_is_then) br.else_edge else br.then_edge;
+    var bb: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = body, .cursor = 0 };
+    // The body must read a value of its own: every use of the counter moves to it.
+    const old = try bb.binop(.sub, if (va.constIntOperand(func, start)) |c| .{ .literal = .{ .int = c } } else .{ .value = s }, zero, isz);
+    _ = use_def_mod.replaceAllUses(func, d.iv, old);
+    const k = d.iv;
+    const def = va.defInst(func, old).?;
+    setOperand(func, def, 1, k);
+    // Rows at a distance known at run time only.
+    for (lp.body_blocks) |b| {
+        for (func.blocks.items[b.toIndex().?].insts.items) |iid| {
+            if (!func.insts.items[iid.toIndex().?].alive) continue;
+            const op = va.opcodeOf(func, iid) orelse continue;
+            if (op != .add and op != .sub) continue;
+            var os: [4]Operand = undefined;
+            const ops = va.instOps(func, iid, &os).?;
+            if (ops[0] != .value or ops[1] != .value) continue;
+            const slot: usize = if (ids.ValueId.eql(ops[0].value, old)) 0 else if (op == .add and ids.ValueId.eql(ops[1].value, old)) 1 else continue;
+            const inv = ops[1 - slot].value;
+            if (va.constIntOperand(func, .{ .value = inv }) != null) continue;
+            const inside = for (lp.body_blocks) |x| {
+                if (inBlock(func, inv, x)) break true;
+            } else false;
+            if (inside) continue;
+            const row = try pb.binop(op, .{ .value = s }, .{ .value = inv }, isz);
+            func.insts.items[iid.toIndex().?].opcode = opcodes.info(.sub).id;
+            setOperand(func, iid, 0, row);
+            setOperand(func, iid, 1, k);
+        }
+    }
+    // k: 0, k + 1, k < t.
+    func.edge_arg_pool.items[func.instExtra(pre_term).?.jump.args.start + d.slot] = zero;
+    var lb: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = lp.latches[0], .cursor = func.blocks.items[lp.latches[0].toIndex().?].insts.items.len - 1 };
+    const dec = edgeArgsTo(func, latch_term, lp.header).?[d.slot].value;
+    const next = try lb.binop(.add, .{ .value = k }, one, isz);
+    func.edge_arg_pool.items[func.instExtra(latch_term).?.jump.args.start + d.slot] = .{ .value = next };
+    // An index may read `iv - 1` as well.
+    if (!isRead(func, dec)) va.eraseInst(func, va.defInst(func, dec).?);
+    func.insts.items[d.cmp.toIndex().?].alive = false;
+    func.insts.items[d.term.toIndex().?].alive = false;
+    var hb: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = lp.header };
+    const go = try hb.binop(.icmp_ult, .{ .value = k }, .{ .value = trips }, T.bool_id);
+    _ = try hb.emit(.branch, T.void_id, &.{.{ .value = go }}, null, .{ .branch = .{ .then_edge = .{ .target = body, .args = .{ .start = 0, .len = 0 } }, .else_edge = exit } });
+}
+
+fn setOperand(func: *module_mod.Function, iid: ids.InstId, k: usize, v: ids.ValueId) void {
+    const inst = &func.insts.items[iid.toIndex().?];
+    if (inst.uses_rich_operands) {
+        func.rich_operand_pool.items[inst.operands.start + k] = .{ .value = v };
+    } else func.operand_pool.items[inst.operands.start + k] = v;
+}
+
+fn isRead(func: *const module_mod.Function, v: ids.ValueId) bool {
+    for (func.insts.items, 0..) |inst, i| {
+        if (!inst.alive) continue;
+        var os: [4]Operand = undefined;
+        for (va.instOps(func, @fromBackingInt(@intCast(i)), &os) orelse return true) |o| if (o == .value and ids.ValueId.eql(o.value, v)) return true;
+    }
+    for (func.edge_arg_pool.items) |o| if (o == .value and ids.ValueId.eql(o.value, v)) return true;
+    return false;
+}
+
+fn asIndex(b: *va.Builder, o: Operand) Error!ids.ValueId {
+    return switch (o) {
+        .value => |v| v,
+        .literal => |l| try b.constant(types.TypePool.isize_id, l),
+    };
+}
+
 fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     const func = ctx.func;
     const mod = ctx.mod;
@@ -1001,6 +1198,17 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
             const other = if (site.slot == 0) iops[1] else iops[0];
             if (op == .sub and site.slot == 1) {
                 const res = func.instResults(site.inst).?[0];
+                // `inv - iv ± C`, `C - iv ± inv`.
+                const from: ?IndexOff = if (va.constIntOperand(func, iops[0])) |c|
+                    .{ .offset = c, .reverse = true }
+                else if (iops[0] == .value and !definedInLoop(func, iops[0].value, h, b))
+                    .{ .base_off = iops[0].value, .reverse = true }
+                else
+                    null;
+                if (from) |x| if (ids.TypeId.eql(plan.iv.ty, types.TypePool.isize_id) and indexOnly(ctx, plan, x, site.inst, 4)) {
+                    if (!try noteStride(ctx, plan, site.inst, x)) return .iv_used_as_data;
+                    continue;
+                };
                 const c = va.constIntOperand(func, iops[0]) orelse return .iv_used_as_data;
                 if (iops[0] == .value and definedInLoop(func, iops[0].value, h, b) and va.opcodeOf(func, va.defInst(func, iops[0].value).?) != .const_op) return .iv_used_as_data;
                 var all_load_idx = ctx.ud.useCount(res) > 0;
@@ -1091,6 +1299,10 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         if (ei.is_float) break true;
     } else false;
     var use_int = false;
+    // `cond_store.zig` reads the choice right in front of the store.
+    const cond_stores = for (b_insts) |iid| {
+        if (func.insts.items[iid.toIndex().?].alive and va.memAlign(func, iid).kept != .none) break true;
+    } else false;
     for (b_insts) |iid| {
         const ii: u32 = @intCast(iid.toIndex().?);
         if (!func.insts.items[ii].alive) continue;
@@ -1104,11 +1316,12 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     }
     // Vector operations per trip.
     var n_ops: u32 = 0;
+    if (use_int and cond_stores) return .mixed_element_width;
     if (use_int) {
         if (try int_mod.analyze(ctx, plan, &n_ops)) |why| return why;
     } else if (try analyzeLanes(ctx, plan, &n_ops)) |why| {
         // A narrow compare that selects wide values or decides about a wide sum.
-        if (why != .mixed_element_width or fp_data or plan.mixed) return why;
+        if (why != .mixed_element_width or fp_data or plan.mixed or cond_stores) return why;
         plan.accesses.clearRetainingCapacity();
         n_ops = 0;
         if (try int_mod.analyze(ctx, plan, &n_ops)) |_| return why;
@@ -1156,6 +1369,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
     const accs = plan.accesses.items;
     // An overlapping last trip starts anywhere.
     plan.repeatable = plan.reductions.items.len == 0 and !periodic;
+    if (!plan.down) for (accs) |a| if (a.reverse and a.is_store) return .non_affine_address;
     for (accs, 0..) |x, xi| {
         for (accs[xi + 1 ..], xi + 1..) |y, yi| {
             if (!x.is_store and !y.is_store) continue;
@@ -1168,7 +1382,7 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 continue;
             }
             if (strided and same_base) return .dependence_distance;
-            const ox = x.offset;
+            var ox = x.offset;
             var oy = y.offset;
             if (!same_base) {
                 const lx = ctx.aa.resolveLocation(mod, func, x.base, null);
@@ -1185,7 +1399,6 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                     switch (ctx.aa.alias(lx, ly)) {
                         .no_alias => continue,
                         else => {
-                            if (x.reverse or y.reverse) return .alias_unproven;
                             if (try plan.addGuard(ctx, xi, yi)) |rej| return rej;
                             continue;
                         },
@@ -1198,11 +1411,20 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
                 (x.base_off != null and y.base_off != null and ids.ValueId.eql(x.base_off.?, y.base_off.?));
             if (!same_bo) {
                 // Two rows of one matrix: the distance is known at run time only.
-                if (x.reverse) return .dependence_distance;
-                if (try plan.addGuard(ctx, xi, yi)) |rej| return rej;
+                // Stores that go last (`Plan.sink_stores`) gain more than close rows do.
+                const sinks = plan.ic > 1 and plan.sink_stores and ctx.target.arch == .x86_64 and storesArithFp(func, b);
+                if (ids.ValueId.eql(x.base, y.base) and x.size == y.size and (!sinks or x.reverse)) {
+                    if (x.is_store != y.is_store) plan.sink_stores = false;
+                    if (try plan.addNear(ctx, xi, yi)) |rej| return rej;
+                } else if (try plan.addGuard(ctx, xi, yi)) |rej| return rej;
                 continue;
             }
             if (x.size != y.size) return .mixed_size_same_base;
+            // Mirrored, the elements come in rising order again.
+            if (x.reverse) {
+                ox = std.math.negate(ox) catch return .dependence_distance;
+                oy = std.math.negate(oy) catch return .dependence_distance;
+            }
             // Element e is touched by x at iteration e-ox and by y at e-oy. Within one vector chunk
             // all lanes of x execute before y, so a dependence with y's iteration strictly earlier
             // (delta = ox - oy < 0) and closer than VF would be reordered.
@@ -1546,9 +1768,19 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
         // x86-64 MIR lowers general `shuffle` per-lane (extract/insert; i64 splits into 16-bit vpinsrw).
         .x86_64 => @as(u64, vf) * (if (elem_bits == 64) @as(u64, 10) else @as(u64, 4)) * s.alu_cost,
     };
-    vec_cost += num_addr * s.alu_cost + num_reverse * rev_cost + 4 * s.alu_cost + s.branch_cost;
+    plan.down = num_reverse != 0 and plan.iv_direct_ty == null and plan.iv_convs.count() == 0;
+    for (plan.accesses.items) |a| plan.down = plan.down and (a.reverse or a.stride == 0);
+    for (plan.reductions.items) |r| plan.down = plan.down and r.op != .chain;
+    vec_cost += num_addr * s.alu_cost + (if (plan.down) 0 else num_reverse * rev_cost) + 4 * s.alu_cost + s.branch_cost;
     if (groups.check(plan)) |why| return why;
     vec_cost += groups.cost(ctx, plan) * s.alu_cost;
+    for (plan.accesses.items) |a| {
+        if (a.mem.kept == .none) continue;
+        if (a.stride != 1 or plan.mixed) return .mixed_element_width;
+        // The test for any lane and, now and then, one test per lane.
+        vec_cost += if (ctx.vec_bits == 256) s.alu_cost else (2 + vf) * s.alu_cost + s.branch_cost;
+        scalar_cost += s.branch_cost;
+    }
     if (vec_cost >= scalar_cost * vf) return .unprofitable;
     plan.gain = scalar_cost * vf * 100 / vec_cost;
     n_ops.* = @intCast(classes.items.len);
@@ -1726,7 +1958,7 @@ pub fn noteAccess(ctx: *Ctx, plan: *Plan, iid: ids.InstId, ops: []const Operand,
         (if (is_store) return .non_affine_address else AddrInfo{ .base = ops[0].value, .offset = 0, .stride = 0, .elem_ty = val_ty })
     else
         plan.addr_info.get(@intCast((va.defInst(func, ops[0].value) orelse return .non_affine_address).toIndex().?)) orelse return .non_affine_address;
-    if ((info.reverse or info.period != 0) and is_store) return .non_affine_address;
+    if (info.period != 0 and is_store) return .non_affine_address;
     if (!ids.TypeId.eql(val_ty, info.elem_ty)) return .non_affine_address;
     const ei = va.elemInfo(&ctx.mod.types, ctx.target, val_ty) orelse return .unsupported_inst;
     bits.* = ei.bits;
@@ -2156,10 +2388,25 @@ fn emitBodyCopies(
                     }
                     if (info.reverse) {
                         const rev_c: i64 = info.offset - lane_base - @as(i64, vf - 1);
-                        const idx = try vb.binop(.sub, .{ .literal = .{ .int = rev_c } }, .{ .value = cur_vi }, iv_ty);
+                        const low: Operand = if (info.base_off) |o|
+                            .{ .value = try vpre.binop(.add, .{ .value = o }, .{ .literal = .{ .int = rev_c } }, iv_ty) }
+                        else
+                            .{ .literal = .{ .int = rev_c } };
+                        const idx = try vb.binop(.sub, low, .{ .value = cur_vi }, iv_ty);
                         const addr = try vb.value(.ptrindex, info.elem_ty, &.{ .{ .value = info.base }, .{ .value = idx } }, va.valueType(func, ops[0].value), .none);
+                        if (op == .store) {
+                            const val = vmap.get(@intCast(ops[1].value.toIndex().?)) orelse try invariantVector(ctx, vpre, inv_cache, liftBodyConst(func, ops[1], b), info.elem_ty, vt);
+                            if (sink) {
+                                try sunk.append(allocator, .{ .addr = addr, .val = val, .ma = ma });
+                            } else _ = try vb.emit(.store, types.TypePool.void_id, &.{ .{ .value = addr }, .{ .value = val } }, null, .{ .mem_attrs = ma });
+                            continue;
+                        }
                         const res = func.instResults(iid).?[0];
                         const raw = try vb.value(.load, vt, &.{.{ .value = addr }}, vt, .{ .mem_attrs = ma });
+                        if (plan.down) {
+                            try vmap.put(allocator, @intCast(res.toIndex().?), raw);
+                            continue;
+                        }
                         const start = func.shuffle_indices.items.len;
                         var lane_i: u32 = 0;
                         while (lane_i < vf) : (lane_i += 1) {
@@ -2802,7 +3049,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         };
         const bound_v: ids.ValueId = bound.value;
         // One `ptrtoint` per base and one byte range per (base, offset, size).
-        const RangeKey = struct { base: u32, base_off: ?u32, lo: i64, hi: i64, size: u64, stride: u8, period: u32 };
+        const RangeKey = struct { base: u32, base_off: ?u32, lo: i64, hi: i64, size: u64, stride: u8, period: u32, reverse: bool };
         var addr_cache: std.AutoHashMapUnmanaged(u32, ids.ValueId) = .empty;
         defer addr_cache.deinit(allocator);
         var range_cache: std.AutoHashMapUnmanaged(RangeKey, [2]ids.ValueId) = .empty;
@@ -2811,6 +3058,20 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         for (plan.guards.items) |g| {
             const pair = [2]Access{ plan.accesses.items[g.a], plan.accesses.items[g.b] };
             const offs = [2][2]i64{ g.off_a, g.off_b };
+            if (g.near) {
+                // Not `-vf < a - b < 0` in elements, or in the other direction for falling addresses.
+                var at: [2]ids.ValueId = undefined;
+                for (pair, &at) |acc, *v| {
+                    const c: Operand = .{ .literal = .{ .int = acc.offset } };
+                    v.* = if (acc.base_off) |o| (if (acc.offset == 0) o else try vpre.binop(.add, .{ .value = o }, c, isz)) else try vpre.constant(isz, c.literal);
+                }
+                if (pair[0].reverse) std.mem.swap(ids.ValueId, &at[0], &at[1]);
+                const by = try vpre.binop(.sub, .{ .value = at[0] }, .{ .value = at[1] }, isz);
+                const up = try vpre.binop(.add, .{ .value = by }, .{ .literal = .{ .int = vf - 1 } }, isz);
+                const far = try vpre.binop(.icmp_uge, .{ .value = up }, .{ .value = try vpre.constant(isz, .{ .int = vf - 1 }) }, types.TypePool.bool_id);
+                ok = if (ok) |prev| try vpre.binop(.bit_and, .{ .value = prev }, .{ .value = far }, types.TypePool.bool_id) else far;
+                continue;
+            }
             var starts: [2]ids.ValueId = undefined;
             var ends: [2]ids.ValueId = undefined;
             for (pair, 0..) |acc, pi| {
@@ -2822,6 +3083,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
                     .size = acc.size,
                     .stride = acc.stride,
                     .period = acc.period,
+                    .reverse = acc.reverse,
                 };
                 if (range_cache.get(key)) |r| {
                     starts[pi] = r[0];
@@ -2835,10 +3097,15 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
                 };
                 // Strided: `[stride*init + o, stride*(n-1) + o + 1)`.
                 const st: Operand = .{ .literal = .{ .int = acc.stride } };
-                const end_off = offs[pi][1] + 1 - @as(i64, acc.stride);
+                const end_off = if (acc.reverse) offs[pi][1] else offs[pi][1] + 1 - @as(i64, acc.stride);
                 // A periodic index stays in `[0, period)`.
                 var lo_i = if (acc.period != 0) try vpre.constant(isz, .{ .int = 0 }) else if (acc.stride == 1) init_v else try vpre.binop(.mul, .{ .value = init_v }, st, isz);
                 var hi_i = if (acc.period != 0) try vpre.constant(isz, .{ .int = acc.period }) else if (acc.stride == 1) bound_v else try vpre.binop(.mul, .{ .value = bound_v }, st, isz);
+                if (acc.reverse) {
+                    // `[o - (n - 1), o - init + 1)`.
+                    lo_i = try vpre.binop(.sub, .{ .literal = .{ .int = 1 } }, .{ .value = bound_v }, isz);
+                    hi_i = try vpre.binop(.sub, .{ .literal = .{ .int = 1 } }, .{ .value = init_v }, isz);
+                }
                 if (offs[pi][0] != 0) lo_i = try vpre.binop(.add, .{ .value = lo_i }, .{ .literal = .{ .int = offs[pi][0] } }, isz);
                 if (end_off != 0) hi_i = try vpre.binop(.add, .{ .value = hi_i }, .{ .literal = .{ .int = end_off } }, isz);
                 if (acc.base_off) |o| {
@@ -2937,8 +3204,17 @@ pub fn run(
             try done_headers.put(allocator, hk, {});
             if (!budget.consumeVisit(@max(1, lp.body_blocks.len))) break :outer;
 
+            if (opts.count_down and before == null and downward(func, &ud, lp)) {
+                before = try func.clone(allocator);
+                converted = hk;
+                try countUp(allocator, mod, func, lp);
+                if (!budget.consumeRewrite(1)) break :outer;
+                _ = done_headers.remove(hk);
+                _ = mod.bumpRevision();
+                continue :outer;
+            }
             if (opts.if_convert and lp.body_blocks.len > 2 and canonicalHeader(func, lp.header)) {
-                if (try if_convert_mod.convertLoop(allocator, mod, func, &cfg, lp, .{}, &before)) {
+                if (try if_convert_mod.convertLoop(allocator, mod, func, &cfg, lp, .{ .cond_stores = opts.min_gain == null }, &before)) {
                     converted = hk;
                     if (!budget.consumeRewrite(1)) break :outer;
                     // Analyse the now single-block body in the next round.

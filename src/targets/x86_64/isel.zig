@@ -240,6 +240,8 @@ pub const X86Op = enum(u16) {
     yfcmp,
     /// [def dst(vec256), use mask, use t, use f]
     yblend,
+    /// P6.Z2: [use mask, use value, use base, imm is64]: writes the 256-bit lanes the mask selects
+    ymaskmov,
     /// [def lo(vec128), def hi(vec128), use src(vec256)]: split a ymm value into its halves
     ysplit,
     /// [def dst(vec256), use lo(vec128), use hi(vec128)]: VINSERTF128 join
@@ -3922,6 +3924,23 @@ fn selectYmm(
                 if (!mir_emit.columnsShuffle(idx, vi.eb, a.toIndex() == b.toIndex())) break :native;
                 const tx = try mf.newVReg(.vec256);
                 _ = try mf.appendInst(blk, targetInst(.yshuffle), &.{ ecDef(dst, .vec256), use(a, .vec256), use(b, .vec256), ecDef(tx, .vec256), imm(idx[0]), imm(idx[1]), imm(vi.eb) });
+                return true;
+            },
+            .vstore_masked => {
+                if (!all_values or !features.avx2) return error.MirUnsupported;
+                const w = ctx.wide_masks.get(ops[2].value) orelse return error.MirUnsupported;
+                var m = ctx.val_to_vreg[ops[2].value.toIndex().?];
+                if (w.inverted) {
+                    const ones = try mf.newVReg(.vec256);
+                    const n = try mf.newVReg(.vec256);
+                    _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(ones, .vec256), use(m, .vec256), use(m, .vec256), imm(@backingInt(YBinKind.pcmpeqd)) });
+                    _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(n, .vec256), use(m, .vec256), use(ones, .vec256), imm(@backingInt(YBinKind.pandn)) });
+                    m = n;
+                }
+                const vi = vecInfoHalf(pool, ctx.valTy(ops[1].value)).?;
+                var mi = targetInst(.ymaskmov);
+                mi.has_side_effects = true;
+                _ = try mf.appendInst(blk, mi, &.{ use(m, .vec256), use(yv(ctx, ops[1]), .vec256), use(try ctx.operand(blk, ops[0], 64), .gpr64), imm(@intFromBool(vi.eb == 8)) });
                 return true;
             },
             .vselect => {

@@ -1652,6 +1652,10 @@ const Verifier = struct {
                 if ((self.mod.types.get(val_ty) orelse .void) == .vec and extra == .mem_attrs and extra.mem_attrs.is_volatile) {
                     try self.report("HIR-E021", span, "volatile vector store is not core", .{});
                 }
+                // An optimizer pass left its own form behind (`opt/cond_store.zig`).
+                if (extra == .mem_attrs and extra.mem_attrs.kept != .none) {
+                    try self.report("HIR-E021", span, "conditional store was not taken apart", .{});
+                }
             },
 
             .memcpy, .memmove => {

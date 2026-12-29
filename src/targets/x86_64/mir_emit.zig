@@ -2237,6 +2237,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             if (!try emitShuffle(xb, &regs, .{ immOf(ops[4]), immOf(ops[5]) }, eb, 16 / eb, true)) return error.UnsupportedInstruction;
         },
         .yfcmp => try xb.vcmpfp256(immOf(ops[3]) != 0, @intCast(immOf(ops[4])), try xmm(ops[0]), try xmm(ops[1]), try xmm(ops[2])),
+        .ymaskmov => try xb.vpmaskmovStore256(immOf(ops[3]) != 0, try gpr(ops[2]), try xmm(ops[0]), try xmm(ops[1])),
         .yblend => try xb.vpblendvb256(try xmm(ops[0]), try xmm(ops[3]), try xmm(ops[2]), try xmm(ops[1])),
         .yfma => {
             // Same aliasing cases as the 128-bit form, with VEX.L = 1.

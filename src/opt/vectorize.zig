@@ -13,6 +13,7 @@ const features_mod = @import("../target/features.zig");
 const cost_mod = @import("../target/cost.zig");
 const budget_mod = @import("budget.zig");
 const loop_vec = @import("loop_vectorize.zig");
+const cond_store = @import("cond_store.zig");
 const slp_vec = @import("slp_vectorize.zig");
 
 pub const Options = struct {
@@ -54,6 +55,7 @@ pub fn run(
         const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
         var own = budget.renewed();
         if (opts.enable_loop) stats.loops_vectorized += try loop_vec.run(allocator, mod, fid, target, cm, opts.loop, &own, remarks);
+        if (opts.enable_loop) _ = try cond_store.run(mod, &mod.functions.items[f_idx]);
         if (opts.enable_slp) stats.slp_groups += try slp_vec.run(allocator, mod, fid, target, cm, opts.slp, &own, remarks);
         budget.record(own);
         try mod.functions.items[f_idx].trimSlack(mod.ctx.allocator);
@@ -1984,7 +1986,8 @@ test "M05P/P4.4 reverse-stride loads and vector epilogues: legality, interpreter
 
     // Negative: reverse store, mixed forward/reverse same-base, and unknown-alias reverse load must reject.
     const expected_reasons = [_][]const u8{
-        "missed: induction variable used as data",
+        // Falling addresses, but the stored counter rises with the lanes.
+        "missed: non-affine or non-contiguous address",
         "missed: loop-carried dependence distance below vector factor",
         "missed: alias unproven and runtime guards disabled",
     };
@@ -1994,11 +1997,14 @@ test "M05P/P4.4 reverse-stride loads and vector epilogues: legality, interpreter
         var b_neg = budget_mod.WorkBudget.forOptLevel(3);
         var rl_neg = budget_mod.RemarkLog.init(testing.allocator, 16);
         defer rl_neg.deinit();
-        const n = try lv_mod.run(testing.allocator, &neg_mod, @fromBackingInt(@intCast(fi)), tgt, cm, .{}, &b_neg, &rl_neg);
+        const n = try lv_mod.run(testing.allocator, &neg_mod, @fromBackingInt(@intCast(fi)), tgt, cm, .{ .allow_runtime_alias_guards = fi != 2 }, &b_neg, &rl_neg);
         try testing.expectEqual(@as(u32, 0), n);
         try testing.expect(rl_neg.items.items.len > 0);
         try testing.expectEqualStrings(want, rl_neg.items.items[0].reason);
     }
+    // P6.Z2: with a guard, `b[k] = a[63 - k]` is a vector loop.
+    var b_pos = budget_mod.WorkBudget.forOptLevel(3);
+    try testing.expectEqual(1, try lv_mod.run(testing.allocator, &neg_mod, @fromBackingInt(2), tgt, cm, .{}, &b_pos, null));
 }
 
 test "P6.R11 integer loops with values of different widths and interleaved channels: interpreter parity, and negative cases" {

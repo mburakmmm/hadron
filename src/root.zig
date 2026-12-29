@@ -135,6 +135,7 @@ pub const opt = struct {
     pub const loop_split = @import("opt/loop_split.zig");
     pub const select_operand = @import("opt/select_operand.zig");
     pub const cmp_sink = @import("opt/cmp_sink.zig");
+    pub const cond_store = @import("opt/cond_store.zig");
     pub const reduce_sink = @import("opt/reduce_sink.zig");
     pub const loop_carry = @import("opt/loop_carry.zig");
     pub const loop_rotate = @import("opt/loop_rotate.zig");

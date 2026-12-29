@@ -141,7 +141,7 @@ const X64SchedPolicy = struct {
         const x: x64_isel.X86Op = @fromBackingInt(@intCast(inst.target_opcode));
         return switch (x) {
             .load => .{ .latency = cpu.load_lat, .mem = .load },
-            .store, .store_imm => .{ .latency = cpu.store_lat, .mem = .store },
+            .store, .store_imm, .ymaskmov => .{ .latency = cpu.store_lat, .mem = .store },
             .mul_imm => .{ .latency = cpu.int_mul_lat },
             .alu => if (ops.len > 3 and ops[3].kind == .imm_u64 and ops[3].kind.imm_u64 == @backingInt(x64_isel.AluKind.mul))
                 .{ .latency = cpu.int_mul_lat }

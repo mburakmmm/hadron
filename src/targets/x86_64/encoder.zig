@@ -1474,6 +1474,14 @@ pub const X64Buffer = struct {
         try self.emitModRmMem(s, base, index, disp);
     }
 
+    /// Writes the lanes (32 bits, or 64 with `q`) of `src` whose sign bit is set in `mask`.
+    pub fn vpmaskmovStore256(self: *X64Buffer, q: bool, base: abi.Gpr, mask: abi.Xmm, src: abi.Xmm) !void {
+        const s = @backingInt(src);
+        try self.emitVex(q, true, 1, 2, s, @backingInt(mask), @backingInt(base));
+        try self.emitByte(0x8e);
+        try self.emitModRmMem(s, base, null, 0);
+    }
+
     pub fn vmovdqaReg256(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {
         const d = @backingInt(dst);
         const s = @backingInt(src);
@@ -2431,4 +2439,12 @@ test "P6.R5 256-bit compares and blends" {
         0xc5, 0xed, 0xc2, 0xcb, 0x04, 0xc4, 0xe3, 0x6d, 0x4c, 0xcb,
         0xc0,
     }, xb.bytes.items);
+}
+
+test "P6.Z2 masked 256-bit stores" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.vpmaskmovStore256(false, .rdi, .xmm1, .xmm0);
+    try xb.vpmaskmovStore256(true, .r13, .xmm1, .xmm9);
+    try std.testing.expectEqualSlices(u8, &.{ 0xc4, 0xe2, 0x75, 0x8e, 0x07, 0xc4, 0x42, 0xf5, 0x8e, 0x4d, 0x00 }, xb.bytes.items);
 }

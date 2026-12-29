@@ -12,7 +12,9 @@
 //!     on every iteration — the speculated load reads memory the iteration reads anyway;
 //!   * plain loads between two such addresses less than a page apart (P6.R7: the middle cell of a
 //!     stencil): the byte lies in the same object and on the page of one of the two;
-//!   * no stores, calls or other effects in a conditional arm (no masked stores are formed).
+//!   * no calls or other effects in a conditional arm;
+//!   * a store in an arm of one branch on a compare becomes a store of `select c, x, x` marked
+//!     `MemAttrs.kept`, which `cond_store.zig` turns back into a store of the chosen lanes only.
 //! Order is preserved along every original path: the branch block, then the true arm, the false
 //! arm, the selects and the merge block. Empty blocks shared by several branches (`a || (b && c)`)
 //! are looked through. The decision is all-or-nothing: the region is first
@@ -35,6 +37,8 @@ pub const Limits = struct {
     max_blocks: u32 = 12,
     /// Instructions moved out of conditional arms (speculated).
     max_speculated: u32 = 24,
+    /// P6.Z2: stores in conditional arms, see `cond_store.zig`.
+    cond_stores: bool = false,
 };
 
 const max_region = 16;
@@ -515,10 +519,23 @@ fn initSim(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp
 fn plan(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp: loops_mod.NaturalLoop, limits: Limits, steps: *[2 * max_region]Step, scalar_branches: *bool) ?usize {
     var sim = initSim(func, cfg, lp, limits) orelse return null;
     var n_steps: usize = 0;
+    var has_store = false;
     while (nextStep(&sim)) |st| {
         if (n_steps == steps.len) return null;
         steps[n_steps] = st;
         n_steps += 1;
+        if (st == .hammock) {
+            const h = st.hammock;
+            for ([_]?u8{ h.t_arm, h.f_arm }) |arm| {
+                const a = arm orelse continue;
+                for (sim.members[a][0..sim.n_members[a]]) |m| {
+                    if (!hasStore(func, sim.blocks[m])) continue;
+                    // One compare decides about it.
+                    if (!limits.cond_stores or sim.speculated[m] or !onCompare(func, sim.blocks[sim.members[h.x][sim.n_members[h.x] - 1]])) return null;
+                    has_store = true;
+                }
+            }
+        }
         applyToSim(&sim, st);
     }
     var live: usize = 0;
@@ -547,6 +564,10 @@ fn plan(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp: l
                 if (!loadIsSafe(func, &sim, pos[0..sim.n], i, iid)) return null;
                 continue;
             }
+            if (op == .store) {
+                if (!storeFits(func, iid)) return null;
+                continue;
+            }
             if (!effects_mod.classifyInst(func, iid).isPure()) return null;
             // A division has no vector form, not even by a constant.
             switch (va.opcodeOf(func, iid) orelse return null) {
@@ -555,8 +576,57 @@ fn plan(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, lp: l
             }
         }
     }
-    scalar_branches.* = scalarBranches(func, &sim, lp);
+    scalar_branches.* = has_store or scalarBranches(func, &sim, lp);
     return n_steps;
+}
+
+fn hasStore(func: *const module_mod.Function, b: ids.BlockId) bool {
+    for (func.blocks.items[b.toIndex().?].insts.items) |iid| {
+        if (func.insts.items[iid.toIndex().?].alive and va.opcodeOf(func, iid) == .store) return true;
+    }
+    return false;
+}
+
+/// Whether the branch at the end of `b` tests the result of a compare.
+fn onCompare(func: *const module_mod.Function, b: ids.BlockId) bool {
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, lastLive(func, b) orelse return false, &os) orelse return false;
+    if (ops.len == 0 or ops[0] != .value) return false;
+    const name = @tagName(va.opcodeOf(func, va.defInst(func, ops[0].value) orelse return false) orelse return false);
+    return std.mem.startsWith(u8, name, "icmp_") or std.mem.startsWith(u8, name, "fcmp_");
+}
+
+/// Lanes of 32 and 64 bits.
+fn storeFits(func: *const module_mod.Function, iid: ids.InstId) bool {
+    const ma = va.memAlign(func, iid);
+    if (ma.is_volatile or ma.kept != .none) return false;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(func, iid, &os) orelse return false;
+    if (ops.len != 2 or ops[1] != .value) return false;
+    const ty = va.valueType(func, ops[1].value);
+    const T = types.TypePool;
+    return for ([_]ids.TypeId{ T.i32_id, T.i64_id, T.f32_id, T.f64_id }) |t| {
+        if (ids.TypeId.eql(t, ty)) break true;
+    } else false;
+}
+
+/// Marks the stores of an arm that runs when `cond` is `side`.
+fn keepStores(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, arm: ids.BlockId, cond: ids.ValueId, side: bool) !void {
+    var k: usize = 0;
+    while (k < func.blocks.items[arm.toIndex().?].insts.items.len) : (k += 1) {
+        const iid = func.blocks.items[arm.toIndex().?].insts.items[k];
+        if (!func.insts.items[iid.toIndex().?].alive or va.opcodeOf(func, iid) != .store) continue;
+        var os: [4]Operand = undefined;
+        const ops: [2]Operand = va.instOps(func, iid, &os).?[0..2].*;
+        var ma = va.memAlign(func, iid);
+        ma.kept = if (side) .second else .first;
+        func.insts.items[iid.toIndex().?].alive = false;
+        var b: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = arm, .cursor = k + 1 };
+        const ty = va.valueType(func, ops[1].value);
+        const s = try b.value(.select, ty, &.{ .{ .value = cond }, ops[1], ops[1] }, ty, .none);
+        _ = try b.emit(.store, types.TypePool.void_id, &.{ ops[0], .{ .value = s } }, null, .{ .mem_attrs = ma });
+        k += 2;
+    }
 }
 
 /// P6.Z1: whether the scalar form of the loop is better off with its branches: an arm holds a slow
@@ -685,8 +755,7 @@ pub fn convertLoop(
     var scalar_branches: bool = undefined;
     const n_steps = plan(func, cfg, lp, limits, &steps, &scalar_branches) orelse return false;
     var sim = initSim(func, cfg, lp, limits).?;
-    std.debug.assert(before.* == null);
-    if (scalar_branches) before.* = try func.clone(allocator);
+    if (scalar_branches and before.* == null) before.* = try func.clone(allocator);
     try passEmpty(allocator, func, cfg, lp);
     try castOnEdges(allocator, mod, func, lp);
     for (steps[0..n_steps]) |st| {
@@ -714,11 +783,13 @@ pub fn convertLoop(
                 killTerm(func, xb);
                 if (h.t_arm) |t| {
                     killTerm(func, sim.blocks[t]);
+                    try keepStores(allocator, mod, func, sim.blocks[t], cond, true);
                     try bindParams(allocator, mod, func, xb, sim.blocks[t], null, t_edge, t_edge);
                     try rehome(allocator, func, xb, sim.blocks[t]);
                 }
                 if (h.f_arm) |f| {
                     killTerm(func, sim.blocks[f]);
+                    try keepStores(allocator, mod, func, sim.blocks[f], cond, false);
                     try bindParams(allocator, mod, func, xb, sim.blocks[f], null, f_edge, f_edge);
                     try rehome(allocator, func, xb, sim.blocks[f]);
                 }
