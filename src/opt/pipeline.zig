@@ -701,7 +701,7 @@ pub fn runProfiled(
         const m_cmp = profile_mod.begin(profile);
         for (mod.functions.items, 0..) |*func, f_idx| {
             if (func.is_declaration) continue;
-            const n = (if (policy.rotate_max_insts > 0 and target.arch == .aarch64) try select_operand_mod.run(allocator, mod, f_idx) else 0) + try cmp_sink_mod.run(allocator, mod, f_idx);
+            const n = (if (policy.rotate_max_insts > 0 and target.arch == .aarch64) try select_operand_mod.run(allocator, mod, f_idx) else 0) + try cmp_sink_mod.run(allocator, mod, f_idx, policy.rotate_max_insts > 0 and target.arch == .aarch64);
             if (n == 0) continue;
             changed[f_idx] = true;
             metrics.any_changed = true;

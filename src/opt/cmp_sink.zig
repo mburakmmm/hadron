@@ -15,8 +15,8 @@ const dce_mod = @import("dce.zig");
 const use_def_mod = @import("use_def.zig");
 const va = @import("vec_analysis.zig");
 
-/// Returns the number of copies made.
-pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, f_idx: usize) module_mod.ModuleError!u32 {
+/// Returns the number of copies made. `chains`: also into conditions joined by `and`/`or`.
+pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, f_idx: usize, chains: bool) module_mod.ModuleError!u32 {
     const func = &mod.functions.items[f_idx];
     var ud: ?use_def_mod.UseDefAnalysis = null;
     defer if (ud) |*u| u.deinit(allocator);
@@ -51,6 +51,7 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, f_idx: usize) 
             n += 1;
         }
     }
+    if (chains) n += try sinkIntoChains(allocator, mod, f_idx);
     if (n > 0) {
         var dead = false;
         var after = try use_def_mod.UseDefAnalysis.compute(allocator, func);
@@ -62,6 +63,45 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, f_idx: usize) 
             dead = true;
         }
         if (dead) dce_mod.dropDead(func);
+    }
+    return n;
+}
+
+/// P6.V2: `or`/`and` of conditions becomes one compare and `ccmp`s on AArch64, but only from compares in
+/// its own block. One that LICM moved away and nothing else reads comes back.
+fn sinkIntoChains(allocator: std.mem.Allocator, mod: *module_mod.Module, f_idx: usize) module_mod.ModuleError!u32 {
+    const func = &mod.functions.items[f_idx];
+    var ud: ?use_def_mod.UseDefAnalysis = null;
+    defer if (ud) |*u| u.deinit(allocator);
+    var n: u32 = 0;
+    for (func.block_order.items) |bid| {
+        if (!func.blocks.items[bid.toIndex().?].alive) continue;
+        var pos: usize = 0;
+        while (pos < func.blocks.items[bid.toIndex().?].insts.items.len) : (pos += 1) {
+            const user = func.blocks.items[bid.toIndex().?].insts.items[pos];
+            if (!func.insts.items[user.toIndex().?].alive) continue;
+            const op = va.opcodeOf(func, user) orelse continue;
+            if (op != .bit_or and op != .bit_and) continue;
+            const r = func.instResults(user).?[0];
+            if (!ids.TypeId.eql(va.valueType(func, r), types.TypePool.bool_id)) continue;
+            for (0..2) |k| {
+                var us: [4]module_mod.Operand = undefined;
+                const o = (va.instOps(func, user, &us) orelse break)[k];
+                if (o != .value) continue;
+                const cmp = va.defInst(func, o.value) orelse continue;
+                if (ids.BlockId.eql(func.insts.items[cmp.toIndex().?].block, bid) or !movable(func, cmp)) continue;
+                if (ud == null) ud = try use_def_mod.UseDefAnalysis.compute(allocator, func);
+                if (ud.?.useCount(o.value) != 1) continue;
+                var os: [4]module_mod.Operand = undefined;
+                const ops: [2]module_mod.Operand = (va.instOps(func, cmp, &os) orelse continue)[0..2].*;
+                var b: va.Builder = .{ .allocator = mod.ctx.allocator, .mod = mod, .func = func, .block = bid, .cursor = pos };
+                const copy = try b.value(va.opcodeOf(func, cmp).?, func.insts.items[cmp.toIndex().?].ty, &ops, types.TypePool.bool_id, func.instExtra(cmp) orelse .none);
+                const inst = func.insts.items[user.toIndex().?];
+                if (inst.uses_rich_operands) func.rich_operand_pool.items[inst.operands.start + k] = .{ .value = copy } else func.operand_pool.items[inst.operands.start + k] = copy;
+                pos = b.cursor.?;
+                n += 1;
+            }
+        }
     }
     return n;
 }
@@ -166,8 +206,51 @@ test "P6.Z3 a compare against a constant stands at each branch and select that r
         defer alloc.free(src);
         try expectSame(src, c.n, struct {
             fn pass(a: std.mem.Allocator, m: *module_mod.Module) !u32 {
-                return run(a, m, 0);
+                return run(a, m, 0, false);
             }
         }.pass, &.{ .{ 6, 5 }, .{ 7, 0 }, .{ -1, -9 } });
+    }
+}
+
+test "P6.V2 a compare read once by a chain of conditions stands in the block of the chain" {
+    const alloc = std.testing.allocator;
+    const Case = struct { cmp: []const u8 = "icmp.slt %a, 7", last: []const u8 = "add %s, 1", join: []const u8 = "or", n: u32 };
+    for ([_]Case{
+        .{ .n = 1 },
+        .{ .join = "and", .n = 1 },
+        .{ .cmp = "icmp.slt %a, %b", .n = 0 },
+        // A second reader keeps it alive where it is.
+        .{ .last = "booltoint.i64 %c", .n = 0 },
+    }, 0..) |c, ci| {
+        errdefer std.debug.print("case {d}\n", .{ci});
+        const src = try std.fmt.allocPrint(alloc,
+            \\hir 0.1
+            \\module @m
+            \\func @f(%a: i64, %b: i64) -> i64 {{
+            \\entry:
+            \\    %c = {s}
+            \\    jump h(0, %b)
+            \\h(%i: i64, %s: i64):
+            \\    %k = icmp.sgt %s, 100
+            \\    %e = {s} %c, %k
+            \\    %z = icmp.sge %i, 5
+            \\    %o = or %e, %z
+            \\    branch %o, done, body
+            \\body:
+            \\    %m = mul %s, 3
+            \\    %i1 = add %i, 1
+            \\    jump h(%i1, %m)
+            \\done:
+            \\    %r = {s}
+            \\    %u = add %r, %s
+            \\    ret %u
+            \\}}
+        , .{ c.cmp, c.join, c.last });
+        defer alloc.free(src);
+        try expectSame(src, c.n, struct {
+            fn pass(a: std.mem.Allocator, m: *module_mod.Module) !u32 {
+                return run(a, m, 0, true);
+            }
+        }.pass, &.{ .{ 6, 5 }, .{ 7, 1 }, .{ -1, -9 }, .{ 9, 200 } });
     }
 }
