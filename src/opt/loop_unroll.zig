@@ -99,13 +99,13 @@ const Candidate = struct {
     blocks: []const ids.BlockId = &.{},
 };
 
-fn terminator(func: *const module_mod.Function, bid: ids.BlockId) ?ids.InstId {
+pub fn terminator(func: *const module_mod.Function, bid: ids.BlockId) ?ids.InstId {
     const blk = &func.blocks.items[bid.toIndex().?];
     if (!blk.alive or blk.insts.items.len == 0) return null;
     return blk.insts.items[blk.insts.items.len - 1];
 }
 
-fn jumpArgs(func: *const module_mod.Function, term: ids.InstId, target: ids.BlockId) ?[]const Operand {
+pub fn jumpArgs(func: *const module_mod.Function, term: ids.InstId, target: ids.BlockId) ?[]const Operand {
     const extra = func.instExtra(term) orelse return null;
     return switch (extra) {
         .jump => |e| if (ids.BlockId.eql(e.target, target)) e.args.slice(Operand, func.edge_arg_pool.items) else null,
@@ -291,7 +291,7 @@ fn neutral(op: opcodes.Opcode) Operand {
     } } };
 }
 
-fn mapOperand(map: *const std.AutoHashMapUnmanaged(u32, Operand), op: Operand) Operand {
+pub fn mapOperand(map: *const std.AutoHashMapUnmanaged(u32, Operand), op: Operand) Operand {
     return switch (op) {
         .value => |v| map.get(@intCast(v.toIndex().?)) orelse op,
         .literal => op,
@@ -486,13 +486,13 @@ fn copies(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_m
 const max_blocks = 24;
 
 /// Whether operand `o` is defined in one of `set`.
-fn definedIn(func: *const module_mod.Function, o: Operand, set: []const ids.BlockId) bool {
+pub fn definedIn(func: *const module_mod.Function, o: Operand, set: []const ids.BlockId) bool {
     if (o != .value) return false;
     for (set) |b| if (inBlock(func, o.value, b)) return true;
     return false;
 }
 
-fn contains(set: []const ids.BlockId, b: ids.BlockId) bool {
+pub fn contains(set: []const ids.BlockId, b: ids.BlockId) bool {
     for (set) |x| if (ids.BlockId.eql(x, b)) return true;
     return false;
 }
@@ -565,27 +565,33 @@ fn analyzeBlocks(arena: std.mem.Allocator, func: *const module_mod.Function, poo
         for (cfg.succs(b)) |t| leaves = leaves or !contains(lp.body_blocks, @fromBackingInt(t));
     }
     if (blocks.items.len + 1 != lp.body_blocks.len or n * trip > opts.max_unrolled_insts) return null;
-    if (leaves) for (cfg.rpo) |r| {
-        if (contains(lp.body_blocks, @fromBackingInt(r))) continue;
+    if (leaves and readOutside(func, cfg, lp.body_blocks)) return null;
+    return .{ .header = h, .body = latch, .pre = pre, .pre_term = pre_term, .iv_idx = ivk, .iv_ty = iv_ty, .signed = cmp_op == .icmp_slt, .bound = cmp_ops[1], .factor = @intCast(trip), .full = true, .blocks = blocks.items };
+}
+
+/// Whether a block outside `set` reads a value defined inside, other than through its parameters.
+pub fn readOutside(func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, set: []const ids.BlockId) bool {
+    for (cfg.rpo) |r| {
+        if (contains(set, @fromBackingInt(r))) continue;
         for (func.blocks.items[r].insts.items) |iid| {
             if (!func.insts.items[iid.toIndex().?].alive) continue;
             if (func.instRichOperands(iid)) |rich| {
-                for (rich) |o| if (definedIn(func, o, lp.body_blocks)) return null;
+                for (rich) |o| if (definedIn(func, o, set)) return true;
             } else if (func.instOperands(iid)) |vals| {
-                for (vals) |v| if (definedIn(func, .{ .value = v }, lp.body_blocks)) return null;
+                for (vals) |v| if (definedIn(func, .{ .value = v }, set)) return true;
             }
             switch (func.instExtra(iid) orelse .none) {
-                .jump => |e| if (readsLoop(func, e, lp.body_blocks)) return null,
-                .branch => |x| if (readsLoop(func, x.then_edge, lp.body_blocks) or readsLoop(func, x.else_edge, lp.body_blocks)) return null,
+                .jump => |e| if (readsLoop(func, e, set)) return true,
+                .branch => |x| if (readsLoop(func, x.then_edge, set) or readsLoop(func, x.else_edge, set)) return true,
                 .switch_data => |sw| {
-                    if (readsLoop(func, sw.default_edge, lp.body_blocks)) return null;
-                    for (sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items)) |c| if (readsLoop(func, c.edge, lp.body_blocks)) return null;
+                    if (readsLoop(func, sw.default_edge, set)) return true;
+                    for (sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items)) |c| if (readsLoop(func, c.edge, set)) return true;
                 },
                 else => {},
             }
         }
-    };
-    return .{ .header = h, .body = latch, .pre = pre, .pre_term = pre_term, .iv_idx = ivk, .iv_ty = iv_ty, .signed = cmp_op == .icmp_slt, .bound = cmp_ops[1], .factor = @intCast(trip), .full = true, .blocks = blocks.items };
+    }
+    return false;
 }
 
 fn readsLoop(func: *const module_mod.Function, e: module_mod.Edge, set: []const ids.BlockId) bool {
@@ -616,10 +622,15 @@ fn transformBlocks(allocator: std.mem.Allocator, mod: *module_mod.Module, func: 
     const new = try allocator.alloc(ids.BlockId, c.blocks.len);
     defer allocator.free(new);
     var from = entry; // still without a terminator
+    // GVN lets the body read the test of the header, which is true there.
+    const going = func.instResults(func.blocks.items[h].insts.items[0]).?[0];
+    var b0: va.Builder = .{ .allocator = gpa, .mod = mod, .func = func, .block = entry };
+    const yes: Operand = .{ .value = try b0.constant(types.TypePool.bool_id, .{ .boolean = true }) };
 
     for (0..c.factor) |_| {
         map.clearRetainingCapacity();
         for (func.blocks.items[h].params.items, cur.items) |p, v| try map.put(allocator, @intCast(p.toIndex().?), v);
+        try map.put(allocator, @intCast(going.toIndex().?), yes);
         for (c.blocks, new) |b, *nb| {
             nb.* = try func.createBlock(gpa, limits);
             for (0..func.blocks.items[b.toIndex().?].params.items.len) |k| {
@@ -686,7 +697,7 @@ fn transformBlocks(allocator: std.mem.Allocator, mod: *module_mod.Module, func: 
     func.inst_extras.items[c.pre_term.toIndex().?] = .{ .jump = .{ .target = entry, .args = old.args } };
 }
 
-fn copyEdge(allocator: std.mem.Allocator, gpa: std.mem.Allocator, func: *module_mod.Function, e: module_mod.Edge, blocks: []const ids.BlockId, new: []const ids.BlockId, map: *const std.AutoHashMapUnmanaged(u32, Operand)) Error!module_mod.Edge {
+pub fn copyEdge(allocator: std.mem.Allocator, gpa: std.mem.Allocator, func: *module_mod.Function, e: module_mod.Edge, blocks: []const ids.BlockId, new: []const ids.BlockId, map: *const std.AutoHashMapUnmanaged(u32, Operand)) Error!module_mod.Edge {
     const args = try allocator.dupe(Operand, e.args.slice(Operand, func.edge_arg_pool.items));
     defer allocator.free(args);
     for (args) |*o| o.* = mapOperand(map, o.*);
@@ -1259,5 +1270,57 @@ test "P6.Z2 unroll: larger steps, and copies that cover a known trip count leave
             defer ru.deinit();
             try expectSame(rb, ru);
         }
+    }
+}
+
+test "P6.Z3 a loop with several blocks whose body reads the test of the header unrolls completely" {
+    const context = @import("../core/context.zig");
+    const interp = @import("../interp/interp.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const diag_mod = @import("../core/diag.zig");
+    const target_mod = @import("../target/target.zig");
+    const src =
+        \\hir 0.1
+        \\module @m
+        \\func @f(%k: i64) -> i64 {
+        \\entry:
+        \\    jump h(4, %k)
+        \\h(%i: i64, %s: i64):
+        \\    %go = icmp.slt %i, 12
+        \\    branch %go, body, done
+        \\body:
+        \\    %x = mul %s, 31
+        \\    %z = booltoint.i64 %go
+        \\    %y = add %x, %z
+        \\    %c = icmp.slt %y, 0
+        \\    branch %c, t, l(%y)
+        \\t:
+        \\    %w = xor %y, %i
+        \\    branch %go, l(%w), l(%k)
+        \\l(%v: i64):
+        \\    %i1 = add %i, 1
+        \\    jump h(%i1, %v)
+        \\done:
+        \\    ret %s
+        \\}
+    ;
+    var ctx = context.Context.init(testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var base = try parseVerified(&ctx, src);
+    defer base.deinit();
+    var un = try parseVerified(&ctx, src);
+    defer un.deinit();
+    var budget = budget_mod.WorkBudget.forOptLevel(3);
+    try testing.expectEqual(@as(u32, 1), try run(testing.allocator, &un, 0, .{ .full_trip = 16, .max_unrolled_insts = 256 }, null, &budget, null));
+    var diags = diag_mod.DiagnosticBag.init(testing.allocator, 8);
+    defer diags.deinit();
+    try verifier.verify(&un, &diags, .{});
+    for ([_]i64{ 0, 1, -1, -77, std.math.minInt(i64), 123456789012345 }) |k| {
+        const args = [_]interp.RuntimeValue{.{ .i64_val = @bitCast(k) }};
+        var a = try interp.runFunction(testing.allocator, &base, "f", &args, .{ .target = target_mod.Target.x86_64_linux });
+        defer a.deinit();
+        var b = try interp.runFunction(testing.allocator, &un, "f", &args, .{ .target = target_mod.Target.x86_64_linux });
+        defer b.deinit();
+        try testing.expectEqual(a.status.returned[0].i64_val, b.status.returned[0].i64_val);
     }
 }

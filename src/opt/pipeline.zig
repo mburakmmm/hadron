@@ -17,6 +17,9 @@ const vectorize_mod = @import("vectorize.zig");
 const loop_vec_mod = @import("loop_vectorize.zig");
 const unroll_mod = @import("loop_unroll.zig");
 const lsr_mod = @import("lsr.zig");
+const loop_split_mod = @import("loop_split.zig");
+const cmp_sink_mod = @import("cmp_sink.zig");
+const select_operand_mod = @import("select_operand.zig");
 const reduce_sink_mod = @import("reduce_sink.zig");
 const call_sink_mod = @import("call_sink.zig");
 const select_branch_mod = @import("select_branch.zig");
@@ -92,6 +95,9 @@ pub const LevelPolicy = struct {
     /// P6.R11: loops that run at most 16 times and make at most this many instructions become
     /// straight code (0 = none).
     full_unroll_insts: u32 = 0,
+    /// P6.Z3: loops of at most this many instructions are divided where a condition on their counter
+    /// changes (0 = none).
+    split_max_insts: u32 = 0,
     /// M05P/P4.1: loop strength reduction (pointer induction variables), after unrolling.
     lsr: bool = false,
     /// M05P/P6.R3: inline the partner of a mutually tail-recursive pair so that both become loops.
@@ -179,6 +185,7 @@ pub const LevelPolicy = struct {
                 .rotate_max_insts = 24,
                 .branch_select = true,
                 .unroll_max_insts = 24,
+                .split_max_insts = 64,
                 .full_unroll_insts = 160,
             },
             .o3 => .{
@@ -201,6 +208,7 @@ pub const LevelPolicy = struct {
                 .interleave = 4,
                 .wide_interleave_max_ops = 8,
                 .unroll_max_insts = 128,
+                .split_max_insts = 96,
                 .lsr = true,
                 .mutual_recursion = true,
                 .rotate_max_insts = 24,
@@ -370,6 +378,27 @@ pub fn runProfiled(
             metrics.rounds_executed += s2.rounds_executed;
             metrics.total_rewrites += s2.rewrites;
             if (s2.budget_exhausted) metrics.budget_exhausted = true;
+        }
+    }
+
+    if (policy.split_max_insts > 0) {
+        const m_split = profile_mod.begin(profile);
+        defer m_split.end(.opt_scalar);
+        const only = try allocator.alloc(bool, mod.functions.items.len);
+        defer allocator.free(only);
+        var n_split: u32 = 0;
+        for (only, 0..) |*o, f_idx| {
+            const n = if (mod.functions.items[f_idx].is_declaration) 0 else try loop_split_mod.run(allocator, mod, f_idx, policy.split_max_insts);
+            o.* = n > 0;
+            n_split += n;
+        }
+        if (n_split > 0) {
+            metrics.any_changed = true;
+            metrics.total_rewrites += n_split;
+            try verifyOnly(allocator, mod, only);
+            const s4 = try o1_mod.runO1(allocator, mod, target, .{ .only = only, .max_rounds = 2, .sccp = true, .budget_level = policy.budget_level, .enable_inline = false, .tail_recursion = null }, remarks);
+            metrics.rounds_executed += s4.rounds_executed;
+            metrics.total_rewrites += s4.rewrites;
         }
     }
 
@@ -622,6 +651,21 @@ pub fn runProfiled(
             _ = mod.bumpRevision();
         }
         m_steer.end(.opt_scalar);
+    }
+
+    // P6.Z3: after LICM and GVN, which put one compare in front of all its branches.
+    {
+        const m_cmp = profile_mod.begin(profile);
+        for (mod.functions.items, 0..) |*func, f_idx| {
+            if (func.is_declaration) continue;
+            const n = (if (policy.rotate_max_insts > 0 and target.arch == .aarch64) try select_operand_mod.run(allocator, mod, f_idx) else 0) + try cmp_sink_mod.run(allocator, mod, f_idx);
+            if (n == 0) continue;
+            changed[f_idx] = true;
+            metrics.any_changed = true;
+            metrics.total_rewrites += n;
+            _ = mod.bumpRevision();
+        }
+        m_cmp.end(.opt_scalar);
     }
 
     // P6.R3: last, so that no later pass moves the operations back in front of the calls.

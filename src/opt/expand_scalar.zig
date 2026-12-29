@@ -14,7 +14,8 @@ const types = @import("../hir/types.zig");
 const opcodes = @import("../hir/opcodes.zig");
 const target_mod = @import("../target/target.zig");
 const features_mod = @import("../target/features.zig");
-const Builder = @import("vec_analysis.zig").Builder;
+const va = @import("vec_analysis.zig");
+const Builder = va.Builder;
 
 const Op = opcodes.Opcode;
 const TP = types.TypePool;
@@ -185,10 +186,16 @@ pub const Scalar = struct {
             .inttobool => out[0] = try s.cmpImm(.icmp_ne, a, 0),
             .bswap, .bitrev => out[0] = try s.join(try s.un(op, try s.lo(a), TP.i64_id), try s.un(op, try s.hi(a), TP.i64_id)),
             .udiv => {
-                try s.guard(try s.cmpImm(.icmp_ne, args[1], 0), "division_by_zero");
+                const half_divisor = s.fitsHalf(args[1]);
+                try s.guard(try s.cmpImm(.icmp_ne, if (half_divisor) try s.lo(args[1]) else args[1], 0), "division_by_zero");
                 out[0] = try s.udiv(a, args[1]);
             },
-            .urem => {
+            .urem => if (s.fitsHalf(args[1])) {
+                const d = try s.lo(args[1]);
+                try s.guard(try s.cmpImm(.icmp_ne, d, 0), "division_by_zero");
+                s.helpers.udiv128 = true;
+                out[0] = try s.un(.zext, try s.call("__hadron_umod64", &.{ try s.lo(a), try s.hi(a), d }, TP.i64_id), W);
+            } else {
                 try s.guard(try s.cmpImm(.icmp_ne, args[1], 0), "division_by_zero");
                 out[0] = try s.bin(.sub, a, try s.bin(.mul, try s.udiv(a, args[1]), args[1], W), W);
             },
@@ -300,6 +307,12 @@ pub const Scalar = struct {
         const cross = try s.bin(.add, try s.bin(.mul, ah, bl, W), try s.bin(.mul, al, bh, W), W);
         const carry = try s.bin(.add, try s.un(.zext, try s.lo(cross), W), try s.imm(.lshr, try s.bin(.mul, al, bl, W), 64, W), W);
         return s.either(high, try s.either(try s.cmpImm(.icmp_ne, try s.hi(cross), 0), try s.cmpImm(.icmp_ne, try s.hi(carry), 0)));
+    }
+
+    /// Whether the high half of a 128-bit value is known to be zero.
+    fn fitsHalf(s: *const Scalar, v: V) bool {
+        const d = va.defInst(s.b.func, v) orelse return false;
+        return va.opcodeOf(s.b.func, d) == .zext;
     }
 
     fn udiv(s: *Scalar, a: V, b: V) Error!V {
@@ -535,6 +548,19 @@ const udiv128_text =
     \\    %k1 = booltoint.i64 %c1
     \\    %q2 = sub %q1, %k1
     \\    ret %q2
+    \\}
+    \\func @__hadron_umod64(%al: i64, %ah: i64, %b: i64) -> i64 {
+    \\entry:
+    \\    %c = icmp.ult %ah, %b
+    \\    branch %c, step(%ah), reduce
+    \\reduce:
+    \\    %rh = urem %ah, %b
+    \\    jump step(%rh)
+    \\step(%h: i64):
+    \\    %q = call @__hadron_div_step(%h, %al, %b)
+    \\    %p = mul %q, %b
+    \\    %r = sub %al, %p
+    \\    ret %r
     \\}
     \\func @__hadron_udiv128(%al: i64, %ah: i64, %bl: i64, %bh: i64, %out: ptr) -> i64 {
     \\entry:
@@ -819,4 +845,46 @@ fn copyFunction(mod: *module_mod.Module, src: *const module_mod.Module, f: *cons
     };
     try mod.functions.append(a, g);
     _ = mod.bumpRevision();
+}
+
+test "P6.Z3 a 128-bit remainder by a 64-bit number has its own short helper" {
+    const verifier = @import("../hir/verifier.zig");
+    const interp = @import("../interp/interp.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @m
+        \\func @f(%a: i64, %b: i64, %d: i64) -> i64 {
+        \\entry:
+        \\    %l = zext.i128 %a
+        \\    %h = zext.i128 %b
+        \\    %s = shl %h, 64
+        \\    %n = or %s, %l
+        \\    %w = zext.i128 %d
+        \\    %r = urem %n, %w
+        \\    %t = trunc.i64 %r
+        \\    ret %t
+        \\}
+    ;
+    const tgt = target_mod.Target.x86_64_linux;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try verifier.verify(&m, &diags, .{});
+    try std.testing.expect(try @import("expand.zig").run(alloc, &m, tgt, features_mod.TargetFeatures.baselineFor(tgt)));
+    try verifier.verify(&m, &diags, .{});
+    var calls: u32 = 0;
+    for (m.functions.items[0].insts.items) |i| calls += @intFromBool(i.alive and opcodes.fromId(i.opcode) == .call);
+    try std.testing.expectEqual(@as(u32, 1), calls);
+    const N = [_]u64{ 0, 1, 2, 3, 10, 0xffffffff, 0x100000000, 0x100000001, 0x7fffffffffffffff, 0x8000000000000000, 0x8000000000000001, 0xfffffffffffffffe, 0xffffffffffffffff, 0x9e3779b97f4a7c15 };
+    for (N) |a| for (N) |b| for (N) |d| {
+        var got = try interp.runFunction(alloc, &m, "f", &.{ .{ .i64_val = a }, .{ .i64_val = b }, .{ .i64_val = d } }, .{ .target = tgt });
+        defer got.deinit();
+        if (d == 0) {
+            try std.testing.expect(got.status == .trapped);
+        } else try std.testing.expectEqual(@as(u64, @truncate(((@as(u128, b) << 64) | a) % d)), got.status.returned[0].i64_val);
+    };
 }
