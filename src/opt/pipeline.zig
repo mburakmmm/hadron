@@ -483,7 +483,7 @@ pub fn runProfiled(
             if (func.is_declaration) continue;
             const fid: ids.FuncId = @fromBackingInt(@intCast(f_idx));
             var b = budget_mod.WorkBudget.forOptLevel(policy.budget_level);
-            if (try branch_select_mod.run(allocator, mod, f_idx, target, .{ .compared = cpu.select_compared, .extremes = level == .o2 or level == .o3, .max_chain_tests = if (target.arch == .aarch64) 8 else 3 }, &b) == 0) continue;
+            if (try branch_select_mod.run(allocator, mod, f_idx, target, .{ .compared = cpu.select_compared, .extremes = level == .o2 or level == .o3, .min_mask_tests = if (level == .o2 or level == .o3) 4 else 0, .max_chain_tests = if (target.arch == .aarch64) 8 else 3 }, &b) == 0) continue;
             metrics.any_changed = true;
             metrics.total_rewrites += b.rewrites;
             _ = try dce_mod.run(allocator, &am, mod, fid, &b, remarks);

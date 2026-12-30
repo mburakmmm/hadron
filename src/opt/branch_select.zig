@@ -26,6 +26,10 @@
 //! one: every such compare holds on one range of the numbers modulo 2^N, and the union of two ranges
 //! that touch is a range, `x - lo <=u len`.
 //!
+//! P6.W1: four tests and more whose numbers are no single range but lie close together (`c == 'a' or
+//! c == 'e' or ..`, the characters that end a word) become one lookup, at O2 and O3 (with two or three the branches were faster):
+//! `d = x - lo; d <=u hi - lo and (mask >> (d & 63)) & 1`. Not where the chain ends the loop.
+//!
 //! A longer chain that tests one value for equality with constants, each test leading somewhere of its
 //! own (the commands of an interpreter), becomes a `switch`, which the back ends turn into a search or
 //! a table (`mir/switch_lower.zig`).
@@ -59,6 +63,8 @@ pub const Options = struct {
     max_chain_tests: u32 = 3,
     /// Tests of one value that make a `switch` (0: never).
     min_switch_cases: u32 = 4,
+    /// Tests of one value with one target that make a lookup in a constant of 64 bits (0: never).
+    min_mask_tests: u32 = 0,
 };
 
 const State = struct {
@@ -125,12 +131,30 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, func_idx: usiz
     }
     // P6.V2: tests that can join do so before one of them becomes a select: `'A' <= c and c <= 'Z'`
     // is one compare. O1 joins only on the way below.
+    if (opts.min_mask_tests > 0) {
+        // Ranges first: both ends of one are a single test then.
+        var i = cfg.rpo.len;
+        while (i > 0) {
+            i -= 1;
+            if (!budget.consumeVisit(1)) break;
+            while (try joinNext(mod, &st, @fromBackingInt(cfg.rpo[i]), true)) {
+                n += 1;
+                if (!budget.consumeRewrite(1)) break;
+            }
+        }
+        for (cfg.rpo) |b| {
+            if (!budget.consumeVisit(1)) break;
+            if (!try toMask(mod, &st, @fromBackingInt(b))) continue;
+            n += 1;
+            if (!budget.consumeRewrite(1)) break;
+        }
+    }
     if (opts.extremes) {
         var i = cfg.rpo.len;
         while (i > 0) {
             i -= 1;
             if (!budget.consumeVisit(1)) break;
-            while (try joinNext(mod, &st, @fromBackingInt(cfg.rpo[i]))) {
+            while (try joinNext(mod, &st, @fromBackingInt(cfg.rpo[i]), false)) {
                 n += 1;
                 if (!budget.consumeRewrite(1)) break;
             }
@@ -142,7 +166,7 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, func_idx: usiz
         k -= 1;
         const x: ids.BlockId = @fromBackingInt(cfg.rpo[k]);
         if (!budget.consumeVisit(1)) break;
-        while (try joinNext(mod, &st, x)) {
+        while (try joinNext(mod, &st, x, false)) {
             n += 1;
             if (!budget.consumeRewrite(1)) break;
         }
@@ -156,7 +180,7 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, func_idx: usiz
 }
 
 /// Joins the branch of `x` with the one of the block it alone leads to. True when it did.
-fn joinNext(mod: *module_mod.Module, st: *State, x: ids.BlockId) module_mod.ModuleError!bool {
+fn joinNext(mod: *module_mod.Module, st: *State, x: ids.BlockId, ranges_only: bool) module_mod.ModuleError!bool {
     const func = st.func;
     const gpa = mod.ctx.allocator;
     const lp = st.loop_of[x.toIndex().?];
@@ -213,6 +237,7 @@ fn joinNext(mod: *module_mod.Module, st: *State, x: ids.BlockId) module_mod.Modu
         const rb = Range.of(func, st.pool, b.value, y_then);
         const joined: ?Range = if (ra != null and rb != null) ra.?.join(rb.?) else null;
         // Tests that joined before are still there, but nothing reads them any more.
+        if (joined == null and ranges_only) continue;
         if (joined == null and (cost > st.opts.max_chain_cost or tests > st.opts.max_chain_tests)) continue;
         if (joined == null and !(st.arch == .aarch64 and simpleTest(st, a.value) and simpleTest(st, b.value))) continue;
 
@@ -242,6 +267,109 @@ fn joinNext(mod: *module_mod.Module, st: *State, x: ids.BlockId) module_mod.Modu
     return false;
 }
 
+/// P6.W1: replaces the chain of tests that starts at the end of `x` and leaves for one target by a
+/// lookup of the tested value in a constant.
+fn toMask(mod: *module_mod.Module, st: *State, x: ids.BlockId) module_mod.ModuleError!bool {
+    const func = st.func;
+    const lp = st.loop_of[x.toIndex().?];
+    if (lp == no_loop or !func.blocks.items[x.toIndex().?].alive) return false;
+    const term = ifc.lastLive(func, x) orelse return false;
+    const extra = func.instExtra(term) orelse return false;
+    if (extra != .branch or ids.BlockId.eql(extra.branch.then_edge.target, extra.branch.else_edge.target)) return false;
+    for ([_]bool{ true, false }) |yes| if (try toMaskFor(mod, st, x, lp, term, yes)) return true;
+    return false;
+}
+
+fn toMaskFor(mod: *module_mod.Module, st: *State, x: ids.BlockId, lp: u32, term: ids.InstId, yes: bool) module_mod.ModuleError!bool {
+    const func = st.func;
+    const gpa = mod.ctx.allocator;
+    const br = func.instExtra(term).?.branch;
+    const te = if (yes) br.then_edge else br.else_edge;
+    var buf: [4]Operand = undefined;
+    const cond = (va.instOps(func, term, &buf) orelse return false)[0];
+    if (cond != .value) return false;
+    const first = Range.of(func, st.pool, cond.value, yes) orelse return false;
+    if (first.lo > first.mask() - first.len) return false;
+    // The numbers that lead to the target, as long as 64 bits hold them.
+    var sets: [max_mask_tests]Range = undefined;
+    var links: [max_mask_tests]ids.BlockId = undefined;
+    sets[0] = first;
+    var n: usize = 1;
+    var rest = if (yes) br.else_edge else br.then_edge;
+    var min = first.lo;
+    var max = first.lo + first.len;
+    if (max - min > 63) return false;
+    chain: while (n < sets.len) {
+        const y = rest.target;
+        const yb = &func.blocks.items[y.toIndex().?];
+        if (st.preds[y.toIndex().?] != 1 or st.loop_of[y.toIndex().?] != lp or ids.BlockId.eql(x, y) or yb.params.items.len != 0) break;
+        const yterm = ifc.lastLive(func, y) orelse break;
+        const yextra = func.instExtra(yterm) orelse break;
+        if (yextra != .branch) break;
+        const e = yextra.branch;
+        if (ids.BlockId.eql(e.then_edge.target, e.else_edge.target)) break;
+        const holds = sameEdge(func, e.then_edge, te);
+        if (!holds and !sameEdge(func, e.else_edge, te)) break;
+        const c = (va.instOps(func, yterm, &buf) orelse break)[0];
+        if (c != .value) break;
+        const r = Range.of(func, st.pool, c.value, holds) orelse break;
+        if (!ids.ValueId.eql(r.x, first.x) or r.bits != first.bits or r.lo > r.mask() - r.len) break;
+        const lo = @min(min, r.lo);
+        const hi = @max(max, r.lo + r.len);
+        if (hi - lo > 63) break;
+        var cost: u32 = 0;
+        for (yb.insts.items) |iid| {
+            const inst = func.insts.items[iid.toIndex().?];
+            if (!inst.alive or iid == yterm or opcodes.fromId(inst.opcode) == .const_op or isTest(func, iid)) continue;
+            // The subtraction and the widening of a range, dead from here on.
+            if (!effects_mod.classifyInst(func, iid).isSafeToSpeculate()) break :chain;
+            cost += 1;
+        }
+        if (cost > 2 * st.opts.max_chain_cost) break;
+        min = lo;
+        max = hi;
+        sets[n] = r;
+        links[n] = y;
+        n += 1;
+        rest = if (holds) e.else_edge else e.then_edge;
+    }
+    if (st.opts.min_mask_tests == 0 or n < st.opts.min_mask_tests) return false;
+    // A test that ends the loop is mostly predicted, and its first compare often decides alone.
+    if (st.loop_of[te.target.toIndex().?] != lp or st.loop_of[rest.target.toIndex().?] != lp) return false;
+    var w: Walk = .{ .st = st, .lp = st.loops[lp] };
+    w.visit(cond, 8);
+    if (w.overflow or !(w.loaded or w.varying)) return false;
+
+    // No subtraction where the numbers are small already.
+    if (max <= 63) min = 0;
+    var bits: u64 = 0;
+    for (sets[0..n]) |r| bits |= (@as(u64, std.math.maxInt(u64)) >> @intCast(63 - r.len)) << @intCast(r.lo - min);
+
+    ifc.killTerm(func, x);
+    for (links[1..n]) |y| {
+        ifc.killTerm(func, y);
+        try ifc.rehome(gpa, func, x, y);
+        st.home[y.toIndex().?] = x;
+    }
+    var b: va.Builder = .{ .allocator = gpa, .mod = mod, .func = func, .block = x };
+    const i64_id = types.TypePool.i64_id;
+    const bool_id = types.TypePool.bool_id;
+    const all: Range = .{ .x = first.x, .ty = i64_id, .bits = 64, .lo = 0, .len = 0 };
+    var d: Operand = .{ .value = first.x };
+    if (first.bits < 64) d = .{ .value = try b.value(.zext, i64_id, &.{d}, i64_id, .none) };
+    if (min != 0) d = .{ .value = try b.binop(.sub, d, all.literal(min), i64_id) };
+    const inside = try b.binop(.icmp_ule, d, all.literal(max - min), bool_id);
+    const at = try b.binop(.bit_and, d, all.literal(63), i64_id);
+    const moved = try b.binop(.lshr, all.literal(bits), .{ .value = at }, i64_id);
+    const bit = try b.binop(.bit_and, .{ .value = moved }, all.literal(1), i64_id);
+    const set = try b.binop(.icmp_ne, .{ .value = bit }, all.literal(0), bool_id);
+    const both = try b.binop(.bit_and, .{ .value = inside }, .{ .value = set }, bool_id);
+    _ = try func.appendRichInst(gpa, x, opcodes.info(.branch).id, types.TypePool.void_id, &.{.{ .value = both }}, &.{}, &.{}, .{ .branch = .{ .then_edge = te, .else_edge = rest } }, func.span, false, &mod.types, mod.ctx.limits);
+    st.preds[te.target.toIndex().?] -= @intCast(n - 1);
+    return true;
+}
+
+const max_mask_tests = 16;
 const max_switch_cases = 64;
 
 /// A test of a value for equality with a constant that ends block `b`.
@@ -1196,5 +1324,70 @@ test "P6.V2 branch_select: a state chosen between known numbers is a select alth
         const goes = extremes and arm[1] == 's';
         try std.testing.expectEqual(@as(u32, @intFromBool(goes)), try run(alloc, &mod, 0, .aarch64_macos, .{ .extremes = extremes, .compared = false }, &b));
         try verifier.verify(&mod, &diags, .{});
+    };
+}
+
+test "P6.W1 branch_select: tests of one value for scattered numbers become one lookup" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const diag = @import("../core/diag.zig");
+    const interp = @import("../interp/interp.zig");
+    const alloc = std.testing.allocator;
+    const Test = struct { op: []const u8, c: i64, yes: bool = true };
+    const Case = struct { ty: []const u8 = "i8", tests: []const Test, min: u32 = 3, found: bool = true, leaves: bool = false };
+    const cases = [_]Case{
+        .{ .tests = &.{ .{ .op = "eq", .c = 97 }, .{ .op = "eq", .c = 101 }, .{ .op = "ne", .c = 105, .yes = false }, .{ .op = "eq", .c = 111 }, .{ .op = "eq", .c = 117 } } },
+        // Both ends of a window of 64 numbers, at the bottom and at the top of the type.
+        .{ .tests = &.{ .{ .op = "eq", .c = 0 }, .{ .op = "eq", .c = 63 }, .{ .op = "eq", .c = 30 } } },
+        .{ .tests = &.{ .{ .op = "eq", .c = -64 }, .{ .op = "eq", .c = -1 }, .{ .op = "eq", .c = -9 } } },
+        .{ .ty = "i64", .tests = &.{ .{ .op = "eq", .c = -64 }, .{ .op = "eq", .c = -1 }, .{ .op = "eq", .c = -9 } } },
+        .{ .ty = "i32", .tests = &.{ .{ .op = "ult", .c = 5 }, .{ .op = "eq", .c = 40 }, .{ .op = "eq", .c = 9 } } },
+        // One number too far away, two tests, a chain that ends the loop, switched off.
+        .{ .tests = &.{ .{ .op = "eq", .c = 1 }, .{ .op = "eq", .c = 65 }, .{ .op = "eq", .c = 30 } }, .found = false },
+        .{ .tests = &.{ .{ .op = "eq", .c = 1 }, .{ .op = "eq", .c = 30 } }, .found = false },
+        .{ .tests = &.{ .{ .op = "eq", .c = 1 }, .{ .op = "eq", .c = 30 }, .{ .op = "eq", .c = 9 } }, .leaves = true, .found = false },
+        .{ .tests = &.{ .{ .op = "eq", .c = 1 }, .{ .op = "eq", .c = 30 }, .{ .op = "eq", .c = 9 } }, .min = 0, .found = false },
+    };
+    for (cases, 0..) |c, k| for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |target| {
+        errdefer std.debug.print("case {d} {s}\n", .{ k, target.canonical_triple });
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(alloc);
+        try text.print(alloc, "hir 0.1\nmodule @t\nfunc @f(%lo: {0s}, %n: isize) -> i64 {{\nentry:\n    %m = stackalloc.{0s} 1 [align(8)]\n    store %m, %lo [align(8)]\n    jump lp(0, 0)\nlp(%i: isize, %s: i64):\n    %go = icmp.slt %i, %n\n    branch %go, k0, done(%s)\nk0:\n    %x = load.{0s} %m [align(8)]\n    %x1 = add %x, 1\n    store %m, %x1 [align(8)]\n    %i1 = add %i, 1\n    %s2 = mul %s, 3\n", .{c.ty});
+        for (c.tests, 0..) |t, j| {
+            try text.print(alloc, "    %c{d} = icmp.{s} %x, {d}\n    branch %c{d}, ", .{ j, t.op, t.c, j });
+            const other = if (j + 1 == c.tests.len) "no" else try std.fmt.allocPrint(alloc, "k{d}", .{j + 1});
+            defer if (j + 1 != c.tests.len) alloc.free(other);
+            try text.print(alloc, "{s}, {s}\n", if (t.yes) .{ "yes", other } else .{ other, "yes" });
+            if (j + 1 != c.tests.len) try text.print(alloc, "k{d}:\n", .{j + 1});
+        }
+        try text.print(alloc, "yes:\n    %s1 = add %s2, 1\n    jump {s}\nno:\n    jump lp(%i1, %s2)\ndone(%r: i64):\n    ret %r\n}}\n", .{if (c.leaves) "done(%s1)" else "lp(%i1, %s1)"});
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var base = try parser.parse(&ctx, text.items, &diags);
+        defer base.deinit();
+        try verifier.verify(&base, &diags, .{});
+        var mod = try parser.parse(&ctx, text.items, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var b = budget_mod.WorkBudget.forOptLevel(2);
+        _ = try run(alloc, &mod, 0, target, .{ .extremes = true, .min_mask_tests = c.min }, &b);
+        try verifier.verify(&mod, &diags, .{});
+        var lookups: u32 = 0;
+        for (mod.functions.items[0].insts.items) |inst| lookups += @intFromBool(inst.alive and opcodes.fromId(inst.opcode) == .lshr);
+        try std.testing.expectEqual(@intFromBool(c.found), lookups);
+        // The digits of the result in base 3 show which numbers were taken: 39 to a call.
+        var lo: i64 = -160;
+        while (lo < 160) : (lo += 39) {
+            const start: interp.RuntimeValue = if (c.ty[1] == '8') .{ .i8_val = @truncate(@as(u64, @bitCast(lo))) } else if (c.ty[1] == '3') .{ .i32_val = @truncate(@as(u64, @bitCast(lo))) } else .{ .i64_val = @bitCast(lo) };
+            const args = [_]interp.RuntimeValue{ start, .{ .isize_val = 39 } };
+            var want = try interp.runFunction(alloc, &base, "f", &args, .{});
+            defer want.deinit();
+            var got = try interp.runFunction(alloc, &mod, "f", &args, .{});
+            defer got.deinit();
+            try std.testing.expect(want.status.returned[0].eqlBits(got.status.returned[0]));
+        }
     };
 }

@@ -1,0 +1,204 @@
+hir 0.1
+module @mask_tests
+
+; P6.W1: tests of one value for scattered numbers become a lookup in a constant.
+; Oracle: mask_tests_driver.c.
+
+func @mt_v(%a: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: isize, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, k0, done
+k0:
+    %p = ptrindex.i8 %a, %i
+    %x = load.i8 %p [align(1)]
+    %i1 = add %i, 1
+    %s2 = mul %s, 31
+    %c0 = icmp.eq %x, 97
+    branch %c0, yes, k1
+k1:
+    %c1 = icmp.eq %x, 101
+    branch %c1, yes, k2
+k2:
+    %c2 = icmp.eq %x, 105
+    branch %c2, yes, k3
+k3:
+    %c3 = icmp.eq %x, 111
+    branch %c3, yes, k4
+k4:
+    %c4 = icmp.eq %x, 117
+    branch %c4, yes, no
+yes:
+    %k = sext.i64 %i1
+    %s1 = add %s2, %k
+    jump lp(%i1, %s1)
+no:
+    jump lp(%i1, %s2)
+done:
+    ret %s
+}
+
+func @mt_w(%a: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: isize, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, k0, done
+k0:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %i1 = add %i, 1
+    %s2 = mul %s, 31
+    %c0 = icmp.eq %x, 9
+    branch %c0, yes, k1
+k1:
+    %c1 = icmp.eq %x, 10
+    branch %c1, yes, k2
+k2:
+    %c2 = icmp.eq %x, 13
+    branch %c2, yes, k3
+k3:
+    %c3 = icmp.eq %x, 32
+    branch %c3, yes, k4
+k4:
+    %c4 = icmp.eq %x, 0
+    branch %c4, yes, no
+yes:
+    %k = sext.i64 %i1
+    %s1 = add %s2, %k
+    jump lp(%i1, %s1)
+no:
+    jump lp(%i1, %s2)
+done:
+    ret %s
+}
+
+func @mt_x(%a: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: isize, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, k0, done
+k0:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %i1 = add %i, 1
+    %s2 = mul %s, 31
+    %c0 = icmp.eq %x, -64
+    branch %c0, yes, k1
+k1:
+    %c1 = icmp.eq %x, -1
+    branch %c1, yes, k2
+k2:
+    %c2 = icmp.eq %x, -9
+    branch %c2, yes, k3
+k3:
+    %c3 = icmp.eq %x, -33
+    branch %c3, yes, no
+yes:
+    %k = sext.i64 %i1
+    %s1 = add %s2, %k
+    jump lp(%i1, %s1)
+no:
+    jump lp(%i1, %s2)
+done:
+    ret %s
+}
+
+func @mt_y(%a: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: isize, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, k0, done
+k0:
+    %p = ptrindex.i16 %a, %i
+    %x = load.i16 %p [align(2)]
+    %i1 = add %i, 1
+    %s2 = mul %s, 31
+    %c0 = icmp.eq %x, -32768
+    branch %c0, yes, k1
+k1:
+    %c1 = icmp.eq %x, -32705
+    branch %c1, yes, k2
+k2:
+    %c2 = icmp.eq %x, -32740
+    branch %c2, yes, k3
+k3:
+    %c3 = icmp.eq %x, -32720
+    branch %c3, yes, no
+yes:
+    %k = sext.i64 %i1
+    %s1 = add %s2, %k
+    jump lp(%i1, %s1)
+no:
+    jump lp(%i1, %s2)
+done:
+    ret %s
+}
+
+func @mt_z(%a: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: isize, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, k0, done
+k0:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %i1 = add %i, 1
+    %s2 = mul %s, 31
+    %c0 = icmp.eq %x, 2147483647
+    branch %c0, yes, k1
+k1:
+    %c1 = icmp.eq %x, 2147483600
+    branch %c1, yes, k2
+k2:
+    %c2 = icmp.eq %x, 2147483610
+    branch %c2, yes, k3
+k3:
+    %c3 = icmp.eq %x, 2147483630
+    branch %c3, yes, no
+yes:
+    %k = sext.i64 %i1
+    %s1 = add %s2, %k
+    jump lp(%i1, %s1)
+no:
+    jump lp(%i1, %s2)
+done:
+    ret %s
+}
+
+func @mt_u(%a: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 7)
+lp(%i: isize, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, k0, done
+k0:
+    %p = ptrindex.i8 %a, %i
+    %x = load.i8 %p [align(1)]
+    %i1 = add %i, 1
+    %s2 = mul %s, 31
+    %c0 = icmp.eq %x, 63
+    branch %c0, yes, k1
+k1:
+    %c1 = icmp.eq %x, 1
+    branch %c1, yes, k2
+k2:
+    %c2 = icmp.eq %x, 30
+    branch %c2, yes, k3
+k3:
+    %c3 = icmp.eq %x, 62
+    branch %c3, yes, no
+yes:
+    %k = sext.i64 %i1
+    %s1 = add %s2, %k
+    jump lp(%i1, %s1)
+no:
+    jump lp(%i1, %s2)
+done:
+    ret %s
+}
+
