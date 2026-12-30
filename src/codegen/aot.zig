@@ -684,7 +684,7 @@ fn selectA64(
         if (opts.opt_level >= 2) _ = try aarch64_combines.foldAddresses(allocator, &mf);
         if (opts.opt_level >= 2) _ = try aarch64_combines.foldDoubles(allocator, &mf);
         if (opts.opt_level >= 2) _ = try aarch64_combines.foldCounts(allocator, &mf, true);
-        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{ @backingInt(selector.AArch64Op.add_imm64), @backingInt(selector.AArch64Op.sub_imm64) });
+        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{ @backingInt(selector.AArch64Op.add_imm64), @backingInt(selector.AArch64Op.sub_imm64) }, null);
         m_comb.end(.mir_combine);
     }
     {
@@ -761,7 +761,7 @@ fn compileX86Mir(
 ) AotError!x64_codegen.EmittedX64Function {
     if (!features.sse2) return error.UnsupportedInstruction; // x86-64 floating point and vectors use SSE2
     const m_isel = profile_mod.begin(opts.profile);
-    var mf = x64_isel.selectFunctionWith(allocator, target, features, mod, func, .{ .size = opts.opt_level > 3, .wide_forms = ri.n_gpr_scratch < 5, .raw_lanes = opts.opt_level == 2 or opts.opt_level == 3 }) catch |err| switch (err) {
+    var mf = x64_isel.selectFunctionWith(allocator, target, features, mod, func, .{ .size = opts.opt_level > 3, .wide_forms = ri.n_gpr_scratch < 5, .speed = opts.opt_level == 2 or opts.opt_level == 3 }) catch |err| switch (err) {
         error.MirUnsupported => return error.UnsupportedInstruction,
         else => |e| return e,
     };
@@ -773,7 +773,7 @@ fn compileX86Mir(
         _ = try copy_prop.run(allocator, &mf);
         _ = try x64_vec_combines.run(allocator, &mf, features);
         _ = try mir_dce.removeDeadConstDefs(allocator, &mf, &.{ @backingInt(x64_isel.X86Op.vsplat), @backingInt(x64_isel.X86Op.ysplat) });
-        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{});
+        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{}, if (opts.opt_level <= 3) @backingInt(x64_isel.X86Op.fconst) else null);
         m_comb.end(.mir_combine);
     }
     {

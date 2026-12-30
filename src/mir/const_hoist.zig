@@ -5,6 +5,9 @@
 //! any at all (AArch64 `movz`/`movk`) is made once in front of the loop instead. The register
 //! allocator still treats it as rematerializable: when registers run out, it is made at its uses again.
 //!
+//! P6.W3: so are floating-point constants on x86-64 (`fconst`: a constant and a move between register
+//! files), which selection makes for literal operands and for the masks of `fabs` and `fneg`.
+//!
 //! A loop is a run of blocks `[header, latch]` in the layout that is entered only at its header and
 //! from one block, which then dominates all of it. That block may also go past the loop: making a
 //! constant there has no effect anyone can see. Inner loops are handled
@@ -77,10 +80,17 @@ fn sumOf(mf: *const mir.MFunction, iid: mir.MInstId, sums: []const u16) ?Const {
 }
 
 /// The constant that `iid` makes, when it is a wide one in an unconstrained virtual register.
-fn wideConst(arch: target_mod.Arch, mf: *const mir.MFunction, iid: mir.MInstId, sums: []const u16) ?Const {
+fn wideConst(arch: target_mod.Arch, mf: *const mir.MFunction, iid: mir.MInstId, sums: []const u16, fconst: ?u16) ?Const {
     if (sumOf(mf, iid, sums)) |c| return c;
-    if (mf.insts.items[iid.toIndex().?].op != .const_int) return null;
+    const inst = mf.insts.items[iid.toIndex().?];
     const ops = mf.instOperands(iid);
+    if (fconst != null and inst.op == .target_op and inst.target_opcode == fconst.?) {
+        // Zero takes one short instruction.
+        if (ops[2].kind.imm_u64 == 0 or ops[0].role != .def or ops[0].constraint != .any_in_class or ops[0].kind != .reg or ops[0].kind.reg != .vreg) return null;
+        const v = ops[0].kind.reg.vreg;
+        return .{ .value = @bitCast(ops[2].kind.imm_u64), .class = mf.vregs.items[v.toIndex().?], .vreg = v };
+    }
+    if (inst.op != .const_int) return null;
     if (ops.len != 2 or ops[1].kind != .imm_i64 or !worthKeeping(arch, ops[1].kind.imm_i64)) return null;
     if (ops[0].role != .def or ops[0].constraint != .any_in_class) return null;
     if (ops[0].kind != .reg or ops[0].kind.reg != .vreg) return null;
@@ -91,11 +101,11 @@ fn wideConst(arch: target_mod.Arch, mf: *const mir.MFunction, iid: mir.MInstId, 
 }
 
 /// Returns the number of constant instructions removed from loops. `sums`: see `sumOf`.
-pub fn run(allocator: std.mem.Allocator, arch: target_mod.Arch, mf: *mir.MFunction, sums: []const u16) error{OutOfMemory}!u32 {
+pub fn run(allocator: std.mem.Allocator, arch: target_mod.Arch, mf: *mir.MFunction, sums: []const u16, fconst: ?u16) error{OutOfMemory}!u32 {
     const order = mf.block_order.items;
     var any = false;
     for (mf.insts.items, 0..) |inst, i| {
-        if ((inst.op == .const_int or inst.op == .target_op) and wideConst(arch, mf, mir.MInstId.fromIndex(i) catch return 0, sums) != null) {
+        if ((inst.op == .const_int or inst.op == .target_op) and wideConst(arch, mf, mir.MInstId.fromIndex(i) catch return 0, sums, fconst) != null) {
             any = true;
             break;
         }
@@ -153,7 +163,7 @@ pub fn run(allocator: std.mem.Allocator, arch: target_mod.Arch, mf: *mir.MFuncti
     defer allocator.free(alias);
     for (alias, 0..) |*a, i| a.* = mir.VReg.fromIndex(i) catch return 0;
     var removed: u32 = 0;
-    for (loops.items) |l| removed += try hoistFrom(arch, mf, l, edges.items, defs, alias, sums);
+    for (loops.items) |l| removed += try hoistFrom(arch, mf, l, edges.items, defs, alias, sums, fconst);
     if (removed == 0) return 0;
 
     for (mf.operand_pool.items) |*op| {
@@ -178,6 +188,7 @@ fn hoistFrom(
     defs: []const u8,
     alias: []mir.VReg,
     sums: []const u16,
+    fconst: ?u16,
 ) error{OutOfMemory}!u32 {
     const order = mf.block_order.items;
     var entry: ?u32 = null;
@@ -200,7 +211,7 @@ fn hoistFrom(
     for (order[l.lo .. l.hi + 1]) |b| {
         for (mf.blocks.items[b.toIndex().?].insts.items) |iid| {
             if (mf.insts.items[iid.toIndex().?].is_call) return 0;
-            const c = wideConst(arch, mf, iid, sums) orelse continue;
+            const c = wideConst(arch, mf, iid, sums, fconst) orelse continue;
             if (defs[c.vreg.toIndex().?] != 1) continue;
             if (c.base != .invalid and (defs[c.base.toIndex().?] > 1 or madeIn(mf, order[l.lo .. l.hi + 1], c.base))) continue;
             for (buf[0..n]) |*f| {
@@ -222,7 +233,7 @@ fn hoistFrom(
         const insts = &mf.blocks.items[b.toIndex().?].insts;
         var w: usize = 0;
         for (insts.items) |iid| {
-            const drop = if (wideConst(arch, mf, iid, sums)) |c| blk: {
+            const drop = if (wideConst(arch, mf, iid, sums, fconst)) |c| blk: {
                 if (defs[c.vreg.toIndex().?] != 1) break :blk false;
                 for (taken) |f| {
                     if (!f.c.same(c)) continue;
@@ -297,7 +308,7 @@ test "P6.R8 wide constants move in front of loops without calls, once per value"
         _ = try mf.appendInst(exit, .{ .op = .ret, .is_terminator = true }, &.{});
 
         const before = mf.blocks.items[body.toIndex().?].insts.items.len;
-        const removed = try run(alloc, .x86_64, &mf, &.{});
+        const removed = try run(alloc, .x86_64, &mf, &.{}, null);
         try std.testing.expectEqual(@as(u32, if (call) 0 else 2), removed);
         try std.testing.expectEqual(before - removed, mf.blocks.items[body.toIndex().?].insts.items.len);
         try std.testing.expectEqual(@as(usize, if (call) 1 else 2), mf.blocks.items[pre.toIndex().?].insts.items.len);
@@ -321,7 +332,7 @@ test "P6.R8 a loop with a second way in keeps its constants" {
     _ = try testUse(&mf, latch, a, .use);
     _ = try mf.appendInst(latch, .{ .op = .jump, .is_terminator = true }, &.{});
     try mf.addEdge(latch, head, &.{});
-    try std.testing.expectEqual(@as(u32, 0), try run(alloc, .x86_64, &mf, &.{}));
+    try std.testing.expectEqual(@as(u32, 0), try run(alloc, .x86_64, &mf, &.{}, null));
 }
 
 test "P6.V2 32-bit constants leave loops on AArch64, those for block parameters stay" {
@@ -353,7 +364,7 @@ test "P6.V2 32-bit constants leave loops on AArch64, those for block parameters 
         try mf.addEdge(body, body, &.{c[1]});
         try mf.addEdge(body, exit, &.{});
         _ = try mf.appendInst(exit, .{ .op = .ret, .is_terminator = true }, &.{});
-        try std.testing.expectEqual(@as(u32, if (arch == .aarch64) 2 else 0), try run(alloc, arch, &mf, &.{}));
+        try std.testing.expectEqual(@as(u32, if (arch == .aarch64) 2 else 0), try run(alloc, arch, &mf, &.{}, null));
         try std.testing.expectEqual(wide, mf.instOperands(use_wide)[0].kind.reg.vreg);
         try std.testing.expectEqual(c[0], mf.instOperands(use_c)[0].kind.reg.vreg);
     }
@@ -386,10 +397,41 @@ test "P6.V2 a base plus a constant leaves the loop once, unless the loop makes t
         try mf.addEdge(body, body, if (inside) &.{base} else &.{});
         try mf.addEdge(body, exit, &.{});
         _ = try mf.appendInst(exit, .{ .op = .ret, .is_terminator = true }, &.{});
-        try std.testing.expectEqual(@as(u32, if (inside) 0 else 3), try run(alloc, .aarch64, &mf, &.{sum_op}));
+        try std.testing.expectEqual(@as(u32, if (inside) 0 else 3), try run(alloc, .aarch64, &mf, &.{sum_op}, null));
         if (inside) continue;
         try std.testing.expectEqual(@as(usize, 3), mf.blocks.items[pre.toIndex().?].insts.items.len);
         try std.testing.expectEqual(mf.instOperands(use[0])[0].kind.reg.vreg, mf.instOperands(use[1])[0].kind.reg.vreg);
         try std.testing.expect(mf.instOperands(use[0])[0].kind.reg.vreg != mf.instOperands(use[2])[0].kind.reg.vreg);
+    }
+}
+
+test "P6.W3 floating-point constants leave loops when the target names their instruction" {
+    const alloc = std.testing.allocator;
+    const fconst: u16 = 77;
+    for ([_]?u16{ fconst, null }) |named| {
+        var mf: mir.MFunction = .init(alloc, @fromBackingInt(@as(u32, 0)));
+        defer mf.deinit();
+        const pre = try mf.createBlock();
+        const body = try mf.createBlock();
+        const exit = try mf.createBlock();
+        _ = try mf.appendInst(pre, .{ .op = .jump, .is_terminator = true }, &.{});
+        try mf.addEdge(pre, body, &.{});
+        // The same mask twice, zero, and the same bits as a number of the other width.
+        for ([_]u64{ 5, 5, 0, 5 }, [_]mir.RegClass{ .fp64, .fp64, .fp64, .fp32 }) |bits, class| {
+            const d = try mf.newVReg(class);
+            _ = try mf.appendInst(body, .{ .op = .target_op, .target_opcode = fconst }, &.{
+                .{ .kind = .{ .reg = .{ .vreg = d } }, .role = .def, .constraint = .{ .any_in_class = class } },
+                .{ .kind = .{ .reg = .{ .vreg = try mf.newVReg(.gpr64) } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = .gpr64 } },
+                .{ .kind = .{ .imm_u64 = bits }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                .{ .kind = .{ .imm_u64 = 1 }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+            });
+            _ = try testUse(&mf, body, d, .use);
+        }
+        _ = try mf.appendInst(body, .{ .op = .branch_cond, .is_terminator = true }, &.{});
+        try mf.addEdge(body, body, &.{});
+        try mf.addEdge(body, exit, &.{});
+        _ = try mf.appendInst(exit, .{ .op = .ret, .is_terminator = true }, &.{});
+        try std.testing.expectEqual(@as(u32, if (named != null) 3 else 0), try run(alloc, .x86_64, &mf, &.{}, named));
+        try std.testing.expectEqual(@as(usize, if (named != null) 3 else 1), mf.blocks.items[pre.toIndex().?].insts.items.len);
     }
 }

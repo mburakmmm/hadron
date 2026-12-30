@@ -109,6 +109,9 @@ pub const X86Op = enum(u16) {
     fbin,
     /// [early_clobber_def dst, use a, early_clobber_def t(gpr64), early_clobber_def tx(fp), imm FUnaryKind, imm is64]
     funary,
+    /// P6.W3: [def dst, use a, use mask, imm flip, imm is64]: the sign bit flipped, or `a & mask`; the
+    /// mask is an `fconst`, which can leave a loop.
+    fsign,
     /// [def dst, use a, use b, early_clobber_def g, imm FMinMaxKind, imm is64]
     fminmax,
     /// [def dst, use a, imm SSE4.1 rounding immediate, imm is64]
@@ -834,16 +837,24 @@ fn offsetFolds(allocator: std.mem.Allocator, target: target_mod.Target, mod: *co
         const a = x86AddrFor(target, mod, func, @fromBackingInt(@intCast(vi))) orelse continue;
         const idx = a.idx orelse continue;
         const o = offsetIndex(func, idx) orelse continue;
-        if (std.math.cast(i32, @as(i64, a.disp) + (o.c << a.scale)) == null) continue;
+        if (@abs(@as(i64, a.disp) + (o.c << a.scale)) > std.math.maxInt(i32) - max_step) continue;
         seen[idx.toIndex().?] += 1;
         out[idx.toIndex().?] = seen[idx.toIndex().?] == total[idx.toIndex().?];
     }
     return out;
 }
 
+/// Largest constant that joins an indexed address (`X86AddrFolder.chainBase`); `offsetFolds` leaves room for it.
+const max_step = 1 << 16;
+
 /// The memory operand of an absorbed address.
-fn foldedAddr(target: target_mod.Target, mod: *const module_mod.Module, func: *const module_mod.Function, ptr: ids.ValueId, fold_idx: []const bool) X86Addr {
+fn foldedAddr(target: target_mod.Target, mod: *const module_mod.Module, func: *const module_mod.Function, ptr: ids.ValueId, fold_addr: []const bool, fold_idx: []const bool) X86Addr {
     var a = x86AddrFor(target, mod, func, ptr).?;
+    if (a.idx == null and fold_addr[a.base.toIndex().?]) {
+        const step = a.disp;
+        a = x86AddrFor(target, mod, func, a.base).?;
+        a.disp += step;
+    }
     if (a.idx) |i| if (fold_idx[i.toIndex().?]) {
         const o = offsetIndex(func, i).?;
         a.idx = o.idx;
@@ -859,6 +870,16 @@ const X86AddrFolder = struct {
     mod: *const module_mod.Module,
     func: *const module_mod.Function,
     ymm: bool,
+    chains: bool,
+
+    /// The address `q` adds a constant to, where one operand holds both: `[base + idx * s + c]`.
+    pub fn chainBase(self: X86AddrFolder, q: ids.ValueId) ?ids.ValueId {
+        if (!self.chains) return null;
+        const a = x86AddrFor(self.target, self.mod, self.func, q) orelse return null;
+        if (a.idx != null or @abs(a.disp) > max_step) return null;
+        const p = x86AddrFor(self.target, self.mod, self.func, a.base) orelse return null;
+        return if (p.idx != null) a.base else null;
+    }
 
     pub fn foldable(self: X86AddrFolder, ptr: ids.ValueId, access_ty: ids.TypeId) bool {
         const pool = &self.mod.types;
@@ -913,7 +934,7 @@ const Ctx = struct {
     /// Base (a register or a frame slot) and trailing operands of a `load` or `store` through `o`.
     fn memOperand(self: *Ctx, blk: mir.MBlockId, o: module_mod.Operand, buf: *[3]mir.MOperand) SelectError!struct { mir.MOperand, []const mir.MOperand } {
         if (o == .value and self.fold_addr[o.value.toIndex().?]) {
-            const a = foldedAddr(self.target, self.mod, self.func, o.value, self.fold_idx);
+            const a = foldedAddr(self.target, self.mod, self.func, o.value, self.fold_addr, self.fold_idx);
             return .{ self.base(a.base, a.disp), x86AddrOperands(a, self.val_to_vreg, buf) };
         }
         return .{ if (o == .value) self.base(o.value, 0) else use(try self.operand(blk, o, 64), .gpr64), buf[0..0] };
@@ -1277,8 +1298,9 @@ pub const Options = struct {
     size: bool = false,
     /// Instructions that may hold more FP values than there are spill scratches.
     wide_forms: bool = true,
-    /// O2 and O3: a vector whose lanes are taken out is not tested for NaN there (`fp_canon.Uses`).
-    raw_lanes: bool = false,
+    /// O2 and O3: a vector whose lanes are taken out is not tested for NaN there (`fp_canon.Uses`),
+    /// and conversions to integers look at the result first, at the operand only if that is odd.
+    speed: bool = false,
 };
 
 pub fn selectFunctionWith(
@@ -1432,7 +1454,7 @@ pub fn selectFunctionWith(
 
     // HIR §5.2: NaN-producing FP results with bit-observing uses are computed into a raw vreg and
     // canonicalized into the value's vreg before the next instruction of the block.
-    const canon_plan = fp_canon.planUses(allocator, mod, func, .{ .lanes = options.raw_lanes }) catch |err| switch (err) {
+    const canon_plan = fp_canon.planUses(allocator, mod, func, .{ .lanes = options.speed }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.MirUnsupported,
     };
@@ -1460,7 +1482,7 @@ pub fn selectFunctionWith(
         _ = try mf.appendInst(entry, targetInst(.vcanon_const), &.{ def(canon_consts.vf64, .vec128), ecDef(g, .gpr64), imm(1) });
     }
     // M05P/P3.2: address computations absorbed into every load/store using them.
-    const fold_addr = try addr_fold.computeFolds(allocator, func, X86AddrFolder{ .target = target, .mod = mod, .func = func, .ymm = features.avx2 });
+    const fold_addr = try addr_fold.computeFolds(allocator, func, X86AddrFolder{ .target = target, .mod = mod, .func = func, .ymm = features.avx2, .chains = options.speed });
     defer allocator.free(fold_addr);
     const fold_idx = try offsetFolds(allocator, target, mod, func, fold_addr);
     defer allocator.free(fold_idx);
@@ -1782,6 +1804,12 @@ pub fn selectFunctionWith(
                     const a = try ctx.fpOperand(blk, ops[0], is64);
                     const t = try mf.newVReg(.gpr64);
                     const tx = try mf.newVReg(rc);
+                    if (options.speed and kind != .sqrt) {
+                        const sign: u64 = if (is64) 1 << 63 else 1 << 31;
+                        _ = try mf.appendInst(blk, targetInst(.fconst), &.{ def(tx, rc), ecDef(t, .gpr64), imm(if (kind == .neg) sign else sign - 1), imm(@intFromBool(is64)) });
+                        _ = try mf.appendInst(blk, targetInst(.fsign), &.{ def(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(tx, rc), imm(@intFromBool(kind == .neg)), imm(@intFromBool(is64)) });
+                        continue;
+                    }
                     _ = try mf.appendInst(blk, targetInst(.funary), &.{ ecDef(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), ecDef(t, .gpr64), ecDef(tx, rc), imm(@backingInt(kind)), imm(@intFromBool(is64)) });
                 },
                 .fmin, .fmax, .fminnum, .fmaxnum => {
@@ -1887,8 +1915,8 @@ pub fn selectFunctionWith(
                             mi.clobbers_flags = true;
                             mi.has_side_effects = hop == .fptosi or hop == .fptoui; // NaN/out-of-range traps
                             _ = try mf.appendInst(blk, mi, &.{
-                                ecDef(d, drc),                                                  use(s_v, src),                                                             ecDef(tx, .fp64),                ecDef(tx2, .fp64), ecDef(tg, .gpr64), imm(db),
-                                imm(@intFromBool(hop == .fptosi or hop == .fptosi_saturating)), imm(@intFromBool(hop == .fptosi_saturating or hop == .fptoui_saturating)), imm(@intFromBool(src == .fp64)),
+                                ecDef(d, drc),                                                  use(s_v, src),                                                             ecDef(tx, .fp64),                ecDef(tx2, .fp64),                             ecDef(tg, .gpr64), imm(db),
+                                imm(@intFromBool(hop == .fptosi or hop == .fptosi_saturating)), imm(@intFromBool(hop == .fptosi_saturating or hop == .fptoui_saturating)), imm(@intFromBool(src == .fp64)), imm(@intFromBool(options.speed and db >= 32)),
                             });
                         },
                         .fpext, .fptrunc => {
@@ -4341,4 +4369,53 @@ test "P6.Z2 selection: with AVX2 the signs of 256 bits change in one register" {
         }
     };
     try std.testing.expectEqual([2]u32{ 2, 0 }, [2]u32{ shifts, masks });
+}
+
+test "P6.W3 selection: steps behind an indexed address join it, sign masks are constants of their own" {
+    const context = @import("../../core/context.zig");
+    const parser = @import("../../hir/parser.zig");
+    const verifier = @import("../../hir/verifier.zig");
+    const diag = @import("../../core/diag.zig");
+    const alloc = std.testing.allocator;
+    const Case = struct { step: i32 = 1, tail: []const u8 = "", speed: bool = true, indexed: u32, leas: u32 };
+    for ([_]Case{
+        .{ .indexed = 2, .leas = 0 },
+        .{ .step = -3, .indexed = 2, .leas = 0 },
+        .{ .step = 1 << 20, .indexed = 0, .leas = 1 }, // too far
+        .{ .tail = "    store %h, %p [align(8)]\n", .indexed = 0, .leas = 1 }, // the address is a value too
+        .{ .speed = false, .indexed = 0, .leas = 1 },
+    }, 0..) |c, k| {
+        errdefer std.debug.print("case {d}\n", .{k});
+        const text = try std.fmt.allocPrint(alloc, "hir 0.1\nmodule @t\nfunc @f(%h: ptr, %x: isize) -> f64 {{\nentry:\n    %p = ptrindex.f64 %h, %x\n    %a = load.f64 %p [align(8)]\n    %q = ptrindex.f64 %p, {d}\n    %b = load.f64 %q [align(8)]\n{s}    %u = fabs %a\n    %v = fneg %b\n    %s = fadd %u, %v\n    ret %s\n}}\n", .{ c.step, c.tail });
+        defer alloc.free(text);
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 8);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, text, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        const feats = features_mod.TargetFeatures.baselineFor(target_mod.Target.x86_64_linux).x86_64;
+        var mf = try selectFunctionWith(alloc, target_mod.Target.x86_64_linux, feats, &mod, &mod.functions.items[0], .{ .speed = c.speed });
+        defer mf.deinit();
+        var indexed: u32 = 0;
+        var leas: u32 = 0;
+        var masks: u32 = 0;
+        for (mf.blocks.items) |blk| for (blk.insts.items) |iid| {
+            const inst = mf.insts.items[iid.toIndex().?];
+            if (inst.op != .target_op) continue;
+            const ops = mf.instOperands(iid);
+            switch (@as(X86Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
+                .load => if (ops.len == 6) {
+                    const want: i64 = if (indexed == 0) 0 else c.step * 8;
+                    try std.testing.expectEqual(want, @as(i64, @bitCast(ops[3].kind.imm_u64)));
+                    indexed += 1;
+                },
+                .lea_mem => leas += 1,
+                .fconst => masks += 1,
+                else => {},
+            }
+        };
+        try std.testing.expectEqual([3]u32{ c.indexed, c.leas, if (c.speed) 2 else 0 }, [3]u32{ indexed, leas, masks });
+    }
 }

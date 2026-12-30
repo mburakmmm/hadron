@@ -1,0 +1,398 @@
+hir 0.1
+module @loop_costs
+
+; P6.W3: conversions to integers that look at the result first, sign masks in front of loops,
+; indexed addresses with a constant. Oracle: loop_costs_driver.c.
+
+func @cvt_s32_f64(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptosi.i32 %x
+    %e = sext.i64 %r
+    %q = ptrindex.i64 %b, %i
+    store %q, %e [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sat_s32_f64(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptosi.saturating.i32 %x
+    %e = sext.i64 %r
+    %q = ptrindex.i64 %b, %i
+    store %q, %e [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cvt_s32_f32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %r = fptosi.i32 %x
+    %e = sext.i64 %r
+    %q = ptrindex.i64 %b, %i
+    store %q, %e [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sat_s32_f32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %r = fptosi.saturating.i32 %x
+    %e = sext.i64 %r
+    %q = ptrindex.i64 %b, %i
+    store %q, %e [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cvt_u32_f64(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptoui.i32 %x
+    %e = zext.i64 %r
+    %q = ptrindex.i64 %b, %i
+    store %q, %e [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sat_u32_f64(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptoui.saturating.i32 %x
+    %e = zext.i64 %r
+    %q = ptrindex.i64 %b, %i
+    store %q, %e [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cvt_u32_f32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %r = fptoui.i32 %x
+    %e = zext.i64 %r
+    %q = ptrindex.i64 %b, %i
+    store %q, %e [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sat_u32_f32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %r = fptoui.saturating.i32 %x
+    %e = zext.i64 %r
+    %q = ptrindex.i64 %b, %i
+    store %q, %e [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cvt_s64_f64(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptosi.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sat_s64_f64(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptosi.saturating.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cvt_s64_f32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %r = fptosi.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sat_s64_f32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %r = fptosi.saturating.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cvt_u64_f64(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptoui.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sat_u64_f64(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptoui.saturating.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @cvt_u64_f32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %r = fptoui.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+func @sat_u64_f32(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %r = fptoui.saturating.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}
+
+; The mask of `fabs` and `fneg` keeps the other bits of a NaN. `%m` depends on the element before.
+func @sign_f64(%a: ptr, %b: ptr, %n: isize) -> f64 [cc(c), export] {
+entry:
+    %z = const.f64 0.0
+    jump lp(0, %z)
+lp(%i: isize, %m: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %u = fabs %x
+    %v = fneg %x
+    %c = fcmp.ogt %u, %m
+    %w = select %c, %u, %m
+    %i2 = shl %i, 1
+    %q = ptrindex.f64 %b, %i2
+    store %q, %u [align(8)]
+    %q1 = ptrindex.f64 %q, 1
+    store %q1, %v [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %w)
+done:
+    ret %m
+}
+
+; The mask of `fabs` and `fneg` keeps the other bits of a NaN. `%m` depends on the element before.
+func @sign_f32(%a: ptr, %b: ptr, %n: isize) -> f32 [cc(c), export] {
+entry:
+    %z = const.f32 0.0
+    jump lp(0, %z)
+lp(%i: isize, %m: f32):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %u = fabs %x
+    %v = fneg %x
+    %c = fcmp.ogt %u, %m
+    %w = select %c, %u, %m
+    %i2 = shl %i, 1
+    %q = ptrindex.f32 %b, %i2
+    store %q, %u [align(4)]
+    %q1 = ptrindex.f32 %q, 1
+    store %q1, %v [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1, %w)
+done:
+    ret %m
+}
+
+; Records of four numbers: next, key, count, sum. Every address is base + 4 * index + constant.
+func @chase(%h: ptr, %start: i32, %add: i32) -> i64 [cc(c), export] {
+entry:
+    jump lp(%start, 0)
+lp(%k: i32, %s: i64):
+    %go = icmp.ne %k, 0
+    branch %go, body, done
+body:
+    %x = sext.isize %k
+    %p = ptrindex.i32 %h, %x
+    %next = load.i32 %p [align(4)]
+    %p1 = ptrindex.i32 %p, 1
+    %key = load.i32 %p1 [align(4)]
+    %p2 = ptrindex.i32 %p, 2
+    %c = load.i32 %p2 [align(4)]
+    %c1 = add %c, %add
+    store %p2, %c1 [align(4)]
+    %p3 = ptrindex.i32 %p, 3
+    store %p3, %key [align(4)]
+    %pm = ptrindex.i32 %p, -1
+    %l = load.i32 %pm [align(4)]
+    %t = add %key, %l
+    %e = zext.i64 %t
+    %s3 = mul %s, 3
+    %s1 = add %s3, %e
+    jump lp(%next, %s1)
+done:
+    ret %s
+}
+
+; The indexed address is also a value here, and one constant is too far to join.
+func @far(%h: ptr, %x: isize) -> ptr [cc(c), export] {
+entry:
+    %p = ptrindex.i64 %h, %x
+    %p1 = ptrindex.i64 %p, 1
+    %v = load.i64 %p1 [align(8)]
+    %vi = trunc.isize %v
+    %q = ptrindex.i64 %h, %vi
+    %q1 = ptrindex.i64 %q, 20000
+    %w = load.i64 %q1 [align(8)]
+    %q2 = ptrindex.i64 %q, 2
+    store %q2, %w [align(8)]
+    ret %p
+}

@@ -517,12 +517,28 @@ const ColdMinMax = struct {
     back: u32,
 };
 
+/// Conversion to an integer, and the out-of-line part of the short form.
+const ColdToInt = struct {
+    dst: abi.Gpr,
+    src: abi.Xmm,
+    tx: abi.Xmm,
+    tx2: abi.Xmm,
+    tg: abi.Gpr,
+    bits: u8,
+    signed: bool,
+    saturating: bool,
+    fw: encoder.FpWidth,
+    jcc: u32 = 0,
+    back: u32 = 0,
+};
+
 const EmitCtx = struct {
     mod: *const module_mod.Module,
     slot_off: []const i32,
     allocator: std.mem.Allocator,
     cold: std.ArrayList(ColdCanon) = .empty,
     cold_minmax: std.ArrayList(ColdMinMax) = .empty,
+    cold_to_int: std.ArrayList(ColdToInt) = .empty,
     /// Displacement of the `lea` of the last `switch_target`, waiting for its table.
     table_lea: u32 = 0,
     /// P6.X: the compare of the last `select_cmp`, `[op, <compare operands>]`, while the flags hold its answer.
@@ -728,6 +744,22 @@ fn emitColdCanonBlocks(xb: *encoder.X64Buffer, cold: []const ColdCanon) !void {
         };
         const j = try xb.jmpRel32LocalPlaceholder();
         xb.patchRel32At(j, c.back);
+    }
+}
+
+/// Looks at the operand before it converts it.
+fn emitToInt(xb: *encoder.X64Buffer, c: ColdToInt) !void {
+    if (c.fw == .f64) try xb.movdqaReg(c.tx, c.src) else try xb.unaryFpFresh(.f32, 0x5a, c.tx, c.src);
+    try codegen.emitFpToIntCheckedRegs(xb, c.bits, c.signed, c.saturating, c.tx, c.tx2, c.dst, c.tg);
+    if (c.bits == 32) try xb.movGpr(.w32, c.dst, c.dst);
+    try canon(xb, c.bits, c.dst);
+}
+
+fn emitColdToIntBlocks(xb: *encoder.X64Buffer, cold: []const ColdToInt) !void {
+    for (cold) |c| {
+        xb.patchRel32At(c.jcc, xb.currentOffset());
+        try emitToInt(xb, c);
+        xb.patchRel32At(try xb.jmpRel32LocalPlaceholder(), c.back);
     }
 }
 
@@ -1450,6 +1482,14 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 },
             }
         },
+        .fsign => {
+            const dst = try xmm(ops[0]);
+            var a = try xmm(ops[1]);
+            var m = try xmm(ops[2]);
+            if (dst == m) std.mem.swap(abi.Xmm, &a, &m);
+            if (dst != a) try xb.movdqaReg(dst, a);
+            if (immOf(ops[3]) != 0) try xb.xorFp(fpw(immOf(ops[4])), dst, m) else try xb.pand(dst, m);
+        },
         .fminmax => {
             // P6.S3: MINSS answers for two numbers that differ; the rest is out of line, so that no
             // branch depends on which of them is smaller.
@@ -1581,16 +1621,39 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             }
         },
         .fptoint => {
-            const dst = try gpr(ops[0]);
-            const src = try xmm(ops[1]);
-            const tx = try xmm(ops[2]);
-            const tx2 = try xmm(ops[3]);
-            const tg = try gpr(ops[4]);
-            const bits: u8 = @intCast(immOf(ops[5]));
-            if (immOf(ops[8]) != 0) try xb.movdqaReg(tx, src) else try xb.unaryFpFresh(.f32, 0x5a, tx, src);
-            try codegen.emitFpToIntCheckedRegs(xb, bits, immOf(ops[6]) != 0, immOf(ops[7]) != 0, tx, tx2, dst, tg);
-            if (bits == 32) try xb.movGpr(.w32, dst, dst);
-            try canon(xb, bits, dst);
+            var c: ColdToInt = .{
+                .dst = try gpr(ops[0]),
+                .src = try xmm(ops[1]),
+                .tx = try xmm(ops[2]),
+                .tx2 = try xmm(ops[3]),
+                .tg = try gpr(ops[4]),
+                .bits = @intCast(immOf(ops[5])),
+                .signed = immOf(ops[6]) != 0,
+                .saturating = immOf(ops[7]) != 0,
+                .fw = fpw(immOf(ops[8])),
+            };
+            if (ops.len < 10 or immOf(ops[9]) == 0) return emitToInt(xb, c);
+            // P6.W3: what does not fit, a NaN too, becomes the smallest integer. So does that number
+            // itself: the part out of line looks at the operand.
+            const cond: encoder.Cond = if (c.signed) blk: {
+                const w: encoder.Width = if (c.bits == 64) .w64 else .w32;
+                try xb.cvttfp2si(w, c.fw, c.dst, c.src);
+                try xb.cmpImm32(w, c.dst, 1);
+                break :blk .o;
+            } else blk: {
+                try xb.cvttfp2si(.w64, c.fw, c.dst, c.src);
+                if (c.bits == 64) {
+                    try xb.testGpr(.w64, c.dst, c.dst);
+                    break :blk .s;
+                }
+                try xb.movGpr(.w32, c.tg, c.dst);
+                try xb.cmpGpr(.w64, c.tg, c.dst);
+                break :blk .ne;
+            };
+            c.jcc = try xb.jccRel32LocalPlaceholder(cond);
+            c.back = xb.currentOffset();
+            xb.flags = null; // two ways lead here
+            try ec.cold_to_int.append(ec.allocator, c);
         },
         .fcvt => try xb.unaryFpFresh(if (immOf(ops[2]) != 0) .f32 else .f64, 0x5a, try xmm(ops[0]), try xmm(ops[1])),
         .vbin => {
@@ -2686,6 +2749,7 @@ pub fn emitFunction(
     var ectx: EmitCtx = .{ .mod = mod, .slot_off = slot_off, .allocator = allocator };
     defer ectx.cold.deinit(allocator);
     defer ectx.cold_minmax.deinit(allocator);
+    defer ectx.cold_to_int.deinit(allocator);
     var uses_ymm = false;
     for (mf.vregs.items) |rc| {
         if (rc == .vec256) uses_ymm = true;
@@ -2850,6 +2914,7 @@ pub fn emitFunction(
     }
     try emitColdCanonBlocks(&xb, ectx.cold.items);
     try emitColdMinMaxBlocks(&xb, ectx.cold_minmax.items);
+    try emitColdToIntBlocks(&xb, ectx.cold_to_int.items);
     if (calign.short_branches) try relax.run(&xb, block_offsets, table_entries.items) else xb.patchBranches(block_offsets);
     for (table_entries.items) |e| {
         xb.patchRel32At(e.lea, e.table);

@@ -70,6 +70,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "convert_loop")) return "convert_loop_driver.c";
     if (std.mem.eql(u8, fixture, "mask_tests")) return "mask_tests_driver.c";
     if (std.mem.eql(u8, fixture, "nan_pair")) return "nan_pair_driver.c";
+    if (std.mem.eql(u8, fixture, "loop_costs")) return "loop_costs_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_int")) return "mixed_int_driver.c";
     if (std.mem.eql(u8, fixture, "wide_carry")) return "wide_carry_driver.c";
     if (std.mem.eql(u8, fixture, "loop_forms")) return "loop_forms_driver.c";
@@ -269,6 +270,11 @@ pub fn main(init: std.process.Init) !void {
     const npr_driver = try cwd.readFileAlloc(io, "tests/fixtures/nan_pair_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(npr_driver);
     try out.writeFile(io, .{ .sub_path = "nan_pair_driver.c", .data = npr_driver });
+    const lct_src = try cwd.readFileAlloc(io, "tests/fixtures/loop_costs.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(lct_src);
+    const lct_driver = try cwd.readFileAlloc(io, "tests/fixtures/loop_costs_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(lct_driver);
+    try out.writeFile(io, .{ .sub_path = "loop_costs_driver.c", .data = lct_driver });
     const mi_src = try cwd.readFileAlloc(io, "tests/fixtures/mixed_int.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(mi_src);
     const mi_driver = try cwd.readFileAlloc(io, "tests/fixtures/mixed_int_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -549,6 +555,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "convert_loop", .src = cvl_src },
                     .{ .name = "mask_tests", .src = mkt_src },
                     .{ .name = "nan_pair", .src = npr_src },
+                    .{ .name = "loop_costs", .src = lct_src },
                     // P6.R11 integer loops with values of different widths, interleaved channels.
                     .{ .name = "mixed_int", .src = mi_src },
                     // P6.R11 double-width values, stored values read back by the next trip, stack arrays.

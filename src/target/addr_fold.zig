@@ -350,6 +350,9 @@ pub fn computeFolds(allocator: std.mem.Allocator, func: *const module_mod.Functi
     const folded = try allocator.alloc(u32, total.len);
     defer allocator.free(folded);
     @memset(folded, 0);
+    const loaded = try allocator.alloc(bool, total.len);
+    defer allocator.free(loaded);
+    @memset(loaded, false);
 
     for (func.block_order.items) |bid| {
         const blk = &func.blocks.items[bid.toIndex().?];
@@ -368,11 +371,26 @@ pub fn computeFolds(allocator: std.mem.Allocator, func: *const module_mod.Functi
             const aty = access_ty orelse continue;
             if (ops[0] != .value) continue;
             // A pointer also stored as data keeps that value use counted above, so it stays unfolded.
-            if (folder.foldable(ops[0].value, aty)) count(folded, ops[0].value);
+            if (!folder.foldable(ops[0].value, aty)) continue;
+            count(folded, ops[0].value);
+            if (op == .load) loaded[ops[0].value.toIndex().?] = true;
         }
     }
     const out = try allocator.alloc(bool, total.len);
     for (out, total, folded) |*o, t, f| o.* = t > 0 and t == f;
+    if (@hasDecl(@TypeOf(folder), "chainBase")) {
+        // P6.W3: an absorbed `p + c` hands its use of `p` on to its accesses. Loads
+        // then start without waiting for `p`; stores do not wait for their address, so they alone are
+        // no reason to repeat an index.
+        const steps = try allocator.dupe(bool, out);
+        defer allocator.free(steps);
+        for (steps, 0..) |s, i| if (s) if (folder.chainBase(@fromBackingInt(@intCast(i)))) |p| {
+            const pi = p.toIndex().?;
+            count(folded, p);
+            loaded[pi] = loaded[pi] or loaded[i];
+            if (folded[pi] == total[pi] and loaded[pi]) out[pi] = true;
+        };
+    }
     return out;
 }
 
