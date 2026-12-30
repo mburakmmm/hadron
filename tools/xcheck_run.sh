@@ -21,7 +21,8 @@
 # are reported as skipped, never as passed. Exits non-zero on any compile/link/run failure or when
 # no object was executed. Every executable is killed after `XCHECK_TIMEOUT` seconds (default 300)
 # and reported as `TIMEOUT`, so a wrong-code infinite loop fails the run with the object's name
-# instead of hanging it.
+# instead of hanging it. The end of each phase and every bundle that did not pass are written at
+# once, so that the log of a run that was stopped from outside shows where it was.
 set -uo pipefail
 
 timeout_s=${XCHECK_TIMEOUT:-300}
@@ -170,6 +171,7 @@ for drv in $(sort -u "$work/drivers"); do
     done
 done
 wait; running=0
+echo "drivers compiled after ${SECONDS}s"
 
 # Links rows "$rows" with their -$dopt drivers and a `main` that runs them in order into $bin.
 link_rows() { # <bin> <dopt> <rows> <cc...>
@@ -193,7 +195,10 @@ link_rows() { # <bin> <dopt> <rows> <cc...>
 # Leaves the output in $out and the status in $rc.
 run_rows() { # <bin> <count>
     rc=0
-    out=$(run_limited "$1$exe_ext" 2>&1) || rc=$?
+    # Into a file: a forked child that outlives the time limit would keep a pipe open forever.
+    run_limited "$1$exe_ext" >"$1.log" 2>&1 || rc=$?
+    out=$(<"$1.log")
+    rm -f "$1.log"
     out=${out//$'\r'/}
     rm -f "$1$exe_ext"
     [ "$rc" -eq 0 ] && [ "${out##*$'\n'}" = "xcheck-bundle-ok $2" ]
@@ -262,11 +267,14 @@ for k in "${!keys[@]}"; do
                 : >"$bin.pass"
             else
                 printf 'exit %s\n%s\n' "${rc:-link}" "${out:-}" >"$bin.out"
+                read -r first _ <<<"$rows"
+                echo "bundle $k (-$dopt drivers) did not pass after ${SECONDS}s: exit ${rc:-link}, $(wc -w <<<"$rows" | tr -d ' ') objects from ${objs[$first]}"
             fi
         ) &
     done
 done
 wait; running=0
+echo "bundles done after ${SECONDS}s"
 retry=0
 for k in "${!keys[@]}"; do
     if [ -f "$work/bundle.$k.O0.pass" ] && [ -f "$work/bundle.$k.O2.pass" ]; then
