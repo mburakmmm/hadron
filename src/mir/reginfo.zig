@@ -26,6 +26,9 @@ pub const RegInfo = struct {
     n_gpr_scratch: u8 = 3,
     fp_scratch: [3]PReg,
     n_fp_scratch: u8 = 3,
+    /// P6.V2: a value takes a register that another one waits for, to save its copy, only when no other
+    /// of the same kind is free (`regalloc.wantedByMove`).
+    leave_wanted: bool = false,
 
     pub fn forTarget(target: target_mod.Target) RegInfo {
         return switch (target.arch) {

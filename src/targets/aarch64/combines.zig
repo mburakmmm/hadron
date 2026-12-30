@@ -315,11 +315,15 @@ fn dropKnownExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction, with
         const v = ops[0].kind.reg.vreg.toIndex().?;
         if (defs[v] == 1 and ops[0].role != .tied_def_use) made[v] = iid;
     };
+    const params = try allocator.alloc(u8, n);
+    defer allocator.free(params);
+    @memset(params, 64);
+    if (with_or) try narrowParams(allocator, mfunc, made, params);
     var dropped: u32 = 0;
     for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
         const w = extensionBits(mfunc, iid) orelse continue;
         const src = mfunc.instOperands(iid)[1].kind.reg.vreg;
-        if (knownBits(mfunc, made, src, 4, with_or) > w) continue;
+        if (knownBits(mfunc, made, params, src, 4, with_or) > w) continue;
         const inst = &mfunc.insts.items[iid.toIndex().?];
         inst.* = .{ .op = .copy, .operands = inst.operands };
         dropped += 1;
@@ -344,13 +348,37 @@ fn dropKnownExtensions(allocator: std.mem.Allocator, mfunc: *mir.MFunction, with
         if (si.op != .target_op or si.target_opcode != @backingInt(selector.AArch64Op.sub_imm32)) continue;
         const s = mfunc.instOperands(sub);
         if (s.len > 3 and s[3].kind == .imm_u64 and s[3].kind.imm_u64 != 0) continue;
-        if (s[1].kind != .reg or s[1].kind.reg != .vreg or knownBits(mfunc, made, s[1].kind.reg.vreg, 4, with_or) > w) continue;
+        if (s[1].kind != .reg or s[1].kind.reg != .vreg or knownBits(mfunc, made, params, s[1].kind.reg.vreg, 4, with_or) > w) continue;
         if (s[2].kind.imm_u64 + cmp[2].kind.imm_u64 + extra > @as(u64, 1) << @intCast(w)) continue;
         const inst_e = &mfunc.insts.items[ext.toIndex().?];
         inst_e.* = .{ .op = .copy, .operands = inst_e.operands };
         dropped += 1;
     };
     return dropped;
+}
+
+/// P6.V2: a block parameter is as narrow as the widest value any edge passes to it. Parameters passed
+/// on to other parameters count as wide, so one look at every edge is enough.
+fn narrowParams(allocator: std.mem.Allocator, mfunc: *const mir.MFunction, made: []const mir.MInstId, params: []u8) error{OutOfMemory}!void {
+    const none = 0xff;
+    const widest = try allocator.alloc(u8, params.len);
+    defer allocator.free(widest);
+    @memset(widest, none);
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].succ_edges.items) |e| {
+        for (mfunc.blocks.items[e.target.toIndex().?].params.items, mfunc.edgeArgs(e)) |p, v| {
+            if (mir.VReg.eql(p, v)) continue;
+            const bits = knownBits(mfunc, made, params, v, 4, true);
+            const w = &widest[p.toIndex().?];
+            w.* = if (w.* == none) bits else @max(w.*, bits);
+        }
+    };
+    // The parameters of the function come from its caller.
+    if (mfunc.block_order.items.len > 0) for (mfunc.blocks.items[mfunc.block_order.items[0].toIndex().?].params.items) |p| {
+        widest[p.toIndex().?] = none;
+    };
+    for (widest, params) |w, *p| if (w != none) {
+        p.* = w;
+    };
 }
 
 /// The width (8 or 16) of `uxtb`/`uxth` between unconstrained virtual registers.
@@ -367,29 +395,34 @@ fn extensionBits(mfunc: *const mir.MFunction, iid: mir.MInstId) ?u8 {
 }
 
 /// How many low bits of `v` can be set, from the instructions that made it. `with_or`: also through
-/// `x | 32` and `x ^ 1` (P6.V2, not at O1).
-fn knownBits(mfunc: *const mir.MFunction, made: []const mir.MInstId, v: mir.VReg, depth: u32, with_or: bool) u8 {
+/// `x | 32` and `x ^ 1` (P6.V2, not at O1). `params`: the answer for registers without a definition of their own.
+fn knownBits(mfunc: *const mir.MFunction, made: []const mir.MInstId, params: []const u8, v: mir.VReg, depth: u32, with_or: bool) u8 {
     const iid = made[v.toIndex().?];
-    if (!iid.isValid() or depth == 0) return 64;
+    if (!iid.isValid()) return params[v.toIndex().?];
+    if (depth == 0) return 64;
     const inst = mfunc.insts.items[iid.toIndex().?];
     const ops = mfunc.instOperands(iid);
     const of = struct {
-        fn f(m: *const mir.MFunction, d: []const mir.MInstId, o: mir.MOperand, k: u32, w: bool) u8 {
-            return if (o.kind == .reg and o.kind.reg == .vreg) knownBits(m, d, o.kind.reg.vreg, k, w) else 64;
+        fn f(m: *const mir.MFunction, d: []const mir.MInstId, ps: []const u8, o: mir.MOperand, k: u32, w: bool) u8 {
+            return if (o.kind == .reg and o.kind.reg == .vreg) knownBits(m, d, ps, o.kind.reg.vreg, k, w) else 64;
         }
     }.f;
-    if (inst.op == .copy) return of(mfunc, made, ops[1], depth - 1, with_or);
+    if (inst.op == .copy) return of(mfunc, made, params, ops[1], depth - 1, with_or);
+    if (inst.op == .const_int and with_or and ops[1].kind == .imm_i64) {
+        const c = ops[1].kind.imm_i64;
+        return if (c < 0) 64 else @intCast(64 - @clz(@as(u64, @bitCast(c))));
+    }
     if (inst.op != .target_op) return 64;
     return switch (@as(selector.AArch64Op, @fromBackingInt(@intCast(inst.target_opcode)))) {
         .ldr8, .uxtb32 => 8,
         .ldr16, .uxth32 => 16,
         .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64 => 1,
-        .and32 => @min(of(mfunc, made, ops[1], depth - 1, with_or), of(mfunc, made, ops[2], depth - 1, with_or)),
-        .orr32, .eor32 => @max(of(mfunc, made, ops[1], depth - 1, with_or), of(mfunc, made, ops[2], depth - 1, with_or)),
-        .orr_imm32, .eor_imm32 => if (!with_or) 64 else @max(of(mfunc, made, ops[1], depth - 1, with_or), @as(u8, @intCast(64 - @clz(ops[2].kind.imm_u64)))),
+        .and32 => @min(of(mfunc, made, params, ops[1], depth - 1, with_or), of(mfunc, made, params, ops[2], depth - 1, with_or)),
+        .orr32, .eor32 => @max(of(mfunc, made, params, ops[1], depth - 1, with_or), of(mfunc, made, params, ops[2], depth - 1, with_or)),
+        .orr_imm32, .eor_imm32 => if (!with_or) 64 else @max(of(mfunc, made, params, ops[1], depth - 1, with_or), @as(u8, @intCast(64 - @clz(ops[2].kind.imm_u64)))),
         .and_imm32 => @intCast(64 - @clz(ops[2].kind.imm_u64)),
         .shift_imm => switch (@as(selector.ShiftImmKind, @fromBackingInt(@intCast(@as(u8, @intCast(ops[2].kind.imm_u64)))))) {
-            .lsr => of(mfunc, made, ops[1], depth - 1, with_or) -| @as(u8, @intCast(ops[3].kind.imm_u64)),
+            .lsr => of(mfunc, made, params, ops[1], depth - 1, with_or) -| @as(u8, @intCast(ops[3].kind.imm_u64)),
             .ubfx => @intCast(ops[3].kind.imm_u64 >> 8),
             else => 64,
         },
@@ -1650,5 +1683,39 @@ test "P5.3 combines: zero operands, constant splats and extensions of narrow val
         _ = try dropKnownExtensions(alloc, &mf, c.with_or);
         try std.testing.expectEqual(!c.goes, isOp(&mf, ext, .uxtb32));
         try std.testing.expectEqual(c.load == .ldr16, isOp(&mf, known, .uxtb32));
+    }
+    // P6.V2: a block parameter is a byte when every edge passes one.
+    const Param = struct { back: enum { byte, half, small, negative }, with_or: bool = true, goes: bool };
+    for ([_]Param{
+        .{ .back = .byte, .goes = true },
+        .{ .back = .small, .goes = true },
+        .{ .back = .half, .goes = false },
+        .{ .back = .negative, .goes = false },
+        .{ .back = .byte, .with_or = false, .goes = false },
+    }) |c| {
+        var mf = mir.MFunction.init(alloc, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const b1 = try mf.createBlock();
+        const p = try mf.addBlockParam(b0, .gpr64);
+        const own = try mf.addBlockParam(b0, .gpr32); // from the caller: any bits
+        const x = try mf.addBlockParam(b1, .gpr32);
+        var r: [4]mir.VReg = undefined;
+        for (&r) |*v| v.* = try mf.newVReg(.gpr32);
+        _ = try mf.appendInst(b0, op(.ldr8), &.{ reg(r[0], .def, .gpr32), reg(p, .use, .gpr64) });
+        const caller = try mf.appendInst(b0, op(.uxtb32), &.{ reg(r[3], .def, .gpr32), reg(own, .use, .gpr32) });
+        _ = try mf.appendInst(b0, .{ .op = .jump, .is_terminator = true }, &.{});
+        try mf.addEdge(b0, b1, &.{r[0]});
+        const ext = try mf.appendInst(b1, op(.uxtb32), &.{ reg(r[1], .def, .gpr32), reg(x, .use, .gpr32) });
+        _ = switch (c.back) {
+            .byte => try mf.appendInst(b1, op(.ldr8), &.{ reg(r[2], .def, .gpr32), reg(p, .use, .gpr64) }),
+            .half => try mf.appendInst(b1, op(.ldr16), &.{ reg(r[2], .def, .gpr32), reg(p, .use, .gpr64) }),
+            .small, .negative => try mf.appendInst(b1, .{ .op = .const_int }, &.{ reg(r[2], .def, .gpr32), .{ .kind = .{ .imm_i64 = if (c.back == .small) 200 else -1 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } } }),
+        };
+        _ = try mf.appendInst(b1, .{ .op = .jump, .is_terminator = true }, &.{});
+        try mf.addEdge(b1, b1, &.{r[2]});
+        _ = try dropKnownExtensions(alloc, &mf, c.with_or);
+        try std.testing.expectEqual(!c.goes, isOp(&mf, ext, .uxtb32));
+        try std.testing.expect(isOp(&mf, caller, .uxtb32));
     }
 }

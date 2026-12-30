@@ -72,6 +72,8 @@ const State = struct {
     /// The innermost loop of each block, or `no_loop`.
     loop_of: []u32,
     loops: []const loops_mod.NaturalLoop,
+    /// The block a merged block's instructions moved to; itself while it stands.
+    home: []ids.BlockId,
     /// Values derived from the merged ones (scratch).
     marked: []bool = &.{},
     /// One of them is compared (scratch).
@@ -107,7 +109,10 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, func_idx: usiz
         // Both edges to one block: one entry in `succs`, but never an arm.
         if (extra == .branch and ids.BlockId.eql(extra.branch.then_edge.target, extra.branch.else_edge.target)) preds[extra.branch.then_edge.target.toIndex().?] += 1;
     }
-    var st: State = .{ .allocator = allocator, .func = func, .pool = &mod.types, .arch = target.arch, .opts = opts, .preds = preds, .loop_of = loop_of, .loops = li.loops };
+    const home = try allocator.alloc(ids.BlockId, n_blocks);
+    defer allocator.free(home);
+    for (home, 0..) |*h, i| h.* = @fromBackingInt(@intCast(i));
+    var st: State = .{ .allocator = allocator, .func = func, .pool = &mod.types, .arch = target.arch, .opts = opts, .preds = preds, .loop_of = loop_of, .loops = li.loops, .home = home };
     defer allocator.free(st.marked);
 
     var n: u32 = 0;
@@ -634,7 +639,12 @@ const Walk = struct {
     fn counts(w: *const Walk, b: ids.BlockId, slot: usize, p: ids.ValueId) bool {
         if (!ids.BlockId.eql(b, w.lp.header)) return false;
         const func = w.st.func;
-        for (w.lp.latches) |l| {
+        for (w.lp.latches) |latch| {
+            var l = latch;
+            // P6.V2: a merge further down the trip took the latch. O1 keeps the older, blind answer.
+            if (w.st.opts.extremes) while (!ids.BlockId.eql(w.st.home[l.toIndex().?], l)) {
+                l = w.st.home[l.toIndex().?];
+            };
             const term = ifc.lastLive(func, l) orelse return true; // merged already: unknown
             const extra = func.instExtra(term) orelse return false;
             const args = switch (extra) {
@@ -765,6 +775,7 @@ fn apply(allocator: std.mem.Allocator, mod: *module_mod.Module, st: *State, x: i
     if (st.preds[mi] == 2 and !ids.BlockId.eql(p.m, x)) {
         try ifc.bindParams(gpa, mod, func, x, p.m, cond, a, b);
         try ifc.rehome(gpa, func, x, p.m);
+        st.home[mi] = x;
     } else {
         try ifc.jumpWithSelects(gpa, mod, func, x, p.m, cond, a, b);
         st.preds[mi] -= 1;
@@ -969,4 +980,55 @@ test "P6.R16c branch_select: tests with one target join, a chain of equality tes
         }
         try std.testing.expectEqual([2]u32{ c.branches, c.cases }, .{ branches, n_cases });
     }
+}
+
+test "P6.V2 branch_select: an earlier branch still sees the loop's end after a later one took it" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    // `m1`'s branch goes first and takes `m2`, the latch. `%s` is no counter: `m2` passed `%r`.
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: ptr, %n: i64) -> i64 {
+        \\entry:
+        \\    jump lp(0, 0)
+        \\lp(%i: i64, %s: i64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %d = sub %s, 4
+        \\    %b = icmp.sgt %d, %n
+        \\    branch %b, t1, m1(%n)
+        \\t1:
+        \\    jump m1(%d)
+        \\m1(%g: i64):
+        \\    %x = trunc.isize %i
+        \\    %p = ptrindex.i64 %a, %x
+        \\    %v = load.i64 %p [align(8)]
+        \\    %c = icmp.sgt %v, %g
+        \\    branch %c, t2, m2(%g)
+        \\t2:
+        \\    jump m2(%v)
+        \\m2(%r: i64):
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %r)
+        \\done:
+        \\    ret %s
+        \\}
+    ;
+    for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| for ([_]bool{ false, true }) |extremes| {
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var b = budget_mod.WorkBudget.forOptLevel(2);
+        try std.testing.expectEqual(@as(u32, if (extremes) 2 else 1), try run(alloc, &mod, 0, t, .{ .extremes = extremes }, &b));
+        try verifier.verify(&mod, &diags, .{});
+    };
 }

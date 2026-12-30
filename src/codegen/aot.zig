@@ -693,8 +693,10 @@ fn selectA64(
         m_fuse.end(.mir_combine);
     }
     const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 1) .priority_backtracking else .linear_scan; // P6.C3
+    var file = regs;
+    file.leave_wanted = opts.opt_level > 3; // less code; no measurable speed
     const m_ra = profile_mod.begin(opts.profile);
-    const alloc_res = try regalloc.allocateWithRegs(allocator, target, regs, &mf, strategy);
+    const alloc_res = try regalloc.allocateWithRegs(allocator, target, file, &mf, strategy);
     m_ra.end(.regalloc);
     return .{ mf, alloc_res };
 }
@@ -778,8 +780,10 @@ fn compileX86Mir(
         m_fuse.end(.mir_combine);
     }
     const strategy: regalloc.AllocStrategy = if (opts.opt_level >= 1) .priority_backtracking else .linear_scan; // P6.C3
+    var file = ri;
+    file.leave_wanted = opts.opt_level > 3; // less code; no measurable speed
     const m_ra = profile_mod.begin(opts.profile);
-    const res = try regalloc.allocateWithRegs(allocator, target, ri, &mf, strategy);
+    const res = try regalloc.allocateWithRegs(allocator, target, file, &mf, strategy);
     m_ra.end(.regalloc);
     if (opts.opt_level >= 1) {
         const m_pp = profile_mod.begin(opts.profile);

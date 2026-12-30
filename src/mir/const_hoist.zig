@@ -39,7 +39,7 @@ fn worthKeeping(arch: target_mod.Arch, v: i64) bool {
 
 const Loop = struct { lo: u32, hi: u32 };
 const Edge = struct { from: u32, to: u32 };
-const Found = struct { value: i64, count: u32, vreg: mir.VReg, inst: mir.MInstId };
+const Found = struct { value: i64, class: mir.RegClass, count: u32, vreg: mir.VReg, inst: mir.MInstId };
 
 fn shorterLoop(_: void, a: Loop, b: Loop) bool {
     if (a.hi - a.lo != b.hi - b.lo) return a.hi - a.lo < b.hi - b.lo;
@@ -52,15 +52,16 @@ fn moreUses(_: void, a: Found, b: Found) bool {
 }
 
 /// The constant that `iid` makes, when it is a wide one in an unconstrained virtual register.
-fn wideConst(arch: target_mod.Arch, mf: *const mir.MFunction, iid: mir.MInstId) ?struct { value: i64, vreg: mir.VReg } {
+fn wideConst(arch: target_mod.Arch, mf: *const mir.MFunction, iid: mir.MInstId) ?struct { value: i64, class: mir.RegClass, vreg: mir.VReg } {
     if (mf.insts.items[iid.toIndex().?].op != .const_int) return null;
     const ops = mf.instOperands(iid);
     if (ops.len != 2 or ops[1].kind != .imm_i64 or !worthKeeping(arch, ops[1].kind.imm_i64)) return null;
     if (ops[0].role != .def or ops[0].constraint != .any_in_class) return null;
     if (ops[0].kind != .reg or ops[0].kind.reg != .vreg) return null;
     const v = ops[0].kind.reg.vreg;
-    if (mf.vregs.items[v.toIndex().?] != .gpr64) return null;
-    return .{ .value = ops[1].kind.imm_i64, .vreg = v };
+    const class = mf.vregs.items[v.toIndex().?];
+    if (class != .gpr64 and class != .gpr32) return null;
+    return .{ .value = ops[1].kind.imm_i64, .class = class, .vreg = v };
 }
 
 /// Returns the number of constant instructions removed from loops.
@@ -102,7 +103,7 @@ pub fn run(allocator: std.mem.Allocator, arch: target_mod.Arch, mf: *mir.MFuncti
     if (loops.items.len == 0) return 0;
     std.mem.sort(Loop, loops.items, {}, shorterLoop);
 
-    // Registers written more than once (tied operands) keep their own instruction.
+    // Registers written more than once (tied operands) keep their own instruction: 2 stands for that.
     const defs = try allocator.alloc(u8, mf.vregs.items.len);
     defer allocator.free(defs);
     @memset(defs, 0);
@@ -114,6 +115,12 @@ pub fn run(allocator: std.mem.Allocator, arch: target_mod.Arch, mf: *mir.MFuncti
             }
         }
     }
+
+    // A 32-bit constant that goes to a block parameter costs one instruction either way: the constant
+    // or, from a register, a copy.
+    for (order) |b| for (mf.blocks.items[b.toIndex().?].succ_edges.items) |e| for (mf.edgeArgs(e)) |v| {
+        if (mf.vregs.items[v.toIndex().?] == .gpr32) defs[v.toIndex().?] = 2;
+    };
 
     // `alias[v]` is the register that holds the value of the removed `v`.
     const alias = try allocator.alloc(mir.VReg, mf.vregs.items.len);
@@ -169,11 +176,11 @@ fn hoistFrom(
             const c = wideConst(arch, mf, iid) orelse continue;
             if (defs[c.vreg.toIndex().?] != 1) continue;
             for (buf[0..n]) |*f| {
-                if (f.value != c.value) continue;
+                if (f.value != c.value or f.class != c.class) continue;
                 f.count += 1;
                 break;
             } else if (n < max_values) {
-                buf[n] = .{ .value = c.value, .count = 1, .vreg = c.vreg, .inst = iid };
+                buf[n] = .{ .value = c.value, .class = c.class, .count = 1, .vreg = c.vreg, .inst = iid };
                 n += 1;
             }
         }
@@ -190,7 +197,7 @@ fn hoistFrom(
             const drop = if (wideConst(arch, mf, iid)) |c| blk: {
                 if (defs[c.vreg.toIndex().?] != 1) break :blk false;
                 for (taken) |f| {
-                    if (f.value != c.value) continue;
+                    if (f.value != c.value or f.class != c.class) continue;
                     if (c.vreg != f.vreg) alias[c.vreg.toIndex().?] = f.vreg;
                     break :blk true;
                 }
@@ -275,4 +282,39 @@ test "P6.R8 a loop with a second way in keeps its constants" {
     _ = try mf.appendInst(latch, .{ .op = .jump, .is_terminator = true }, &.{});
     try mf.addEdge(latch, head, &.{});
     try std.testing.expectEqual(@as(u32, 0), try run(alloc, .x86_64, &mf));
+}
+
+test "P6.V2 32-bit constants leave loops on AArch64, those for block parameters stay" {
+    const alloc = std.testing.allocator;
+    for ([_]target_mod.Arch{ .aarch64, .x86_64 }) |arch| {
+        var mf: mir.MFunction = .init(alloc, @fromBackingInt(@as(u32, 0)));
+        defer mf.deinit();
+        const pre = try mf.createBlock();
+        const body = try mf.createBlock();
+        const exit = try mf.createBlock();
+        const p = try mf.addBlockParam(body, .gpr32);
+        const first = try mf.newVReg(.gpr32);
+        _ = try mf.appendInst(pre, .{ .op = .jump, .is_terminator = true }, &.{});
+        try mf.addEdge(pre, body, &.{first});
+        _ = try testUse(&mf, body, p, .use);
+        // The same number in both widths needs two registers.
+        const wide = try testConst(&mf, body, 10);
+        const use_wide = try testUse(&mf, body, wide, .use);
+        var c: [2]mir.VReg = undefined;
+        for (&c, [_]i64{ 10, 5 }) |*r, v| {
+            r.* = try mf.newVReg(.gpr32);
+            _ = try mf.appendInst(body, .{ .op = .const_int }, &.{
+                .{ .kind = .{ .reg = .{ .vreg = r.* } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
+                .{ .kind = .{ .imm_i64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+            });
+        }
+        const use_c = try testUse(&mf, body, c[0], .use);
+        _ = try mf.appendInst(body, .{ .op = .branch_cond, .is_terminator = true }, &.{});
+        try mf.addEdge(body, body, &.{c[1]});
+        try mf.addEdge(body, exit, &.{});
+        _ = try mf.appendInst(exit, .{ .op = .ret, .is_terminator = true }, &.{});
+        try std.testing.expectEqual(@as(u32, if (arch == .aarch64) 2 else 0), try run(alloc, arch, &mf));
+        try std.testing.expectEqual(wide, mf.instOperands(use_wide)[0].kind.reg.vreg);
+        try std.testing.expectEqual(c[0], mf.instOperands(use_c)[0].kind.reg.vreg);
+    }
 }

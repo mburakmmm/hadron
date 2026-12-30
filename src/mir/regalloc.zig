@@ -541,6 +541,16 @@ fn reservedByHint(hinted: []const *const LiveInterval, iv: *const LiveInterval, 
     return false;
 }
 
+/// P6.V2: true when a value still without a register, alive together with `iv`, is copied to or from a
+/// value that sits in this register. There the copy costs nothing; `iv` can live anywhere.
+fn wantedByMove(assigned: []const *const LiveInterval, iv: *const LiveInterval, intervals: []const LiveInterval, locs: []const ?AllocLocation, aff: *const Affinity) bool {
+    for (assigned) |prev| for (aff.of(prev.vreg_idx)) |other| {
+        if (other == iv.vreg_idx or locs[other] != null) continue;
+        if (intervalsOverlap(&intervals[other], iv) and !intervalsOverlap(&intervals[other], prev)) return true;
+    };
+    return false;
+}
+
 fn scanBankBacktracking(
     allocator: std.mem.Allocator,
     ri: *const RegInfo,
@@ -635,7 +645,8 @@ fn scanBankBacktracking(
         // Pass order: preferred save-class without, then with, registers that are the fixed hint
         // of another still-unassigned overlapping interval (an ABI parameter/result register:
         // taking it forces that interval elsewhere and adds a move); then the other save-class in
-        // the same two steps. Never reach for a callee-saved register (save/restore) before a
+        // the same two steps. With `leave_wanted` the registers that would save another value a copy
+        // are left for the second step as well. Never reach for a callee-saved register (save/restore) before a
         // caller-saved one merely because of a hint.
         if (chosen_reg == null) {
             const limit: u8 = 29;
@@ -648,6 +659,7 @@ fn scanBankBacktracking(
                     if ((pass < 2) != (is_saved == prefer_saved)) continue;
                     if (!isLegalRegForInterval(ri, bank, i, iv)) continue;
                     if (pass % 2 == 0 and reservedByHint(hinted[i].items, iv, locs)) continue;
+                    if (pass % 2 == 0 and ri.leave_wanted and wantedByMove(reg_assigned[i].items, iv, intervals, locs, aff)) continue;
                     if (memo.free(&reg_assigned, @intCast(i), iv)) {
                         chosen_reg = i;
                         break;
@@ -2598,6 +2610,55 @@ test "H07 backtracking allocation keeps ABI-hinted values in their registers and
         }
     }
     try std.testing.expectEqual(@as(u32, 0), copies);
+}
+
+test "P6.V2 a value leaves the register that another one could keep around the loop" {
+    // b0: x = op; y = op x; jump b1(y)        b1(p): use p; c = op; d = op c; use c, d; branch b1(d), b2(c)
+    // `p` and `c` never meet, so `c` may take the register of `p`; then `d` needs a copy to get there.
+    const reg = struct {
+        fn f(v: mir.VReg, role: mir.OperandRole) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = role, .constraint = .{ .any_in_class = .gpr64 } };
+        }
+    }.f;
+    var copies: [2]u32 = .{ 0, 0 };
+    for (&copies, [_]bool{ false, true }) |*n, leave| {
+        var mf = mir.MFunction.init(std.testing.allocator, .invalid);
+        defer mf.deinit();
+        const b0 = try mf.createBlock();
+        const b1 = try mf.createBlock();
+        const b2 = try mf.createBlock();
+        const p = try mf.addBlockParam(b1, .gpr64);
+        const q = try mf.addBlockParam(b2, .gpr64);
+        var v: [4]mir.VReg = undefined;
+        for (&v) |*x| x.* = try mf.newVReg(.gpr64);
+        const op: mir.MInst = .{ .op = .target_op, .target_opcode = 3, .has_side_effects = true };
+        for ([_]mir.MBlockId{ b0, b1 }, 0..) |b, k| {
+            if (k == 1) _ = try mf.appendInst(b, op, &.{reg(p, .use)});
+            _ = try mf.appendInst(b, op, &.{reg(v[2 * k], .def)});
+            _ = try mf.appendInst(b, op, &.{ reg(v[2 * k + 1], .def), reg(v[2 * k], .use) });
+            _ = try mf.appendInst(b, op, &.{ reg(v[2 * k], .use), reg(v[2 * k + 1], .use) });
+        }
+        const to = struct {
+            fn f(b: mir.MBlockId) mir.MOperand {
+                return .{ .kind = .{ .block = b }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+            }
+        }.f;
+        _ = try mf.appendInst(b0, .{ .op = .jump, .is_terminator = true }, &.{to(b1)});
+        try mf.addEdge(b0, b1, &.{v[1]});
+        _ = try mf.appendInst(b1, .{ .op = .branch_cond, .is_terminator = true }, &.{ reg(v[3], .use), to(b1), to(b2) });
+        try mf.addEdge(b1, b1, &.{v[3]});
+        try mf.addEdge(b1, b2, &.{v[2]});
+        _ = try mf.appendInst(b2, op, &.{reg(q, .use)});
+        _ = try mf.appendInst(b2, .{ .op = .ret, .is_terminator = true }, &.{});
+        var ri = RegInfo.forTarget(target_mod.Target.aarch64_macos);
+        ri.leave_wanted = leave;
+        _ = try allocateWithRegs(std.testing.allocator, target_mod.Target.aarch64_macos, ri, &mf, .priority_backtracking);
+        for (mf.blocks.items) |blk| for (blk.insts.items) |iid| {
+            n.* += @intFromBool(mf.insts.items[iid.toIndex().?].op == .copy);
+        };
+    }
+    try std.testing.expectEqual(0, copies[1]);
+    try std.testing.expect(copies[0] > 0);
 }
 
 fn p23LoopFunc(mf: *mir.MFunction) !void {
