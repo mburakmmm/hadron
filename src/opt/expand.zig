@@ -110,6 +110,7 @@ const Native = struct {
         return switch (op) {
             .sitofp => (from.data == .i32 and to.data == .f32 and (from.lanes == 4 or n.avx2)) or (!n.x86 and from.data == .i64 and to.data == .f64),
             .uitofp => !n.x86 and ((from.data == .i32 and to.data == .f32) or (from.data == .i64 and to.data == .f64)),
+            .fptosi_saturating, .fptoui_saturating => !n.x86 and ((from.data == .f32 and to.data == .i32) or (from.data == .f64 and to.data == .i64)),
             .fpext => n.avx2 and from.data == .f32 and to.data == .f64 and from.lanes == 4,
             .fptrunc => n.avx2 and from.data == .f64 and to.data == .f32 and from.lanes == 4,
             else => false,

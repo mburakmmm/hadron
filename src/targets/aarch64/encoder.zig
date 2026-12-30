@@ -1517,6 +1517,15 @@ pub fn scvtfVec(fw: FpWidth, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
     return 0x4e21_d800 | (@as(u32, @backingInt(fw)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
 }
 
+/// FCVTZS Vd.T, Vn.T: toward zero, clamped, NaN is 0.
+pub fn fcvtzsVec(fw: FpWidth, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    return 0x4ea1_b800 | (@as(u32, @backingInt(fw)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
+pub fn fcvtzuVec(fw: FpWidth, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
+    return 0x6ea1_b800 | (@as(u32, @backingInt(fw)) << 22) | (@as(u32, try fpEnc(rn)) << 5) | try fpEnc(rd);
+}
+
 pub fn ldrFpRegOff(fw: FpWidth, rt: abi.PReg, rn: abi.PReg, rm: abi.PReg) EncodeError!u32 {
     return (@as(u32, @backingInt(fw)) << 30) | 0xbc60_6800 | (@as(u32, try gprEnc(rm, false, false)) << 16) | (@as(u32, try gprEnc(rn, true, false)) << 5) | try fpEnc(rt);
 }
@@ -2150,6 +2159,10 @@ test "aarch64 NEON vector encoding goldens verified against clang/objdump" {
     try std.testing.expectEqual(@as(u32, 0x6e21d820), try ucvtfVec(.s32, v0, v1));
     try std.testing.expectEqual(@as(u32, 0x4e61d820), try scvtfVec(.d64, v0, v1));
     try std.testing.expectEqual(@as(u32, 0x6e61d820), try ucvtfVec(.d64, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x4ea1b820), try fcvtzsVec(.s32, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x4ee1b820), try fcvtzsVec(.d64, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x6ea1b820), try fcvtzuVec(.s32, v0, v1));
+    try std.testing.expectEqual(@as(u32, 0x6ee1b820), try fcvtzuVec(.d64, v0, v1));
     try std.testing.expectEqual(@as(u32, 0x38616be0), try ldrRegOff(.b8, x0, abi.PReg.sp, x1));
     try std.testing.expectEqual(@as(u32, 0xf8616be0), try ldrRegOff(.x64, x0, abi.PReg.sp, x1));
     try std.testing.expectEqual(@as(u32, 0xb8216be0), try strRegOff(.w32, x0, abi.PReg.sp, x1));

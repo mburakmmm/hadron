@@ -2302,6 +2302,10 @@ fn emitTargetOp(
         .vucvtf32 => _ = try cb.emit(try encoder.ucvtfVec(.s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .vscvtf64 => _ = try cb.emit(try encoder.scvtfVec(.d64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .vucvtf64 => _ = try cb.emit(try encoder.ucvtfVec(.d64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .vfcvtzs32 => _ = try cb.emit(try encoder.fcvtzsVec(.s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .vfcvtzs64 => _ = try cb.emit(try encoder.fcvtzsVec(.d64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .vfcvtzu32 => _ = try cb.emit(try encoder.fcvtzuVec(.s32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .vfcvtzu64 => _ = try cb.emit(try encoder.fcvtzuVec(.d64, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
 
         .fence => {
             const ord: module_mod.AtomicOrder = @fromBackingInt(@intCast(ops[0].kind.imm_u64));

@@ -35,7 +35,10 @@
 //! - P6.R15: loads and stores of 2 to 4 interleaved channels (`vec_groups.zig`);
 //! - other floating-point reductions (`fadd`, `fmul`, ...) are never reassociated (HIR §8 strict
 //!   left fold) and are rejected; `fminnum`/`fmaxnum` have no vector lowering and are rejected;
-//! - trapping operations, calls, atomics, volatile accesses and IV-as-data uses are rejected.
+//! - P6.V3: conversions between integers and floats of one width. `fptosi` may trap: a trip tests all its
+//!   lanes before it stores anything, and leaves to the scalar loop when one of them could
+//!   (`emitConversionCheck`), which then traps in the right iteration, or goes on;
+//! - other trapping operations, calls, atomics, volatile accesses and IV-as-data uses are rejected.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
 const types = @import("../hir/types.zig");
@@ -92,6 +95,8 @@ pub const Options = struct {
     reading_loops_only: bool = false,
     /// P6.Z2: loops that count down by one (`countUp`).
     count_down: bool = true,
+    /// P6.V3: `sitofp`, `uitofp` and `fptosi` between elements of one width.
+    conversions: bool = false,
     /// P6.Z1: smallest gain of a vector loop at the size levels; null takes every gain.
     min_gain: ?MinGain = null,
 };
@@ -507,6 +512,8 @@ pub const Plan = struct {
     /// Every access runs from high to low addresses: lane 0 holds the last iteration of a vector, and
     /// no vector is reversed.
     down: bool = false,
+    /// Conversions that could trap: stores run last in a trip, behind the test of their lanes.
+    checks: u32 = 0,
     /// Running an iteration twice changes nothing: no reduction, and no load reads what a store wrote.
     repeatable: bool = false,
 
@@ -772,6 +779,26 @@ fn isFpResize(func: *const module_mod.Function, iid: ids.InstId) bool {
 
 fn isUnary(op: opcodes.Opcode) bool {
     return op == .neg or op == .bit_not or op == .fneg or op == .fabs or op == .fsqrt;
+}
+
+/// Whether the target converts whole vectors for `iid`, a conversion between numbers of one width.
+/// `fptosi` becomes the clamping form, so its lanes must be tested (`Plan.checks`).
+fn vectorConversion(ctx: *const Ctx, iid: ids.InstId, op: opcodes.Opcode, from: ids.ValueId) bool {
+    if (!ctx.opts.conversions) return false;
+    const src = va.elemInfo(&ctx.mod.types, ctx.target, va.valueType(ctx.func, from)) orelse return false;
+    const dst = va.elemInfo(&ctx.mod.types, ctx.target, ctx.func.insts.items[iid.toIndex().?].ty) orelse return false;
+    if (src.bits != dst.bits or src.bits < 32) return false;
+    return switch (op) {
+        .sitofp => ctx.target.arch == .aarch64 or src.bits == 32,
+        else => ctx.target.arch == .aarch64,
+    };
+}
+
+fn isConversion(op: opcodes.Opcode) bool {
+    return switch (op) {
+        .sitofp, .uitofp, .fptosi, .fptosi_saturating, .fptoui_saturating => true,
+        else => false,
+    };
 }
 
 /// P6.R5: `and`, `or` and `not` of conditions. No vector form of its own: `emitMaskSelect` turns a select
@@ -1445,6 +1472,11 @@ fn analyze(ctx: *Ctx, lp: loops_mod.NaturalLoop, plan: *Plan) Error!?Reject {
         }
     }
     if (plan.guards.items.len > 0 and !ids.TypeId.eql(plan.iv.ty, types.TypePool.isize_id)) return .alias_unproven;
+    if (plan.checks > 0) {
+        if (!plan.sink_stores) return .trapping_or_effectful_inst;
+        for (plan.accesses.items) |x| if (x.is_store and x.stride != 1) return .trapping_or_effectful_inst;
+        plan.repeatable = false;
+    }
     if (ctx.opts.min_gain) |m| {
         const guarded = if (plan.guards.items.len > 0) m.guarded else 0;
         // x86-64 needs a dozen instructions for the NaN rule of a lane minimum, and as many to fold it.
@@ -1577,6 +1609,22 @@ fn analyzeLanes(ctx: *Ctx, plan: *Plan, n_ops: *u32) Error!?Reject {
                     try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
                     if (op == .fpext) num_ext += 1 else num_trunc += 1;
                     if (!plan.noteBits(&elem_bits, 32)) return .mixed_element_width;
+                    continue;
+                }
+                if (isConversion(op) and ops[0] == .value and vectorConversion(ctx, iid, op, ops[0].value)) {
+                    if (plan.mixed) return .mixed_element_width;
+                    const ei = va.elemInfo(&mod.types, ctx.target, va.valueType(func, results[0])).?;
+                    if (!plan.noteBits(&elem_bits, ei.bits)) return .mixed_element_width;
+                    const o = ops[0].value;
+                    if (ids.ValueId.eql(o, plan.iv.param)) return .iv_used_as_data;
+                    if (definedInLoop(func, o, h, b) and !varying.contains(@intCast(o.toIndex().?))) return .unsupported_carried_value;
+                    try classes.append(ctx.allocator, .{ .class = .fp_alu, .is_float = true, .bits = ei.bits });
+                    if (op == .fptosi) {
+                        plan.checks += 1;
+                        // `fabs` and `fmax`, and with the first one their fold and the branch.
+                        for (0..if (plan.checks == 1) 4 else 2) |_| try classes.append(ctx.allocator, .{ .class = .fp_alu, .is_float = true, .bits = ei.bits, .fixed = true });
+                    }
+                    try varying.put(ctx.allocator, @intCast(results[0].toIndex().?), {});
                     continue;
                 }
                 if (isUnary(op)) {
@@ -2279,6 +2327,8 @@ fn emitBodyCopies(
     cur_vaccs: []const ids.ValueId,
     n_copies: u32,
     acc_next: *std.ArrayList(Operand),
+    /// Where a trip goes on that would convert a value out of range, before it stores (`Plan.checks`).
+    bail: ids.BlockId,
 ) Error!void {
     if (plan.int != null) return int_mod.emitCopies(ctx, plan, vpre, vb, inv_cache, cur_vi, cur_vaccs, n_copies, acc_next);
     if (plan.mixed) return emitMixedCopies(ctx, plan, vpre, vb, inv_cache, cur_vi, n_copies);
@@ -2308,7 +2358,9 @@ fn emitBodyCopies(
 
     try acc_next.resize(allocator, plan.reductions.items.len * n_copies);
     // P6.R2: with the stores last, the NaN tests of all copies' stored values can share compares.
-    const sink = n_copies > 1 and plan.sink_stores and ctx.target.arch == .x86_64 and storesArithFp(func, b);
+    const sink = plan.checks > 0 or (n_copies > 1 and plan.sink_stores and ctx.target.arch == .x86_64 and storesArithFp(func, b));
+    // The largest magnitude of all lanes that convert to an integer; a NaN stays one.
+    var largest: ?ids.ValueId = null;
     var sunk: std.ArrayList(struct { addr: ids.ValueId, val: ids.ValueId, ma: module_mod.MemAttrs }) = .empty;
     defer sunk.deinit(allocator);
 
@@ -2485,6 +2537,19 @@ fn emitBodyCopies(
                         }
                     }
                     if (cond_ri != null) continue;
+                    if (isConversion(op)) {
+                        const res = func.instResults(iid).?[0];
+                        const from = va.valueType(func, ops[0].value);
+                        const src_vt = try mod.types.internVec(vf, from);
+                        const vt = try mod.types.internVec(vf, va.valueType(func, res));
+                        const src = vmap.get(@intCast(ops[0].value.toIndex().?)) orelse try invariantVector(ctx, vpre, inv_cache, ops[0], from, src_vt);
+                        if (op == .fptosi) {
+                            const size = try vb.value(.fabs, types.TypePool.void_id, &.{.{ .value = src }}, src_vt, .none);
+                            largest = if (largest) |l| try vb.binop(.fmax, .{ .value = l }, .{ .value = size }, src_vt) else size;
+                        }
+                        try vmap.put(allocator, @intCast(res.toIndex().?), try vb.value(if (op == .fptosi) .fptosi_saturating else op, vt, &.{.{ .value = src }}, vt, .none));
+                        continue;
+                    }
                     if (isUnary(op)) {
                         const res = func.instResults(iid).?[0];
                         const ety = va.valueType(func, res);
@@ -2551,7 +2616,21 @@ fn emitBodyCopies(
             }
         }
     }
+    if (largest) |l| try emitConversionCheck(ctx, vpre, vb, l, plan.elem_bits, bail);
     for (sunk.items) |st| _ = try vb.emit(.store, types.TypePool.void_id, &.{ .{ .value = st.addr }, .{ .value = st.val } }, null, .{ .mem_attrs = st.ma });
+}
+
+/// Leaves to `bail` unless every lane of `largest` is below the first magnitude `fptosi` traps for. The
+/// lowest integer itself also leaves: the scalar loop converts it.
+fn emitConversionCheck(ctx: *Ctx, vpre: *va.Builder, vb: *va.Builder, largest: ids.ValueId, bits: u16, bail: ids.BlockId) Error!void {
+    const T = types.TypePool;
+    const ty = if (bits == 64) T.f64_id else T.f32_id;
+    const top = try vb.value(.reduce_fmax, T.void_id, &.{.{ .value = largest }}, ty, .none);
+    const limit = try vpre.constant(ty, .{ .float_f64 = if (bits == 64) 0x1p63 else 0x1p31 });
+    const fits = try vb.binop(.fcmp_olt, .{ .value = top }, .{ .value = limit }, T.bool_id);
+    const rest = try ctx.func.createBlock(ctx.allocator, ctx.mod.ctx.limits);
+    try vb.branch(fits, rest, &.{}, bail, &.{});
+    vb.block = rest;
 }
 
 /// One vector trip of a `Plan.mixed` body: 32-bit values are `vec<4, T>`, 64-bit values are
@@ -2766,7 +2845,7 @@ fn hasOverlapTail(func: *const module_mod.Function, plan: *const Plan, pre_args:
 /// induction variable equal to its bound.
 fn coversTrips(func: *const module_mod.Function, plan: *const Plan) bool {
     const max = std.math.maxInt(i32);
-    if (plan.reserve != 0) return false;
+    if (plan.reserve != 0 or plan.checks != 0) return false;
     const init = va.constIntOperand(func, plan.pre_args[plan.iv.param_idx]) orelse return false;
     const n = va.constIntOperand(func, plan.iv.bound) orelse return false;
     return init >= 0 and n >= init and n <= max and @rem(n - init, @as(i64, plan.vf)) == 0;
@@ -2894,7 +2973,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     const lim = try tripLimit(func, &vpre, plan, sat_op, bound, pre_args[plan.iv.param_idx], @as(i64, vf) * ic, true);
     // P6.Y2: a trip count of exactly one vector trip needs no loop: the body goes on to `vx`, which
     // then receives the state as parameters of its own.
-    const once = plan.reserve == 0 and once: {
+    const once = plan.reserve == 0 and plan.checks == 0 and once: {
         const lo = va.constIntOperand(func, pre_args[plan.iv.param_idx]) orelse break :once false;
         const hi = va.constIntOperand(func, plan.iv.bound) orelse break :once false;
         break :once lo >= 0 and hi <= std.math.maxInt(i32) and hi - lo == @as(i64, vf) * ic;
@@ -2937,7 +3016,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
 
     var acc_next: std.ArrayList(Operand) = .empty;
     defer acc_next.deinit(allocator);
-    try emitBodyCopies(ctx, plan, &vpre, &vb, &inv_cache, &iv_vec_map, vi, vaccs.items, ic, &acc_next);
+    try emitBodyCopies(ctx, plan, &vpre, &vb, &inv_cache, &iv_vec_map, vi, vaccs.items, ic, &acc_next, vx_id);
 
     const vni = try vb.binop(.add, .{ .value = vi }, .{ .literal = .{ .int = @as(i64, vf) * ic } }, iv_ty);
     var vb_args: std.ArrayList(Operand) = .empty;
@@ -3007,7 +3086,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
 
         var ep_next: std.ArrayList(Operand) = .empty;
         defer ep_next.deinit(allocator);
-        try emitBodyCopies(ctx, plan, &vpre, &eb, &inv_cache, &iv_vec_map, ei, ep_accs.items, 1, &ep_next);
+        try emitBodyCopies(ctx, plan, &vpre, &eb, &inv_cache, &iv_vec_map, ei, ep_accs.items, 1, &ep_next, ex_id);
 
         const eni = try eb.binop(.add, .{ .value = ei }, .{ .literal = .{ .int = @as(i64, vf) } }, iv_ty);
         var eb_args: std.ArrayList(Operand) = .empty;
@@ -3035,7 +3114,7 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
         try tail_from.branch(go, tb_id, &.{}, h, &.{.{ .value = tail_vi }});
         var none: std.ArrayList(Operand) = .empty;
         defer none.deinit(allocator);
-        try emitBodyCopies(ctx, plan, &vpre, &tb, &inv_cache, &iv_vec_map, start, &.{}, 1, &none);
+        try emitBodyCopies(ctx, plan, &vpre, &tb, &inv_cache, &iv_vec_map, start, &.{}, 1, &none, .invalid);
         try tb.jump(h, &.{.{ .value = end }});
     }
 
@@ -3710,5 +3789,88 @@ test "P6.Z2 an index modulo a power of two loads whole vectors only when they ne
             try std.testing.expectEqual(@as(u32, @intFromBool(c.vector)), stats.loops_vectorized);
             try verifier.verify(&m, &diags, .{});
         }
+    }
+}
+
+test "P6.V3 conversions: tested before the stores, only where whole vectors convert" {
+    const context = @import("../core/context.zig");
+    const interp = @import("../interp/interp.zig");
+    const testing = std.testing;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%n: isize, %bad: isize, %v: f64) -> i64 {
+        \\entry:
+        \\    %a = stackalloc.f64 40 [align(8)]
+        \\    %b = stackalloc.i64 40 [align(8)]
+        \\    jump fill(0)
+        \\fill(%j: isize):
+        \\    %gj = icmp.slt %j, 40
+        \\    branch %gj, put, start
+        \\put:
+        \\    %c = icmp.eq %j, %bad
+        \\    %x0 = select %c, %v, 2.5
+        \\    %pj = ptrindex.f64 %a, %j
+        \\    store %pj, %x0 [align(8)]
+        \\    %j1 = add %j, 1
+        \\    jump fill(%j1)
+        \\start:
+        \\    jump lp(0, 0)
+        \\lp(%i: isize, %s: i64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p = ptrindex.f64 %a, %i
+        \\    %x = load.f64 %p [align(8)]
+        \\    %k = CONV.i64 %x
+        \\    %s1 = add %s, %k
+        \\    %q = ptrindex.i64 %b, %i
+        \\    store %q, %k [align(8)]
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %s1)
+        \\done:
+        \\    ret %s
+        \\}
+    ;
+    const Case = struct { conv: []const u8, target: target_mod.Target, on: bool = true, whole: bool };
+    for ([_]Case{
+        .{ .conv = "fptosi", .target = .aarch64_macos, .whole = true },
+        .{ .conv = "fptosi.saturating", .target = .aarch64_macos, .whole = true },
+        .{ .conv = "fptosi", .target = .aarch64_macos, .on = false, .whole = false },
+        .{ .conv = "fptosi", .target = .x86_64_linux, .whole = false },
+        // Its lanes have no test yet.
+        .{ .conv = "fptoui", .target = .aarch64_macos, .whole = false },
+    }) |c| {
+        errdefer std.debug.print("{s} {s} {}\n", .{ c.conv, c.target.canonical_triple, c.on });
+        const text = try std.mem.replaceOwned(u8, testing.allocator, src, "CONV", c.conv);
+        defer testing.allocator.free(text);
+        var ctx = context.Context.init(testing.allocator, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = @import("../core/diag.zig").DiagnosticBag.init(testing.allocator, 8);
+        defer diags.deinit();
+        var base = try @import("../hir/parser.zig").parse(&ctx, text, &diags);
+        defer base.deinit();
+        try @import("../hir/verifier.zig").verify(&base, &diags, .{});
+        var mod = try @import("../hir/parser.zig").parse(&ctx, text, &diags);
+        defer mod.deinit();
+        try @import("../hir/verifier.zig").verify(&mod, &diags, .{});
+        var budget = budget_mod.WorkBudget.forOptLevel(3);
+        const cm = cost_mod.VectorCostModel.init(c.target, .baselineFor(c.target));
+        _ = try run(testing.allocator, &mod, @fromBackingInt(0), c.target, cm, .{ .conversions = c.on, .interleave = 2 }, &budget, null);
+        var whole = false;
+        for (mod.functions.items[0].insts.items) |inst| {
+            if (inst.alive and isConversion(opcodes.fromId(inst.opcode).?)) whole = whole or mod.types.get(inst.ty).? == .vec;
+        }
+        try testing.expectEqual(c.whole, whole);
+        try @import("../hir/verifier.zig").verify(&mod, &diags, .{});
+        for ([_]u64{ 0, 3, 17, 40 }) |trips| for ([_]u64{ 0, 5, 14, 99 }) |bad| for ([_]f64{ -7.9, -0x1p63, 0x1p63, std.math.nan(f64) }) |v| {
+            const args = [_]interp.RuntimeValue{ .{ .isize_val = trips }, .{ .isize_val = bad }, .{ .f64_bits = @bitCast(v) } };
+            var ra = try interp.runFunction(testing.allocator, &base, "f", &args, .{});
+            defer ra.deinit();
+            var rb = try interp.runFunction(testing.allocator, &mod, "f", &args, .{});
+            defer rb.deinit();
+            try testing.expectEqual(std.meta.activeTag(ra.status), std.meta.activeTag(rb.status));
+            if (ra.status == .returned) try testing.expect(ra.status.returned[0].eqlBits(rb.status.returned[0]));
+        };
     }
 }

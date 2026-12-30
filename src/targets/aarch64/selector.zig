@@ -317,6 +317,10 @@ pub const AArch64Op = enum(u16) {
     vucvtf32,
     vscvtf64,
     vucvtf64,
+    vfcvtzs32,
+    vfcvtzs64,
+    vfcvtzu32,
+    vfcvtzu64,
     fence,
     atomic_load,
     atomic_store,
@@ -3280,7 +3284,24 @@ pub fn selectFunctionWith(
                             });
                         },
                         .fptosi, .fptoui, .fptosi_saturating, .fptoui_saturating => {
-                            if (dst_rc == .vec128 or src_rc == .vec128) return error.UnsupportedInstruction;
+                            if (dst_rc == .vec128 or src_rc == .vec128) {
+                                // The instruction clamps and makes 0 of a NaN, as the saturating forms want.
+                                if (dst_rc != .vec128 or src_rc != .vec128 or hir_op == .fptosi or hir_op == .fptoui) return error.UnsupportedInstruction;
+                                const s_elem = mod.types.get(src_data.vec.elem).?;
+                                const d_elem = mod.types.get(dst_data.vec.elem).?;
+                                const signed = hir_op == .fptosi_saturating;
+                                const aop: AArch64Op = if (s_elem == .f32 and d_elem == .i32)
+                                    (if (signed) .vfcvtzs32 else .vfcvtzu32)
+                                else if (s_elem == .f64 and d_elem == .i64)
+                                    (if (signed) .vfcvtzs64 else .vfcvtzu64)
+                                else
+                                    return error.UnsupportedInstruction;
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(aop, false), &.{
+                                    .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .vec128 } },
+                                    .{ .kind = .{ .reg = .{ .vreg = src } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
+                                });
+                                continue;
+                            }
                             const is_signed = (hir_op == .fptosi or hir_op == .fptosi_saturating);
                             const is_sat = (hir_op == .fptosi_saturating or hir_op == .fptoui_saturating);
                             const aop: AArch64Op = if (is_sat)

@@ -1,0 +1,214 @@
+hir 0.1
+module @convert_loop requires [simd]
+
+; P6.V3: vector loops that convert between integers and floats. `fptosi` may trap: a vector trip tests
+; its lanes before it stores and leaves the rest to the scalar loop. Oracle: convert_loop_driver.c.
+
+func @cl_f64_i64(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptosi.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+func @cl_f32_i32(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %y = fmul %x, 2.0
+    %r = fptosi.i32 %y
+    %q = ptrindex.i32 %b, %i
+    store %q, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+func @cl_i64_f64(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %r = sitofp.f64 %x
+    %q = ptrindex.f64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+func @cl_u64_f64(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i64 %a, %i
+    %x = load.i64 %p [align(8)]
+    %r = uitofp.f64 %x
+    %q = ptrindex.f64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+func @cl_i32_f32(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %r = sitofp.f32 %x
+    %q = ptrindex.f32 %b, %i
+    store %q, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+func @cl_u32_f32(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.i32 %a, %i
+    %x = load.i32 %p [align(4)]
+    %r = uitofp.f32 %x
+    %q = ptrindex.f32 %b, %i
+    store %q, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+func @cl_sat64(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %r = fptosi.saturating.i64 %x
+    %q = ptrindex.i64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+func @cl_sat32(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %x = load.f32 %p [align(4)]
+    %r = fptoui.saturating.i32 %x
+    %q = ptrindex.i32 %b, %i
+    store %q, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+func @cl_sum(%a: ptr, %b: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 5)
+lp(%i: isize, %s: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %y = fmul %x, 0.5
+    %k = fptosi.i64 %y
+    %m = fptosi.i64 %x
+    %s1 = add %s, %k
+    %d = sub %m, %k
+    %r = sitofp.f64 %d
+    %q = ptrindex.f64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %s1)
+done:
+    ret %s
+}
+
+func @cl_inplace(%a: ptr, %n: isize, %k: f64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %y = fmul %x, %k
+    %c = fptosi.i64 %y
+    %f = sitofp.f64 %c
+    %r = fsub %y, %f
+    store %p, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}
+
+; The store of a trip is read by a later one: no vector trip may move it behind the test.
+func @cl_carried(%a: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %x = load.f64 %p [align(8)]
+    %c = fptosi.i64 %x
+    %f = sitofp.f64 %c
+    %j = add %i, 3
+    %q = ptrindex.f64 %a, %j
+    store %q, %f [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret 0
+}

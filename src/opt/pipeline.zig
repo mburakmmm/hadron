@@ -450,6 +450,7 @@ pub fn runProfiled(
             .reading_loops_only = (level == .os or level == .oz),
             .min_gain = policy.min_gain,
             .overlap_tail = !(level == .os or level == .oz),
+            .conversions = level == .o2 or level == .o3,
         },
     };
     if (policy.loop_vectorize or policy.slp_vectorize) {
