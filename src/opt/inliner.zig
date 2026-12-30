@@ -29,6 +29,9 @@ pub const InlineConfig = struct {
     /// being copied, so it does not count as growth of the caller (0 = no such rule).
     last_call_insts: u32 = 0,
     last_call_blocks: u32 = 32,
+    /// P6.VX: calls of `Module.div_step` stay. x86-64 replaces such a call by one `div`; the body is
+    /// what the other targets run.
+    keep_div_step: bool = false,
 };
 
 /// Instructions a direct call site costs: argument setup, the call, and result handling.
@@ -449,6 +452,7 @@ pub fn runTracked(
 
                     const callee = &mod.functions.items[callee_idx];
                     if (callee.is_declaration) continue;
+                    if (cfg_opts.keep_div_step and mod.div_step.isValid() and ids.SymbolId.eql(extra.symbol, mod.div_step)) continue;
 
                     const callee_sum = cg.summaries[callee_idx];
                     const callback = !cfg_opts.size_mode and cfg_opts.callback_bonus_insts > 0 and passesCallback(caller, iid, callee);

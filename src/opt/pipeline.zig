@@ -347,7 +347,11 @@ pub fn runProfiled(
         .repeat_grown_only = policy.repeat_grown_only,
         .budget_level = policy.budget_level,
         .enable_inline = policy.enable_inline,
-        .inline_config = policy.inline_config,
+        .inline_config = inl: {
+            var c = policy.inline_config;
+            c.keep_div_step = target.arch == .x86_64;
+            break :inl c;
+        },
         .sccp = policy.sccp,
         .tail_recursion = .{ .mutual = policy.mutual_recursion },
         .mem_limits = if (policy.inline_config.size_mode) .size else .{},
@@ -548,6 +552,22 @@ pub fn runProfiled(
         m_lsr.end(.opt_scalar);
     }
 
+    // P6.Z2: before the loops are rotated, while their tests are in the header, and (P6.VX) before the
+    // unroller copies them: a copied sum is folded in every copy. No `compact` here, `vec_headers`
+    // names blocks by number.
+    if (policy.lsr and metrics.loops_vectorized > 0) {
+        const m_sink = profile_mod.begin(profile);
+        for (mod.functions.items, 0..) |*func, f_idx| {
+            if (func.is_declaration) continue;
+            const n = try reduce_sink_mod.run(allocator, mod, f_idx);
+            if (n == 0) continue;
+            _ = mod.bumpRevision();
+            metrics.any_changed = true;
+            metrics.total_rewrites += n;
+        }
+        m_sink.end(.opt_scalar);
+    }
+
     if (policy.unroll_max_insts > 0) {
         if (!mod.isVerified()) try verifyTimed(allocator, mod, profile);
         const m_unroll = profile_mod.begin(profile);
@@ -586,20 +606,6 @@ pub fn runProfiled(
     if (policy.loop_vectorize) for (mod.functions.items) |*func| {
         if (!func.is_declaration) try func.compact(mod.ctx.allocator);
     };
-
-    // P6.Z2: before the loops are rotated, while their tests are in the header.
-    if (policy.lsr and metrics.loops_vectorized > 0) {
-        const m_sink = profile_mod.begin(profile);
-        for (mod.functions.items, 0..) |func, f_idx| {
-            if (func.is_declaration) continue;
-            const n = try reduce_sink_mod.run(allocator, mod, f_idx);
-            if (n == 0) continue;
-            changed[f_idx] = true;
-            metrics.any_changed = true;
-            metrics.total_rewrites += n;
-        }
-        m_sink.end(.opt_scalar);
-    }
 
     if (policy.lsr) {
         const m_lsr = profile_mod.begin(profile);
@@ -1200,4 +1206,64 @@ test "P6.X a loop around a fully unrolled one is vectorized where products of 64
         try std.testing.expectEqual(want, m.loops_vectorized == 1);
         try verifier_mod.verify(&mod, &diags, .{});
     }
+}
+
+test "P6.VX the sum of a vectorized inner loop is folded once, also when the loop around it is unrolled" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const al = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @m
+        \\func @f(%a: ptr, %b: ptr, %w: isize) -> i32 [cc(c), export] {
+        \\entry:
+        \\    jump rows(0, 0)
+        \\rows(%s: i32, %y: isize):
+        \\    %more = icmp.slt %y, 16
+        \\    branch %more, row, done
+        \\row:
+        \\    %o = mul %y, %w
+        \\    %p = ptrindex.i8 %a, %o
+        \\    %q = ptrindex.i8 %b, %o
+        \\    jump cols(%s, 0)
+        \\cols(%t: i32, %x: isize):
+        \\    %in = icmp.slt %x, 16
+        \\    branch %in, body, next
+        \\body:
+        \\    %pp = ptrindex.i8 %p, %x
+        \\    %u = load.i8 %pp [align(1)]
+        \\    %qp = ptrindex.i8 %q, %x
+        \\    %v = load.i8 %qp [align(1)]
+        \\    %u4 = zext.i32 %u
+        \\    %v4 = zext.i32 %v
+        \\    %d = sub %u4, %v4
+        \\    %neg = icmp.slt %d, 0
+        \\    %m = neg %d
+        \\    %abs = select %neg, %m, %d
+        \\    %t1 = add %t, %abs
+        \\    %x1 = add %x, 1
+        \\    jump cols(%t1, %x1)
+        \\next:
+        \\    %y1 = add %y, 1
+        \\    jump rows(%t, %y1)
+        \\done:
+        \\    ret %s
+        \\}
+    ;
+    for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| for ([_]OptLevel{ .o2, .o3 }) |level| {
+        var ctx = context.Context.init(al, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(al, 4);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        _ = try runWithFeatures(al, &mod, t, features_mod.TargetFeatures.baselineFor(t), level, null);
+        try verifier.verify(&mod, &diags, .{});
+        var folds: u32 = 0;
+        for (mod.functions.items[0].insts.items) |inst| folds += @intFromBool(inst.alive and @import("../hir/opcodes.zig").fromId(inst.opcode) == .reduce_add);
+        try std.testing.expectEqual(1, folds);
+    };
 }

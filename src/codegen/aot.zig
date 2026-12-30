@@ -4663,6 +4663,22 @@ test "P6.X x86-64: three selects share one compare until something changes it, a
     const feats = features_mod.TargetFeatures.baselineFor(t);
     _ = try pipeline.runWithFeatures(alloc, &m, t, feats, .o2, null);
     try std.testing.expect(m.div_step.isValid());
+    // P6.VX: the step has one call here. Its body must not move there: the call is one `div`.
+    for ([_]pipeline.OptLevel{ .o1, .o2, .o3, .os, .oz }) |level| {
+        var ctx2 = context.Context.init(alloc, .{});
+        defer ctx2.deinit() catch unreachable;
+        var m2 = try parser.parse(&ctx2, src, &diags);
+        defer m2.deinit();
+        try verifier.verify(&m2, &diags, .{});
+        _ = try pipeline.runWithFeatures(alloc, &m2, t, feats, level, null);
+        var steps: usize = 0;
+        for (m2.functions.items) |*f| for (f.insts.items, 0..) |inst, i| {
+            if (!inst.alive or @import("../hir/opcodes.zig").fromId(inst.opcode) != .call) continue;
+            const x = f.instExtra(@fromBackingInt(@as(u32, @intCast(i)))) orelse continue;
+            if (x == .symbol and ids.SymbolId.eql(x.symbol, m2.div_step)) steps += 1;
+        };
+        try std.testing.expect(steps > 0);
+    }
     for (m.functions.items) |*f| {
         const name = m.symbols.resolve(f.name).?;
         var stats: X86MirStats = .{};
