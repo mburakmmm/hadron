@@ -909,6 +909,158 @@ pub fn foldZeros(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{OutO
     return folded;
 }
 
+/// P6.V2: shorter ways to an address. A constant added to the index goes to the base, which usually
+/// stays the same in a loop (`const_hoist` then moves the sum out): `[b, (y + C) << s]` is
+/// `[b + (C << s), y << s]`, both modulo 2^64. A 32-bit index that is extended and then shifted
+/// needs one instruction.
+pub fn foldAddresses(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ IdOverflow, OutOfMemory }!u32 {
+    const n = mfunc.vregs.items.len;
+    const counts = try allocator.alloc(u8, 2 * n);
+    defer allocator.free(counts);
+    const defs = counts[0..n];
+    const uses = counts[n..];
+    countUses(mfunc, defs, uses);
+    const made = try allocator.alloc(mir.MInstId, n);
+    defer allocator.free(made);
+    @memset(made, .invalid);
+    var folded: u32 = 0;
+    for (mfunc.block_order.items) |bid| {
+        const insts = &mfunc.blocks.items[bid.toIndex().?].insts;
+        var pos: usize = 0;
+        while (pos < insts.items.len) : (pos += 1) {
+            const iid = insts.items[pos];
+            const inst = mfunc.insts.items[iid.toIndex().?];
+            const ops = mfunc.instOperands(iid);
+            // A 32-bit value whose upper half is known to be clear.
+            if (inst.op == .copy) {
+                const d = onlyVReg(ops[0], .def) orelse continue;
+                const v = onlyVReg(ops[1], .use) orelse continue;
+                if (mfunc.vregs.items[d.toIndex().?] != .gpr64 or mfunc.vregs.items[v.toIndex().?] != .gpr32) continue;
+                if (defs[d.toIndex().?] == 1 and uses[d.toIndex().?] == 1) made[d.toIndex().?] = iid;
+            }
+            if (inst.op != .target_op) continue;
+            const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
+            switch (aop) {
+                .add_imm64, .sub_imm64, .uxtw64 => if (onlyVReg(ops[0], .def)) |d| {
+                    if (defs[d.toIndex().?] == 1 and uses[d.toIndex().?] == 1) made[d.toIndex().?] = iid;
+                },
+                .shift_imm => {
+                    if (ops[2].kind.imm_u64 != @backingInt(selector.ShiftImmKind.lsl) or ops[4].kind.imm_u64 == 0) continue;
+                    const amount = ops[3].kind.imm_u64;
+                    if (amount == 0 or amount > 32) continue;
+                    const x = onlyVReg(ops[1], .use) orelse continue;
+                    const w = made[x.toIndex().?];
+                    if (w == .invalid or (mfunc.insts.items[w.toIndex().?].op != .copy and targetOp(mfunc, w) != .uxtw64)) continue;
+                    const src = mfunc.instOperands(w)[1];
+                    if (defs[(onlyVReg(src, .use) orelse continue).toIndex().?] != 1) continue;
+                    const id = try mfunc.createInst(targetInst(.uxtw_lsl64), &.{ ops[0], src, ops[3] });
+                    insts.items[pos] = id;
+                    if (removeInst(mfunc, w, bid)) pos -= 1;
+                    folded += 1;
+                },
+                .ldr8, .ldr16, .ldr32, .ldr64, .ldrf32, .ldrf64, .ldr128, .str8, .str16, .str32, .str64, .strf32, .strf64, .str128 => {
+                    if (ops.len != 4) continue;
+                    const base_at: usize = switch (aop) {
+                        .ldr8, .ldr16, .ldr32, .ldr64, .ldrf32, .ldrf64, .ldr128 => 1,
+                        else => 0,
+                    };
+                    const base = onlyVReg(ops[base_at], .use) orelse continue;
+                    const x = onlyVReg(ops[2], .use) orelse continue;
+                    const a = made[x.toIndex().?];
+                    if (a == .invalid or mfunc.insts.items[a.toIndex().?].op != .target_op) continue;
+                    const by = targetOp(mfunc, a);
+                    if (by != .add_imm64 and by != .sub_imm64) continue;
+                    const add = mfunc.instOperands(a);
+                    const y = onlyVReg(add[1], .use) orelse continue;
+                    if (defs[y.toIndex().?] != 1 or defs[base.toIndex().?] != 1) continue;
+                    const scale: u6 = if (ops[3].kind.imm_u64 == 0) 0 else switch (aop) {
+                        .ldr8, .str8 => 0,
+                        .ldr16, .str16 => 1,
+                        .ldr32, .str32, .ldrf32, .strf32 => 2,
+                        .ldr128, .str128 => 4,
+                        else => 3,
+                    };
+                    const bytes = add[2].kind.imm_u64 << scale;
+                    if (add[3].kind.imm_u64 != 0 or bytes > 0xfff) continue;
+                    const sum = try mfunc.newVReg(.gpr64);
+                    const id = try mfunc.createInst(targetInst(by), &.{
+                        .{ .kind = .{ .reg = .{ .vreg = sum } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .reg = .{ .vreg = base } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                        .{ .kind = .{ .imm_u64 = bytes }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
+                        add[3],
+                    });
+                    const at = mfunc.insts.items[iid.toIndex().?].operands.start;
+                    mfunc.operand_pool.items[at + base_at].kind.reg.vreg = sum;
+                    mfunc.operand_pool.items[at + 2].kind.reg.vreg = y;
+                    try insts.insert(mfunc.allocator, pos, id);
+                    if (!removeInst(mfunc, a, bid)) pos += 1;
+                    folded += 1;
+                },
+                else => {},
+            }
+        }
+    }
+    return folded;
+}
+
+fn targetOp(mfunc: *const mir.MFunction, iid: mir.MInstId) selector.AArch64Op {
+    return @fromBackingInt(@intCast(mfunc.insts.items[iid.toIndex().?].target_opcode));
+}
+
+fn onlyVReg(o: mir.MOperand, role: mir.OperandRole) ?mir.VReg {
+    if (o.role != role or o.constraint != .any_in_class or o.kind != .reg or o.kind.reg != .vreg) return null;
+    return o.kind.reg.vreg;
+}
+
+/// Takes `iid` out of its block; true when that is `here`.
+fn removeInst(mfunc: *mir.MFunction, iid: mir.MInstId, here: mir.MBlockId) bool {
+    const near = &mfunc.blocks.items[here.toIndex().?].insts;
+    if (std.mem.lastIndexOfScalar(mir.MInstId, near.items, iid)) |i| {
+        _ = near.orderedRemove(i);
+        return true;
+    }
+    for (mfunc.block_order.items) |bid| {
+        const insts = &mfunc.blocks.items[bid.toIndex().?].insts;
+        const i = std.mem.indexOfScalar(mir.MInstId, insts.items, iid) orelse continue;
+        _ = insts.orderedRemove(i);
+        break;
+    }
+    return false;
+}
+
+/// P6.V2: `x * 2.0` is `x + x`, for every value of `x`, and an addition takes a cycle less.
+pub fn foldDoubles(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{OutOfMemory}!u32 {
+    var consts: std.AutoHashMapUnmanaged(mir.VReg, u64) = .empty;
+    defer consts.deinit(allocator);
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        if (mfunc.insts.items[iid.toIndex().?].op != .const_fp) continue;
+        const ops = mfunc.instOperands(iid);
+        if (ops[1].kind != .imm_u64 or ops[0].constraint != .any_in_class) continue;
+        const two: u64 = if (ops[0].constraint.any_in_class == .fp64) @bitCast(@as(f64, 2)) else @as(u32, @bitCast(@as(f32, 2)));
+        if (ops[1].kind.imm_u64 == two) try consts.put(allocator, onlyVReg(ops[0], .def) orelse continue, 0);
+    };
+    if (consts.count() == 0) return 0;
+    try keepConstants(allocator, mfunc, &consts);
+    var folded: u32 = 0;
+    for (mfunc.block_order.items) |bid| for (mfunc.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const inst = &mfunc.insts.items[iid.toIndex().?];
+        if (inst.op != .target_op) continue;
+        const to: selector.AArch64Op = switch (targetOp(mfunc, iid)) {
+            .fmul32 => .fadd32,
+            .fmul64 => .fadd64,
+            else => continue,
+        };
+        const ops = mfunc.operand_pool.items[inst.operands.start..][0..3];
+        const a = onlyVReg(ops[1], .use) orelse continue;
+        const b = onlyVReg(ops[2], .use) orelse continue;
+        if (consts.contains(b)) ops[2] = ops[1] else if (consts.contains(a)) ops[1] = ops[2] else continue;
+        inst.target_opcode = @backingInt(to);
+        folded += 1;
+    };
+    if (folded > 0) _ = try mir_dce.removeDeadConstDefs(allocator, mfunc, &.{});
+    return folded;
+}
+
 /// P5.3: a constant in every lane is one instruction, without a register for the lane.
 pub fn foldSplats(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{OutOfMemory}!u32 {
     var consts: std.AutoHashMapUnmanaged(mir.VReg, u64) = .empty;
@@ -1907,5 +2059,68 @@ test "P6.V2 a compare added to a value is one conditional increment" {
         try std.testing.expect(how.op == .plus_one and how.inverted);
         try std.testing.expect(ops[1].kind == .reg and mir.VReg.eql(ops[1].kind.reg.vreg, ops[2].kind.reg.vreg));
         if (shape != .constant) try std.testing.expectEqual(x, ops[1].kind.reg.vreg);
+    }
+}
+
+test "P6.V2 an index gives its constant to the base and is extended by its shift; a double is a sum" {
+    const alloc = std.testing.allocator;
+    const Op = selector.AArch64Op;
+    const reg = struct {
+        fn f(v: mir.VReg, role: mir.OperandRole, class: mir.RegClass) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = role, .constraint = .{ .any_in_class = class } };
+        }
+    }.f;
+    const num = struct {
+        fn f(v: u64) mir.MOperand {
+            return .{ .kind = .{ .imm_u64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+        }
+    }.f;
+    const Shape = enum { plain, far, read_twice };
+    for ([_]Shape{ .plain, .far, .read_twice }) |shape| for ([_]bool{ false, true }) |copied| {
+        errdefer std.debug.print("{t} {}\n", .{ shape, copied });
+        var mf = mir.MFunction.init(alloc, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b = try mf.createBlock();
+        const base = try mf.addBlockParam(b, .gpr64);
+        const w = try mf.addBlockParam(b, .gpr32);
+        const x = try mf.newVReg(.gpr64);
+        const y = try mf.newVReg(.gpr64);
+        const i = try mf.newVReg(.gpr64);
+        const d = try mf.newVReg(.gpr32);
+        _ = try mf.appendInst(b, if (copied) .{ .op = .copy } else targetInst(.uxtw64), &.{ reg(x, .def, .gpr64), reg(w, .use, .gpr32) });
+        _ = try mf.appendInst(b, targetInst(.shift_imm), &.{ reg(y, .def, .gpr64), reg(x, .use, .gpr64), num(@backingInt(selector.ShiftImmKind.lsl)), num(4), num(1) });
+        _ = try mf.appendInst(b, targetInst(.add_imm64), &.{ reg(i, .def, .gpr64), reg(y, .use, .gpr64), num(if (shape == .far) 1024 else 8), num(0) });
+        const load = try mf.appendInst(b, targetInst(.ldr32), &.{ reg(d, .def, .gpr32), reg(base, .use, .gpr64), reg(i, .use, .gpr64), num(1) });
+        _ = try mf.appendInst(b, .{ .op = .ret, .is_terminator = true }, &.{ reg(d, .use, .gpr32), if (shape == .read_twice) reg(i, .use, .gpr64) else reg(d, .use, .gpr32) });
+        // 1024 elements of four bytes do not fit the immediate of `add`.
+        const goes = shape == .plain;
+        try std.testing.expectEqual(@as(u32, if (goes) 2 else 1), try foldAddresses(alloc, &mf));
+        const insts = mf.blocks.items[0].insts.items;
+        try std.testing.expectEqual(@as(usize, 4), insts.len);
+        try std.testing.expectEqual(Op.uxtw_lsl64, targetOp(&mf, insts[0]));
+        try std.testing.expectEqual(w, mf.instOperands(insts[0])[1].kind.reg.vreg);
+        const sum = mf.instOperands(insts[1]);
+        try std.testing.expectEqual(if (goes) base else y, sum[1].kind.reg.vreg);
+        try std.testing.expectEqual(@as(u64, switch (shape) {
+            .plain => 32,
+            .far => 1024,
+            .read_twice => 8,
+        }), sum[2].kind.imm_u64);
+        try std.testing.expectEqual(if (goes) y else i, mf.instOperands(load)[2].kind.reg.vreg);
+    };
+    for ([_]f64{ 2, 4 }) |k| {
+        var mf = mir.MFunction.init(alloc, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b = try mf.createBlock();
+        const x = try mf.addBlockParam(b, .fp64);
+        const c = try mf.newVReg(.fp64);
+        const d = try mf.newVReg(.fp64);
+        _ = try mf.appendInst(b, .{ .op = .const_fp }, &.{ reg(c, .def, .fp64), num(@bitCast(k)) });
+        const mul = try mf.appendInst(b, targetInst(.fmul64), &.{ reg(d, .def, .fp64), reg(c, .use, .fp64), reg(x, .use, .fp64) });
+        _ = try mf.appendInst(b, .{ .op = .ret, .is_terminator = true }, &.{reg(d, .use, .fp64)});
+        try std.testing.expectEqual(@as(u32, if (k == 2) 1 else 0), try foldDoubles(alloc, &mf));
+        try std.testing.expectEqual(if (k == 2) Op.fadd64 else Op.fmul64, targetOp(&mf, mul));
+        if (k == 2) for (mf.instOperands(mul)[1..]) |o| try std.testing.expectEqual(x, o.kind.reg.vreg);
+        try std.testing.expectEqual(@as(usize, if (k == 2) 2 else 3), mf.blocks.items[0].insts.items.len);
     }
 }

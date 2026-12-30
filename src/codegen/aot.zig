@@ -681,8 +681,10 @@ fn selectA64(
         if (regs.n_gpr_scratch < 5) _ = try aarch64_combines.foldChains(allocator, &mf);
         _ = try aarch64_combines.foldZeros(allocator, &mf);
         _ = try aarch64_combines.foldSplats(allocator, &mf);
+        if (opts.opt_level >= 2) _ = try aarch64_combines.foldAddresses(allocator, &mf);
+        if (opts.opt_level >= 2) _ = try aarch64_combines.foldDoubles(allocator, &mf);
         if (opts.opt_level >= 2) _ = try aarch64_combines.foldCounts(allocator, &mf, true);
-        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf);
+        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{ @backingInt(selector.AArch64Op.add_imm64), @backingInt(selector.AArch64Op.sub_imm64) });
         m_comb.end(.mir_combine);
     }
     {
@@ -771,7 +773,7 @@ fn compileX86Mir(
         _ = try copy_prop.run(allocator, &mf);
         _ = try x64_vec_combines.run(allocator, &mf, features);
         _ = try mir_dce.removeDeadConstDefs(allocator, &mf, &.{ @backingInt(x64_isel.X86Op.vsplat), @backingInt(x64_isel.X86Op.ysplat) });
-        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf);
+        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{});
         m_comb.end(.mir_combine);
     }
     {

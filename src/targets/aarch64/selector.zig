@@ -132,6 +132,8 @@ pub const AArch64Op = enum(u16) {
     uxtb32,
     uxth32,
     uxtw64,
+    /// `[def, use n, imm amount]`: a 32-bit value, zero-extended and shifted left (`ubfiz`).
+    uxtw_lsl64,
     scvtf32,
     scvtf64,
     ucvtf32,

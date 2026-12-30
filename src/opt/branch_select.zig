@@ -567,7 +567,7 @@ fn plan(st: *State, x: ids.BlockId) error{OutOfMemory}!?Plan {
     if (w.overflow or !(w.loaded or extreme or (w.varying and p.t != null and p.f != null))) return null;
     if (w.loaded or extreme) {
         if (!try freeOfAddresses(st, st.loops[lp], p.m, a, b)) return null;
-        if (!st.opts.compared and st.compared and !isMinMax(func, cond, selects, a, b) and comparedLater(st, st.loops[lp])) return null;
+        if (!st.opts.compared and st.compared and !isMinMax(func, cond, selects, a, b) and !(st.opts.extremes and fixedArms(st, x, a, b)) and comparedLater(st, st.loops[lp])) return null;
     }
     return p;
 }
@@ -586,6 +586,40 @@ fn isMinMax(func: *const module_mod.Function, cond: Operand, selects: u32, a: []
     for (a, b) |u, v| {
         if (va.operandsIdentical(u, v)) continue;
         return (sameValue(func, u, ops[0]) and sameValue(func, v, ops[1])) or (sameValue(func, u, ops[1]) and sameValue(func, v, ops[0]));
+    }
+    return false;
+}
+
+/// Both arms choose between numbers known here: what waits for the `select` waits for this trip's
+/// data only, not for the trips before.
+fn fixedArms(st: *const State, x: ids.BlockId, a: []const Operand, b: []const Operand) bool {
+    for (a, b) |u, v| {
+        if (va.operandsIdentical(u, v)) continue;
+        if (!knownAt(st, x, u) or !knownAt(st, x, v)) return false;
+    }
+    return true;
+}
+
+/// A constant, or a value that the way to `x` tested for equality with one.
+fn knownAt(st: *const State, x: ids.BlockId, o: Operand) bool {
+    const func = st.func;
+    if (va.constIntOperand(func, o) != null) return true;
+    if (o != .value) return false;
+    for (func.block_order.items) |b| {
+        const term = ifc.lastLive(func, b) orelse continue;
+        switch (func.instExtra(term) orelse continue) {
+            .switch_data => |sw| {
+                var buf: [4]Operand = undefined;
+                const on = (va.instOps(func, term, &buf) orelse continue)[0];
+                if (!va.operandsIdentical(on, o)) continue;
+                for (sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items)) |c| if (c.edge.target == x and st.preds[x.toIndex().?] == 1) return true;
+            },
+            .branch => {
+                const t = equalTest(func, st.pool, b) orelse continue;
+                if (t.x == o.value and t.yes.target == x and st.preds[x.toIndex().?] == 1) return true;
+            },
+            else => {},
+        }
     }
     return false;
 }
@@ -715,7 +749,16 @@ fn propagate(st: *State, lp: loops_mod.NaturalLoop) bool {
                         again = markParams(st, e.then_edge) or again;
                         again = markParams(st, e.else_edge) or again;
                     },
-                    .switch_data => return false,
+                    .switch_data => |sw| {
+                        // i5: `comments` x.97 with it, so only where the processor asks for care.
+                        if (!st.opts.extremes or st.opts.compared) return false;
+                        again = markParams(st, sw.default_edge) or again;
+                        for (sw.cases.slice(module_mod.SwitchCase, func.switch_cases.items)) |c| again = markParams(st, c.edge) or again;
+                        var buf: [4]Operand = undefined;
+                        for (va.instOps(func, iid, &buf) orelse return false) |o| if (isMarked(st, o)) {
+                            st.compared = true;
+                        };
+                    },
                     else => {},
                 }
                 var buf: [4]Operand = undefined;
@@ -1099,5 +1142,59 @@ test "P6.V2 branch_select: both ends of a range are one compare before they are 
         };
         // O1 (`extremes` off) keeps the older order: a select of a select.
         try std.testing.expectEqual(@as(u32, if (extremes) 1 else 2), selects);
+    };
+}
+
+test "P6.V2 branch_select: a state chosen between known numbers is a select although it is compared later" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: ptr, %n: isize, %k: i32) -> i32 {
+        \\entry:
+        \\    jump lp(0, 0)
+        \\lp(%i: isize, %st: i32):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p = ptrindex.i32 %a, %i
+        \\    %v = load.i32 %p [align(4)]
+        \\    %two = icmp.eq %st, 2
+        \\    branch %two, second, other
+        \\second:
+        \\    %e = icmp.eq %v, 4
+        \\    branch %e, zero, next(ARM)
+        \\zero:
+        \\    jump next(0)
+        \\other:
+        \\    store %p, %st [align(4)]
+        \\    jump next(2)
+        \\next(%t: i32):
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %t)
+        \\done:
+        \\    ret %st
+        \\}
+    ;
+    // `%st` is 2 where the test stands; `%k` is known to nobody.
+    for ([_][]const u8{ "%st", "%k" }) |arm| for ([_]bool{ false, true }) |extremes| {
+        errdefer std.debug.print("{s} {}\n", .{ arm, extremes });
+        const text = try std.mem.replaceOwned(u8, alloc, src, "ARM", arm);
+        defer alloc.free(text);
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, text, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var b = budget_mod.WorkBudget.forOptLevel(2);
+        const goes = extremes and arm[1] == 's';
+        try std.testing.expectEqual(@as(u32, @intFromBool(goes)), try run(alloc, &mod, 0, .aarch64_macos, .{ .extremes = extremes, .compared = false }, &b));
+        try verifier.verify(&mod, &diags, .{});
     };
 }

@@ -624,6 +624,12 @@ pub fn ubfx(w: Width, rd: abi.PReg, rn: abi.PReg, lsb: u6, width: u7) EncodeErro
     return encodeBitfield(w, 0b10, @backingInt(w), rd, rn, lsb, @intCast(@as(u8, lsb) + width - 1));
 }
 
+/// `UBFIZ rd, rn, #amt, #32`: the low word of `rn`, zero-extended and shifted left.
+pub fn uxtwLsl(rd: abi.PReg, rn: abi.PReg, amt: u6) EncodeError!u32 {
+    if (amt == 0 or amt > 32) return error.ImmediateOutOfRange;
+    return encodeBitfield(.x64, 0b10, 1, rd, rn, @intCast(64 - @as(u7, amt)), 31);
+}
+
 pub fn sxtb(w: Width, rd: abi.PReg, rn: abi.PReg) EncodeError!u32 {
     return encodeBitfield(w, 0b00, @backingInt(w), rd, rn, 0, 7);
 }
@@ -2471,4 +2477,11 @@ test "P6.R16c conditional compares match clang" {
     try eq(@as(u32, 0x3a47b8a8), try ccmpImm(.w32, true, gpr(5), 7, 8, .lt));
     try eq(@as(u32, 0x1e22c420), try fccmp(.s32, fp(1), fp(2), 0, .gt));
     try eq(@as(u32, 0x1e64446d), try fccmp(.d64, fp(3), fp(4), 13, .mi));
+}
+
+test "P6.V2 encoder: a word extended and shifted left" {
+    // Reference: Apple clang's assembler, `ubfiz x3, x7, #4, #32` and `#32, #32`.
+    try std.testing.expectEqual(@as(u32, 0xd37c7ce3), try uxtwLsl(.{ .bank = .gpr, .index = 3 }, .{ .bank = .gpr, .index = 7 }, 4));
+    try std.testing.expectEqual(@as(u32, 0xd3607ce3), try uxtwLsl(.{ .bank = .gpr, .index = 3 }, .{ .bank = .gpr, .index = 7 }, 32));
+    try std.testing.expectError(error.ImmediateOutOfRange, uxtwLsl(.{ .bank = .gpr, .index = 3 }, .{ .bank = .gpr, .index = 7 }, 33));
 }

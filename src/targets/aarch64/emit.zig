@@ -428,7 +428,7 @@ const FlagTest = struct {
             const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
             break :keep switch (aop) {
                 .add32, .add64, .sub32, .sub64, .mul32, .mul64, .neg32, .neg64, .mvn32, .mvn64 => true,
-                .and32, .and64, .orr32, .orr64, .eor32, .eor64, .uxtb32, .uxth32, .uxtw64 => true,
+                .and32, .and64, .orr32, .orr64, .eor32, .eor64, .uxtb32, .uxth32, .uxtw64, .uxtw_lsl64 => true,
                 .add_imm32, .add_imm64, .sub_imm32, .sub_imm64, .and_imm32, .and_imm64, .orr_imm32, .orr_imm64, .eor_imm32, .eor_imm64 => true,
                 else => of(aop, ops) != null,
             };
@@ -498,7 +498,7 @@ const KnownWidths = struct {
             .and_imm32, .and_imm64 => @min(k.get(ops[1]), k.get(ops[2])),
             .orr_imm32, .orr_imm64, .eor_imm32, .eor_imm64 => @max(k.get(ops[1]), k.get(ops[2])),
             .csel_cmp32, .csel32 => 32,
-            .add64, .sub64, .mul64, .neg64, .mvn64, .msub64, .add_imm64, .sub_imm64, .ldr64, .csel64, .csel_cmp64 => 64,
+            .uxtw_lsl64, .add64, .sub64, .mul64, .neg64, .mvn64, .msub64, .add_imm64, .sub_imm64, .ldr64, .csel64, .csel_cmp64 => 64,
             .str8, .str16, .str32, .str64 => 64,
             else => null,
         };
@@ -1373,6 +1373,7 @@ fn emitTargetOp(
         .sxtw64 => _ = try cb.emit(try encoder.sxtw(ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .uxtb32 => _ = try cb.emit(try encoder.uxtb(ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
         .uxth32 => _ = try cb.emit(try encoder.uxth(ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
+        .uxtw_lsl64 => _ = try cb.emit(try encoder.uxtwLsl(ops[0].kind.reg.preg, ops[1].kind.reg.preg, @intCast(ops[2].kind.imm_u64))),
         .uxtw64 => _ = try cb.emit(try encoder.movReg(.w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
 
         .scvtf32 => _ = try cb.emit(try encoder.scvtf(.s32, .w32, ops[0].kind.reg.preg, ops[1].kind.reg.preg)),
