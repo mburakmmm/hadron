@@ -761,7 +761,7 @@ fn compileX86Mir(
 ) AotError!x64_codegen.EmittedX64Function {
     if (!features.sse2) return error.UnsupportedInstruction; // x86-64 floating point and vectors use SSE2
     const m_isel = profile_mod.begin(opts.profile);
-    var mf = x64_isel.selectFunctionWith(allocator, target, features, mod, func, .{ .size = opts.opt_level > 3, .wide_forms = ri.n_gpr_scratch < 5 }) catch |err| switch (err) {
+    var mf = x64_isel.selectFunctionWith(allocator, target, features, mod, func, .{ .size = opts.opt_level > 3, .wide_forms = ri.n_gpr_scratch < 5, .raw_lanes = opts.opt_level == 2 or opts.opt_level == 3 }) catch |err| switch (err) {
         error.MirUnsupported => return error.UnsupportedInstruction,
         else => |e| return e,
     };

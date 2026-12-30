@@ -66,12 +66,15 @@ pub fn followsNan(func: *const module_mod.Function, v: ids.ValueId, u: ids.Value
 /// P6.R2: whether operand `idx` of `op` only has its bits moved (possibly with a changed sign) into
 /// the result. Such a use observes the operand's NaN encoding exactly when the result is observed.
 /// The sign source of `fcopysign` is not one: its sign ends up on a number.
-fn transparentOperand(op: opcodes.Opcode, idx: usize) bool {
+fn transparentOperand(op: opcodes.Opcode, idx: usize, lanes: bool) bool {
     return switch (op) {
         .fneg, .fabs => true,
         .fcopysign => idx == 0,
         .select => idx != 0,
         .shuffle => true,
+        // P6.W2: x86-64 at O2 and O3; the shorter loop was slower on the M4 (`horner`).
+        .extractlane => lanes and idx == 0,
+        .insertlane => lanes and idx != 2,
         else => false,
     };
 }
@@ -265,7 +268,7 @@ pub fn computeHoistNeeds(
 /// observed itself, directly or through further edges. A loop accumulator that is only combined arithmetically and then
 /// returned after the loop is thus canonicalized once at the exit block, not on every iteration.
 pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *const module_mod.Function) ![]bool {
-    const p = try planUses(allocator, mod, func, false);
+    const p = try planUses(allocator, mod, func, .{});
     allocator.free(p.observed);
     return p.need;
 }
@@ -273,10 +276,16 @@ pub fn plan(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *
 /// `need` is the result of `plan`; `observed` tells the values whose NaN bits somebody sees.
 pub const Plan = struct { need: []bool, observed: []bool };
 
-/// P6.R16d: with `raw_uses` the backend keeps the raw result of a canonicalized value and hands it
+pub const Uses = struct {
+    raw: bool = false,
+    /// Taking a lane out of a vector and putting one in only move bits.
+    lanes: bool = false,
+};
+
+/// P6.R16d: with `uses.raw` the backend keeps the raw result of a canonicalized value and hands it
 /// to the operands `mayReadRaw` names, block arguments included, so that a loop's chain of
 /// dependent operations does not wait for the canonicalization of the value it stores.
-pub fn planUses(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *const module_mod.Function, raw_uses: bool) !Plan {
+pub fn planUses(allocator: std.mem.Allocator, mod: *const module_mod.Module, func: *const module_mod.Function, uses: Uses) !Plan {
     const n = func.values.items.len;
     const observed = try allocator.alloc(bool, n);
     errdefer allocator.free(observed);
@@ -308,14 +317,14 @@ pub fn planUses(allocator: std.mem.Allocator, mod: *const module_mod.Module, fun
             const op = opcodes.fromId(inst.opcode) orelse return error.InvalidOpcode;
             const insensitive = nanInsensitiveUse(op);
             const rich = func.instRichOperands(iid);
-            if (transparentOperand(op, 1) or transparentOperand(op, 0)) try transparent.append(allocator, iid);
+            if (transparentOperand(op, 1, uses.lanes) or transparentOperand(op, 0, uses.lanes)) try transparent.append(allocator, iid);
             if (rich) |ops| {
                 for (ops, 0..) |o, k| {
-                    if (o == .value and !insensitive and !transparentOperand(op, k)) markValue(observed, o.value);
+                    if (o == .value and !insensitive and !transparentOperand(op, k, uses.lanes)) markValue(observed, o.value);
                 }
             } else if (func.instOperands(iid)) |vals| {
                 if (!insensitive) for (vals, 0..) |v, k| {
-                    if (!transparentOperand(op, k)) markValue(observed, v);
+                    if (!transparentOperand(op, k, uses.lanes)) markValue(observed, v);
                 };
             }
             const results = func.instResults(iid) orelse &.{};
@@ -386,13 +395,13 @@ pub fn planUses(allocator: std.mem.Allocator, mod: *const module_mod.Module, fun
             const op = opcodes.fromId(func.insts.items[iid.toIndex().?].opcode).?;
             if (func.instRichOperands(iid)) |ops| {
                 for (ops, 0..) |o, k| {
-                    if (o != .value or !transparentOperand(op, k) or isObserved(observed, o.value)) continue;
+                    if (o != .value or !transparentOperand(op, k, uses.lanes) or isObserved(observed, o.value)) continue;
                     markValue(observed, o.value);
                     changed = true;
                 }
             } else if (func.instOperands(iid)) |vals| {
                 for (vals, 0..) |v, k| {
-                    if (!transparentOperand(op, k) or isObserved(observed, v)) continue;
+                    if (!transparentOperand(op, k, uses.lanes) or isObserved(observed, v)) continue;
                     markValue(observed, v);
                     changed = true;
                 }
@@ -408,7 +417,7 @@ pub fn planUses(allocator: std.mem.Allocator, mod: *const module_mod.Module, fun
         while (try it.next()) |e| {
             for (e.args, e.params) |arg, p| {
                 if (arg != .value) continue;
-                const as_raw = raw_uses and !isObserved(observed, p) and arg.value.toIndex().? < n and raw[arg.value.toIndex().?];
+                const as_raw = uses.raw and !isObserved(observed, p) and arg.value.toIndex().? < n and raw[arg.value.toIndex().?];
                 if (!as_raw and !rawOut(observed, raw, arg.value)) continue;
                 const pi = p.toIndex() orelse continue;
                 if (pi < n and safe[pi] and !raw[pi]) {
@@ -435,13 +444,13 @@ pub fn mayReadRaw(func: *const module_mod.Function, iid: ids.InstId, op: opcodes
     if (func.instRichOperands(iid)) |ops| {
         for (ops, 0..) |o, k| {
             if (o != .value or !ids.ValueId.eql(o.value, v)) continue;
-            if (!nanInsensitiveUse(op) and !(unseen and transparentOperand(op, k))) return false;
+            if (!nanInsensitiveUse(op) and !(unseen and transparentOperand(op, k, false))) return false;
             found = true;
         }
     } else if (func.instOperands(iid)) |vals| {
         for (vals, 0..) |o, k| {
             if (!ids.ValueId.eql(o, v)) continue;
-            if (!nanInsensitiveUse(op) and !(unseen and transparentOperand(op, k))) return false;
+            if (!nanInsensitiveUse(op) and !(unseen and transparentOperand(op, k, false))) return false;
             found = true;
         }
     }
@@ -1073,6 +1082,39 @@ test "P6.R2 plan: sign operations and selects observe their operands only when t
     , &.{ true, false, false });
 }
 
+test "P6.W2 plan: a vector whose lanes are only computed with needs no canonicalization" {
+    const context = @import("../core/context.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const diag = @import("../core/diag.zig");
+    const alloc = std.testing.allocator;
+    const Case = struct { body: []const u8, lanes: bool = true, need: bool };
+    for ([_]Case{
+        .{ .body = "    %r = fadd %l, %x\n", .need = false },
+        .{ .body = "    %r = fadd %l, %x\n", .lanes = false, .need = true },
+        .{ .body = "    %r = fneg %l\n", .need = true }, // stored below
+        .{ .body = "    %z = insertlane %w, %x, 1\n    store %p, %z [align(8)]\n    %r = fadd %l, %x\n", .need = true },
+        .{ .body = "    %z = insertlane %w, %x, 1\n    %m = extractlane %z, 1\n    %r = fadd %l, %m\n", .need = false },
+    }, 0..) |c, k| {
+        errdefer std.debug.print("case {d}\n", .{k});
+        const text = try std.fmt.allocPrint(alloc, "hir 0.1\nmodule @t\nfunc @f(%p: ptr, %v: vec<2, f64>, %x: f64) -> void {{\nentry:\n    %w = fmul %v, %v\n    %l = extractlane %w, 0\n{s}    store %p, %r [align(8)]\n    ret\n}}\n", .{c.body});
+        defer alloc.free(text);
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, text, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        const func = &mod.functions.items[0];
+        const p = try planUses(alloc, &mod, func, .{ .lanes = c.lanes });
+        defer alloc.free(p.need);
+        defer alloc.free(p.observed);
+        const w = func.instResults(func.blocks.items[0].insts.items[0]).?[0];
+        try std.testing.expectEqual(c.need, p.need[w.toIndex().?]);
+    }
+}
+
 test "P6.R16d raw uses: a stored result goes on as it is where nobody sees its bits" {
     const context = @import("../core/context.zig");
     const parser = @import("../hir/parser.zig");
@@ -1107,7 +1149,7 @@ test "P6.R16d raw uses: a stored result goes on as it is where nobody sees its b
     defer mod.deinit();
     try verifier.verify(&mod, &diags, .{});
     const func = &mod.functions.items[0];
-    const p = try planUses(alloc, &mod, func, true);
+    const p = try planUses(alloc, &mod, func, .{ .raw = true });
     defer alloc.free(p.need);
     defer alloc.free(p.observed);
     const body = &func.blocks.items[func.block_order.items[1].toIndex().?];

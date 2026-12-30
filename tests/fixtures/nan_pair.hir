@@ -1,0 +1,112 @@
+hir 0.1
+module @nan_pair
+
+; P6.W2: one NaN test for two stored results, and vectors whose lanes are taken out.
+; Oracle: nan_pair_driver.c.
+
+func @np_two(%p: ptr, %x: f64, %y: f64) -> void [cc(c), export] {
+entry:
+    %a = fadd %x, %y
+    store %p, %a [align(8)]
+    %b = fmul %a, %y
+    %q = ptrindex.f64 %p, 1
+    store %q, %b [align(8)]
+    %c = fsub %x, %b
+    %r = ptrindex.f64 %p, 2
+    store %r, %c [align(8)]
+    %d = fdiv %c, %x
+    %s = ptrindex.f64 %p, 3
+    store %s, %d [align(8)]
+    ret
+}
+
+; The load may read what the first store wrote.
+func @np_alias(%p: ptr, %q: ptr, %r: ptr, %x: f32, %y: f32) -> i32 [cc(c), export] {
+entry:
+    %a = fadd %x, %y
+    store %p, %a [align(4)]
+    %l = load.i32 %q [align(4)]
+    %b = fmul %x, %y
+    store %r, %b [align(4)]
+    ret %l
+}
+
+; The second store may write over the first.
+func @np_over(%p: ptr, %q: ptr, %x: f64, %y: f64) -> void [cc(c), export] {
+entry:
+    %a = fadd %x, %y
+    store %p, %a [align(8)]
+    %b = fmul %x, %y
+    store %q, %b [align(8)]
+    ret
+}
+
+; The accesses between the stores are to other elements.
+func @np_apart(%p: ptr, %x: f64) -> i64 [cc(c), export] {
+entry:
+    %p1 = ptrindex.f64 %p, 1
+    %p2 = ptrindex.f64 %p, 2
+    %a = fadd %x, 1.0
+    store %p, %a [align(8)]
+    %l = load.f64 %p1 [align(8)]
+    store %p2, %l [align(8)]
+    %b = fmul %l, %x
+    store %p1, %b [align(8)]
+    %bits = bitcast.i64 %a
+    ret %bits
+}
+
+func @np_loop(%p: ptr, %n: isize, %k: f64) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %i1 = add %i, 1
+    %pa = ptrindex.f64 %p, %i
+    %pb = ptrindex.f64 %p, %i1
+    %x = load.f64 %pa [align(8)]
+    %y = load.f64 %pb [align(8)]
+    %u = fmul %x, %k
+    %v = fadd %u, %y
+    store %pa, %v [align(8)]
+    %w = fsub %v, %x
+    store %pb, %w [align(8)]
+    %i2 = add %i, 2
+    jump lp(%i2)
+done:
+    ret
+}
+
+func @np_sum(%p: ptr) -> i64 [cc(c), export] {
+entry:
+    %v = load.vec<2, f64> %p [align(8)]
+    %w = fmul %v, %v
+    %a = extractlane %w, 0
+    %b = extractlane %w, 1
+    %s = fsub %a, %b
+    %bits = bitcast.i64 %s
+    ret %bits
+}
+
+func @np_lanes(%p: ptr, %q: ptr) -> i32 [cc(c), export] {
+entry:
+    %v = load.vec<4, f32> %p [align(4)]
+    %w = fadd %v, %v
+    %a = extractlane %w, 2
+    store %q, %a [align(4)]
+    %b = extractlane %w, 1
+    %bits = bitcast.i32 %b
+    ret %bits
+}
+
+func @np_insert(%p: ptr, %q: ptr, %x: f32) -> void [cc(c), export] {
+entry:
+    %v = load.vec<4, f32> %p [align(4)]
+    %w = fadd %v, %v
+    %y = fmul %x, %x
+    %z = insertlane %w, %y, 3
+    store %q, %z [align(4)]
+    ret
+}

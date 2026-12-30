@@ -1277,6 +1277,8 @@ pub const Options = struct {
     size: bool = false,
     /// Instructions that may hold more FP values than there are spill scratches.
     wide_forms: bool = true,
+    /// O2 and O3: a vector whose lanes are taken out is not tested for NaN there (`fp_canon.Uses`).
+    raw_lanes: bool = false,
 };
 
 pub fn selectFunctionWith(
@@ -1430,10 +1432,12 @@ pub fn selectFunctionWith(
 
     // HIR §5.2: NaN-producing FP results with bit-observing uses are computed into a raw vreg and
     // canonicalized into the value's vreg before the next instruction of the block.
-    const nan_plan = fp_canon.plan(allocator, mod, func) catch |err| switch (err) {
+    const canon_plan = fp_canon.planUses(allocator, mod, func, .{ .lanes = options.raw_lanes }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.MirUnsupported,
     };
+    allocator.free(canon_plan.observed);
+    const nan_plan = canon_plan.need;
     defer allocator.free(nan_plan);
     var canon_queue: CanonQueue = .{ .inline_only = options.size, .implied = options.wide_forms };
     if (!features.avx2) {

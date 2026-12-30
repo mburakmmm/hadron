@@ -1488,7 +1488,7 @@ pub fn selectFunctionWith(
 
     // HIR §5.2: NaN-producing FP results with bit-observing uses are computed into a raw vreg and
     // canonicalized into the value's vreg before the next instruction of the block.
-    const canon_plan = fp_canon.planUses(allocator, mod, func, true) catch |err| switch (err) {
+    const canon_plan = fp_canon.planUses(allocator, mod, func, .{ .raw = true }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.UnsupportedInstruction,
     };

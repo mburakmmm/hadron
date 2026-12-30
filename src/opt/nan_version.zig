@@ -100,7 +100,7 @@ fn longLoop(allocator: std.mem.Allocator, mod: *const module_mod.Module, target:
         for (li.loops) |b| if (a.header != b.header and inLoop(a, b.header) and !isShort(func, b, entry)) return null;
     }
 
-    const plan = try fp_canon.planUses(allocator, mod, func, true);
+    const plan = try fp_canon.planUses(allocator, mod, func, .{ .raw = true });
     defer allocator.free(plan.need);
     defer allocator.free(plan.observed);
     var best: ?Trips = null;

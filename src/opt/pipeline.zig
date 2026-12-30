@@ -23,6 +23,7 @@ const cmp_sink_mod = @import("cmp_sink.zig");
 const select_operand_mod = @import("select_operand.zig");
 const reduce_sink_mod = @import("reduce_sink.zig");
 const nan_version_mod = @import("nan_version.zig");
+const nan_pair_mod = @import("nan_pair.zig");
 const call_sink_mod = @import("call_sink.zig");
 const select_branch_mod = @import("select_branch.zig");
 const branch_select_mod = @import("branch_select.zig");
@@ -745,7 +746,8 @@ pub fn runProfiled(
         var moved: u32 = 0;
         for (mod.functions.items, 0..) |*func, f_idx| {
             if (func.is_declaration) continue;
-            const n = try call_sink_mod.returnAtCalls(mod.ctx.allocator, allocator, func) + try call_sink_mod.run(allocator, func);
+            const n = try call_sink_mod.returnAtCalls(mod.ctx.allocator, allocator, func) + try call_sink_mod.run(allocator, func) +
+                (if (target.arch == .x86_64 and (level == .o2 or level == .o3)) try pairNanTests(allocator, mod, f_idx, target) else 0);
             if (n > 0) changed[f_idx] = true;
             moved += n;
         }
@@ -778,6 +780,13 @@ pub fn runProfiled(
     }
 
     return metrics;
+}
+
+fn pairNanTests(allocator: std.mem.Allocator, mod: *module_mod.Module, f_idx: usize, target: target_mod.Target) PipelineError!u32 {
+    return nan_pair_mod.run(allocator, mod, f_idx, target) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.PostOptVerifyFailed,
+    };
 }
 
 /// Verifies the functions marked in `only`; the others are unchanged since the last gate.
