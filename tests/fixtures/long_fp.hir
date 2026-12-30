@@ -1,0 +1,155 @@
+hir 0.1
+module @long_fp requires [simd]
+
+; P6.V3: loops long enough to run in a copy of their function with canonical NaNs from the hardware
+; (AArch64, O3). Oracle: long_fp_driver.c, trip counts on both sides of the limit.
+
+func @lf_axpy32(%a: ptr, %b: ptr, %n: isize, %x: f32) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f32 %a, %i
+    %v = load.f32 %p [align(4)]
+    %m = fmul %v, %x
+    %r = fadd %m, %v
+    %q = ptrindex.f32 %b, %i
+    store %q, %r [align(4)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    %z = sext.i64 %n
+    ret %z
+}
+
+func @lf_axpy64(%a: ptr, %b: ptr, %n: isize, %x: f64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %v = load.f64 %p [align(8)]
+    %m = fmul %v, %x
+    %r = fadd %m, %v
+    %q = ptrindex.f64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    %z = sext.i64 %n
+    ret %z
+}
+
+func @lf_pick64(%a: ptr, %b: ptr, %n: isize, %x: f64) -> i64 [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %v = load.f64 %p [align(8)]
+    %m = fminnum %v, %x
+    %r = fmaxnum %m, %x
+    %q = ptrindex.f64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    %z = sext.i64 %n
+    ret %z
+}
+
+; Counts down, returns a chain of dependent results.
+func @lf_down(%a: ptr, %n: isize, %x: f64) -> f64 [cc(c), export] {
+entry:
+    jump lp(%n, 0.0)
+lp(%i: isize, %s: f64):
+    %go = icmp.sgt %i, 0
+    branch %go, body, done
+body:
+    %i1 = sub %i, 1
+    %p = ptrindex.f64 %a, %i1
+    %v = load.f64 %p [align(8)]
+    %m = fmul %s, %x
+    %s1 = fadd %m, %v
+    store %p, %s1 [align(8)]
+    jump lp(%i1, %s1)
+done:
+    ret %s
+}
+
+; A local array filled before the loop, short inner loops, two results.
+func @lf_taps(%a: ptr, %b: ptr, %n: isize) -> (f64, i64) [export] {
+entry:
+    %t = stackalloc.f64 4 [align(16)]
+    jump fill(0)
+fill(%k: isize):
+    %gk = icmp.slt %k, 4
+    branch %gk, put, start
+put:
+    %pk = ptrindex.f64 %t, %k
+    %half = const.f64 0.5
+    store %pk, %half [align(8)]
+    %k1 = add %k, 1
+    jump fill(%k1)
+start:
+    jump lp(0, 0.0)
+lp(%i: isize, %last: f64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %v = load.f64 %p [align(8)]
+    jump tap(0, %v)
+tap(%j: isize, %s: f64):
+    %gj = icmp.slt %j, 4
+    branch %gj, step, out
+step:
+    %pj = ptrindex.f64 %t, %j
+    %w = load.f64 %pj [align(8)]
+    %m = fmul %s, %w
+    %s1 = fadd %m, %w
+    store %pj, %s1 [align(8)]
+    %j1 = add %j, 1
+    jump tap(%j1, %s1)
+out:
+    %q = ptrindex.f64 %b, %i
+    store %q, %s [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1, %s)
+done:
+    %c0 = sext.i64 %n
+    %c = add %c0, 7
+    ret %last, %c
+}
+
+func @lf_taps_c(%a: ptr, %b: ptr, %n: isize, %out: ptr) -> f64 [cc(c), export] {
+entry:
+    %r, %c = call @lf_taps(%a, %b, %n)
+    store %out, %c [align(8)]
+    ret %r
+}
+
+; A known number of trips.
+func @lf_known(%a: ptr, %b: ptr, %x: f64) -> void [cc(c), export] {
+entry:
+    jump lp(0)
+lp(%i: isize):
+    %go = icmp.slt %i, 4096
+    branch %go, body, done
+body:
+    %p = ptrindex.f64 %a, %i
+    %v = load.f64 %p [align(8)]
+    %r = fdiv %v, %x
+    %q = ptrindex.f64 %b, %i
+    store %q, %r [align(8)]
+    %i1 = add %i, 1
+    jump lp(%i1)
+done:
+    ret
+}

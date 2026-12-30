@@ -65,6 +65,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "fcmp_use")) return "fcmp_use_driver.c";
     if (std.mem.eql(u8, fixture, "count_cmp")) return "count_cmp_driver.c";
     if (std.mem.eql(u8, fixture, "index_fold")) return "index_fold_driver.c";
+    if (std.mem.eql(u8, fixture, "long_fp")) return "long_fp_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_int")) return "mixed_int_driver.c";
     if (std.mem.eql(u8, fixture, "wide_carry")) return "wide_carry_driver.c";
     if (std.mem.eql(u8, fixture, "loop_forms")) return "loop_forms_driver.c";
@@ -239,6 +240,11 @@ pub fn main(init: std.process.Init) !void {
     const ix_driver = try cwd.readFileAlloc(io, "tests/fixtures/index_fold_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(ix_driver);
     try out.writeFile(io, .{ .sub_path = "index_fold_driver.c", .data = ix_driver });
+    const lfp_src = try cwd.readFileAlloc(io, "tests/fixtures/long_fp.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(lfp_src);
+    const lfp_driver = try cwd.readFileAlloc(io, "tests/fixtures/long_fp_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(lfp_driver);
+    try out.writeFile(io, .{ .sub_path = "long_fp_driver.c", .data = lfp_driver });
     const mi_src = try cwd.readFileAlloc(io, "tests/fixtures/mixed_int.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(mi_src);
     const mi_driver = try cwd.readFileAlloc(io, "tests/fixtures/mixed_int_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -514,6 +520,7 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "fcmp_use", .src = fu_src },
                     .{ .name = "count_cmp", .src = cn_src },
                     .{ .name = "index_fold", .src = ix_src },
+                    .{ .name = "long_fp", .src = lfp_src },
                     // P6.R11 integer loops with values of different widths, interleaved channels.
                     .{ .name = "mixed_int", .src = mi_src },
                     // P6.R11 double-width values, stored values read back by the next trip, stack arrays.

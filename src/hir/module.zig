@@ -169,6 +169,9 @@ pub const Function = struct {
     cc: types.CallingConv,
     is_declaration: bool,
     attrs: SymbolAttrs = .{},
+    /// Set by `opt/nan_version.zig` where switching the hardware to canonical NaNs pays. A hint for
+    /// the selector; not part of the text or of any result.
+    default_nan: bool = false,
     span: diag.SourceSpan = .{},
     params: std.ArrayList(ids.ValueId) = .empty,
     param_exts: std.ArrayList(types.AbiExt) = .empty,

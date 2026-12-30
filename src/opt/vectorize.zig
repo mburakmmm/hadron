@@ -1511,7 +1511,11 @@ test "H06 O3 pipeline: interleaving + unrolling keep interpreter parity; O2 unro
         const m2 = try pipeline.runWithFeatures(testing.allocator, &o2, tgt, feats, .o2, null);
         const m3 = try pipeline.runWithFeatures(testing.allocator, &o3, tgt, feats, .o3, null);
         try testing.expectEqual(@as(u32, 6), m2.loops_unrolled);
-        try testing.expectEqual(@as(u32, 9), m3.loops_unrolled);
+        // P6.V3: on AArch64 the copy of @drive_wide for long loops brings its own two scalar loops.
+        var copies: u32 = 0;
+        for (o3.functions.items) |f| copies += @intFromBool(f.default_nan);
+        try testing.expectEqual(@as(u32, @intFromBool(tgt.arch == .aarch64)), copies);
+        try testing.expectEqual(@as(u32, 9) + 2 * copies, m3.loops_unrolled);
         try testing.expect(m3.loops_vectorized > 0);
         // Only the fixture's scalar init loops (not vectorized epilogues) are unrolled (P6.R8: at O2 too).
         try checkDifferential(&base, &o2, tgt);

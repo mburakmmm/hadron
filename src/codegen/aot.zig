@@ -3247,18 +3247,22 @@ test "M05P/P4.3 no FP contraction on any CPU model: fmul+fadd/fsub stay separate
             defer alloc.free(od.stdout);
             defer alloc.free(od.stderr);
             try std.testing.expect(od.term == .exited and od.term.exited == 0);
-            // Every fused instruction lies in @fma64 (the last function in the object), and it has one.
+            // Every fused instruction lies in @fma64, and it has one. Behind it there is at most the copy
+            // of @saxpy for long loops (P6.V3).
             const at = std.mem.indexOf(u8, od.stdout, "fma64>:") orelse return error.TestUnexpectedResult;
-            try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, od.stdout[at..], ">:"));
+            const copies = @intFromBool(cfg.t.arch == .aarch64 and lvl == .o3);
+            try std.testing.expectEqual(@as(usize, 1) + copies, std.mem.count(u8, od.stdout[at..], ">:"));
+            const end = std.mem.indexOfPos(u8, od.stdout, at, "__hadron_long_saxpy>:") orelse od.stdout.len;
+            try std.testing.expectEqual(copies == 1, end < od.stdout.len);
             for (fused) |needle| {
-                if (std.mem.indexOf(u8, od.stdout[0..at], needle) != null) {
+                if (std.mem.indexOf(u8, od.stdout[0..at], needle) != null or std.mem.indexOf(u8, od.stdout[end..], needle) != null) {
                     std.debug.print("{s} {?s} {s}: contracted {s}\n", .{ @tagName(cfg.t.arch), cfg.cpu, @tagName(lvl), needle });
                     return error.TestUnexpectedResult;
                 }
             }
             var has_fused = false;
             for (fused) |needle| {
-                if (std.mem.indexOf(u8, od.stdout[at..], needle) != null) has_fused = true;
+                if (std.mem.indexOf(u8, od.stdout[at..end], needle) != null) has_fused = true;
             }
             try std.testing.expect(has_fused);
 

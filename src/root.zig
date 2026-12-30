@@ -138,6 +138,7 @@ pub const opt = struct {
     pub const cmp_sink = @import("opt/cmp_sink.zig");
     pub const cond_store = @import("opt/cond_store.zig");
     pub const reduce_sink = @import("opt/reduce_sink.zig");
+    pub const nan_version = @import("opt/nan_version.zig");
     pub const loop_carry = @import("opt/loop_carry.zig");
     pub const loop_rotate = @import("opt/loop_rotate.zig");
     pub const branch_select = @import("opt/branch_select.zig");

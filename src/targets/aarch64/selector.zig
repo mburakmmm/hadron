@@ -1305,9 +1305,10 @@ pub const Options = struct {
     default_nan: bool = false,
 };
 
-/// Whether one of the values marked in `plan` is made in a loop inside another loop. Loops of the control
+/// Whether one of the values marked in `plan` is made in a loop inside another loop, or in any loop of a
+/// function known to make many trips. Loops of the control
 /// flow, not of the layout: the way back from a vector loop to a join in front of it is no loop.
-fn inNestedLoop(allocator: std.mem.Allocator, func: *const module_mod.Function, plan: []const bool) error{OutOfMemory}!bool {
+fn inHotLoop(allocator: std.mem.Allocator, func: *const module_mod.Function, plan: []const bool) error{OutOfMemory}!bool {
     var cfg = try cfg_mod.CfgAnalysis.compute(allocator, func);
     defer cfg.deinit(allocator);
     if (!cfg.has_cycle or cfg.is_irreducible) return false;
@@ -1338,7 +1339,7 @@ fn inNestedLoop(allocator: std.mem.Allocator, func: *const module_mod.Function, 
             .inst_result => |ir| func.insts.items[ir.inst.toIndex().?].block,
             .func_param => continue,
         };
-        if (depth[b.toIndex().?] > 1) return true;
+        if (depth[b.toIndex().?] > @as(u8, if (func.default_nan) 0 else 1)) return true;
     }
     return false;
 }
@@ -1494,7 +1495,7 @@ pub fn selectFunctionWith(
     // or >= 2 times.
     var hoist = fp_canon.computeHoistNeeds(mod, func, nan_plan);
     var old_fpcr: mir.VReg = .invalid;
-    if (opts.default_nan and hoist.any() and !leavesFunction(func) and try inNestedLoop(allocator, func, nan_plan)) {
+    if (opts.default_nan and hoist.any() and !leavesFunction(func) and try inHotLoop(allocator, func, nan_plan)) {
         // `fminnum`/`fmaxnum` of two NaNs is one of the operands, picked by a select: no arithmetic
         // makes it canonical, so they keep their own check.
         for (nan_plan, func.values.items[0..nan_plan.len]) |*need, v| {

@@ -22,6 +22,7 @@ const loop_split_mod = @import("loop_split.zig");
 const cmp_sink_mod = @import("cmp_sink.zig");
 const select_operand_mod = @import("select_operand.zig");
 const reduce_sink_mod = @import("reduce_sink.zig");
+const nan_version_mod = @import("nan_version.zig");
 const call_sink_mod = @import("call_sink.zig");
 const select_branch_mod = @import("select_branch.zig");
 const branch_select_mod = @import("branch_select.zig");
@@ -97,6 +98,8 @@ pub const LevelPolicy = struct {
     /// straight code (0 = none).
     full_unroll_insts: u32 = 0,
     full_unroll_calls: bool = false,
+    /// Copies of functions with long loops that run with canonical NaNs from the hardware (AArch64).
+    nan_versions: bool = false,
     /// P6.Z3: loops of at most this many instructions are divided where a condition on their counter
     /// changes (0 = none).
     split_max_insts: u32 = 0,
@@ -219,6 +222,7 @@ pub const LevelPolicy = struct {
                 .rotate_max_insts = 24,
                 .branch_select = true,
                 .full_unroll_insts = 256,
+                .nan_versions = true,
                 .full_unroll_calls = true,
             },
             .os => .{
@@ -384,6 +388,20 @@ pub fn runProfiled(
             metrics.rounds_executed += s2.rounds_executed;
             metrics.total_rewrites += s2.rewrites;
             if (s2.budget_exhausted) metrics.budget_exhausted = true;
+        }
+    }
+
+    if (policy.nan_versions and target.arch == .aarch64) {
+        const m_nan = profile_mod.begin(profile);
+        defer m_nan.end(.opt_scalar);
+        const n = nan_version_mod.run(allocator, mod, target, .{}) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.PostOptVerifyFailed,
+        };
+        if (n > 0) {
+            metrics.any_changed = true;
+            metrics.total_rewrites += n;
+            try verifyOrFail(allocator, mod);
         }
     }
 
