@@ -681,6 +681,7 @@ fn selectA64(
         if (regs.n_gpr_scratch < 5) _ = try aarch64_combines.foldChains(allocator, &mf);
         _ = try aarch64_combines.foldZeros(allocator, &mf);
         _ = try aarch64_combines.foldSplats(allocator, &mf);
+        if (opts.opt_level >= 2) _ = try aarch64_combines.foldCounts(allocator, &mf, true);
         if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf);
         m_comb.end(.mir_combine);
     }
@@ -688,6 +689,7 @@ fn selectA64(
         // P3.1: one linear scan, cheap enough for O0 as well.
         const m_fuse = profile_mod.begin(opts.profile);
         _ = try branch_fuse.run(allocator, &mf, A64FusePolicy{ .fp_selects = regs.n_gpr_scratch < 5 });
+        if (opts.opt_level >= 2) _ = try aarch64_combines.foldCounts(allocator, &mf, false);
         if (opts.opt_level >= 1) _ = try aarch64_combines.foldSelectArms(allocator, &mf);
         if (opts.opt_level >= 1) try shrink_wrap.split(allocator, &mf);
         m_fuse.end(.mir_combine);

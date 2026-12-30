@@ -9,6 +9,7 @@
 int64_t nm_rows64(const double *, double *, double *, intptr_t, double, double);
 float nm_rows32(const float *, float *, intptr_t, float);
 double nm_state(const double *, double *, intptr_t, double);
+void nm_pick(const double *, double *, intptr_t);
 
 static unsigned checks, failures;
 static uint64_t b64(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
@@ -100,6 +101,20 @@ int main(void) {
                 same("state", n, k, b64(b[k]), c64(sqrt(u)));
             }
             same("state", n, -1, b64(s), c64(u));
+
+            memset(b, 0, sizeof b);
+            set_mode(start | set);
+            nm_pick(a, b, n);
+            after = mode();
+            set_mode(start);
+#if defined(__aarch64__) && !defined(_MSC_VER)
+            same("mode pick", n, round, after, start | set);
+#endif
+            for (int k = 0; k < n * n; k++) {
+                double v = a[k], w = a[n * n - 1 - k];
+                double lo = v != v ? w : w != w ? v : v < w ? v : w < v ? w : signbit(v) ? v : w;
+                same("pick", n, k, b64(b[k]), c64(lo));
+            }
         }
     }
     if (failures) return printf("nan_mode: %u of %u checks failed\n", failures, checks), 1;

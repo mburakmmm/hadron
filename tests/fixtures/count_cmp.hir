@@ -1,0 +1,2021 @@
+hir 0.1
+module @count_cmp
+
+; P6.V2: `x + (a < b)` and `(a < b) + k` in registers, and range tests over an array.
+; Oracle: count_cmp_driver.c. Both files are generated; the C side spells out every predicate.
+
+func @c_reg_eq_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_eq_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_w32_eq_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_eq_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_eq_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ne_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ne_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 7
+    ret %r
+}
+
+func @c_w32_ne_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_ne_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ne_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_slt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_slt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_slt_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_slt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_slt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ult_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ult_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ult_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ult_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sle_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sle_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sle_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sle_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ule_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ule_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ule_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_ule_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ule_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sgt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sgt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sgt_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sgt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ugt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ugt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ugt_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ugt_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sge_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sge_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sge_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sge_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_uge_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_uge_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_uge_i8(%a: i8 [signext], %b: i8 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_uge_i8(%a: i8 [signext], %b: i8 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_eq_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_eq_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_w32_eq_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_eq_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_eq_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ne_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ne_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 7
+    ret %r
+}
+
+func @c_w32_ne_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_ne_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ne_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_slt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_slt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_slt_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_slt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_slt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ult_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ult_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ult_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ult_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sle_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sle_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sle_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sle_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ule_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ule_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ule_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_ule_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ule_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sgt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sgt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sgt_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sgt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ugt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ugt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ugt_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ugt_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sge_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sge_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sge_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sge_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_uge_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_uge_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_uge_i16(%a: i16 [signext], %b: i16 [signext], %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_uge_i16(%a: i16 [signext], %b: i16 [signext], %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_eq_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_eq_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_w32_eq_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_eq_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_eq_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ne_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ne_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 7
+    ret %r
+}
+
+func @c_w32_ne_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_ne_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ne_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_slt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_slt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_slt_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_slt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_slt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ult_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ult_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ult_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ult_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sle_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sle_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sle_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sle_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ule_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ule_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ule_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_ule_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ule_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sgt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sgt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sgt_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sgt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ugt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ugt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ugt_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ugt_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sge_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sge_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sge_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sge_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_uge_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_uge_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_uge_i32(%a: i32, %b: i32, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_uge_i32(%a: i32, %b: i32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_eq_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_eq_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_w32_eq_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_eq_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_eq_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.eq %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ne_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ne_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 7
+    ret %r
+}
+
+func @c_w32_ne_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_ne_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ne_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ne %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_slt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_slt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_slt_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_slt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_slt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.slt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ult_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ult_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ult_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ult_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ult %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sle_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sle_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sle_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sle_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sle %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ule_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ule_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ule_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_two_ule_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, %b
+    %d = icmp.sgt %b, 3
+    %e = and %c, %d
+    %i = booltoint.i64 %e
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ule_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ule %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sgt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sgt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sgt_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sgt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sgt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ugt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ugt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_ugt_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_ugt_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.ugt %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_sge_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_sge_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_sge_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_sge_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.sge %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_uge_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_uge_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 4095
+    ret %r
+}
+
+func @c_w32_uge_i64(%a: i64, %b: i64, %x: i32) -> i32 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, %b
+    %i = booltoint.i32 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_const_uge_i64(%a: i64, %b: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = icmp.uge %a, 10
+    %i = booltoint.i64 %c
+    %r = add %i, %x
+    ret %r
+}
+
+func @c_reg_ord_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ord %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ord_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ord %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_uno_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.uno %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_uno_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.uno %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_oeq_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.oeq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_oeq_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.oeq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ueq_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ueq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ueq_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ueq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_one_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.one %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_one_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.one %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_une_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.une %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_une_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.une %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_olt_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.olt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_olt_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.olt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ult_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ult_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ole_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ole %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ole_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ole %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ule_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ule_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ogt_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ogt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ogt_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ogt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ugt_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ugt_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_oge_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.oge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_oge_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.oge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_uge_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_uge_f32(%a: f32, %b: f32, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ord_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ord %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ord_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ord %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_uno_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.uno %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_uno_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.uno %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_oeq_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.oeq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_oeq_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.oeq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ueq_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ueq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ueq_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ueq %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_one_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.one %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_one_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.one %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_une_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.une %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_une_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.une %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_olt_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.olt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_olt_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.olt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ult_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ult_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ult %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ole_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ole %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ole_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ole %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ule_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ule_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ule %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ogt_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ogt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ogt_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ogt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_ugt_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_ugt_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.ugt %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_oge_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.oge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_oge_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.oge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @c_reg_uge_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %x, %i
+    ret %r
+}
+
+func @c_imm_uge_f64(%a: f64, %b: f64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %c = fcmp.uge %a, %b
+    %i = booltoint.i64 %c
+    %r = add %i, 1
+    ret %r
+}
+
+func @range_b(%p: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0, 0)
+lp(%i: isize, %k: i64, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %q = ptrindex.i8 %p, %i
+    %v = load.i8 %q [align(1)]
+    %c = icmp.uge %v, 65
+    branch %c, more, next(%k)
+more:
+    %d = icmp.ule %v, 90
+    branch %d, hit, next(%k)
+hit:
+    %k1 = add %k, 1
+    jump next(%k1)
+next(%m: i64):
+    %e = icmp.eq %v, 7
+    branch %e, seven, on(%z)
+seven:
+    %z1 = add %z, %m
+    jump on(%z1)
+on(%y: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %m, %y)
+done:
+    %t = mul %z, 1000
+    %r = add %t, %k
+    ret %r
+}
+
+func @range_w(%p: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0, 0)
+lp(%i: isize, %k: i64, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %q = ptrindex.i32 %p, %i
+    %v = load.i32 %q [align(4)]
+    %c = icmp.sge %v, -5
+    branch %c, more, next(%k)
+more:
+    %d = icmp.slt %v, 12
+    branch %d, hit, next(%k)
+hit:
+    %k1 = add %k, 1
+    jump next(%k1)
+next(%m: i64):
+    %e = icmp.eq %v, 7
+    branch %e, seven, on(%z)
+seven:
+    %z1 = add %z, %m
+    jump on(%z1)
+on(%y: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %m, %y)
+done:
+    %t = mul %z, 1000
+    %r = add %t, %k
+    ret %r
+}
+
+func @range_h(%p: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0, 0)
+lp(%i: isize, %k: i64, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %q = ptrindex.i16 %p, %i
+    %v = load.i16 %q [align(2)]
+    %c = icmp.ugt %v, 100
+    branch %c, more, next(%k)
+more:
+    %d = icmp.ult %v, 40000
+    branch %d, hit, next(%k)
+hit:
+    %k1 = add %k, 1
+    jump next(%k1)
+next(%m: i64):
+    %e = icmp.eq %v, 7
+    branch %e, seven, on(%z)
+seven:
+    %z1 = add %z, %m
+    jump on(%z1)
+on(%y: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %m, %y)
+done:
+    %t = mul %z, 1000
+    %r = add %t, %k
+    ret %r
+}
+
+func @range_q(%p: ptr, %n: isize) -> i64 [cc(c), export] {
+entry:
+    jump lp(0, 0, 0)
+lp(%i: isize, %k: i64, %z: i64):
+    %go = icmp.slt %i, %n
+    branch %go, body, done
+body:
+    %q = ptrindex.i64 %p, %i
+    %v = load.i64 %q [align(8)]
+    %c = icmp.sgt %v, -1
+    branch %c, more, next(%k)
+more:
+    %d = icmp.sle %v, 255
+    branch %d, hit, next(%k)
+hit:
+    %k1 = add %k, 1
+    jump next(%k1)
+next(%m: i64):
+    %e = icmp.eq %v, 7
+    branch %e, seven, on(%z)
+seven:
+    %z1 = add %z, %m
+    jump on(%z1)
+on(%y: i64):
+    %i1 = add %i, 1
+    jump lp(%i1, %m, %y)
+done:
+    %t = mul %z, 1000
+    %r = add %t, %k
+    ret %r
+}

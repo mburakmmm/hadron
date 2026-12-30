@@ -101,3 +101,37 @@ next:
 done:
     ret %t
 }
+
+; The numeric minimum of two NaNs is one of its operands, so it needs a check in either mode.
+func @nm_pick(%a: ptr, %b: ptr, %n: isize) -> void [cc(c), export] {
+entry:
+    %nn = mul %n, %n
+    %last = sub %nn, 1
+    jump rows(0)
+rows(%i: isize):
+    %go = icmp.slt %i, %n
+    branch %go, row, done
+row:
+    %at = mul %i, %n
+    jump cols(0)
+cols(%j: isize):
+    %gj = icmp.slt %j, %n
+    branch %gj, col, next
+col:
+    %k = add %at, %j
+    %o = sub %last, %k
+    %pa = ptrindex.f64 %a, %k
+    %po = ptrindex.f64 %a, %o
+    %pb = ptrindex.f64 %b, %k
+    %v = load.f64 %pa [align(8)]
+    %w = load.f64 %po [align(8)]
+    %lo = fminnum %v, %w
+    store %pb, %lo [align(8)]
+    %j1 = add %j, 1
+    jump cols(%j1)
+next:
+    %i1 = add %i, 1
+    jump rows(%i1)
+done:
+    ret
+}

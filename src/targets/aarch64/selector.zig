@@ -1493,8 +1493,14 @@ pub fn selectFunctionWith(
     var hoist = fp_canon.computeHoistNeeds(mod, func, nan_plan);
     var old_fpcr: mir.VReg = .invalid;
     if (opts.default_nan and hoist.any() and !leavesFunction(func) and try inNestedLoop(allocator, func, nan_plan)) {
-        @memset(nan_plan, false);
-        hoist = .{};
+        // `fminnum`/`fmaxnum` of two NaNs is one of the operands, picked by a select: no arithmetic
+        // makes it canonical, so they keep their own check.
+        for (nan_plan, func.values.items[0..nan_plan.len]) |*need, v| {
+            if (!need.*) continue;
+            const op = if (v.def == .inst_result) opcodes.fromId(func.insts.items[v.def.inst_result.inst.toIndex().?].opcode) else null;
+            need.* = op == .fminnum or op == .fmaxnum;
+        }
+        hoist = fp_canon.computeHoistNeeds(mod, func, nan_plan);
         old_fpcr = try mfunc.newVReg(.gpr64);
         _ = try mfunc.appendInst(entry_mblk, targetInst(.default_nan_on, true), &.{vregDef(old_fpcr, .gpr64)});
     }

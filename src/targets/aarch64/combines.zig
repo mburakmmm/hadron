@@ -437,6 +437,141 @@ fn raise(wanted: []u8, v: mir.VReg, bits: u8) bool {
     return true;
 }
 
+/// P6.V2, after `branch_fuse`: `x + (a < b)` is `cmp; cinc`, one instruction less than `cmp; cset; add`
+/// and one step less behind the compare. With a constant for `x`, the constant moves to a
+/// register: as many instructions, one step less, and in a loop the constant is made once.
+/// `constants`: only that step, before `const_hoist`; it leaves an addition of two registers for the
+/// later call. Returns the number of changed additions.
+pub fn foldCounts(allocator: std.mem.Allocator, mfunc: *mir.MFunction, constants: bool) error{ IdOverflow, OutOfMemory }!u32 {
+    const Op = selector.AArch64Op;
+    const n = mfunc.vregs.items.len;
+    var defs: []u8 = &.{};
+    var uses: []u8 = &.{};
+    defer allocator.free(defs);
+    defer allocator.free(uses);
+    var folded: u32 = 0;
+    for (mfunc.block_order.items) |bid| {
+        const insts = &mfunc.blocks.items[bid.toIndex().?].insts;
+        var tests: u32 = 0;
+        var pos: usize = 0;
+        while (pos < insts.items.len) : (pos += 1) {
+            const inst = mfunc.insts.items[insts.items[pos].toIndex().?];
+            if (inst.op != .target_op) continue;
+            const op: Op = @fromBackingInt(@intCast(inst.target_opcode));
+            if (isCompare(op)) tests += 1;
+            if (tests == 0) continue;
+            const wide = switch (op) {
+                .add32, .add_imm32 => false,
+                .add64, .add_imm64 => true,
+                else => continue,
+            };
+            const imm = op == .add_imm32 or op == .add_imm64;
+            if (imm != constants) continue;
+            if (defs.len == 0) {
+                defs = try allocator.alloc(u8, n);
+                uses = try allocator.alloc(u8, n);
+                countUses(mfunc, defs, uses);
+            }
+            var ops: [3]mir.MOperand = undefined;
+            const old = mfunc.instOperands(insts.items[pos]);
+            if (old[0].kind != .reg or old[0].kind.reg != .vreg or old[0].role != .def or old[0].constraint != .any_in_class) continue;
+            @memcpy(&ops, old[0..3]);
+            if (imm) {
+                if (old[3].kind.imm_u64 != 0) continue;
+                _ = countedCompare(mfunc, insts.items, pos, ops[1], defs, uses) orelse continue;
+                const class: mir.RegClass = if (wide) .gpr64 else .gpr32;
+                const k = try mfunc.newVReg(class);
+                const value: mir.MOperand = .{ .kind = .{ .imm_i64 = @intCast(ops[2].kind.imm_u64) }, .role = .use, .constraint = .{ .any_in_class = class } };
+                const kdef: mir.MOperand = .{ .kind = .{ .reg = .{ .vreg = k } }, .role = .def, .constraint = .{ .any_in_class = class } };
+                const make = try mfunc.createInst(.{ .op = .const_int }, &.{ kdef, value });
+                var kuse = kdef;
+                kuse.role = .use;
+                insts.items[pos] = try mfunc.createInst(targetInst(if (wide) .add64 else .add32), &.{ ops[0], kuse, ops[1] });
+                try insts.insert(mfunc.allocator, pos, make);
+                pos += 1;
+                folded += 1;
+                continue;
+            }
+            for ([_]usize{ 2, 1 }) |c| {
+                const base = ops[3 - c];
+                if (base.kind != .reg or base.kind.reg != .vreg or base.role != .use or base.constraint != .any_in_class) continue;
+                const found = countedCompare(mfunc, insts.items, pos, ops[c], defs, uses) orelse continue;
+                const cid = insts.items[found.compare];
+                const cmp = mfunc.instOperands(cid);
+                var out: [24]mir.MOperand = undefined;
+                if (cmp.len + 3 > out.len) continue;
+                // `!c ? x : x + 1`
+                const how: selector.SelectElse = .{ .op = .plus_one, .inverted = true };
+                out[0] = ops[0];
+                out[1] = base;
+                out[2] = base;
+                out[3] = .{ .kind = .{ .imm_u64 = mfunc.insts.items[cid.toIndex().?].target_opcode | @as(u64, @as(u8, @bitCast(how))) << 16 }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+                @memcpy(out[4..][0 .. cmp.len - 1], cmp[1..]);
+                var sel = targetInst(if (wide) .csel_cmp64 else .csel_cmp32);
+                sel.clobbers_flags = true;
+                insts.items[pos] = try mfunc.createInst(sel, out[0 .. cmp.len + 3]);
+                if (found.copy) |k| {
+                    _ = insts.orderedRemove(k);
+                    pos -= 1;
+                }
+                _ = insts.orderedRemove(found.compare);
+                pos -= 1;
+                folded += 1;
+                break;
+            }
+        }
+    }
+    return folded;
+}
+
+fn targetInst(op: selector.AArch64Op) mir.MInst {
+    return .{ .op = .target_op, .target_opcode = @backingInt(op) };
+}
+
+fn isCompare(op: selector.AArch64Op) bool {
+    return switch (op) {
+        .cmp_set32, .cmp_set64, .cmp_set_imm32, .cmp_set_imm64, .fcmp_set32, .fcmp_set64, .cmp_chain => true,
+        else => false,
+    };
+}
+
+const Counted = struct { compare: usize, copy: ?usize };
+
+/// The compare before `pos` whose 0 or 1 is `o`, read by nobody else, when its operands still have
+/// their values at `pos`; and the copy or extension between them, if there is one.
+fn countedCompare(mfunc: *const mir.MFunction, insts: []const mir.MInstId, pos: usize, o: mir.MOperand, defs: []const u8, uses: []const u8) ?Counted {
+    var found: Counted = .{ .compare = pos, .copy = null };
+    var x = o;
+    while (true) {
+        if (x.kind != .reg or x.kind.reg != .vreg or x.role != .use or x.constraint != .any_in_class) return null;
+        const v = x.kind.reg.vreg;
+        // Registers made by this pass have no counts; none of them holds a compare.
+        if (v.toIndex().? >= defs.len or defs[v.toIndex().?] != 1 or uses[v.toIndex().?] != 1) return null;
+        const from = found.compare;
+        found.compare = for (0..@min(from, 32)) |back| {
+            if (instDefsVReg(mfunc, insts[from - 1 - back], v)) break from - 1 - back;
+        } else return null;
+        const def = mfunc.insts.items[insts[found.compare].toIndex().?];
+        if (def.op != .copy) {
+            if (def.op != .target_op) return null;
+            const op: selector.AArch64Op = @fromBackingInt(@intCast(def.target_opcode));
+            if (isCompare(op)) break;
+            // A wider 0 or 1 is the same number.
+            if (op != .uxtw64 and op != .uxtb32 and op != .uxth32) return null;
+        }
+        const c = mfunc.instOperands(insts[found.compare]);
+        if (found.copy != null or c[0].constraint != .any_in_class) return null;
+        found.copy = found.compare;
+        x = c[1];
+    }
+    for (mfunc.instOperands(insts[found.compare])[1..]) |y| {
+        if (y.kind != .reg) continue;
+        if (y.kind.reg != .vreg or y.role != .use) return null;
+        for (insts[found.compare + 1 .. pos]) |mid| if (instDefsVReg(mfunc, mid, y.kind.reg.vreg)) return null;
+    }
+    return found;
+}
+
 /// P6.R16b, after `branch_fuse`: the arms of integer selects that need no register or no instruction
 /// of their own. An arm that is zero reads the zero register; an arm `x + 1`, `~x` or `-x` with no
 /// other use is made by the select itself, and so are 1 and -1. Returns the number of arms folded.
@@ -496,6 +631,8 @@ pub fn foldSelectArms(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error
             const old = mfunc.instOperands(iid);
             var ops: [16]mir.MOperand = undefined;
             if (old.len + 1 > ops.len or old[0].kind.reg != .vreg) continue;
+            // From `foldCounts`: the select computes one arm already.
+            if (fused and old[3].kind.imm_u64 >> 16 != 0) continue;
             var len = old.len;
             @memcpy(ops[0..len], old);
             const arms = ops[if (fused) 1 else 2..][0..2];
@@ -1717,5 +1854,58 @@ test "P5.3 combines: zero operands, constant splats and extensions of narrow val
         _ = try dropKnownExtensions(alloc, &mf, c.with_or);
         try std.testing.expectEqual(!c.goes, isOp(&mf, ext, .uxtb32));
         try std.testing.expect(isOp(&mf, caller, .uxtb32));
+    }
+}
+
+test "P6.V2 a compare added to a value is one conditional increment" {
+    const alloc = std.testing.allocator;
+    const Op = selector.AArch64Op;
+    const reg = struct {
+        fn f(v: mir.VReg, role: mir.OperandRole, class: mir.RegClass) mir.MOperand {
+            return .{ .kind = .{ .reg = .{ .vreg = v } }, .role = role, .constraint = .{ .any_in_class = class } };
+        }
+    }.f;
+    const num = struct {
+        fn f(v: u64) mir.MOperand {
+            return .{ .kind = .{ .imm_u64 = v }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } };
+        }
+    }.f;
+    const Shape = enum { plain, swapped, constant, read_twice, operand_changes };
+    for ([_]Shape{ .plain, .swapped, .constant, .read_twice, .operand_changes }) |shape| {
+        errdefer std.debug.print("{t}\n", .{shape});
+        var mf = mir.MFunction.init(alloc, @fromBackingInt(@intCast(0)));
+        defer mf.deinit();
+        const b = try mf.createBlock();
+        const x = try mf.addBlockParam(b, .gpr64);
+        const y = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b, targetInst(.neg64), &.{ reg(y, .def, .gpr64), reg(x, .use, .gpr64) });
+        const c = try mf.newVReg(.gpr32);
+        const w = try mf.newVReg(.gpr64);
+        const d = try mf.newVReg(.gpr64);
+        _ = try mf.appendInst(b, targetInst(.cmp_set64), &.{ reg(c, .def, .gpr32), reg(x, .use, .gpr64), reg(y, .use, .gpr64), num(0), num(@backingInt(encoder.Cond.lt)) });
+        _ = try mf.appendInst(b, targetInst(.uxtw64), &.{ reg(w, .def, .gpr64), reg(c, .use, .gpr32) });
+        if (shape == .operand_changes) _ = try mf.appendInst(b, targetInst(.neg64), &.{ reg(y, .def, .gpr64), reg(x, .use, .gpr64) });
+        _ = switch (shape) {
+            .constant => try mf.appendInst(b, targetInst(.add_imm64), &.{ reg(d, .def, .gpr64), reg(w, .use, .gpr64), num(1), num(0) }),
+            .swapped => try mf.appendInst(b, targetInst(.add64), &.{ reg(d, .def, .gpr64), reg(w, .use, .gpr64), reg(x, .use, .gpr64) }),
+            else => try mf.appendInst(b, targetInst(.add64), &.{ reg(d, .def, .gpr64), reg(x, .use, .gpr64), reg(w, .use, .gpr64) }),
+        };
+        _ = try mf.appendInst(b, .{ .op = .ret, .is_terminator = true }, &.{ reg(d, .use, .gpr64), reg(if (shape == .read_twice) c else d, .use, .gpr64) });
+
+        const goes = shape != .read_twice and shape != .operand_changes;
+        try std.testing.expectEqual(@intFromBool(shape == .constant), try foldCounts(alloc, &mf, true));
+        try std.testing.expectEqual(@intFromBool(goes), try foldCounts(alloc, &mf, false));
+        if (!goes) continue;
+        // The arm the select makes stays its own, also when the value is a constant 1.
+        _ = try foldSelectArms(alloc, &mf);
+        const insts = mf.blocks.items[0].insts.items;
+        try std.testing.expectEqual(@as(usize, if (shape == .constant) 4 else 3), insts.len);
+        const sel = insts[insts.len - 2];
+        try std.testing.expectEqual(@backingInt(Op.csel_cmp64), mf.insts.items[sel.toIndex().?].target_opcode);
+        const ops = mf.instOperands(sel);
+        const how: selector.SelectElse = @bitCast(@as(u8, @intCast(ops[3].kind.imm_u64 >> 16)));
+        try std.testing.expect(how.op == .plus_one and how.inverted);
+        try std.testing.expect(ops[1].kind == .reg and mir.VReg.eql(ops[1].kind.reg.vreg, ops[2].kind.reg.vreg));
+        if (shape != .constant) try std.testing.expectEqual(x, ops[1].kind.reg.vreg);
     }
 }

@@ -123,6 +123,19 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, func_idx: usiz
         n += 1;
         if (!budget.consumeRewrite(1)) break;
     }
+    // P6.V2: tests that can join do so before one of them becomes a select: `'A' <= c and c <= 'Z'`
+    // is one compare. O1 joins only on the way below.
+    if (opts.extremes) {
+        var i = cfg.rpo.len;
+        while (i > 0) {
+            i -= 1;
+            if (!budget.consumeVisit(1)) break;
+            while (try joinNext(mod, &st, @fromBackingInt(cfg.rpo[i]))) {
+                n += 1;
+                if (!budget.consumeRewrite(1)) break;
+            }
+        }
+    }
     // Inner branches first: the arms of an outer one are then straight-line code.
     var k = cfg.rpo.len;
     while (k > 0) {
@@ -206,6 +219,7 @@ fn joinNext(mod: *module_mod.Module, st: *State, x: ids.BlockId) module_mod.Modu
         ifc.killTerm(func, x);
         ifc.killTerm(func, y);
         try ifc.rehome(gpa, func, x, y);
+        st.home[yi] = x;
         var bld: va.Builder = .{ .allocator = gpa, .mod = mod, .func = func, .block = x };
         var cond: ids.ValueId = undefined;
         var to_t = true;
@@ -1030,5 +1044,60 @@ test "P6.V2 branch_select: an earlier branch still sees the loop's end after a l
         var b = budget_mod.WorkBudget.forOptLevel(2);
         try std.testing.expectEqual(@as(u32, if (extremes) 2 else 1), try run(alloc, &mod, 0, t, .{ .extremes = extremes }, &b));
         try verifier.verify(&mod, &diags, .{});
+    };
+}
+
+test "P6.V2 branch_select: both ends of a range are one compare before they are a select" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%a: ptr, %n: isize) -> i64 {
+        \\entry:
+        \\    jump lp(0, 0)
+        \\lp(%i: isize, %k: i64):
+        \\    %go = icmp.slt %i, %n
+        \\    branch %go, body, done
+        \\body:
+        \\    %p = ptrindex.i8 %a, %i
+        \\    %v = load.i8 %p [align(1)]
+        \\    %c = icmp.uge %v, 65
+        \\    branch %c, more, next(%k)
+        \\more:
+        \\    %d = icmp.ule %v, 90
+        \\    branch %d, hit, next(%k)
+        \\hit:
+        \\    %k1 = add %k, 1
+        \\    jump next(%k1)
+        \\next(%m: i64):
+        \\    %i1 = add %i, 1
+        \\    jump lp(%i1, %m)
+        \\done:
+        \\    ret %k
+        \\}
+    ;
+    for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| for ([_]bool{ false, true }) |extremes| {
+        var ctx = context.Context.init(alloc, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(alloc, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var b = budget_mod.WorkBudget.forOptLevel(2);
+        try std.testing.expectEqual(2, try run(alloc, &mod, 0, t, .{ .extremes = extremes }, &b));
+        try verifier.verify(&mod, &diags, .{});
+        const f = &mod.functions.items[0];
+        var selects: u32 = 0;
+        for (f.block_order.items) |bid| for (f.blocks.items[bid.toIndex().?].insts.items) |iid| {
+            const inst = f.insts.items[iid.toIndex().?];
+            selects += @intFromBool(inst.alive and opcodes.fromId(inst.opcode) == .select);
+        };
+        // O1 (`extremes` off) keeps the older order: a select of a select.
+        try std.testing.expectEqual(@as(u32, if (extremes) 1 else 2), selects);
     };
 }
