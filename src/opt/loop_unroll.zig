@@ -60,6 +60,10 @@ pub const Options = struct {
     /// P6.V2: such loops may also call functions, and what is read behind an early exit is handed over
     /// to it as a parameter.
     full_calls: bool = false,
+    /// P6.V3: the bound instead of `max_unrolled_insts` for such a loop when a branch in its body goes
+    /// different ways in different trips and only the counter decides (`if (i == 8)`): each copy keeps
+    /// one side. Blocks a copy never reaches do not count. 0: no such rule.
+    max_decided_insts: u32 = 0,
     /// Copies get their own registers to collect in only while all of them together stay within this
     /// number, and in bodies short enough for the copies to wait for each other at all. 0: never (x86-64,
     /// where it gained nothing and took registers from other values).
@@ -617,13 +621,92 @@ fn analyzeBlocks(arena: std.mem.Allocator, mod: *module_mod.Module, func: *modul
         }
         for (cfg.succs(b)) |t| leaves = leaves or !contains(lp.body_blocks, @fromBackingInt(t));
     }
-    if (blocks.items.len + 1 != lp.body_blocks.len or n * trip > opts.max_unrolled_insts) return null;
+    if (blocks.items.len + 1 != lp.body_blocks.len) return null;
+    if (n * trip > opts.max_unrolled_insts) {
+        const size = try decidedSize(arena, func, cfg, blocks.items, iv, ic, step, trip) orelse return null;
+        if (size > opts.max_decided_insts) return null;
+    }
     if (leaves and readOutside(func, cfg, lp.body_blocks)) {
         if (!opts.full_calls) return null;
         try closeExits(arena, mod, func, cfg, lp.body_blocks);
         if (readOutside(func, cfg, lp.body_blocks)) return null;
     }
     return .{ .header = h, .body = latch, .pre = pre, .pre_term = pre_term, .iv_idx = ivk, .iv_ty = iv_ty, .signed = cmp_op == .icmp_slt, .bound = cmp_ops[1], .factor = trip, .full = true, .blocks = blocks.items };
+}
+
+/// Instructions of all `trips` copies of `blocks` (reverse post-order), without the blocks a copy cannot
+/// reach because its counter decides a branch. Null when no such branch changes its way from trip to
+/// trip. An estimate: the scalar passes do the folding.
+fn decidedSize(arena: std.mem.Allocator, func: *const module_mod.Function, cfg: *const cfg_mod.CfgAnalysis, blocks: []const ids.BlockId, iv: ids.ValueId, first: i64, step: i64, trips: u32) Error!?u64 {
+    const reached = try arena.alloc(bool, func.blocks.items.len);
+    // Which ways each block's branch has gone: bit 0 `then`, bit 1 `else`.
+    const ways = try arena.alloc(u2, func.blocks.items.len);
+    @memset(ways, 0);
+    var size: u64 = 0;
+    for (0..trips) |t| {
+        const x = first + step * @as(i64, @intCast(t));
+        @memset(reached, false);
+        reached[blocks[0].toIndex().?] = true;
+        for (blocks) |b| {
+            const bi = b.toIndex().?;
+            if (!reached[bi]) continue;
+            for (func.blocks.items[bi].insts.items) |iid| {
+                const op = va.opcodeOf(func, iid) orelse continue;
+                if (op != .jump and func.insts.items[iid.toIndex().?].alive) size += if (op == .call) call_weight else 1;
+            }
+            const term = terminator(func, b) orelse return null;
+            if ((func.instExtra(term) orelse return null) == .branch) {
+                var buf: [4]Operand = undefined;
+                if (atTrip(func, (va.instOps(func, term, &buf) orelse return null)[0], iv, x, 0)) |c| {
+                    const e = func.instExtra(term).?.branch;
+                    ways[bi] |= if (c != 0) 1 else 2;
+                    reached[(if (c != 0) e.then_edge else e.else_edge).target.toIndex().?] = true;
+                    continue;
+                }
+            }
+            for (cfg.succs(b)) |s| reached[s] = true;
+        }
+    }
+    for (blocks) |b| {
+        if (ways[b.toIndex().?] == 3) return size;
+    }
+    return null;
+}
+
+/// The value of `o` in the trip whose counter is `x`, for what programs compute from counters.
+fn atTrip(func: *const module_mod.Function, o: Operand, iv: ids.ValueId, x: i64, depth: u32) ?i64 {
+    if (o == .value and o.value == iv) return x;
+    if (va.constIntOperand(func, o)) |k| return if (std.math.cast(i32, k)) |s| s else null;
+    if (o != .value or depth == 6) return null;
+    const def = va.defInst(func, o.value) orelse return null;
+    const op = va.opcodeOf(func, def) orelse return null;
+    var buf: [4]Operand = undefined;
+    const ops = va.instOps(func, def, &buf) orelse return null;
+    if (ops.len == 0 or ops.len > 2) return null;
+    const a = atTrip(func, ops[0], iv, x, depth + 1) orelse return null;
+    if (ops.len == 1) return switch (op) {
+        .sext, .zext, .trunc => a,
+        else => null,
+    };
+    const b = atTrip(func, ops[1], iv, x, depth + 1) orelse return null;
+    const r: i64 = switch (op) {
+        .add => a + b,
+        .sub => a - b,
+        .mul => a * b,
+        .bit_and => a & b,
+        .bit_or => a | b,
+        .bit_xor => a ^ b,
+        .urem, .srem => if (a >= 0 and b > 0) @rem(a, b) else return null,
+        .udiv, .sdiv => if (a >= 0 and b > 0) @divTrunc(a, b) else return null,
+        .icmp_eq => @intFromBool(a == b),
+        .icmp_ne => @intFromBool(a != b),
+        .icmp_slt, .icmp_ult => @intFromBool(a < b),
+        .icmp_sle, .icmp_ule => @intFromBool(a <= b),
+        .icmp_sgt, .icmp_ugt => @intFromBool(a > b),
+        .icmp_sge, .icmp_uge => @intFromBool(a >= b),
+        else => return null,
+    };
+    return if (std.math.cast(i32, r)) |s| s else null;
 }
 
 /// Hands values of the blocks `set` that are read behind an exit to it as parameters. Only for exits
@@ -1636,6 +1719,75 @@ test "P6.V2 a short loop that counts down around another loop unrolls completely
             var got = try interp.runFunction(alloc, &mod, "f", &args, .{ .target = .x86_64_linux });
             defer got.deinit();
             try testing.expectEqual(want.status.returned[0].i32_val, got.status.returned[0].i32_val);
+        }
+    }
+}
+
+test "P6.V3 larger loops unroll completely when their counter decides a branch" {
+    const context = @import("../core/context.zig");
+    const interp = @import("../interp/interp.zig");
+    var ctx = context.Context.init(testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\func @f(%x: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    jump lp(%x, 0)
+        \\lp(%s: i64, %i: isize):
+        \\    %go = icmp.slt %i, 12
+        \\    branch %go, body, done
+        \\body:
+        \\    %m = and %i, 3
+        \\    %c = COND
+        \\    branch %c, odd, even
+        \\odd:
+        \\    %a = mul %s, 31
+        \\    %b = add %a, 7
+        \\    %d = xor %b, %x
+        \\    jump next(%d)
+        \\even:
+        \\    %e = rotl %s, 13
+        \\    %g = sub %e, 5
+        \\    jump next(%g)
+        \\next(%s1: i64):
+        \\    %i1 = add %i, 1
+        \\    jump lp(%s1, %i1)
+        \\done:
+        \\    ret %s
+        \\}
+    ;
+    const Case = struct { cond: []const u8, limit: u32, unrolls: bool };
+    // 12 trips of 4 instructions, 3 of them also through `odd` (3 more), 9 through `even` (2 more): 75.
+    for ([_]Case{
+        .{ .cond = "icmp.eq %m, 3", .limit = 75, .unrolls = true },
+        .{ .cond = "icmp.eq %m, 3", .limit = 74, .unrolls = false },
+        .{ .cond = "icmp.eq %m, 3", .limit = 0, .unrolls = false },
+        // The same way in every trip, and a branch the data decides.
+        .{ .cond = "icmp.slt %i, 99", .limit = 1000, .unrolls = false },
+        .{ .cond = "icmp.eq %s, 3", .limit = 1000, .unrolls = false },
+    }) |c| {
+        errdefer std.debug.print("{s} {d}\n", .{ c.cond, c.limit });
+        const text = try std.mem.replaceOwned(u8, testing.allocator, src, "COND", c.cond);
+        defer testing.allocator.free(text);
+        var base = try parseVerified(&ctx, text);
+        defer base.deinit();
+        var mod = try parseVerified(&ctx, text);
+        defer mod.deinit();
+        var budget = budget_mod.WorkBudget.forOptLevel(3);
+        const n = try run(testing.allocator, &mod, 0, .{ .full_trip = 16, .full_calls = true, .max_unrolled_insts = 20, .max_decided_insts = c.limit }, null, &budget, null);
+        try testing.expectEqual(@as(u32, @intFromBool(c.unrolls)), n);
+        var diags = @import("../core/diag.zig").DiagnosticBag.init(testing.allocator, 4);
+        defer diags.deinit();
+        try @import("../hir/verifier.zig").verify(&mod, &diags, .{});
+        for ([_]u64{ 0, 1 << 63, 0x123456789abcdef }) |x| {
+            const args = [_]interp.RuntimeValue{.{ .i64_val = x }};
+            var ra = try interp.runFunction(testing.allocator, &base, "f", &args, .{});
+            defer ra.deinit();
+            var rb = try interp.runFunction(testing.allocator, &mod, "f", &args, .{});
+            defer rb.deinit();
+            try testing.expect(ra.status == .returned and rb.status == .returned);
+            try testing.expect(ra.status.returned[0].eqlBits(rb.status.returned[0]));
         }
     }
 }

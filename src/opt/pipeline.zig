@@ -98,6 +98,8 @@ pub const LevelPolicy = struct {
     /// straight code (0 = none).
     full_unroll_insts: u32 = 0,
     full_unroll_calls: bool = false,
+    /// The bound for loops with branches the counter decides (`loop_unroll.Options.max_decided_insts`).
+    full_unroll_decided: u32 = 0,
     /// Copies of functions with long loops that run with canonical NaNs from the hardware (AArch64).
     nan_versions: bool = false,
     /// P6.Z3: loops of at most this many instructions are divided where a condition on their counter
@@ -222,6 +224,7 @@ pub const LevelPolicy = struct {
                 .rotate_max_insts = 24,
                 .branch_select = true,
                 .full_unroll_insts = 256,
+                .full_unroll_decided = 640,
                 .nan_versions = true,
                 .full_unroll_calls = true,
             },
@@ -497,7 +500,7 @@ pub fn runProfiled(
             if (mod.functions.items[f_idx].is_declaration) continue;
             var own = ub.renewed();
             defer ub.record(own);
-            const n = try unroll_mod.run(allocator, mod, f_idx, .{ .full_trip = 16, .full_calls = policy.full_unroll_calls, .max_unrolled_insts = policy.full_unroll_insts }, &vec_headers, &own, remarks);
+            const n = try unroll_mod.run(allocator, mod, f_idx, .{ .full_trip = 16, .full_calls = policy.full_unroll_calls, .max_unrolled_insts = policy.full_unroll_insts, .max_decided_insts = policy.full_unroll_decided }, &vec_headers, &own, remarks);
             o.* = n > 0;
             n_full += n;
         }

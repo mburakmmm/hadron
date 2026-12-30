@@ -1,0 +1,160 @@
+hir 0.1
+module @counter_branch
+
+; P6.V3: loops of up to 16 known trips whose counter decides branches in the body, unrolled completely
+; at O3 although they are long. Oracle: counter_branch_driver.c.
+
+func @cb_phases(%p: ptr, %seed: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(%seed, 0)
+lp(%s: i64, %i: isize):
+    %go = icmp.slt %i, 13
+    branch %go, body, done
+body:
+    %c8 = icmp.slt %i, 8
+    branch %c8, word, last
+word:
+    %q = ptrindex.i64 %p, %i
+    %v = load.i64 %q [align(8)]
+    jump mix(%v)
+last:
+    %is9 = icmp.eq %i, 9
+    branch %is9, nine, mix(255)
+nine:
+    %nx = xor %seed, 238
+    jump mix(%nx)
+mix(%w: i64):
+    %a1 = add %s, %w
+    %b1 = rotl %a1, 13
+    %c1 = xor %b1, %w
+    %d1 = mul %c1, 1099511628211
+    %e1 = lshr %d1, 29
+    %f1 = xor %d1, %e1
+    %g1 = add %f1, 77
+    %h1 = rotl %g1, 32
+    %z1 = xor %h1, %a1
+    %two = const.isize 2
+    %rounds = select %c8, %two, 1
+    jump inner(%z1, 0)
+inner(%t: i64, %r: isize):
+    %more = icmp.slt %r, %rounds
+    branch %more, turn, next
+turn:
+    %a2 = add %t, %w
+    %b2 = rotl %a2, 13
+    %c2 = xor %b2, %w
+    %d2 = mul %c2, 1099511628211
+    %e2 = lshr %d2, 29
+    %f2 = xor %d2, %e2
+    %g2 = add %f2, 77
+    %h2 = rotl %g2, 32
+    %z2 = xor %h2, %a2
+    %r1 = add %r, 1
+    jump inner(%z2, %r1)
+next:
+    %i1 = add %i, 1
+    jump lp(%t, %i1)
+done:
+    ret %s
+}
+
+; Counts down in steps, leaves early on data, stores on some trips only.
+func @cb_down(%p: ptr, %out: ptr, %stop: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(1, 28)
+lp(%s: i64, %i: isize):
+    %go = icmp.sge %i, 0
+    branch %go, body, done(%s)
+body:
+    %q = ptrindex.i64 %p, %i
+    %v = load.i64 %q [align(8)]
+    %end = icmp.eq %v, %stop
+    branch %end, done(%s), rest
+rest:
+    %a1 = add %s, %v
+    %b1 = rotl %a1, 13
+    %c1 = xor %b1, %v
+    %d1 = mul %c1, 1099511628211
+    %e1 = lshr %d1, 29
+    %f1 = xor %d1, %e1
+    %g1 = add %f1, 77
+    %h1 = rotl %g1, 32
+    %z1 = xor %h1, %a1
+    %a2 = add %z1, %v
+    %b2 = rotl %a2, 13
+    %c2 = xor %b2, %v
+    %d2 = mul %c2, 1099511628211
+    %e2 = lshr %d2, 29
+    %f2 = xor %d2, %e2
+    %g2 = add %f2, 77
+    %h2 = rotl %g2, 32
+    %z2 = xor %h2, %a2
+    %m = urem %i, 6
+    %put = icmp.ne %m, 0
+    branch %put, store, plain
+store:
+    %o = ptrindex.i64 %out, %i
+    store %o, %z2 [align(8)]
+    jump next(%z2)
+plain:
+    %a3 = add %z2, %s
+    %b3 = rotl %a3, 13
+    %c3 = xor %b3, %s
+    %d3 = mul %c3, 1099511628211
+    %e3 = lshr %d3, 29
+    %f3 = xor %d3, %e3
+    %g3 = add %f3, 77
+    %h3 = rotl %g3, 32
+    %z3 = xor %h3, %a3
+    jump next(%z3)
+next(%n: i64):
+    %i1 = sub %i, 2
+    jump lp(%n, %i1)
+done(%res: i64):
+    ret %res
+}
+
+; A narrow counter that starts below zero; a trap only one trip could reach.
+func @cb_narrow(%x: i64, %d: i64) -> i64 [cc(c), export] {
+entry:
+    jump lp(%x, -6)
+lp(%s: i64, %i: i8):
+    %go = icmp.slt %i, 7
+    branch %go, body, done
+body:
+    %w = sext.i64 %i
+    %a1 = add %s, %w
+    %b1 = rotl %a1, 13
+    %c1 = xor %b1, %w
+    %d1 = mul %c1, 1099511628211
+    %e1 = lshr %d1, 29
+    %f1 = xor %d1, %e1
+    %g1 = add %f1, 77
+    %h1 = rotl %g1, 32
+    %z1 = xor %h1, %a1
+    %a2 = add %z1, %x
+    %b2 = rotl %a2, 13
+    %c2 = xor %b2, %x
+    %d2 = mul %c2, 1099511628211
+    %e2 = lshr %d2, 29
+    %f2 = xor %d2, %e2
+    %g2 = add %f2, 77
+    %h2 = rotl %g2, 32
+    %z2 = xor %h2, %a2
+    %neg = icmp.slt %i, 0
+    branch %neg, below, above
+below:
+    %b9 = mul %z2, 9
+    jump next(%b9)
+above:
+    %five = icmp.eq %i, 5
+    branch %five, div, next(%z2)
+div:
+    %u = udiv %z2, %d
+    jump next(%u)
+next(%n: i64):
+    %i1 = add %i, 1
+    jump lp(%n, %i1)
+done:
+    ret %s
+}
