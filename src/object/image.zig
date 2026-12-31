@@ -93,6 +93,11 @@ pub const SectionKind = enum {
     tdata,
     tbss,
     tvars,
+    /// Unwind tables: DWARF, the entries of Mach-O, and those of Windows with what they refer to.
+    eh_frame,
+    compact_unwind,
+    pdata,
+    xdata,
 
     pub fn isZeroFill(self: SectionKind) bool {
         return self == .bss or self == .tbss;
@@ -120,6 +125,11 @@ pub const FixupKind = enum {
     x86_64_plt32,
     x86_64_gotpcrel,
     abs64,
+    /// Distance from the field to the target, which must be defined in the image. 8 bytes on Mach-O.
+    pcrel32,
+    pcrel64,
+    /// COFF: address from the start of the image.
+    image_rel32,
     // Thread-local variables.
     x86_64_tlsgd,
     x86_64_gottpoff,
@@ -138,7 +148,7 @@ pub const FixupKind = enum {
 
     pub fn width(self: FixupKind) u32 {
         return switch (self) {
-            .abs64 => 8,
+            .abs64, .pcrel64 => 8,
             else => 4,
         };
     }

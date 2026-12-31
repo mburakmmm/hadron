@@ -356,12 +356,14 @@ entry:
 
 ### 9.2 Unwind and runtime metadata
 
+Emitted functions come with the unwind tables of the platform, so that debuggers, profilers and crash reports find the callers of every instruction; they are no part of the semantics and can be left out. They do not make a function `[may_unwind]`: an exception that crosses an ordinary function stays outside defined behavior.
+
 Unwinding, exceptions, GC and custom stack manipulation are explicit extensions. Their initial semantic contract is independent of source language exception classes or GC algorithm:
 
 - `invoke` is a terminating call with normal and exceptional successors. Normal edge receives call results; exceptional edge receives runtime exception state. Exact edge syntax, exception-state type, cleanup/resume semantics and supported personality ABI must be added before enabling it; reserved in grammar until then. Do not compile it as an ordinary call. No implicit stack cleanup of source-language objects; frontends emit cleanup control flow.
 - Safepoints identify potential GC/runtime suspension points. Stack maps must describe the actual live roots and their machine locations at that point. A root is an explicit frontend-supplied reference, not every pointer automatically. Stack maps, root declarations, derived pointer relocation and safepoint result syntax are reserved until the moving-GC contract is finalized. A moving collector must not leave pre-safepoint addresses usable after relocation unless pinned. A non-moving collector may be integrated via runtime calls, but no unsupported stack-map promise is made.
 - ARC and manual management are explicit runtime calls or equivalent frontend-emitted operations. Optimizer must preserve destructor ordering and observable lifetime/effects. No general retain/release cancellation without a verified runtime-specific effect/lifetime contract. Ownership checking and source-language borrow checking remain frontend responsibilities.
-- Coroutine stack switching, patchpoints, deoptimization, custom calling conventions, unwind tables, debug metadata, external runtime symbols and inline assembly are planned capabilities. Inline assembly requires explicit input/output types, register/flags clobbers, memory effects, control-flow and target constraints before enablement. Never accept an unknown instruction as an opaque pure call. Debug/source metadata does not affect execution semantics.
+- Coroutine stack switching, patchpoints, deoptimization, custom calling conventions, debug metadata, external runtime symbols and inline assembly are planned capabilities. Inline assembly requires explicit input/output types, register/flags clobbers, memory effects, control-flow and target constraints before enablement. Never accept an unknown instruction as an opaque pure call. Debug/source metadata does not affect execution semantics.
 
 ## 10. GPU execution domain (versioned extension)
 

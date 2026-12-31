@@ -24,7 +24,7 @@ static int check_status_name(hc_status_t code, const char *expected) {
 int main(void) {
     /* 1. ABI version & status names */
     const uint32_t abi = hc_get_abi_version();
-    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 3);
+    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 4);
     if (check_status_name(HC_STATUS_OK, "ok") != 0) return 1;
     if (check_status_name(HC_STATUS_INVALID_ARGUMENT, "invalid_argument") != 0) return 1;
     if (check_status_name(HC_STATUS_VERIFICATION_FAILED, "verification_failed") != 0) return 1;
@@ -255,6 +255,17 @@ int main(void) {
         CHECK(hc_emit_object_with_options(mod, linux_x64, &eo, &pic_buf, NULL) == HC_STATUS_OK);
         CHECK(pic_buf != NULL);
         hc_buffer_destroy(pic_buf);
+        uint64_t full = 0, bare = 0;
+        const uint8_t *bytes = NULL;
+        eo.flags = 0u;
+        CHECK(hc_emit_object_with_options(mod, linux_x64, &eo, &pic_buf, NULL) == HC_STATUS_OK);
+        CHECK(hc_buffer_view(pic_buf, &bytes, &full) == HC_STATUS_OK);
+        hc_buffer_destroy(pic_buf);
+        eo.flags = HC_EMIT_NO_UNWIND_TABLES;
+        CHECK(hc_emit_object_with_options(mod, linux_x64, &eo, &pic_buf, NULL) == HC_STATUS_OK);
+        CHECK(hc_buffer_view(pic_buf, &bytes, &bare) == HC_STATUS_OK);
+        hc_buffer_destroy(pic_buf);
+        CHECK(bare < full);
         eo.flags = 1u << 31;
         CHECK(hc_emit_object_with_options(mod, linux_x64, &eo, &pic_buf, NULL) == HC_STATUS_UNSUPPORTED);
         CHECK(pic_buf == NULL);

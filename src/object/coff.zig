@@ -57,7 +57,9 @@ fn coffSectionName(kind: image.SectionKind) []const u8 {
         .data => ".data",
         .bss => ".bss",
         .tdata => ".tls$",
-        .tbss, .tvars => unreachable, // zeros are in `.tls$` too
+        .pdata => ".pdata",
+        .xdata => ".xdata",
+        .tbss, .tvars, .eh_frame, .compact_unwind => unreachable, // zeros are in `.tls$` too
     };
 }
 
@@ -73,8 +75,8 @@ fn coffSectionCharacteristics(sec: image.Section) CoffError!u32 {
     const align_flag = try coffSectionAlignFlag(sec.align_bytes);
     return align_flag | switch (sec.kind) {
         .text => IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
-        .rodata => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
-        .tbss, .tvars => return error.InvalidImage,
+        .rodata, .pdata, .xdata => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
+        .tbss, .tvars, .eh_frame, .compact_unwind => return error.InvalidImage,
         .data, .tdata => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
         .bss => IMAGE_SCN_CNT_UNINITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
     };
@@ -84,6 +86,7 @@ fn mapRelocType(kind: image.FixupKind) CoffError!u16 {
     return switch (kind) {
         .abs64 => IMAGE_REL_AMD64_ADDR64,
         .x86_64_pc32, .x86_64_plt32 => IMAGE_REL_AMD64_REL32,
+        .image_rel32 => 0x0003, // IMAGE_REL_AMD64_ADDR32NB
         .x86_64_secrel32 => 0x000b, // IMAGE_REL_AMD64_SECREL
         else => error.UnsupportedRelocation,
     };
@@ -133,10 +136,8 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
         try sec_layouts[fix.section_index].relocs.append(allocator, f_idx);
     }
 
-    for (sec_layouts) |sl| {
-        if (sl.relocs.items.len >= 0xFFFF) {
-            return error.RelocationOverflow;
-        }
+    for (sec_layouts) |*sl| {
+        if (sl.relocs.items.len >= 0xffff) sl.characteristics |= 0x0100_0000; // IMAGE_SCN_LNK_NRELOC_OVFL
     }
 
     // Compute exact deterministic file offsets: COFF Header -> Section Headers -> Section Data -> Relocs -> Symtab -> Strtab.
@@ -150,7 +151,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
         if (sl.relocs.items.len > 0) {
             cursor = try alignUpU32(cursor, 4);
             sl.ptr_to_relocs = cursor;
-            const rel_bytes = std.math.mul(u32, @intCast(sl.relocs.items.len), COFF_RELOC_SIZE) catch return error.OffsetOverflow;
+            const rel_bytes = std.math.mul(u32, std.math.cast(u32, sl.relocs.items.len + @intFromBool(sl.relocs.items.len >= 0xffff)) orelse return error.OffsetOverflow, COFF_RELOC_SIZE) catch return error.OffsetOverflow;
             cursor = std.math.add(u32, cursor, rel_bytes) catch return error.OffsetOverflow;
         }
     }
@@ -196,7 +197,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
         try bw.writeU32(sl.ptr_to_raw_data);
         try bw.writeU32(sl.ptr_to_relocs);
         try bw.writeU32(0); // PointerToLinenumbers
-        try bw.writeU16(@intCast(sl.relocs.items.len));
+        try bw.writeU16(@intCast(@min(sl.relocs.items.len, 0xffff)));
         try bw.writeU16(0); // NumberOfLinenumbers
         try bw.writeU32(sl.characteristics);
     }
@@ -227,6 +228,11 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
                         const patched = std.math.cast(i32, adj) orelse return error.AddendOutOfRange;
                         std.mem.writeInt(i32, bw.bytes.items[pos..][0..4], patched, .little);
                     },
+                    .image_rel32 => {
+                        const old = std.mem.readInt(u32, bw.bytes.items[pos..][0..4], .little);
+                        const sum = std.math.add(i64, old, fix.addend) catch return error.AddendOutOfRange;
+                        std.mem.writeInt(u32, bw.bytes.items[pos..][0..4], std.math.cast(u32, sum) orelse return error.AddendOutOfRange, .little);
+                    },
                     .x86_64_secrel32 => if (fix.addend != 0) return error.AddendOutOfRange,
                     else => return error.UnsupportedRelocation,
                 }
@@ -235,6 +241,12 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
         if (sl.relocs.items.len > 0) {
             try bw.padTo(4);
             std.debug.assert((try bw.currentOffset()) == sl.ptr_to_relocs);
+            if (sl.relocs.items.len >= 0xffff) {
+                // Too many for the header: the first entry holds the number of entries, itself included.
+                try bw.writeU32(@intCast(sl.relocs.items.len + 1));
+                try bw.writeU32(0);
+                try bw.writeU16(0);
+            }
             for (sl.relocs.items) |f_idx| {
                 const fix = img.fixups.items[f_idx];
                 try bw.writeU32(@intCast(fix.offset));
@@ -377,4 +389,24 @@ test "COFF writer rejects non-COFF targets and unsupported relocations" {
     const sym_ext = try img.addSymbol(.{ .name = "ext_got", .binding = .extern_undef });
     try img.addFixup(.{ .section_index = s_text, .offset = 0, .kind = .x86_64_gotpcrel, .target_symbol = sym_ext, .addend = -4 });
     try std.testing.expectError(error.UnsupportedRelocation, writeObject(std.testing.allocator, &img));
+}
+
+test "M06/R02c COFF: more relocations than the section header can count" {
+    const alloc = std.testing.allocator;
+    const n = 70_000;
+    var img = image.EncodedImage.init(alloc, .x86_64_windows);
+    defer img.deinit();
+    const data = try img.addSection(.data, "data", 8);
+    try img.sections.items[data].bytes.appendNTimes(alloc, 0, 8 * n);
+    const sym = try img.addSymbol(.{ .name = "x", .binding = .extern_undef });
+    for (0..n) |i| try img.addFixup(.{ .section_index = data, .offset = 8 * i, .kind = .abs64, .target_symbol = sym });
+    const o = try writeObject(alloc, &img);
+    defer alloc.free(o);
+    const head = o[COFF_FILE_HDR_SIZE..][0..COFF_SEC_HDR_SIZE];
+    try std.testing.expectEqual(@as(u16, 0xffff), std.mem.readInt(u16, head[32..34], .little));
+    try std.testing.expect(std.mem.readInt(u32, head[36..40], .little) & 0x0100_0000 != 0);
+    const relocs = std.mem.readInt(u32, head[24..28], .little);
+    try std.testing.expectEqual(@as(u32, n + 1), std.mem.readInt(u32, o[relocs..][0..4], .little));
+    const symtab = std.mem.readInt(u32, o[8..12], .little);
+    try std.testing.expectEqual(relocs + 10 * (n + 1), symtab);
 }

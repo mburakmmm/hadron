@@ -3,6 +3,7 @@ const mir = @import("../../mir/mir.zig");
 const regalloc = @import("../../mir/regalloc.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
+const unwind = @import("../../codegen/unwind.zig");
 
 pub const FrameError = error{
     FrameOverflow,
@@ -92,6 +93,18 @@ pub fn buildFrameLayout(
     return layout;
 }
 
+/// The frame as `emitPrologue` leaves it.
+pub fn describe(layout: *const FrameLayout, t: *unwind.Table) void {
+    if (layout.frame_size == 0) return;
+    const top = layout.frame_size;
+    t.addSave(29, top - layout.fp_lr_offset);
+    t.addSave(30, top - layout.fp_lr_offset - 8);
+    for (layout.saved_gprs[0..layout.saved_gpr_len], 0..) |r, i| t.addSave(r, top - layout.gpr_save_offset - 8 * @as(u32, @intCast(i)));
+    for (layout.saved_fps[0..layout.saved_fp_len], 0..) |r, i| t.addSave(unwind.fp_base + r, top - layout.fp_save_offset - 8 * @as(u32, @intCast(i)));
+    t.framed.off = top;
+    t.framed.saves = t.n_saves;
+}
+
 fn emitAddSpImm(buf: *encoder.CodeBuffer, dst: abi.PReg, src: abi.PReg, imm: u32, comptime is_sub: bool) !void {
     if (imm == 0) {
         if (!abi.PReg.eql(dst, src)) {
@@ -110,6 +123,7 @@ fn emitAddSpImm(buf: *encoder.CodeBuffer, dst: abi.PReg, src: abi.PReg, imm: u32
             else
                 try encoder.addImm(.x64, dst, cur_src, chunks, true);
             _ = try buf.emit(word);
+            if (dst.eql(abi.PReg.sp)) try if (is_sub) buf.movedSp(chunks << 12) else buf.leftFrame(chunks << 12);
             rem -= chunks << 12;
         } else {
             const word = if (is_sub)
@@ -117,6 +131,7 @@ fn emitAddSpImm(buf: *encoder.CodeBuffer, dst: abi.PReg, src: abi.PReg, imm: u32
             else
                 try encoder.addImm(.x64, dst, cur_src, rem, false);
             _ = try buf.emit(word);
+            if (dst.eql(abi.PReg.sp)) try if (is_sub) buf.movedSp(rem) else buf.leftFrame(rem);
             rem = 0;
         }
         cur_src = dst;
@@ -171,7 +186,9 @@ pub fn emitPrologue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
 
     if (fold_fp_lr) {
         _ = try buf.emit(try encoder.stpPre(abi.PReg.fp_reg, abi.PReg.lr_reg, abi.PReg.sp, -@as(i32, @intCast(layout.frame_size))));
+        try buf.movedSp(layout.frame_size);
         try emitAddSpImm(buf, abi.PReg.fp_reg, abi.PReg.sp, 0, false);
+        if (buf.unwind) |t| try t.set(buf.currentOffset(), t.framed);
         return;
     }
 
@@ -184,6 +201,7 @@ pub fn emitPrologue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
             abi.PReg.sp,
             -@as(i32, @intCast(layout.frame_size)),
         ));
+        try buf.movedSp(layout.frame_size);
         gi = 2;
     } else if (fold_fp0) {
         _ = try buf.emit(try encoder.stpFpPre(
@@ -192,6 +210,7 @@ pub fn emitPrologue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
             abi.PReg.sp,
             -@as(i32, @intCast(layout.frame_size)),
         ));
+        try buf.movedSp(layout.frame_size);
         fi = 2;
     } else {
         try emitAddSpImm(buf, abi.PReg.sp, abi.PReg.sp, layout.frame_size, true);
@@ -199,6 +218,8 @@ pub fn emitPrologue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
 
     if (layout.needs_frame_record) {
         try emitSaveGprPair(buf, abi.PReg.fp_reg, abi.PReg.lr_reg, layout.fp_lr_offset);
+        // x29 is the first register to lose the caller's value.
+        if (buf.unwind) |t| try t.set(buf.currentOffset(), .{ .base = t.framed.base, .off = t.framed.off, .saves = 2 });
         try emitAddSpImm(buf, abi.PReg.fp_reg, abi.PReg.sp, layout.fp_lr_offset, false);
     }
 
@@ -245,6 +266,8 @@ pub fn emitPrologue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
             fi += 1;
         }
     }
+    // The other registers still have the caller's values, so one entry behind the last store is exact.
+    if (buf.unwind) |t| try t.set(buf.currentOffset(), t.framed);
 }
 
 /// Emits the AArch64 function epilogue (callee-save restores and SP deallocation) into `buf`.
@@ -257,6 +280,7 @@ pub fn emitEpilogue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
 
     if (fold_fp_lr) {
         _ = try buf.emit(try encoder.ldpPost(abi.PReg.fp_reg, abi.PReg.lr_reg, abi.PReg.sp, @intCast(layout.frame_size)));
+        try buf.leftFrame(layout.frame_size);
         return;
     }
 
@@ -317,6 +341,7 @@ pub fn emitEpilogue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
             abi.PReg.sp,
             @intCast(layout.frame_size),
         ));
+        try buf.leftFrame(layout.frame_size);
     } else if (fold_fp0) {
         _ = try buf.emit(try encoder.ldpFpPost(
             abi.PReg.fp(layout.saved_fps[0]),
@@ -324,6 +349,7 @@ pub fn emitEpilogue(buf: *encoder.CodeBuffer, layout: *const FrameLayout) !void 
             abi.PReg.sp,
             @intCast(layout.frame_size),
         ));
+        try buf.leftFrame(layout.frame_size);
     } else {
         try emitAddSpImm(buf, abi.PReg.sp, abi.PReg.sp, layout.frame_size, false);
     }

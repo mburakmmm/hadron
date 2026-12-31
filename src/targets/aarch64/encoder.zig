@@ -1,4 +1,5 @@
 const std = @import("std");
+const unwind = @import("../../codegen/unwind.zig");
 const abi = @import("abi.zig");
 
 pub const Width = enum(u1) {
@@ -1808,6 +1809,8 @@ pub const CodeBuffer = struct {
     use_pool: bool = false,
     pool: std.ArrayList(u8) = .empty,
     pool_loads: std.ArrayList(struct { at: u32, entry: u32 }) = .empty,
+    /// Records how the frame changes.
+    unwind: ?*unwind.Table = null,
 
     pub fn init(allocator: std.mem.Allocator) CodeBuffer {
         return .{ .allocator = allocator };
@@ -1820,6 +1823,20 @@ pub const CodeBuffer = struct {
         self.pool.deinit(self.allocator);
         self.pool_loads.deinit(self.allocator);
         self.traps.deinit(self.allocator);
+    }
+
+    /// The instruction before moved `sp` down by `by` bytes.
+    pub fn movedSp(self: *CodeBuffer, by: i64) !void {
+        if (self.unwind) |t| try t.grow(self.currentOffset(), by);
+    }
+
+    /// The instruction before moved `sp` up by `by` bytes; the registers have their old values again.
+    pub fn leftFrame(self: *CodeBuffer, by: u32) !void {
+        const t = self.unwind orelse return;
+        var s = t.last();
+        s.off -= by;
+        s.saves = 0;
+        try t.set(self.currentOffset(), s);
     }
 
     /// Loads `rt` with the constant `val`, of 4 or 8 bytes, from the pool; equal constants share one.

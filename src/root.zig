@@ -70,6 +70,7 @@ pub const targets = struct {
 /// AOT code generation orchestration.
 pub const codegen = struct {
     pub const aot = @import("codegen/aot.zig");
+    pub const unwind = @import("codegen/unwind.zig");
     pub const xcheck = @import("codegen/xcheck.zig");
     pub const fuzz_gen = @import("codegen/fuzz_gen.zig");
     pub const type_matrix = @import("codegen/type_matrix.zig");

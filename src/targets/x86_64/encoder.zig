@@ -1,4 +1,5 @@
 const std = @import("std");
+const unwind = @import("../../codegen/unwind.zig");
 const image = @import("../../object/image.zig");
 const abi = @import("abi.zig");
 
@@ -94,6 +95,8 @@ pub const X64Buffer = struct {
     /// P6.S2: displacements of the branches that `patchRel32At` completes, kept with `track_local`.
     local_branches: std.ArrayList(u32) = .empty,
     track_local: bool = false,
+    /// Records how the frame changes.
+    unwind: ?*unwind.Table = null,
 
     pub fn init(allocator: std.mem.Allocator) X64Buffer {
         return .{ .allocator = allocator };
@@ -104,6 +107,11 @@ pub const X64Buffer = struct {
         self.branch_fixups.deinit(self.allocator);
         self.sym_fixups.deinit(self.allocator);
         self.local_branches.deinit(self.allocator);
+    }
+
+    /// Out-of-line code reached from `from` follows: the frame is as it is there.
+    pub fn coldFrame(self: *X64Buffer, from: u32) !void {
+        if (self.unwind) |t| try t.set(self.currentOffset(), t.stateAt(from));
     }
 
     pub fn currentOffset(self: *const X64Buffer) u32 {
@@ -253,7 +261,10 @@ pub const X64Buffer = struct {
     pub fn movImm8Stack(self: *X64Buffer, dst: abi.Gpr, imm: i8) !void {
         try self.emitByte(0x6a);
         try self.emitByte(@bitCast(imm));
+        const t = if (self.unwind) |u| (if (u.body_pushes and u.last().base == u.initial.base) u else null) else null;
+        if (t) |u| try u.grow(self.currentOffset(), 8);
         try self.popGpr(dst);
+        if (t) |u| try u.grow(self.currentOffset(), -8);
     }
 
     pub fn movzx8(self: *X64Buffer, dst: abi.Gpr, src: abi.Gpr) !void {
@@ -1134,6 +1145,14 @@ pub const X64Buffer = struct {
     pub fn jmpReg(self: *X64Buffer, r: abi.Gpr) !void {
         const raw = @backingInt(r);
         try self.emitRex(false, 0, 0, raw, false);
+        try self.emitByte(0xff);
+        try self.emitModRmReg(4, raw);
+    }
+
+    /// The form that the unwinder of Windows knows as the end of an epilogue.
+    pub fn jmpRegLeaving(self: *X64Buffer, r: abi.Gpr) !void {
+        const raw = @backingInt(r);
+        try self.emitRex(true, 0, 0, raw, false);
         try self.emitByte(0xff);
         try self.emitModRmReg(4, raw);
     }

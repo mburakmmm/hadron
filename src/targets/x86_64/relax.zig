@@ -94,6 +94,10 @@ pub fn run(xb: *encoder.X64Buffer, block_offsets: []u32, tables: []TableEntry) !
 
     for (block_offsets) |*o| o.* = @intCast(o.* + shift[countBefore(items, o.*)]);
     for (xb.sym_fixups.items) |*f| f.offset = @intCast(f.offset + shift[countBefore(items, f.offset)]);
+    if (xb.unwind) |u| {
+        u.prologue_at = @intCast(u.prologue_at + shift[countBefore(items, u.prologue_at)]);
+        for (u.rows.items) |*r| r.at = @intCast(r.at + shift[countBefore(items, r.at)]);
+    }
     for (tables) |*t| {
         t.at = @intCast(t.at + shift[countBefore(items, t.at)]);
         t.table = @intCast(t.table + shift[countBefore(items, t.table)]);

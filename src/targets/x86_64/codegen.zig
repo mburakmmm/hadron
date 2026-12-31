@@ -1,4 +1,5 @@
 const std = @import("std");
+const unwind = @import("../../codegen/unwind.zig");
 const builtin = @import("builtin");
 const ids = @import("../../core/ids.zig");
 const types = @import("../../hir/types.zig");
@@ -18,8 +19,11 @@ pub const EmittedX64Function = struct {
     allocator: std.mem.Allocator,
     code: []u8,
     fixups: []encoder.SymFixup,
+    /// Null: the measurement backend records nothing.
+    unwind: ?unwind.Table = null,
 
     pub fn deinit(self: *EmittedX64Function) void {
+        if (self.unwind) |*t| t.deinit();
         self.allocator.free(self.code);
         self.allocator.free(self.fixups);
     }

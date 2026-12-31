@@ -37,6 +37,7 @@ const ParsedArgs = struct {
     opt_level: u32 = 0,
     opt_explicit: bool = false,
     pic: bool = false,
+    unwind_tables: bool = true,
     engine: []const u8 = "interpreter",
     target_triple: ?[]const u8 = null,
     cpu: ?[]const u8 = null,
@@ -149,6 +150,8 @@ fn parseCliArgs(allocator: std.mem.Allocator, argv: []const []const u8) !ParsedA
             res.output_path = argv[i];
         } else if (std.mem.eql(u8, a, "--pic")) {
             res.pic = true;
+        } else if (std.mem.eql(u8, a, "--no-unwind-tables")) {
+            res.unwind_tables = false;
         } else if (std.mem.eql(u8, a, "-O0")) {
             res.opt_level = 0;
             res.opt_explicit = true;
@@ -311,6 +314,7 @@ fn writeHelp(writer: *std.Io.Writer) !void {
         \\      --features=<+f,-f,...>                     Target ISA feature toggles
         \\      -O0, -O1, -O2, -O3, -Os, -Oz               Optimization level (O1 vectorizes loops; O2/O3 loops+SLP; Os/Oz SLP only)
         \\      --pic                                      Code for a shared library (needed on Linux only)
+        \\      --no-unwind-tables                         Leave out the tables that debuggers and profilers read callers from
         \\      --linker=<path>                            Explicit platform linker executable
         \\      --sysroot=<path>                           Explicit SDK/sysroot for linking
         \\      --link-input=<path>                        Additional object/archive/C input for link
@@ -912,7 +916,7 @@ fn handleBuild(
         tgt,
         tgt_feats,
         &mod,
-        .{ .opt_level = @backingInt(level), .pic = parsed.pic },
+        .{ .opt_level = @backingInt(level), .pic = parsed.pic, .unwind_tables = parsed.unwind_tables },
     ) catch |err| {
         if (err == error.UnsupportedTailCall) return refuseTail(stdout, stderr, parsed.json, tgt, &mod, hadron.codegen.aot.refusedTailCall(allocator, tgt, tgt_feats, &mod));
         const exit_code: u8 = switch (err) {

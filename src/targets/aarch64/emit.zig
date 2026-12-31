@@ -7,6 +7,7 @@ const carry_link = @import("../../mir/carry_link.zig");
 const image = @import("../../object/image.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
+const unwind = @import("../../codegen/unwind.zig");
 const div_facts = @import("../../opt/div_facts.zig");
 const frame = @import("frame.zig");
 const selector = @import("selector.zig");
@@ -23,12 +24,14 @@ pub const EmittedFunction = struct {
     allocator: std.mem.Allocator,
     code: []u8,
     fixups: []SymFixup,
+    unwind: unwind.Table,
     /// Start of the function in bytes that the code was laid out for.
     align_bytes: u32 = 4,
 
     pub fn deinit(self: *EmittedFunction) void {
         self.allocator.free(self.code);
         self.allocator.free(self.fixups);
+        self.unwind.deinit();
     }
 };
 
@@ -2016,6 +2019,7 @@ fn emitTargetOp(
             try trapIf(cb, .{ .cond = .cs });
 
             _ = try cb.emit(try encoder.subImm(.x64, abi.PReg.sp, abi.PReg.sp, 16, false));
+            try cb.movedSp(16);
             _ = try cb.emit(try encoder.strQRegUOff(src_v, abi.PReg.sp, 0));
             _ = try cb.emit(try encoder.movReg(idx_w, t_off, idx));
             var sh: u8 = 0;
@@ -2030,6 +2034,7 @@ fn emitTargetOp(
                 _ = try cb.emit(try encoder.ldrFpRegOff(fw, dst, abi.PReg.sp, t_off));
             }
             _ = try cb.emit(try encoder.addImm(.x64, abi.PReg.sp, abi.PReg.sp, 16, false));
+            try cb.movedSp(-16);
         },
 
         .vins_dyn_gpr, .vins_dyn_fp => {
@@ -2046,6 +2051,7 @@ fn emitTargetOp(
             try trapIf(cb, .{ .cond = .cs });
 
             _ = try cb.emit(try encoder.subImm(.x64, abi.PReg.sp, abi.PReg.sp, 16, false));
+            try cb.movedSp(16);
             _ = try cb.emit(try encoder.strQRegUOff(src_v, abi.PReg.sp, 0));
             _ = try cb.emit(try encoder.movReg(idx_w, t_off, idx));
             var sh: u8 = 0;
@@ -2061,6 +2067,7 @@ fn emitTargetOp(
             }
             _ = try cb.emit(try encoder.ldrQRegUOff(dst, abi.PReg.sp, 0));
             _ = try cb.emit(try encoder.addImm(.x64, abi.PReg.sp, abi.PReg.sp, 16, false));
+            try cb.movedSp(-16);
         },
 
         .vshuffle128 => {
@@ -2785,6 +2792,11 @@ fn emitWith(
     var sym_fixups: std.ArrayList(SymFixup) = .empty;
     errdefer sym_fixups.deinit(allocator);
 
+    var table: unwind.Table = .init(allocator, .aarch64);
+    errdefer table.deinit();
+    frame.describe(layout, &table);
+    cb.unwind = &table;
+
     const early = try shrink_wrap.check(allocator, mfunc, ~abi.caller_saved_gpr_mask | 1 << 30, ~abi.caller_saved_fp_mask, &.{ @intCast(@backingInt(selector.AArch64Op.load_in_stack)), @intCast(@backingInt(selector.AArch64Op.store_in_stack)) });
     defer if (early) |e| allocator.free(e);
     if (early == null) try frame.emitPrologue(&cb, layout);
@@ -2812,7 +2824,11 @@ fn emitWith(
         }
         block_offsets[b_idx] = cb.currentOffset();
         const framed = early == null or !early.?[b_idx];
-        if (early != null and mir.MBlockId.eql(bid, mfunc.prologue_at.?)) try frame.emitPrologue(&cb, layout);
+        if (early != null and mir.MBlockId.eql(bid, mfunc.prologue_at.?)) {
+            table.prologue_at = cb.currentOffset();
+            try table.set(table.prologue_at, table.initial);
+            try frame.emitPrologue(&cb, layout);
+        } else try table.set(cb.currentOffset(), if (framed) table.framed else table.initial);
 
         const next_blk_id: ?mir.MBlockId = if (order_idx + 1 < mfunc.block_order.items.len)
             mfunc.block_order.items[order_idx + 1]
@@ -3081,8 +3097,22 @@ fn emitWith(
         try cb.patchBranch(fix, block_offsets[fix.target_block]);
     }
     if (cb.traps.items.len > 0) {
-        const at = try cb.emit(encoder.brk(1));
-        for (cb.traps.items) |fix| try cb.patchBranch(fix, at);
+        // Rarely two: behind a delayed prologue the frame is another one, and a debugger reads it here.
+        var left = cb.traps.items;
+        while (left.len > 0) {
+            const state = table.stateAt(left[0].offset);
+            const at = cb.currentOffset();
+            var others: usize = 0;
+            for (left) |fix| if (table.stateAt(fix.offset).eql(state)) {
+                try cb.patchBranch(fix, at);
+            } else {
+                left[others] = fix;
+                others += 1;
+            };
+            try table.set(at, state);
+            _ = try cb.emit(encoder.brk(1));
+            left = left[0..others];
+        }
     }
     try cb.placePool();
     for (table_entries.items) |e| {
@@ -3097,6 +3127,7 @@ fn emitWith(
         .allocator = allocator,
         .code = code,
         .fixups = fixups_owned,
+        .unwind = table,
         .align_bytes = align_bytes,
     };
 }

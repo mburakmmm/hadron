@@ -245,6 +245,8 @@ hc_status_t hc_emit_object(
 #define HC_EMIT_OPTIONS_VERSION 1u
 /* The object goes into a shared library. Needed on Linux; no effect on macOS and Windows, whose code always can. */
 #define HC_EMIT_PIC (1u << 0)
+/* ABI 0.4. Leave out the tables from which debuggers, profilers and crash reports read the callers of a function. */
+#define HC_EMIT_NO_UNWIND_TABLES (1u << 1)
 
 typedef struct {
     uint32_t struct_size;

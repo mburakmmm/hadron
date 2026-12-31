@@ -969,6 +969,7 @@ fn emitSingleDiag(diag_out: ?*?*DiagnosticsHandle, max_diags: u32, code: []const
 
 const HC_EMIT_OPTIONS_VERSION: u32 = 1;
 const HC_EMIT_PIC: u32 = 1 << 0;
+const HC_EMIT_NO_UNWIND_TABLES: u32 = 1 << 1;
 
 const CEmitOptions = extern struct {
     struct_size: u32,
@@ -998,7 +999,7 @@ export fn hc_emit_object_with_options(
     if (out) |o| o.* = null;
     const o = opts orelse return statusCode(.invalid_argument);
     if (o.struct_size < @sizeOf(CEmitOptions)) return statusCode(.invalid_argument);
-    if (o.version != HC_EMIT_OPTIONS_VERSION or o.flags & ~HC_EMIT_PIC != 0) return statusCode(.unsupported);
+    if (o.version != HC_EMIT_OPTIONS_VERSION or o.flags & ~(HC_EMIT_PIC | HC_EMIT_NO_UNWIND_TABLES) != 0) return statusCode(.unsupported);
     return emitObject(mod, target, o.opt_level, o.flags, out, diag_out);
 }
 
@@ -1062,9 +1063,9 @@ fn emitObject(
                 emitSingleDiag(diag_out, max_diags, "OPT-E001", @errorName(err));
                 return statusCode(st);
             };
-            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level), .pic = flags & HC_EMIT_PIC != 0 });
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level), .pic = flags & HC_EMIT_PIC != 0, .unwind_tables = flags & HC_EMIT_NO_UNWIND_TABLES == 0 });
         } else {
-            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &mh.mod, .{ .opt_level = 0, .pic = flags & HC_EMIT_PIC != 0 });
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &mh.mod, .{ .opt_level = 0, .pic = flags & HC_EMIT_PIC != 0, .unwind_tables = flags & HC_EMIT_NO_UNWIND_TABLES == 0 });
         }
     } catch |err| {
         const st: Status = switch (err) {

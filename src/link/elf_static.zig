@@ -216,6 +216,8 @@ const Output = struct {
 
 fn classOf(s: elf_read.Section) ?Class {
     if (s.flags & elf_read.SHF_ALLOC == 0) return null;
+    // Nothing in a program without a C library or section headers could find it.
+    if (std.mem.eql(u8, s.name, ".eh_frame")) return null;
     if (s.flags & elf_read.SHF_EXECINSTR != 0) return .text;
     if (s.flags & elf_read.SHF_WRITE == 0) return .rodata;
     return if (s.kind == elf_read.SHT_NOBITS) .bss else .data;

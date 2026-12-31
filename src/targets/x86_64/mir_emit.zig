@@ -7,6 +7,7 @@
 //!   then Win64 callee-saved XMM saves (16 bytes each), then spill/local frame slots;
 //!   rsp is 16-byte aligned after the prologue.
 const std = @import("std");
+const unwind = @import("../../codegen/unwind.zig");
 const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
 const carry_link = @import("../../mir/carry_link.zig");
@@ -712,6 +713,7 @@ fn foldedAddress(inst: mir.MInst, ops: []const mir.MOperand, ec: *const EmitCtx)
 
 fn emitColdCanonBlocks(xb: *encoder.X64Buffer, cold: []const ColdCanon) !void {
     for (cold) |c| {
+        try xb.coldFrame(c.jcc);
         xb.patchRel32At(c.jcc, xb.currentOffset());
         for (c.vals[0..c.n]) |v| switch (c.form) {
             .f32_scalar, .f64_scalar => {
@@ -759,6 +761,7 @@ fn emitToInt(xb: *encoder.X64Buffer, c: ColdToInt) !void {
 
 fn emitColdToIntBlocks(xb: *encoder.X64Buffer, cold: []const ColdToInt) !void {
     for (cold) |c| {
+        try xb.coldFrame(c.jcc);
         xb.patchRel32At(c.jcc, xb.currentOffset());
         try emitToInt(xb, c);
         xb.patchRel32At(try xb.jmpRel32LocalPlaceholder(), c.back);
@@ -767,6 +770,7 @@ fn emitColdToIntBlocks(xb: *encoder.X64Buffer, cold: []const ColdToInt) !void {
 
 fn emitColdMinMaxBlocks(xb: *encoder.X64Buffer, cold: []const ColdMinMax) !void {
     for (cold) |c| {
+        try xb.coldFrame(c.jcc);
         xb.patchRel32At(c.jcc, xb.currentOffset());
         const is_max = c.kind == .max or c.kind == .maxnum;
         const j_nan = try xb.jccRel32LocalPlaceholder(.p);
@@ -2700,32 +2704,62 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
 }
 
 /// Saves the caller's registers and makes the frame.
+/// The frame as `emitPrologue` leaves it. Windows describes the prologue by what it does to `rsp`,
+/// which stays put behind it; elsewhere `rbp` gives the CFA where it is set up.
+fn describe(fr: Frame, win: bool, t: *unwind.Table) void {
+    var off: u32 = 8;
+    if (fr.base) {
+        off += 8;
+        t.addSave(unwind.x86_rbp, off);
+    }
+    for (fr.saved_gprs[0..fr.n_saved_gprs]) |r| {
+        off += 8;
+        t.addSave(@backingInt(r), off);
+    }
+    for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| t.addSave(unwind.fp_base + x, @intCast(16 - fr.xmm_save_off - @as(i32, @intCast(16 * k))));
+    t.framed = if (win or !fr.base) .{ .base = t.initial.base, .off = off + fr.sub_bytes } else .{ .base = unwind.x86_rbp, .off = 16 };
+    t.framed.saves = t.n_saves;
+}
+
 fn emitPrologue(xb: *encoder.X64Buffer, fr: Frame, win: bool) !void {
+    const t = xb.unwind;
+    var state: unwind.State = if (t) |u| u.initial else undefined;
     if (fr.base) {
         try xb.pushGpr(.rbp);
+        state = .{ .base = state.base, .off = state.off + 8, .saves = 1 };
+        if (t) |u| try u.set(xb.currentOffset(), state);
         try xb.movGpr(.w64, .rbp, .rsp);
+        if (t != null and !win) try t.?.set(xb.currentOffset(), .{ .base = unwind.x86_rbp, .off = 16, .saves = 1 });
     }
-    for (fr.saved_gprs[0..fr.n_saved_gprs]) |r| try xb.pushGpr(r);
+    for (fr.saved_gprs[0..fr.n_saved_gprs]) |r| {
+        try xb.pushGpr(r);
+        state = .{ .base = state.base, .off = state.off + 8, .saves = state.saves + 1 };
+        if (t != null and (win or !fr.base)) try t.?.set(xb.currentOffset(), state);
+    }
     if (fr.sub_bytes > 0) {
         if (win and fr.sub_bytes >= 4096) {
-            // Win64 guard pages must be touched in order.
-            const pages = fr.sub_bytes / 4096;
-            const rem = fr.sub_bytes % 4096;
-            try xb.movImm32(.r10, pages);
+            // Win64 guard pages must be touched in order. `rsp` waits: running out of stack in here must
+            // leave a frame that can be unwound.
+            try xb.movGpr(.w64, .r11, .rsp);
+            try xb.movImm32(.r10, fr.sub_bytes / 4096);
             const probe = xb.currentOffset();
-            try xb.subImm32(.w64, .rsp, 4096);
-            try xb.storeGpr(.b32, .rsp, 0, .rax);
+            try xb.subImm32(.w64, .r11, 4096);
+            try xb.storeGpr(.b32, .r11, 0, .rax);
             try xb.subImm32(.w32, .r10, 1);
             const back = try xb.jccRel32LocalPlaceholder(.ne);
             xb.patchRel32At(back, probe);
-            if (rem > 0) try xb.subImm32(.w64, .rsp, @intCast(rem));
-        } else {
-            try xb.subImm32(.w64, .rsp, @intCast(fr.sub_bytes));
         }
+        try xb.subImm32(.w64, .rsp, @intCast(fr.sub_bytes));
+        state.off += fr.sub_bytes;
+        if (t != null and win) try t.?.set(xb.currentOffset(), state);
     }
     for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| {
         try xb.movdquStore(.rbp, fr.xmm_save_off + @as(i32, @intCast(16 * k)), @fromBackingInt(@intCast(@as(u4, @intCast(x)))));
+        state.saves += 1;
+        if (t != null and win) try t.?.set(xb.currentOffset(), state);
     }
+    // The registers still have the caller's values, so one entry behind the last push is exact.
+    if (t) |u| try u.set(xb.currentOffset(), u.framed);
 }
 
 /// Restores the caller's registers and stack pointer.
@@ -2735,7 +2769,7 @@ fn setVectorCount(xb: *encoder.X64Buffer, target_opcode: u16) !void {
     if (n == 0) try xb.xorGpr(.w32, .rax, .rax) else try xb.movImm32(.rax, n);
 }
 
-fn emitEpilogue(xb: *encoder.X64Buffer, fr: Frame, uses_ymm: bool) !void {
+fn emitEpilogue(xb: *encoder.X64Buffer, fr: Frame, uses_ymm: bool, win: bool) !void {
     if (uses_ymm) try xb.vzeroupper();
     for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| {
         try xb.movdquLoad(@fromBackingInt(@intCast(@as(u4, @intCast(x)))), .rbp, fr.xmm_save_off + @as(i32, @intCast(16 * k)));
@@ -2745,8 +2779,15 @@ fn emitEpilogue(xb: *encoder.X64Buffer, fr: Frame, uses_ymm: bool) !void {
     // that load (`tak` on an i5-12450H: 394 -> 270 us).
     if (fr.sub_bytes > 0) try xb.addImm32(.w64, .rsp, @intCast(fr.sub_bytes));
     var k: u32 = fr.n_saved_gprs;
-    while (k > 0) : (k -= 1) try xb.popGpr(fr.saved_gprs[k - 1]);
+    // Popped registers are still in their places below `rsp`, which signal handlers leave alone. The
+    // unwinder of Windows reads the instructions of epilogues itself.
+    const t = if (win) null else xb.unwind;
+    while (k > 0) : (k -= 1) {
+        try xb.popGpr(fr.saved_gprs[k - 1]);
+        if (t != null and !fr.base) try t.?.grow(xb.currentOffset(), -8);
+    }
     if (fr.base) try xb.popGpr(.rbp);
+    if (t != null and fr.base) try t.?.set(xb.currentOffset(), .{ .base = t.?.initial.base, .off = 8, .saves = t.?.framed.saves });
 }
 
 /// Whether an instruction addresses the caller's frame or a stack object, or calls (`rsp` must then
@@ -2821,8 +2862,13 @@ pub fn emitFunction(
     xb.min_size = calign.min_size;
     errdefer xb.deinit();
     xb.vex128 = vex128;
+    var table: unwind.Table = .init(allocator, .x86_64);
+    errdefer table.deinit();
+    describe(fr, win, &table);
+    table.body_pushes = !win;
+    xb.unwind = &table;
 
-    // Touching the guard pages takes r10, which may hold a value in front of a delayed prologue.
+    // Touching the guard pages takes r10 and r11, which may hold values in front of a delayed prologue.
     const probes = win and fr.sub_bytes >= 4096;
     const early = if (probes) null else try shrink_wrap.check(allocator, mf, ri.callee_gpr, ri.callee_fp, &.{ @intCast(@backingInt(isel.X86Op.load_in_stack)), @intCast(@backingInt(isel.X86Op.store_in_stack)) });
     defer if (early) |e| allocator.free(e);
@@ -2853,7 +2899,11 @@ pub fn emitFunction(
         xb.flags = null; // other blocks may jump here
         ectx.asked = &.{};
         const framed = early == null or !early.?[b_idx];
-        if (early != null and mir.MBlockId.eql(bid, mf.prologue_at.?)) try emitPrologue(&xb, fr, win);
+        if (early != null and mir.MBlockId.eql(bid, mf.prologue_at.?)) {
+            table.prologue_at = xb.currentOffset();
+            try table.set(table.prologue_at, table.initial);
+            try emitPrologue(&xb, fr, win);
+        } else try table.set(xb.currentOffset(), if (framed) table.framed else table.initial);
         const next: ?u32 = if (pos + 1 < order.len) @intCast(order[pos + 1].toIndex().?) else null;
         var after_folded = false;
         if (xb.mem_src != null) return error.UnsupportedInstruction;
@@ -2964,18 +3014,18 @@ pub fn emitFunction(
                 },
                 .ret => {
                     const clean = uses_ymm and inst.target_opcode != isel.ret_ymm;
-                    if (framed) try emitEpilogue(&xb, fr, clean);
+                    if (framed) try emitEpilogue(&xb, fr, clean, win);
                     try xb.ret();
                 },
                 .call => if (inst.is_terminator) {
                     // P6.R3 sibling call: arguments and an indirect callee are in caller-saved registers.
                     const kind = isel.CallKind.of(inst.target_opcode);
                     const passes_ymm = kind == .plain_ymm or kind == .varargs_ymm;
-                    if (framed) try emitEpilogue(&xb, fr, uses_ymm and !passes_ymm);
+                    if (framed) try emitEpilogue(&xb, fr, uses_ymm and !passes_ymm, win);
                     if (kind == .varargs or kind == .varargs_ymm) try setVectorCount(&xb, inst.target_opcode);
                     switch (ops[0].kind) {
                         .symbol => |sym| try xb.jmpSymbol(mod.symbols.resolve(sym) orelse return error.UnsupportedInstruction),
-                        .reg => try xb.jmpReg(try gpr(ops[0])),
+                        .reg => if (win) try xb.jmpRegLeaving(try gpr(ops[0])) else try xb.jmpReg(try gpr(ops[0])),
                         else => return error.UnsupportedInstruction,
                     }
                 } else {
@@ -3022,7 +3072,7 @@ pub fn emitFunction(
     errdefer allocator.free(code);
     const fixups = try allocator.dupe(encoder.SymFixup, xb.sym_fixups.items);
     xb.deinit();
-    return .{ .allocator = allocator, .code = code, .fixups = fixups };
+    return .{ .allocator = allocator, .code = code, .fixups = fixups, .unwind = table };
 }
 
 test "P6.R16d shared NaN test: one compare of the tested values, the others only in the cold part" {

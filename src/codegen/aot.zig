@@ -1,4 +1,5 @@
 const std = @import("std");
+const unwind = @import("unwind.zig");
 const builtin = @import("builtin");
 const ids = @import("../core/ids.zig");
 const types = @import("../hir/types.zig");
@@ -199,6 +200,8 @@ pub const AotOptions = struct {
     x86_stack_backend: bool = false,
     /// ELF: the code goes into a shared library. Without effect on Mach-O and COFF, whose code always can.
     pic: bool = false,
+    /// Tables from which debuggers and profilers read the callers of a function (`codegen/unwind.zig`).
+    unwind_tables: bool = true,
     /// Optional x86-64 backend counters, accumulated across calls (not owned).
     x86_stats: ?*X86MirStats = null,
     /// Optional compile-phase profile (M05P/P1.1), accumulated across calls (not owned).
@@ -258,6 +261,60 @@ const PendingFixup = struct {
     kind: image.FixupKind,
     symbol_name: []const u8,
     addend: i64 = 0,
+};
+
+/// The sections with unwind tables, made for the first function that needs them.
+const UnwindSections = struct {
+    eh_frame: ?u32 = null,
+    compact: ?u32 = null,
+    pdata: ?u32 = null,
+    xdata: ?u32 = null,
+    ranges: std.ArrayList(unwind.Range) = .empty,
+
+    /// Stands for the start of `.xdata`; names in HIR do not begin with a dot.
+    const xdata_name = ".xdata";
+
+    fn add(self: *UnwindSections, img: *image.EncodedImage, pending: *std.ArrayList(PendingFixup), sym_map: *std.StringHashMap(u32), name: []const u8, t: *const unwind.Table, size: u32) AotError!void {
+        const gpa = img.allocator;
+        const format = img.target.object_format;
+        if (format == .coff) {
+            if (t.framed.eql(t.initial)) return;
+            const xs = try ensureSection(img, &self.xdata, .xdata, ".xdata", 4);
+            const ps = try ensureSection(img, &self.pdata, .pdata, ".pdata", 4);
+            if (!sym_map.contains(xdata_name)) try sym_map.put(xdata_name, try img.addSymbol(.{ .name = xdata_name, .binding = .local, .section_index = xs }));
+            self.ranges.clearRetainingCapacity();
+            try unwind.windows(&img.sections.items[xs].bytes, &self.ranges, gpa, t, size);
+            const main = self.ranges.items[0];
+            for (self.ranges.items, 0..) |r, i| {
+                const bytes = &img.sections.items[ps].bytes;
+                try entry(gpa, pending, .pdata, bytes.items.len, name, r);
+                try bytes.appendNTimes(gpa, 0, 12);
+                if (i > 0) try entry(gpa, pending, .xdata, r.info + 4, name, main);
+            }
+            return;
+        }
+        var code: u32 = unwind.compact_dwarf;
+        if (format == .macho) {
+            code = unwind.compact(t);
+            const bytes = &img.sections.items[try ensureSection(img, &self.compact, .compact_unwind, "__compact_unwind", 8)].bytes;
+            try pending.append(gpa, .{ .section_kind = .compact_unwind, .offset = bytes.items.len, .kind = .abs64, .symbol_name = name });
+            var e: [32]u8 = @splat(0); // start, size, encoding; no personality, no language data
+            std.mem.writeInt(u32, e[8..12], size, .little);
+            std.mem.writeInt(u32, e[12..16], code, .little);
+            try bytes.appendSlice(gpa, &e);
+        }
+        if (code != unwind.compact_dwarf) return;
+        const wide = format == .macho;
+        const bytes = &img.sections.items[try ensureSection(img, &self.eh_frame, .eh_frame, "__eh_frame", 8)].bytes;
+        const at = try unwind.dwarf(bytes, gpa, t, size, wide);
+        try pending.append(gpa, .{ .section_kind = .eh_frame, .offset = at, .kind = if (wide) .pcrel64 else .pcrel32, .symbol_name = name });
+    }
+
+    /// A `RUNTIME_FUNCTION`: start, end and `UNWIND_INFO`.
+    fn entry(gpa: std.mem.Allocator, pending: *std.ArrayList(PendingFixup), kind: image.SectionKind, at: u64, name: []const u8, r: unwind.Range) !void {
+        for ([_][]const u8{ name, name, xdata_name }, [_]u32{ r.start, r.end, r.info }, 0..) |sym, addend, i|
+            try pending.append(gpa, .{ .section_kind = kind, .offset = at + 4 * i, .kind = .image_rel32, .symbol_name = sym, .addend = addend });
+    }
 };
 
 fn ensureSection(
@@ -477,6 +534,8 @@ pub fn compileModuleToImageWithOptions(
     var tdata_sec: ?u32 = null;
     var tbss_sec: ?u32 = null;
     var tvars_sec: ?u32 = null;
+    var uw: UnwindSections = .{};
+    defer uw.ranges.deinit(allocator);
     var tlv_names: std.heap.ArenaAllocator = .init(allocator);
     defer tlv_names.deinit();
 
@@ -606,6 +665,7 @@ pub fn compileModuleToImageWithOptions(
                 emitted.code,
                 emitted.fixups,
             );
+            if (opts.unwind_tables) try uw.add(&img, &pending, &sym_map, name, &emitted.unwind, @intCast(emitted.code.len));
         } else {
             var emitted = try compileX86Function(allocator, target, features.x86_64, mod, func, opts, opts.x86_stats);
             defer emitted.deinit();
@@ -626,6 +686,7 @@ pub fn compileModuleToImageWithOptions(
                 emitted.code,
                 emitted.fixups,
             );
+            if (opts.unwind_tables) if (emitted.unwind) |*t| try uw.add(&img, &pending, &sym_map, name, t, @intCast(emitted.code.len));
         }
     }
 
@@ -639,6 +700,10 @@ pub fn compileModuleToImageWithOptions(
             .data => data_sec.?,
             .tdata => tdata_sec.?,
             .tvars => tvars_sec.?,
+            .eh_frame => uw.eh_frame.?,
+            .compact_unwind => uw.compact.?,
+            .pdata => uw.pdata.?,
+            .xdata => uw.xdata.?,
             .bss, .tbss => unreachable,
         };
         const target_sym = sym_map.get(pf.symbol_name) orelse blk: {
@@ -4853,7 +4918,7 @@ test "M06/R01 addresses of extern symbols come from the GOT where a shared libra
     defer m.deinit();
     try @import("../hir/verifier.zig").verify(&m, &diags, .{});
     for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| for ([_]u8{ 0, 2 }) |level| for ([_]bool{ false, true }) |pic| {
-        var img = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = level, .pic = pic });
+        var img = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = level, .pic = pic, .unwind_tables = false });
         defer img.deinit();
         var got: [4]bool = @splat(false);
         for (img.fixups.items) |f| {
@@ -4956,7 +5021,7 @@ test "M06/R02 thread-local variables: models, sections, alignment" {
     defer m.deinit();
     try @import("../hir/verifier.zig").verify(&m, &diags, .{});
     for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| for ([_]u8{ 0, 2 }) |level| for ([_]bool{ false, true }) |pic| {
-        var img = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = level, .pic = pic });
+        var img = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = level, .pic = pic, .unwind_tables = false });
         defer img.deinit();
         const arm = t.arch == .aarch64;
         const shared = pic and t.object_format == .elf;
@@ -4982,4 +5047,114 @@ test "M06/R02 thread-local variables: models, sections, alignment" {
     try std.testing.expectError(error.UnsupportedTlsAlignment, compileModuleToImageWithOptions(alloc, .aarch64_macos, .baselineFor(.aarch64_macos), &wide, .{}));
     var ok = try compileModuleToImageWithOptions(alloc, .aarch64_linux, .baselineFor(.aarch64_linux), &wide, .{});
     ok.deinit();
+}
+
+test "M06/R02c unwind sections of the formats, and none on request" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\extern func @g(%x: i64) -> i64 [cc(c)]
+        \\func @leaf(%x: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    ret %x
+        \\}
+        \\func @f(%x: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %a = call @g(%x)
+        \\    %b = add %a, %x
+        \\    ret %b
+        \\}
+        \\func @h(%x: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %a = call @g(%x)
+        \\    %b = add %a, 1
+        \\    ret %b
+        \\}
+    ;
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+    const Kind = image.SectionKind;
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }, [_][]const Kind{
+        &.{ .text, .compact_unwind, .eh_frame }, &.{ .text, .eh_frame }, &.{ .text, .eh_frame }, &.{ .text, .xdata, .pdata },
+    }) |t, kinds| {
+        var with = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = 2 });
+        defer with.deinit();
+        var without = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = 2, .unwind_tables = false });
+        defer without.deinit();
+        try std.testing.expectEqual(kinds.len, with.sections.items.len);
+        for (kinds, with.sections.items) |k, s| try std.testing.expectEqual(k, s.kind);
+        try std.testing.expectEqual(@as(usize, 1), without.sections.items.len);
+        try std.testing.expectEqualSlices(u8, without.sections.items[0].bytes.items, with.sections.items[0].bytes.items);
+        if (t.object_format == .macho) {
+            const e = with.sections.items[1].bytes.items;
+            for ([_]u32{ 0x0200_0000, 0x0300_0000, 0x0400_0000 }, 0..) |code, i| try std.testing.expectEqual(code, std.mem.readInt(u32, e[32 * i + 12 ..][0..4], .little));
+        }
+        const object = try compileModuleToObjectWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = 2 });
+        if (t.object_format == .elf) {
+            // No table refers to an exported name, which a shared library could not resolve.
+            const o = try @import("../object/elf_read.zig").parse(alloc, object);
+            var n: usize = 0;
+            for (o.sections) |s| if (std.mem.eql(u8, s.name, ".eh_frame")) for (s.relocs) |r| {
+                try std.testing.expectEqual(@as(u4, 3), o.symbols[r.symbol].kind);
+                n += 1;
+            };
+            try std.testing.expectEqual(@as(usize, 3), n);
+        }
+    }
+}
+
+test "M06/R02c a check in front of a delayed prologue and one behind it trap in places of their own" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\extern func @g(%x: i64) -> i64 [cc(c)]
+        \\func @f(%x: i64, %y: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %q = udiv %x, %y
+        \\    %c = icmp.eq %q, 7
+        \\    branch %c, out, work
+        \\out:
+        \\    ret %q
+        \\work:
+        \\    %a = call @g(%q)
+        \\    %b = udiv %y, %a
+        \\    ret %b
+        \\}
+    ;
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+    var out = try compileA64(alloc, .aarch64_linux, .baselineFor(.aarch64_linux), &m, &m.functions.items[1], .{ .opt_level = 2 }, RegInfo.forTargetTwoScratch(.aarch64_linux));
+    defer out.deinit();
+    var states: [2]unwind.State = undefined;
+    var n: usize = 0;
+    var at: u32 = 0;
+    while (at < out.code.len) : (at += 4) if (std.mem.readInt(u32, out.code[at..][0..4], .little) == 0xd420_0020) { // brk #1
+        states[n] = out.unwind.stateAt(at);
+        n += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 2), n);
+    try std.testing.expect(states[0].eql(out.unwind.initial) and states[1].eql(out.unwind.framed));
+    try std.testing.expect(!out.unwind.framed.eql(out.unwind.initial));
 }
