@@ -81,11 +81,15 @@ pub fn resolveParallelMoves(
             // Every remaining destination is read by another pending move (cycle).
             // Save pending[0].dst into scratch, then rewrite pending sources reading it to scratch.
             const cycle_loc = pending.items[0].dst;
-            const cycle_class = pending.items[0].class;
+            // As wide as its widest reader: the move into `cycle_loc` may be a narrower one.
+            var cycle_class: ?mir.RegClass = null;
+            for (pending.items) |m| if (MoveLoc.eql(m.src, cycle_loc)) {
+                if (cycle_class == null or width(m.class) > width(cycle_class.?)) cycle_class = m.class;
+            };
             try emitted.append(allocator, .{
                 .dst = scratch,
                 .src = cycle_loc,
-                .class = cycle_class,
+                .class = cycle_class.?,
             });
             for (pending.items) |*m| {
                 if (MoveLoc.eql(m.src, cycle_loc)) {
@@ -96,6 +100,16 @@ pub fn resolveParallelMoves(
     }
 
     return emitted.toOwnedSlice(allocator);
+}
+
+fn width(class: mir.RegClass) u16 {
+    return switch (class) {
+        .flags => 0,
+        .gpr32, .fp32 => 32,
+        .gpr64, .fp64 => 64,
+        .vec128 => 128,
+        .vec256 => 256,
+    };
 }
 
 fn emitSequentialMovesBeforeTerminator(
@@ -311,6 +325,18 @@ test "parallel move cycle breaking, fan-out, and 500-case property simulation" {
         const seq = try resolveParallelMoves(std.testing.allocator, &moves, scratch);
         defer std.testing.allocator.free(seq);
         try std.testing.expectEqual(@as(usize, 3), seq.len);
+    }
+
+    // M06/R01: w0 <- w1, x1 <- x0. The saved value is the 64-bit one, in either order.
+    for ([_]bool{ false, true }) |swap| {
+        const narrow: ParallelMove = .{ .dst = .{ .reg = .{ .preg = aarch64_abi.PReg.gpr(0) } }, .src = .{ .reg = .{ .preg = aarch64_abi.PReg.gpr(1) } }, .class = .gpr32 };
+        const wide: ParallelMove = .{ .dst = narrow.src, .src = narrow.dst, .class = .gpr64 };
+        const seq = try resolveParallelMoves(std.testing.allocator, if (swap) &.{ wide, narrow } else &.{ narrow, wide }, scratch);
+        defer std.testing.allocator.free(seq);
+        for (seq) |mv| {
+            const holds_wide = MoveLoc.eql(mv.src, narrow.dst) or (!swap and MoveLoc.eql(mv.src, scratch));
+            if (holds_wide) try std.testing.expectEqual(mir.RegClass.gpr64, mv.class);
+        }
     }
 
     // 500 seeded random permutations/fan-outs over 8 locations (regs + stack).
