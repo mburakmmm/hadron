@@ -342,6 +342,11 @@ pub fn run(
     const func = &mod.functions.items[f_idx];
     if (func.is_declaration or cm.max_vector_bits == 0) return 0;
     var vectorized: u32 = 0;
+    // Computed for the first group of stores and kept until a rewrite.
+    var ud_now: ?use_def_mod.UseDefAnalysis = null;
+    defer if (ud_now) |*u| u.deinit(allocator);
+    var aa_now: ?alias_mod.AliasAnalysis = null;
+    defer if (aa_now) |*a| a.deinit(allocator);
 
     var blk_i: usize = 0;
     while (blk_i < func.blocks.items.len) : (blk_i += 1) {
@@ -351,11 +356,6 @@ pub fn run(
         defer rejected.deinit(allocator);
         block_loop: while (!budget.exhausted) {
             if (!func.blocks.items[blk_i].alive) break;
-            var ud = try use_def_mod.UseDefAnalysis.compute(allocator, func);
-            defer ud.deinit(allocator);
-            var aa = try alias_mod.AliasAnalysis.compute(allocator, mod, func_id, &ud, target);
-            defer aa.deinit(allocator);
-
             var cands: std.ArrayList(Candidate) = .empty;
             defer cands.deinit(allocator);
             for (func.blocks.items[blk_i].insts.items, 0..) |iid, pos| {
@@ -408,13 +408,17 @@ pub fn run(
                     }
                     if (!ok) continue;
                     const g = group[0..vf];
+                    if (ud_now == null) ud_now = try .compute(allocator, func);
+                    if (aa_now == null) aa_now = try .compute(allocator, mod, func_id, &ud_now.?, target);
+                    const ud = &ud_now.?;
+                    const aa = &aa_now.?;
 
                     var tb: Builder = .{
                         .allocator = allocator,
                         .mod = mod,
                         .func = func,
                         .target = target,
-                        .ud = &ud,
+                        .ud = ud,
                         .block = bid,
                         .elem = c0.elem,
                         .vf = vf,
@@ -426,7 +430,7 @@ pub fn run(
                     const root_node = try tb.build(lanes[0..vf], 0);
                     var insert_pos: u32 = 0;
                     for (g) |c| insert_pos = @max(insert_pos, c.pos);
-                    const why: ?Reject = if (root_node == null) .tree else checkLegal(&tb, &aa, g, insert_pos) orelse costCheck(&tb, cm);
+                    const why: ?Reject = if (root_node == null) .tree else checkLegal(&tb, aa, g, insert_pos) orelse costCheck(&tb, cm);
                     if (why) |r| {
                         // A narrower width may still be legal and profitable (AVX2: 256, then 128 bits).
                         if (wi + 1 < widths.len) continue :width_loop;
@@ -441,6 +445,12 @@ pub fn run(
                     }
 
                     // Rewrite: vector tree + one vector store before the last group store.
+                    defer {
+                        aa_now.?.deinit(allocator);
+                        aa_now = null;
+                        ud_now.?.deinit(allocator);
+                        ud_now = null;
+                    }
                     const vec_ty = try mod.types.internVec(vf, c0.elem.ty);
                     var ib: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = bid, .cursor = insert_pos, .at_cursor = false };
                     const vals = try allocator.alloc(ids.ValueId, tb.nodes.items.len);

@@ -372,9 +372,9 @@ pub fn plan(
     blk_start: []const u32,
     blk_end: []const u32,
     preds: regalloc.PredCsr,
-    def_sets: regalloc.BitMatrix,
-    live_in: regalloc.BitMatrix,
-    live_out: regalloc.BitMatrix,
+    def_sets: anytype,
+    live_in: anytype,
+    live_out: anytype,
     intervals: []const regalloc.LiveInterval,
     calls: []const regalloc.CallSite,
     entry_fixed_uses: []const regalloc.EntryFixedUse,
@@ -1044,7 +1044,7 @@ fn findFreeSegReg(
     blk_seg_promos: []const SegPromo,
     entry_fixed_uses: []const regalloc.EntryFixedUse,
     sink_succs: []const mir.MEdge,
-    live_in: regalloc.BitMatrix,
+    live_in: anytype,
     entry_store_used: []const [2]u32,
     promo_used: []const [2]u32,
     blk_start: []const u32,
@@ -1518,7 +1518,7 @@ test "P5.5 a split piece that ends in a late source keeps its register from the 
             .{ .vreg_idx = 2, .class = .gpr64, .start = 3, .end = 4, .has_range = true },
         };
         const locs = [_]?regalloc.AllocLocation{ .{ .stack = 0 }, .{ .reg = abi.PReg.gpr(13) }, .{ .reg = r12 } };
-        var sp = try plan(testing.allocator, target, &ri, &mf, &.{0}, &.{5}, .empty(), .{ .words_per_row = 1, .data = &def_data }, .{ .words_per_row = 1, .data = &in_data }, .{ .words_per_row = 1, .data = &out_data }, &ivs, &.{}, &.{}, &locs);
+        var sp = try plan(testing.allocator, target, &ri, &mf, &.{0}, &.{5}, .empty(), regalloc.BitMatrix{ .words_per_row = 1, .data = &def_data }, regalloc.BitMatrix{ .words_per_row = 1, .data = &in_data }, regalloc.BitMatrix{ .words_per_row = 1, .data = &out_data }, &ivs, &.{}, &.{}, &locs);
         defer sp.deinit();
         try testing.expectEqual(1, sp.split_segments);
         try testing.expectEqual(late == 0, abi.PReg.eql(r12, sp.lookup(0, 2, 0).?));

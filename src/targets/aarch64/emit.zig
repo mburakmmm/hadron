@@ -561,11 +561,27 @@ fn signTest(aop: selector.AArch64Op, ops: []const mir.MOperand) ?encoder.BranchF
     return .{ .offset = 0, .kind = if (cond == .lt) .tbnz14 else .tbz14, .reg = ops[0].kind.reg.preg, .bit = if (aop == .cmp_set_imm64) 63 else 31, .target_block = 0 };
 }
 
+/// The branch taken when `b` is not.
+fn invertedBranch(b: encoder.BranchFixup) encoder.BranchFixup {
+    var r = b;
+    r.kind = switch (b.kind) {
+        .cbz19 => .cbnz19,
+        .cbnz19 => .cbz19,
+        .tbz14 => .tbnz14,
+        .tbnz14 => .tbz14,
+        .bcond19 => .bcond19,
+        .b26 => unreachable,
+    };
+    r.cond = b.cond.invert();
+    return r;
+}
+
 /// M05P/P3.1 two-way branch: `cond_fix` (kind/cond/width/reg; offset and target filled here) to
 /// `then_blk`, otherwise `else_blk`. When `then_blk` is the next block the condition is inverted
 /// and the else edge is taken instead, so only one branch is emitted; `b` is added only when the
-/// remaining target is not the next block.
-fn emitTwoWay(cb: *encoder.CodeBuffer, allocator: std.mem.Allocator, cond_fix: encoder.BranchFixup, then_blk: mir.MBlockId, else_blk: mir.MBlockId, next_blk_id: ?mir.MBlockId) !void {
+/// remaining target is not the next block. In a function too large for the reach of a conditional
+/// branch, one goes over a `b` that is taken on the opposite condition.
+fn emitTwoWay(cb: *encoder.CodeBuffer, allocator: std.mem.Allocator, cond_fix: encoder.BranchFixup, then_blk: mir.MBlockId, else_blk: mir.MBlockId, next_blk_id: ?mir.MBlockId, far: bool) !void {
     const is_next = struct {
         fn f(b: mir.MBlockId, n: ?mir.MBlockId) bool {
             return n != null and mir.MBlockId.eql(b, n.?);
@@ -575,17 +591,19 @@ fn emitTwoWay(cb: *encoder.CodeBuffer, allocator: std.mem.Allocator, cond_fix: e
     var taken = then_blk;
     var other = else_blk;
     if (is_next(then_blk, next_blk_id) and !mir.MBlockId.eql(then_blk, else_blk)) {
-        fix.kind = switch (fix.kind) {
-            .cbz19 => .cbnz19,
-            .cbnz19 => .cbz19,
-            .tbz14 => .tbnz14,
-            .tbnz14 => .tbz14,
-            .bcond19 => .bcond19,
-            .b26 => unreachable,
-        };
-        fix.cond = fix.cond.invert();
+        fix = invertedBranch(fix);
         taken = else_blk;
         other = then_blk;
+    }
+    if (far) {
+        const over = invertedBranch(fix);
+        _ = try cb.emit(switch (over.kind) {
+            .bcond19 => try encoder.bCond(over.cond, 8),
+            .cbz19 => try encoder.cbz(over.width, over.reg, 8),
+            .cbnz19 => try encoder.cbnz(over.width, over.reg, 8),
+            .tbz14, .tbnz14, .b26 => unreachable,
+        });
+        fix = .{ .offset = 0, .kind = .b26, .target_block = 0 };
     }
     fix.target_block = @intCast(taken.toIndex().?);
     fix.offset = try cb.emit(switch (fix.kind) {
@@ -593,7 +611,7 @@ fn emitTwoWay(cb: *encoder.CodeBuffer, allocator: std.mem.Allocator, cond_fix: e
         .cbz19 => try encoder.cbz(fix.width, fix.reg, 0),
         .cbnz19 => try encoder.cbnz(fix.width, fix.reg, 0),
         .tbz14, .tbnz14 => try encoder.tbz(fix.kind == .tbnz14, fix.reg, fix.bit, 0),
-        .b26 => unreachable,
+        .b26 => try encoder.b(0),
     });
     try cb.branch_fixups.append(allocator, fix);
     if (!is_next(other, next_blk_id)) {
@@ -2773,13 +2791,20 @@ pub fn emitFunction(
     layout: *const frame.FrameLayout,
     calign: code_align.CodeAlign,
 ) EmitError!EmittedFunction {
-    // Branches on one bit reach 32 KiB: a function too large for one is emitted again without them.
-    if (mfunc.insts.items.len < 8192) return emitWith(allocator, mod, mfunc, layout, calign, true) catch |err| {
-        if (err != error.BranchOutOfRange) return err;
-        return emitWith(allocator, mod, mfunc, layout, calign, false);
-    };
-    return emitWith(allocator, mod, mfunc, layout, calign, false);
+    // Branches on one bit reach 32 KiB, the other conditional ones 1 MiB: a function too large for them is
+    // emitted again without.
+    var reach: Reach = if (mfunc.insts.items.len < 8192) .bit_tests else .conditional;
+    while (true) {
+        return emitWith(allocator, mod, mfunc, layout, calign, reach) catch |err| {
+            if (err != error.BranchOutOfRange or reach == .far) return err;
+            reach = @fromBackingInt(@backingInt(reach) + 1);
+            continue;
+        };
+    }
 }
+
+/// The branches a function is emitted with.
+const Reach = enum(u2) { bit_tests, conditional, far };
 
 fn emitWith(
     allocator: std.mem.Allocator,
@@ -2787,13 +2812,13 @@ fn emitWith(
     mfunc: *const mir.MFunction,
     layout: *const frame.FrameLayout,
     calign: code_align.CodeAlign,
-    short_tests: bool,
+    reach: Reach,
 ) EmitError!EmittedFunction {
     var cb = encoder.CodeBuffer.init(allocator);
     errdefer cb.deinit();
     cb.x15_lent = mfunc.third_scratch_lent;
-    cb.use_pool = calign.min_size;
-    cb.shared_trap = short_tests;
+    cb.use_pool = calign.min_size and reach != .far;
+    cb.shared_trap = reach == .bit_tests;
 
     var sym_fixups: std.ArrayList(SymFixup) = .empty;
     errdefer sym_fixups.deinit(allocator);
@@ -3017,7 +3042,7 @@ fn emitWith(
                 },
                 .branch_cond => {
                     const cond_r = ops[0].kind.reg.preg;
-                    try emitTwoWay(&cb, allocator, .{ .offset = 0, .kind = .cbnz19, .width = .w32, .reg = cond_r, .target_block = 0 }, ops[1].kind.block, ops[2].kind.block, next_blk_id);
+                    try emitTwoWay(&cb, allocator, .{ .offset = 0, .kind = .cbnz19, .width = .w32, .reg = cond_r, .target_block = 0 }, ops[1].kind.block, ops[2].kind.block, next_blk_id, reach == .far);
                 },
                 .cmp_branch => {
                     // M05P/P3.1: [then, else, <compare operands of target_opcode without its def>].
@@ -3026,13 +3051,13 @@ fn emitWith(
                     if (zeroTest(aop, ops[2..])) |z| {
                         // Compare with zero for (in)equality: `cbz`/`cbnz`, no flags.
                         fix = .{ .offset = 0, .kind = if (z.eq) .cbz19 else .cbnz19, .width = z.width, .reg = z.reg, .target_block = 0 };
-                    } else if (if (short_tests) signTest(aop, ops[2..]) else null) |f| {
+                    } else if (if (reach == .bit_tests) signTest(aop, ops[2..]) else null) |f| {
                         fix = f;
                     } else {
                         const t: FlagTest = .{ .op = aop, .ops = ops[2..] };
                         fix.cond = if (held != null and held.?.eql(t)) t.cond() else try emitCompare(&cb, aop, ops[2..]);
                     }
-                    try emitTwoWay(&cb, allocator, fix, ops[0].kind.block, ops[1].kind.block, next_blk_id);
+                    try emitTwoWay(&cb, allocator, fix, ops[0].kind.block, ops[1].kind.block, next_blk_id, reach == .far);
                 },
                 .call => if (inst.is_terminator) {
                     // P6.R3 sibling call: the epilogue leaves the arguments and an indirect callee alone.
@@ -3672,5 +3697,29 @@ test "M05P/A64Q2 emit popcnt NEON, sdiv cmn, vbsl aliasing, and hoisted vfcanon"
         var em = try emitFunction(std.testing.allocator, &mod, &mf, &layout, .{ .function_align = 4 });
         defer em.deinit();
         try std.testing.expectEqual(c.expected_bytes, em.code.len);
+    }
+}
+
+test "M06/N04 a two-way branch out of the reach of a conditional one goes over a `b`" {
+    const allocator = std.testing.allocator;
+    const x3 = abi.PReg.gpr(3);
+    const Case = struct { fix: encoder.BranchFixup, over: u32, next: u32, taken: u32 };
+    for ([_]Case{
+        .{ .fix = .{ .offset = 0, .kind = .bcond19, .cond = .lt, .target_block = 0 }, .over = try encoder.bCond(.ge, 8), .next = 2, .taken = 1 },
+        .{ .fix = .{ .offset = 0, .kind = .cbz19, .width = .x64, .reg = x3, .target_block = 0 }, .over = try encoder.cbnz(.x64, x3, 8), .next = 2, .taken = 1 },
+        // The first target comes next: the branch goes to the other one, on the opposite condition.
+        .{ .fix = .{ .offset = 0, .kind = .cbnz19, .width = .x64, .reg = x3, .target_block = 0 }, .over = try encoder.cbnz(.x64, x3, 8), .next = 1, .taken = 2 },
+    }) |c| {
+        var cb = encoder.CodeBuffer.init(allocator);
+        defer cb.deinit();
+        try emitTwoWay(&cb, allocator, c.fix, @fromBackingInt(1), @fromBackingInt(2), @fromBackingInt(c.next), true);
+        try std.testing.expectEqual(@as(u32, 8), cb.currentOffset());
+        try std.testing.expectEqual(c.over, std.mem.readInt(u32, cb.bytes.items[0..4], .little));
+        try std.testing.expectEqual(@as(usize, 1), cb.branch_fixups.items.len);
+        const fix = cb.branch_fixups.items[0];
+        try std.testing.expectEqual(c.taken, fix.target_block);
+        // 100 MB away.
+        try cb.patchBranch(fix, 100 << 20);
+        try std.testing.expectEqual(try encoder.b((100 << 20) - 4), std.mem.readInt(u32, cb.bytes.items[4..8], .little));
     }
 }

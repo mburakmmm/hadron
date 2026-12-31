@@ -219,6 +219,47 @@ pub const UseDefAnalysis = struct {
     }
 };
 
+/// Values that get another name, collected so that one sweep over the operand pools applies them all.
+pub const Renames = struct {
+    /// Indexed by value; empty until the first rename.
+    to: []ids.ValueId = &.{},
+
+    pub fn deinit(self: *Renames, allocator: std.mem.Allocator) void {
+        allocator.free(self.to);
+    }
+
+    /// The current name of `v`: a new name may have been renamed itself.
+    pub fn of(self: *Renames, v: ids.ValueId) ids.ValueId {
+        var r = v;
+        while (r.toIndex()) |i| {
+            if (i >= self.to.len or ids.ValueId.eql(self.to[i], r)) break;
+            const next = self.to[i];
+            if (next.toIndex()) |n| if (n < self.to.len) {
+                self.to[i] = self.to[n];
+            };
+            r = next;
+        }
+        return r;
+    }
+
+    pub fn put(self: *Renames, allocator: std.mem.Allocator, func: *const module_mod.Function, old_val: ids.ValueId, new_val: ids.ValueId) error{OutOfMemory}!void {
+        if (self.to.len == 0) {
+            self.to = try allocator.alloc(ids.ValueId, func.values.items.len);
+            for (self.to, 0..) |*t, i| t.* = @fromBackingInt(@as(u32, @intCast(i)));
+        }
+        self.to[old_val.toIndex().?] = self.of(new_val);
+    }
+
+    /// `replaceAllUses` for all of them.
+    pub fn apply(self: *Renames, func: *module_mod.Function) void {
+        if (self.to.len == 0) return;
+        for (func.operand_pool.items) |*v| v.* = self.of(v.*);
+        for ([_][]module_mod.Operand{ func.rich_operand_pool.items, func.edge_arg_pool.items }) |pool| for (pool) |*op| {
+            if (op.* == .value) op.value = self.of(op.value);
+        };
+    }
+};
+
 /// Rewrites every occurrence of `old_val` to `new_val` in `func`: the operand and edge argument
 /// pools are swept from end to end, which is far cheaper than visiting the instructions. Operands of
 /// dead instructions change too; nothing reads them. Returns the number of updated slots.

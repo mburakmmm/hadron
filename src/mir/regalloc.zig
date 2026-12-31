@@ -188,6 +188,271 @@ pub const BitMatrix = struct {
     }
 };
 
+/// The blocks each value is live into, or out of, as runs of blocks that lie one behind the other. What
+/// stays alive over thousands of blocks, such as the address of a stack slot, takes one run, where lists
+/// or bits per block would take memory for every pair.
+pub const BlockRuns = struct {
+    /// The position of each block in the layout.
+    layout: []const u32 = &.{},
+    /// By value, `[from, to)` in `runs`; empty when nothing is live between blocks.
+    offsets: []u32 = &.{},
+    /// First and last position.
+    runs: [][2]u32 = &.{},
+
+    fn deinit(self: *BlockRuns, allocator: std.mem.Allocator) void {
+        allocator.free(self.offsets);
+        allocator.free(self.runs);
+        self.* = .{};
+    }
+
+    pub fn isSet(self: BlockRuns, b: usize, v: usize) bool {
+        if (self.offsets.len == 0) return false;
+        const at = self.layout[b];
+        const rs = self.runs[self.offsets[v]..self.offsets[v + 1]];
+        const k = firstSegEndingAtOrAfter(rs, at);
+        return k < rs.len and rs[k][0] <= at;
+    }
+};
+
+/// The values each block defines.
+pub const BlockDefs = struct {
+    /// `[from, to)` in `items`, by block.
+    ranges: [][2]u32 = &.{},
+    /// In definition order until `sort`.
+    items: []u32 = &.{},
+
+    fn deinit(self: *BlockDefs, allocator: std.mem.Allocator) void {
+        allocator.free(self.ranges);
+        allocator.free(self.items);
+        self.* = .{};
+    }
+
+    fn row(self: BlockDefs, b: usize) []u32 {
+        return self.items[self.ranges[b][0]..self.ranges[b][1]];
+    }
+
+    fn sort(self: *BlockDefs) void {
+        for (0..self.ranges.len) |b| std.mem.sort(u32, self.row(b), {}, std.sort.asc(u32));
+    }
+
+    pub fn isSet(self: BlockDefs, b: usize, v: usize) bool {
+        if (self.ranges.len == 0) return false;
+        return std.sort.binarySearch(u32, self.row(b), @as(u32, @intCast(v)), struct {
+            fn f(key: u32, item: u32) std.math.Order {
+                return std.math.order(key, item);
+            }
+        }.f) != null;
+    }
+};
+
+/// Which values are live into, live out of, and defined in each block.
+const Liveness = struct {
+    live_in: BlockRuns = .{},
+    live_out: BlockRuns = .{},
+    defs: BlockDefs = .{},
+    /// The live range of a value in blocks without a mention of it: `{ value, start, end }`.
+    through: std.ArrayList([3]u32) = .empty,
+
+    fn deinit(self: *Liveness, allocator: std.mem.Allocator) void {
+        self.live_in.deinit(allocator);
+        self.live_out.deinit(allocator);
+        self.defs.deinit(allocator);
+        self.through.deinit(allocator);
+    }
+
+    /// Only values live into some block can have gaps inside their hull; the hull of the others is exact.
+    fn crossesBlock(self: *const Liveness, v: u32) bool {
+        return self.live_in.offsets.len > 0 and self.live_in.offsets[v] != self.live_in.offsets[v + 1];
+    }
+
+    /// Where blocks lie, and how much their uses weigh.
+    const Places = struct { layout: []const u32, start: []const u32, end: []const u32, weight: []const u32 };
+
+    /// Walks from each use without a definition in front of it in its block back to the definitions, one
+    /// value after the other. Stretches `intervals` over the blocks found; the sets themselves are kept
+    /// only when `sets` asks for them.
+    fn compute(allocator: std.mem.Allocator, mfunc: *const mir.MFunction, preds: PredCsr, places: Places, intervals: []LiveInterval, sets: bool) !Liveness {
+        const n_blocks = mfunc.blocks.items.len;
+        const n_vregs = mfunc.vregs.items.len;
+        const none = std.math.maxInt(u32);
+        var self: Liveness = .{};
+        errdefer self.deinit(allocator);
+
+        // The last block that defines, and the last one that reads from outside, by value.
+        const last = try allocator.alloc([2]u32, n_vregs);
+        defer allocator.free(last);
+        @memset(last, .{ none, none });
+        var defs: std.ArrayList(u32) = .empty;
+        defer defs.deinit(allocator);
+        var exposed: std.ArrayList([2]u32) = .empty; // (block, value)
+        defer exposed.deinit(allocator);
+        self.defs.ranges = try allocator.alloc([2]u32, n_blocks);
+        @memset(self.defs.ranges, .{ 0, 0 });
+        for (mfunc.block_order.items) |bid| {
+            const b: u32 = @intCast(bid.toIndex().?);
+            const first: u32 = @intCast(defs.items.len);
+            for (mfunc.blocks.items[b].insts.items) |inst_id| {
+                const ops = mfunc.instOperands(inst_id);
+                for (ops) |op| {
+                    if (op.kind != .reg or op.kind.reg != .vreg or (op.role != .use and op.role != .tied_def_use)) continue;
+                    const v: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
+                    if (last[v][0] == b or last[v][1] == b) continue;
+                    last[v][1] = b;
+                    try exposed.append(allocator, .{ b, v });
+                }
+                for (ops) |op| {
+                    if (op.kind != .reg or op.kind.reg != .vreg or op.role == .use) continue;
+                    const v: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
+                    if (last[v][0] == b) continue;
+                    last[v][0] = b;
+                    try defs.append(allocator, v);
+                }
+            }
+            self.defs.ranges[b] = .{ first, @intCast(defs.items.len) };
+        }
+        self.defs.items = try defs.toOwnedSlice(allocator);
+        if (exposed.items.len == 0) return self;
+
+        // Blocks by value: the uses, and the definitions of the values that have such uses.
+        const uses = try blocksByValue(allocator, n_vregs, exposed.items);
+        defer uses.deinit(allocator);
+        var def_pairs: std.ArrayList([2]u32) = .empty;
+        defer def_pairs.deinit(allocator);
+        for (mfunc.block_order.items) |bid| {
+            const b: u32 = @intCast(bid.toIndex().?);
+            for (self.defs.row(b)) |v| if (uses.of(v).len > 0) try def_pairs.append(allocator, .{ b, v });
+        }
+        const def_blocks = try blocksByValue(allocator, n_vregs, def_pairs.items);
+        defer def_blocks.deinit(allocator);
+
+        // Blocks of the value at hand, as bits by layout position, 64 to a group.
+        const Marks = struct { def: u64 = 0, use: u64 = 0, in: u64 = 0, out: u64 = 0 };
+        const marks = try allocator.alloc(Marks, n_blocks / 64 + 1);
+        defer allocator.free(marks);
+        @memset(marks, .{});
+        var work: std.ArrayList(u32) = .empty;
+        defer work.deinit(allocator);
+        var ins: std.ArrayList([2]u32) = .empty;
+        defer ins.deinit(allocator);
+        var outs: std.ArrayList([2]u32) = .empty;
+        defer outs.deinit(allocator);
+        if (sets) {
+            for ([_]*BlockRuns{ &self.live_in, &self.live_out }) |r| {
+                r.layout = places.layout;
+                r.offsets = try allocator.alloc(u32, n_vregs + 1);
+                r.offsets[0] = 0;
+            }
+        }
+        for (0..n_vregs) |v| {
+            const from = uses.of(v);
+            if (from.len > 0) {
+                const iv = &intervals[v];
+                var lo: u32 = none;
+                var hi: u32 = 0;
+                for (def_blocks.of(v)) |b| {
+                    const at = places.layout[b];
+                    marks[at / 64].def |= @as(u64, 1) << @intCast(at % 64);
+                    lo = @min(lo, at / 64);
+                    hi = @max(hi, at / 64);
+                }
+                work.clearRetainingCapacity();
+                for (from) |b| {
+                    const at = places.layout[b];
+                    const bit = @as(u64, 1) << @intCast(at % 64);
+                    marks[at / 64].use |= bit;
+                    marks[at / 64].in |= bit;
+                    try work.append(allocator, b);
+                }
+                while (work.pop()) |b| {
+                    const b_at = places.layout[b];
+                    lo = @min(lo, b_at / 64);
+                    hi = @max(hi, b_at / 64);
+                    iv.loop_weight = @max(iv.loop_weight, places.weight[b]);
+                    iv.addRange(places.start[b], places.start[b]);
+                    for (preds.of(b)) |p| {
+                        const at = places.layout[p];
+                        const bit = @as(u64, 1) << @intCast(at % 64);
+                        const m = &marks[at / 64];
+                        if (m.out & bit != 0) continue;
+                        m.out |= bit;
+                        iv.addRange(places.end[p], places.end[p]);
+                        if ((m.def | m.in) & bit != 0) {
+                            lo = @min(lo, at / 64);
+                            hi = @max(hi, at / 64);
+                            continue;
+                        }
+                        m.in |= bit;
+                        try work.append(allocator, p);
+                    }
+                }
+                if (sets) {
+                    const ins_from = ins.items.len;
+                    const outs_from = outs.items.len;
+                    const through_from = self.through.items.len;
+                    for (lo..hi + 1) |g| {
+                        const m = marks[g];
+                        try addRuns([2]u32, allocator, &ins, ins_from, g, m.in, {});
+                        try addRuns([2]u32, allocator, &outs, outs_from, g, m.out, {});
+                        try addRuns([3]u32, allocator, &self.through, through_from, g, m.in & ~(m.use | m.def), @as(u32, @intCast(v)));
+                    }
+                    for (self.through.items[through_from..]) |*t| {
+                        t[1] = places.start[mfunc.block_order.items[t[1]].toIndex().?];
+                        t[2] = places.end[mfunc.block_order.items[t[2]].toIndex().?];
+                    }
+                }
+                @memset(marks[lo .. hi + 1], .{});
+            }
+            if (sets) {
+                self.live_in.offsets[v + 1] = @intCast(ins.items.len);
+                self.live_out.offsets[v + 1] = @intCast(outs.items.len);
+            }
+        }
+        if (sets) {
+            self.live_in.runs = try ins.toOwnedSlice(allocator);
+            self.live_out.runs = try outs.toOwnedSlice(allocator);
+        }
+        return self;
+    }
+
+    /// Appends the runs of ones in `bits`, the positions of group `g`; one that goes on where the last run
+    /// of the same value (they start at `from`) ends makes it longer. First and last position are the last
+    /// two fields of an entry, behind `head`.
+    fn addRuns(comptime T: type, allocator: std.mem.Allocator, list: *std.ArrayList(T), from: usize, g: usize, bits: u64, head: anytype) !void {
+        const at = @typeInfo(T).array.len - 2;
+        var rest = bits;
+        while (rest != 0) {
+            const first: u32 = @ctz(rest);
+            const ones: u32 = @ctz(~(rest >> @intCast(first)));
+            const run: [2]u32 = .{ @as(u32, @intCast(g * 64)) + first, @as(u32, @intCast(g * 64)) + first + ones - 1 };
+            if (list.items.len > from and list.items[list.items.len - 1][at + 1] + 1 == run[0]) {
+                list.items[list.items.len - 1][at + 1] = run[1];
+            } else try list.append(allocator, if (at == 0) run else .{ head, run[0], run[1] });
+            if (first + ones >= 64) break;
+            rest &= ~@as(u64, 0) << @intCast(first + ones);
+        }
+    }
+
+    fn blocksByValue(allocator: std.mem.Allocator, n_vregs: usize, pairs: []const [2]u32) !PredCsr {
+        const offsets = try allocator.alloc(u32, n_vregs + 1);
+        errdefer allocator.free(offsets);
+        const items = try allocator.alloc(u32, pairs.len);
+        @memset(offsets, 0);
+        for (pairs) |p| offsets[p[1]] += 1;
+        var sum: u32 = 0;
+        for (offsets) |*o| {
+            sum += o.*;
+            o.* = sum;
+        }
+        var i = pairs.len;
+        while (i > 0) {
+            i -= 1;
+            offsets[pairs[i][1]] -= 1;
+            items[offsets[pairs[i][1]]] = pairs[i][0];
+        }
+        return .{ .offsets = offsets, .items = items };
+    }
+};
+
 pub const PredCsr = struct {
     offsets: []u32,
     items: []u32,
@@ -196,7 +461,7 @@ pub const PredCsr = struct {
         return .{ .offsets = &.{}, .items = &.{} };
     }
 
-    pub fn deinit(self: *PredCsr, allocator: std.mem.Allocator) void {
+    pub fn deinit(self: *const PredCsr, allocator: std.mem.Allocator) void {
         if (self.offsets.len > 0) allocator.free(self.offsets);
         if (self.items.len > 0) allocator.free(self.items);
     }
@@ -511,45 +776,159 @@ const Affinity = struct {
     }
 };
 
+/// Where live ranges lie, by row: a row per register for the values that sit in it, and one for the values
+/// that care which register others take. Program points are grouped, so a question about a short range
+/// reads its neighbourhood instead of every value of the row.
+const RangeIndex = struct {
+    const waiting = 32;
+    const none = std.math.maxInt(u32);
+    const Node = struct { vreg: u32, seg: [2]u32, next: u32 };
+
+    allocator: std.mem.Allocator,
+    shift: u5,
+    groups: usize,
+    heads: []u32,
+    nodes: std.ArrayList(Node) = .empty,
+    /// The last query that met a value.
+    met: []u32,
+    query: u32 = 0,
+
+    fn init(allocator: std.mem.Allocator, intervals: []const LiveInterval) !RangeIndex {
+        var end: u32 = 0;
+        for (intervals) |*iv| end = @max(end, iv.end);
+        var shift: u5 = 6;
+        while (end >> shift >= 8192) shift += 1;
+        const groups: usize = (end >> shift) + 1;
+        const heads = try allocator.alloc(u32, (waiting + 1) * groups);
+        errdefer allocator.free(heads);
+        @memset(heads, none);
+        const met = try allocator.alloc(u32, intervals.len);
+        @memset(met, 0);
+        return .{ .allocator = allocator, .shift = shift, .groups = groups, .heads = heads, .met = met };
+    }
+
+    fn deinit(self: *RangeIndex) void {
+        self.allocator.free(self.heads);
+        self.allocator.free(self.met);
+        self.nodes.deinit(self.allocator);
+    }
+
+    fn segsOf(iv: *const LiveInterval, hull: *const [1][2]u32) []const [2]u32 {
+        return if (iv.segs.len > 0) iv.segs else hull;
+    }
+
+    fn add(self: *RangeIndex, row: usize, iv: *const LiveInterval) !void {
+        const hull = [1][2]u32{.{ iv.start, iv.end }};
+        for (segsOf(iv, &hull)) |seg| {
+            for (self.heads[row * self.groups ..][seg[0] >> self.shift .. (seg[1] >> self.shift) + 1]) |*head| {
+                try self.nodes.append(self.allocator, .{ .vreg = iv.vreg_idx, .seg = seg, .next = head.* });
+                head.* = @intCast(self.nodes.items.len - 1);
+            }
+        }
+    }
+
+    fn remove(self: *RangeIndex, row: usize, iv: *const LiveInterval) void {
+        const hull = [1][2]u32{.{ iv.start, iv.end }};
+        for (segsOf(iv, &hull)) |seg| {
+            for (self.heads[row * self.groups ..][seg[0] >> self.shift .. (seg[1] >> self.shift) + 1]) |*head| {
+                var at = head;
+                while (at.* != none) {
+                    const node = &self.nodes.items[at.*];
+                    if (node.vreg == iv.vreg_idx) at.* = node.next else at = &node.next;
+                }
+            }
+        }
+    }
+
+    /// The values of a row that are live somewhere in `iv`, each of them once.
+    fn overlapping(self: *RangeIndex, row: usize, iv: *const LiveInterval) Overlaps {
+        self.query += 1;
+        return .{ .index = self, .heads = self.heads[row * self.groups ..][0..self.groups], .iv = iv, .hull = .{.{ iv.start, iv.end }} };
+    }
+
+    const Overlaps = struct {
+        index: *RangeIndex,
+        heads: []const u32,
+        iv: *const LiveInterval,
+        hull: [1][2]u32,
+        seg: usize = 0,
+        group: u32 = 0,
+        node: u32 = none,
+        entered: bool = false,
+
+        fn next(self: *Overlaps) ?u32 {
+            const segs = segsOf(self.iv, &self.hull);
+            while (self.seg < segs.len) {
+                const seg = segs[self.seg];
+                if (!self.entered) {
+                    self.group = seg[0] >> self.index.shift;
+                    self.node = self.heads[self.group];
+                    self.entered = true;
+                }
+                while (true) {
+                    while (self.node != none) {
+                        const n = &self.index.nodes.items[self.node];
+                        self.node = n.next;
+                        if (n.seg[0] > seg[1] or n.seg[1] < seg[0] or self.index.met[n.vreg] == self.index.query) continue;
+                        self.index.met[n.vreg] = self.index.query;
+                        return n.vreg;
+                    }
+                    if (self.group == seg[1] >> self.index.shift) break;
+                    self.group += 1;
+                    self.node = self.heads[self.group];
+                }
+                self.seg += 1;
+                self.entered = false;
+            }
+            return null;
+        }
+    };
+};
+
 /// Per-register "is `iv` free of interference here" answers for one allocation step.
 const RegMemo = struct {
     known: u32 = 0,
     busy: u32 = 0,
 
-    fn free(self: *RegMemo, assigned: *const [32]std.ArrayList(*const LiveInterval), r: u5, iv: *const LiveInterval) bool {
+    fn free(self: *RegMemo, index: *RangeIndex, r: u5, iv: *const LiveInterval) bool {
         const bit = @as(u32, 1) << r;
         if (self.known & bit == 0) {
             self.known |= bit;
-            for (assigned[r].items) |prev| {
-                if (intervalsOverlap(prev, iv)) {
-                    self.busy |= bit;
-                    break;
-                }
-            }
+            var it = index.overlapping(r, iv);
+            if (it.next() != null) self.busy |= bit;
         }
         return self.busy & bit == 0;
     }
 };
 
-/// True when another interval hinted to this register is still unassigned and overlaps `iv`.
-fn reservedByHint(hinted: []const *const LiveInterval, iv: *const LiveInterval, locs: []const ?AllocLocation) bool {
-    for (hinted) |h| {
-        if (h.vreg_idx == iv.vreg_idx) continue;
-        if (locs[h.vreg_idx] != null) continue;
-        if (intervalsOverlap(h, iv)) return true;
-    }
-    return false;
-}
+/// Registers that values without one, alive together with `iv`, have a use for.
+const Claims = struct {
+    /// An interval of this bank is hinted to the register.
+    hinted: u32 = 0,
+    /// P6.V2: the value is copied to or from one that sits in the register. There the copy costs nothing;
+    /// `iv` can live anywhere.
+    moved: u32 = 0,
 
-/// P6.V2: true when a value still without a register, alive together with `iv`, is copied to or from a
-/// value that sits in this register. There the copy costs nothing; `iv` can live anywhere.
-fn wantedByMove(assigned: []const *const LiveInterval, iv: *const LiveInterval, intervals: []const LiveInterval, locs: []const ?AllocLocation, aff: *const Affinity) bool {
-    for (assigned) |prev| for (aff.of(prev.vreg_idx)) |other| {
-        if (other == iv.vreg_idx or locs[other] != null) continue;
-        if (intervalsOverlap(&intervals[other], iv) and !intervalsOverlap(&intervals[other], prev)) return true;
-    };
-    return false;
-}
+    fn of(index: *RangeIndex, iv: *const LiveInterval, intervals: []const LiveInterval, locs: []const ?AllocLocation, aff: *const Affinity, bank: Bank, moves: bool) Claims {
+        const expected: abi.RegBank = if (bank == .gpr) .gpr else .fp;
+        var self: Claims = .{};
+        var it = index.overlapping(RangeIndex.waiting, iv);
+        while (it.next()) |v| {
+            if (v == iv.vreg_idx or locs[v] != null) continue;
+            const o = &intervals[v];
+            if (bankOf(o.class) == bank) if (o.fixed_hint) |h| if (h.bank == expected and h.index < 32) {
+                self.hinted |= @as(u32, 1) << @intCast(h.index);
+            };
+            if (moves) for (aff.of(v)) |other| {
+                const loc = locs[other] orelse continue;
+                if (loc != .reg or loc.reg.bank != expected or loc.reg.index >= 32) continue;
+                const bit = @as(u32, 1) << @intCast(loc.reg.index);
+                if (self.moved & bit == 0 and !intervalsOverlap(o, &intervals[other])) self.moved |= bit;
+            };
+        }
+        return self;
+    }
+};
 
 fn scanBankBacktracking(
     allocator: std.mem.Allocator,
@@ -580,21 +959,18 @@ fn scanBankBacktracking(
     }
     std.mem.sort(*const LiveInterval, pending.items, {}, priorityAscLessThan);
 
-    var reg_assigned: [32]std.ArrayList(*const LiveInterval) = undefined;
-    for (&reg_assigned) |*list| list.* = .empty;
-    defer for (&reg_assigned) |*list| list.deinit(allocator);
-
-    // Unassigned intervals by the register they are hinted to (fixed ABI uses/defs).
-    var hinted: [32]std.ArrayList(*const LiveInterval) = undefined;
-    for (&hinted) |*list| list.* = .empty;
-    defer for (&hinted) |*list| list.deinit(allocator);
-    for (pending.items) |piv| {
-        const h = piv.fixed_hint orelse continue;
-        if (h.bank == (if (bank == .gpr) abi.RegBank.gpr else abi.RegBank.fp) and h.index < 32) try hinted[h.index].append(allocator, piv);
+    var index = try RangeIndex.init(allocator, intervals);
+    defer index.deinit();
+    for (intervals) |*iv| {
+        if (!iv.has_range) continue;
+        const hinted = bankOf(iv.class) == bank and iv.fixed_hint != null;
+        if (hinted or (ri.leave_wanted and aff.of(iv.vreg_idx).len > 0)) try index.add(RangeIndex.waiting, iv);
     }
 
     const max_evictions: u32 = 32;
     var bank_evictions: u32 = 0;
+    var evicted: std.ArrayList(u32) = .empty;
+    defer evicted.deinit(allocator);
 
     while (pending.pop()) |iv| {
         const expected_bank: abi.RegBank = if (bank == .gpr) .gpr else .fp;
@@ -602,12 +978,13 @@ fn scanBankBacktracking(
         // Interference of `iv` with each register, computed at most once per interval: steps 1,
         // 1b and the passes of step 2 may ask about the same register (M05P/P2.3).
         var memo: RegMemo = .{};
+        var claims: ?Claims = null;
 
         // 1. Check fixed_hint register if free and legal.
         var chosen_reg: ?u8 = null;
         if (iv.fixed_hint) |hint| {
             if (hint.bank == expected_bank and hint.index < 32 and isLegalRegForInterval(ri, bank, hint.index, iv)) {
-                if (memo.free(&reg_assigned, @intCast(hint.index), iv)) chosen_reg = hint.index;
+                if (memo.free(&index, @intCast(hint.index), iv)) chosen_reg = hint.index;
             }
         }
 
@@ -619,7 +996,7 @@ fn scanBankBacktracking(
                 if (loc != .reg or loc.reg.bank != expected_bank or loc.reg.index >= 32) continue;
                 const r = loc.reg.index;
                 if (!isLegalRegForInterval(ri, bank, r, iv)) continue;
-                if (memo.free(&reg_assigned, @intCast(r), iv)) {
+                if (memo.free(&index, @intCast(r), iv)) {
                     chosen_reg = r;
                     break;
                 }
@@ -633,8 +1010,9 @@ fn scanBankBacktracking(
                 if (locs[other] != null) continue;
                 const hint = intervals[other].fixed_hint orelse continue;
                 if (hint.bank != expected_bank or hint.index >= 32 or !isLegalRegForInterval(ri, bank, hint.index, iv)) continue;
-                if (reservedByHint(hinted[hint.index].items, iv, locs)) continue;
-                if (memo.free(&reg_assigned, @intCast(hint.index), iv)) {
+                if (claims == null) claims = .of(&index, iv, intervals, locs, aff, bank, ri.leave_wanted);
+                if (claims.?.hinted & (@as(u32, 1) << @intCast(hint.index)) != 0) continue;
+                if (memo.free(&index, @intCast(hint.index), iv)) {
                     chosen_reg = hint.index;
                     break;
                 }
@@ -658,9 +1036,11 @@ fn scanBankBacktracking(
                     const is_saved = ri.isCalleeSaved(if (bank == .gpr) .gpr else .fp, i);
                     if ((pass < 2) != (is_saved == prefer_saved)) continue;
                     if (!isLegalRegForInterval(ri, bank, i, iv)) continue;
-                    if (pass % 2 == 0 and reservedByHint(hinted[i].items, iv, locs)) continue;
-                    if (pass % 2 == 0 and ri.leave_wanted and wantedByMove(reg_assigned[i].items, iv, intervals, locs, aff)) continue;
-                    if (memo.free(&reg_assigned, @intCast(i), iv)) {
+                    if (pass % 2 == 0) {
+                        if (claims == null) claims = .of(&index, iv, intervals, locs, aff, bank, ri.leave_wanted);
+                        if ((claims.?.hinted | claims.?.moved) & (@as(u32, 1) << @intCast(i)) != 0) continue;
+                    }
+                    if (memo.free(&index, @intCast(i), iv)) {
                         chosen_reg = i;
                         break;
                     }
@@ -671,7 +1051,7 @@ fn scanBankBacktracking(
         if (chosen_reg) |r_idx| {
             const preg = if (bank == .gpr) abi.PReg.gpr(r_idx) else abi.PReg.fp(r_idx);
             locs[iv.vreg_idx] = .{ .reg = preg };
-            try reg_assigned[r_idx].append(allocator, iv);
+            try index.add(r_idx, iv);
             continue;
         }
 
@@ -691,15 +1071,14 @@ fn scanBankBacktracking(
             var total_ov_cost: u64 = 0;
             var all_cheaper = true;
             var any_ov = false;
-            for (reg_assigned[r_idx].items) |prev| {
-                if (intervalsOverlap(prev, iv)) {
-                    any_ov = true;
-                    if (prev.spill_cost >= iv.spill_cost) {
-                        all_cheaper = false;
-                        break;
-                    }
-                    total_ov_cost +|= prev.spill_cost;
+            var it = index.overlapping(r_idx, iv);
+            while (it.next()) |v| {
+                any_ov = true;
+                if (intervals[v].spill_cost >= iv.spill_cost) {
+                    all_cheaper = false;
+                    break;
                 }
+                total_ov_cost +|= intervals[v].spill_cost;
             }
             if (any_ov and all_cheaper and total_ov_cost < best_evict_cost) {
                 best_evict_cost = total_ov_cost;
@@ -724,22 +1103,20 @@ fn scanBankBacktracking(
             bank_evictions += 1;
             res.evictions += 1;
 
-            var keep: usize = 0;
-            for (reg_assigned[er].items) |prev| {
-                if (intervalsOverlap(prev, iv)) {
-                    locs[prev.vreg_idx] = null;
-                    // `pending` stays sorted: its order is total, so this is what sorting it again gives.
-                    try pending.insert(allocator, std.sort.lowerBound(*const LiveInterval, pending.items, prev, priorityOrder), prev);
-                } else {
-                    reg_assigned[er].items[keep] = prev;
-                    keep += 1;
-                }
+            evicted.clearRetainingCapacity();
+            var it = index.overlapping(er, iv);
+            while (it.next()) |v| try evicted.append(allocator, v);
+            for (evicted.items) |v| {
+                const prev = &intervals[v];
+                index.remove(er, prev);
+                locs[v] = null;
+                // `pending` stays sorted: its order is total, so this is what sorting it again gives.
+                try pending.insert(allocator, std.sort.lowerBound(*const LiveInterval, pending.items, prev, priorityOrder), prev);
             }
-            reg_assigned[er].items.len = keep;
 
             const preg = if (bank == .gpr) abi.PReg.gpr(er) else abi.PReg.fp(er);
             locs[iv.vreg_idx] = .{ .reg = preg };
-            try reg_assigned[er].append(allocator, iv);
+            try index.add(er, iv);
             continue;
         }
 
@@ -1035,23 +1412,12 @@ pub fn allocateWithRegs(
         blk_end[b_idx] = if (cur_pos > blk_start[b_idx]) cur_pos - 1 else blk_start[b_idx];
     }
 
-    // 2. Build flat CSR CFG predecessors and flat BitMatrix liveness (skipping single-block acyclic functions).
+    // 2. Build flat CSR CFG predecessors and sparse liveness (skipping single-block acyclic functions).
     const single_block_acyclic = (n_blocks == 1 and mfunc.blocks.items[0].succ_edges.items.len == 0);
     var preds: PredCsr = .empty();
     defer preds.deinit(allocator);
 
-    const words_per_row: usize = if (single_block_acyclic) 0 else (n_vregs + 63) / 64;
-    const slab_words: usize = if (single_block_acyclic) 0 else 4 * n_blocks * words_per_row;
-    const liveness_slab: []u64 = if (slab_words > 0) try allocator.alloc(u64, slab_words) else &.{};
-    defer if (liveness_slab.len > 0) allocator.free(liveness_slab);
-    if (liveness_slab.len > 0) @memset(liveness_slab, 0);
-
-    const row_span = n_blocks * words_per_row;
-    const use_sets: BitMatrix = if (slab_words > 0) .{ .words_per_row = words_per_row, .data = liveness_slab[0..row_span] } else .empty();
-    const def_sets: BitMatrix = if (slab_words > 0) .{ .words_per_row = words_per_row, .data = liveness_slab[row_span .. 2 * row_span] } else .empty();
-    const live_in: BitMatrix = if (slab_words > 0) .{ .words_per_row = words_per_row, .data = liveness_slab[2 * row_span .. 3 * row_span] } else .empty();
-    const live_out: BitMatrix = if (slab_words > 0) .{ .words_per_row = words_per_row, .data = liveness_slab[3 * row_span .. 4 * row_span] } else .empty();
-
+    const many_blocks = !single_block_acyclic and n_vregs > 0;
     if (!single_block_acyclic) {
         const p_off = try allocator.alloc(u32, n_blocks + 1);
         errdefer allocator.free(p_off);
@@ -1079,79 +1445,6 @@ pub fn allocateWithRegs(
         preds = .{ .offsets = p_off, .items = p_items };
     }
 
-    if (words_per_row > 0) {
-        for (mfunc.block_order.items) |bid| {
-            const b_idx = bid.toIndex().?;
-            for (mfunc.blocks.items[b_idx].insts.items) |inst_id| {
-                const ops = mfunc.instOperands(inst_id);
-                for (ops) |op| {
-                    if (op.kind != .reg or op.kind.reg != .vreg) continue;
-                    const v_idx = op.kind.reg.vreg.toIndex().?;
-                    if (op.role == .use or op.role == .tied_def_use) {
-                        if (!def_sets.isSet(b_idx, v_idx)) use_sets.set(b_idx, v_idx);
-                    }
-                }
-                for (ops) |op| {
-                    if (op.kind != .reg or op.kind.reg != .vreg) continue;
-                    const v_idx = op.kind.reg.vreg.toIndex().?;
-                    if (op.role == .def or op.role == .early_clobber_def or op.role == .tied_def_use) {
-                        def_sets.set(b_idx, v_idx);
-                    }
-                }
-            }
-        }
-
-        var worklist: std.ArrayList(u32) = .empty;
-        defer worklist.deinit(allocator);
-        const in_queue = try allocator.alloc(bool, n_blocks);
-        defer allocator.free(in_queue);
-        @memset(in_queue, false);
-
-        // Seed worklist in reverse block order.
-        var rev_i: usize = mfunc.block_order.items.len;
-        while (rev_i > 0) {
-            rev_i -= 1;
-            const b_idx: u32 = @intCast(mfunc.block_order.items[rev_i].toIndex().?);
-            try worklist.append(allocator, b_idx);
-            in_queue[b_idx] = true;
-        }
-
-        while (worklist.items.len > 0) {
-            const b_idx = worklist.pop().?;
-            in_queue[b_idx] = false;
-
-            const out_row = live_out.row(b_idx);
-            const in_row = live_in.row(b_idx);
-            const use_row = use_sets.rowConst(b_idx);
-            const def_row = def_sets.rowConst(b_idx);
-            const succs = mfunc.blocks.items[b_idx].succ_edges.items;
-
-            var changed = false;
-            for (0..words_per_row) |w| {
-                var out_w: u64 = 0;
-                for (succs) |edge| {
-                    out_w |= live_in.rowConst(edge.target.toIndex().?)[w];
-                }
-                out_row[w] = out_w;
-                // new_in = use[b] U (live_out[b] \ def[b])
-                const new_in = use_row[w] | (out_w & ~def_row[w]);
-                if (new_in != in_row[w]) {
-                    in_row[w] = new_in;
-                    changed = true;
-                }
-            }
-
-            if (changed) {
-                for (preds.of(b_idx)) |p_idx| {
-                    if (!in_queue[p_idx]) {
-                        try worklist.append(allocator, p_idx);
-                        in_queue[p_idx] = true;
-                    }
-                }
-            }
-        }
-    }
-
     // 3. Build conservative linear live intervals + fixed hints + call interference.
     const intervals = try allocator.alloc(LiveInterval, n_vregs);
     defer allocator.free(intervals);
@@ -1172,44 +1465,31 @@ pub fn allocateWithRegs(
     const blk_loop_weight = try allocator.alloc(u32, n_blocks);
     defer allocator.free(blk_loop_weight);
     @memset(blk_loop_weight, 1);
+    // How far back edges into each position reach; a sweep joins them.
+    const loop_end = try allocator.alloc(u32, n_blocks);
+    defer allocator.free(loop_end);
+    @memset(loop_end, 0);
     for (mfunc.block_order.items, 0..) |bid, ord_idx| {
-        const b_idx = bid.toIndex().?;
-        if (mfunc.blocks.items[b_idx].forward_split) continue;
-        for (mfunc.blocks.items[b_idx].succ_edges.items) |edge| {
+        const blk = &mfunc.blocks.items[bid.toIndex().?];
+        if (blk.forward_split) continue;
+        for (blk.succ_edges.items) |edge| {
             const s_ord = blk_order_pos[edge.target.toIndex().?];
-            if (s_ord <= ord_idx) {
-                var p = s_ord;
-                while (p <= ord_idx) : (p += 1) {
-                    const loop_b = mfunc.block_order.items[p].toIndex().?;
-                    blk_loop_weight[loop_b] = cost_model.loop_weight_factor;
-                }
-            }
+            if (s_ord <= ord_idx) loop_end[s_ord] = @max(loop_end[s_ord], @as(u32, @intCast(ord_idx)) + 1);
         }
     }
+    var in_loop_to: u32 = 0;
+    for (mfunc.block_order.items, 0..) |bid, ord_idx| {
+        in_loop_to = @max(in_loop_to, loop_end[ord_idx]);
+        if (ord_idx < in_loop_to) blk_loop_weight[bid.toIndex().?] = cost_model.loop_weight_factor;
+    }
+
+    var liveness: Liveness = if (many_blocks) try Liveness.compute(allocator, mfunc, preds, .{ .layout = blk_order_pos, .start = blk_start, .end = blk_end, .weight = blk_loop_weight }, intervals, strategy == .priority_backtracking) else .{};
+    defer liveness.deinit(allocator);
 
     for (mfunc.block_order.items) |bid| {
         const b_idx = bid.toIndex().?;
         const b_s = blk_start[b_idx];
-        const b_e = blk_end[b_idx];
         const bw = blk_loop_weight[b_idx];
-
-        if (words_per_row > 0) {
-            const in_row = live_in.rowConst(b_idx);
-            for (in_row, 0..) |word_val, w| {
-                var bits = word_val;
-                while (bits != 0) {
-                    const tz: usize = @ctz(bits);
-                    const v_idx = w * 64 + tz;
-                    bits &= bits - 1;
-                    intervals[v_idx].loop_weight = @max(intervals[v_idx].loop_weight, bw);
-                    if (live_out.isSet(b_idx, v_idx)) {
-                        intervals[v_idx].addRange(b_s, b_e);
-                    } else {
-                        intervals[v_idx].addRange(b_s, b_s);
-                    }
-                }
-            }
-        }
 
         const insts = mfunc.blocks.items[b_idx].insts.items;
         var pos = b_s;
@@ -1237,11 +1517,7 @@ pub fn allocateWithRegs(
                     .use, .early_clobber_def, .tied_def_use => pos,
                     .def => pos + 1,
                 };
-                if (live_out.isSet(b_idx, v_idx)) {
-                    intervals[v_idx].addRange(pt, b_e);
-                } else {
-                    intervals[v_idx].addRange(pt, pt);
-                }
+                intervals[v_idx].addRange(pt, pt);
                 if (op.role == .tied_def_use or (op_idx != 0 and op_idx == m_inst.late_src)) {
                     intervals[v_idx].addRange(pos + 1, pos + 1);
                 }
@@ -1262,7 +1538,7 @@ pub fn allocateWithRegs(
     defer seg_buf.deinit(allocator);
     var segs_flat: []const [2]u32 = &.{};
     defer if (segs_flat.len > 0) allocator.free(segs_flat);
-    if (strategy == .priority_backtracking and words_per_row > 0) {
+    if (strategy == .priority_backtracking and many_blocks) {
         const pend = try allocator.alloc(u32, n_vregs);
         defer allocator.free(pend);
         const none = std.math.maxInt(u32);
@@ -1271,29 +1547,15 @@ pub fn allocateWithRegs(
         defer open.deinit(allocator);
         // Only values live into some block can have gaps inside their hull; block-local values
         // keep the hull, which is exact for them.
-        const global_words = try allocator.alloc(u64, words_per_row);
-        defer allocator.free(global_words);
-        @memset(global_words, 0);
-        for (mfunc.block_order.items) |bid| {
-            const in_row = live_in.rowConst(bid.toIndex().?);
-            for (0..words_per_row) |w| global_words[w] |= in_row[w];
-        }
+        const visited = try allocator.alloc(u32, n_vregs);
+        defer allocator.free(visited);
+        @memset(visited, none);
+        try seg_buf.appendSlice(allocator, liveness.through.items);
         for (mfunc.block_order.items) |bid| {
             const b_idx = bid.toIndex().?;
             const b_s = blk_start[b_idx];
             const b_e = blk_end[b_idx];
             open.clearRetainingCapacity();
-            const out_row = live_out.rowConst(b_idx);
-            for (out_row, 0..) |word_val, w| {
-                var bits = word_val;
-                while (bits != 0) {
-                    const tz: usize = @ctz(bits);
-                    const v = w * 64 + tz;
-                    bits &= bits - 1;
-                    pend[v] = b_e;
-                    try open.append(allocator, @intCast(v));
-                }
-            }
             const insts = mfunc.blocks.items[b_idx].insts.items;
             var k = insts.len;
             while (k > 0) {
@@ -1303,7 +1565,16 @@ pub fn allocateWithRegs(
                 for (ops) |op| {
                     if (op.kind != .reg or op.kind.reg != .vreg) continue;
                     const v: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
-                    if ((global_words[v >> 6] & (@as(u64, 1) << @intCast(v & 63))) == 0) continue;
+                    if (!liveness.crossesBlock(v) or visited[v] == b_idx) continue;
+                    visited[v] = @intCast(b_idx);
+                    if (!liveness.live_out.isSet(b_idx, v)) continue;
+                    pend[v] = b_e;
+                    try open.append(allocator, v);
+                }
+                for (ops) |op| {
+                    if (op.kind != .reg or op.kind.reg != .vreg) continue;
+                    const v: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
+                    if (!liveness.crossesBlock(v)) continue;
                     const d: u32 = switch (op.role) {
                         .def => pos + 1,
                         .early_clobber_def => pos,
@@ -1317,7 +1588,7 @@ pub fn allocateWithRegs(
                 for (ops, 0..) |op, op_idx| {
                     if (op.kind != .reg or op.kind.reg != .vreg) continue;
                     const v: u32 = @intCast(op.kind.reg.vreg.toIndex().?);
-                    if ((global_words[v >> 6] & (@as(u64, 1) << @intCast(v & 63))) == 0) continue;
+                    if (!liveness.crossesBlock(v)) continue;
                     const is_late = op_idx != 0 and op_idx == late;
                     const pt: u32 = switch (op.role) {
                         .use => if (is_late) pos + 1 else pos,
@@ -1338,8 +1609,7 @@ pub fn allocateWithRegs(
                 pend[v] = none;
             }
         }
-        // Bucket by vreg (counting sort): each block adds a few segments per vreg, in block order
-        // and backwards inside a block, so every bucket is short and nearly sorted.
+        // Bucket by vreg (counting sort).
         const off = try allocator.alloc(u32, n_vregs + 1);
         defer allocator.free(off);
         @memset(off, 0);
@@ -1360,14 +1630,11 @@ pub fn allocateWithRegs(
         for (0..n_vregs) |v| {
             const bucket = flat[off[v]..off[v + 1]];
             if (bucket.len == 0) continue;
-            // Insertion sort by start (stable, tiny buckets).
-            var a: usize = 1;
-            while (a < bucket.len) : (a += 1) {
-                const x = bucket[a];
-                var b = a;
-                while (b > 0 and bucket[b - 1][0] > x[0]) : (b -= 1) bucket[b] = bucket[b - 1];
-                bucket[b] = x;
-            }
+            std.mem.sort([2]u32, bucket, {}, struct {
+                fn f(_: void, x: [2]u32, y: [2]u32) bool {
+                    return x[0] < y[0];
+                }
+            }.f);
             // Merge into the compacted prefix; `n <= off[v]` so the write never passes the read.
             const first = n;
             for (bucket) |sg| {
@@ -1530,6 +1797,7 @@ pub fn allocateWithRegs(
     var split_plan: ?split.SplitPlan = null;
     defer if (split_plan) |*p| p.deinit();
     if (strategy == .priority_backtracking and res.spill_slot_count > 0) {
+        liveness.defs.sort();
         const p = try split.plan(
             allocator,
             target,
@@ -1538,9 +1806,9 @@ pub fn allocateWithRegs(
             blk_start,
             blk_end,
             preds,
-            def_sets,
-            live_in,
-            live_out,
+            liveness.defs,
+            liveness.live_in,
+            liveness.live_out,
             intervals,
             calls.items,
             entry_fixed_uses.items,
@@ -3168,6 +3436,111 @@ test "M06/R02 regalloc: results that live where other results are left" {
                 regs[ops[0].kind.reg.preg.index] = regs[ops[1].kind.reg.preg.index];
             }
             for (case) |c| try std.testing.expectEqual(@as(u32, c[1]), regs[c[0]]);
+        }
+    }
+}
+
+test "M06/N04 regalloc: block runs and the range index answer as bits per block and pairwise tests do" {
+    const alloc = std.testing.allocator;
+    var prng = std.Random.DefaultPrng.init(4);
+    const rng = prng.random();
+    for (0..12) |round| {
+        const n_blocks: u32 = if (round < 6) 9 else 150;
+        const n_vregs = 40;
+        var mf = mir.MFunction.init(alloc, .invalid);
+        defer mf.deinit();
+        var vregs: [n_vregs]mir.VReg = undefined;
+        for (&vregs) |*v| v.* = try mf.newVReg(.gpr64);
+        var ids_: [150]mir.MBlockId = undefined;
+        for (ids_[0..n_blocks]) |*b| b.* = try mf.createBlock();
+        var pred_pairs: std.ArrayList([2]u32) = .empty;
+        defer pred_pairs.deinit(alloc);
+        const places = try alloc.alloc(u32, 4 * n_blocks);
+        defer alloc.free(places);
+        for (0..n_blocks) |b| {
+            for (0..4) |_| {
+                const d = vregs[rng.uintLessThan(u32, n_vregs)];
+                const u = vregs[rng.uintLessThan(u32, n_vregs)];
+                _ = try mf.appendInst(ids_[b], .{ .op = .copy }, &.{
+                    .{ .kind = .{ .reg = .{ .vreg = d } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
+                    .{ .kind = .{ .reg = .{ .vreg = u } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
+                });
+            }
+            for (0..2) |k| {
+                const t: u32 = if (k == 0 and b + 1 < n_blocks) @intCast(b + 1) else rng.uintLessThan(u32, n_blocks);
+                try mf.addEdge(ids_[b], ids_[t], &.{});
+                try pred_pairs.append(alloc, .{ @intCast(b), t });
+            }
+            places[b] = @intCast(b);
+            places[n_blocks + b] = @intCast(8 * b);
+            places[2 * n_blocks + b] = @intCast(8 * b + 7);
+            places[3 * n_blocks + b] = 1;
+        }
+        const preds = try Liveness.blocksByValue(alloc, n_blocks, pred_pairs.items);
+        defer preds.deinit(alloc);
+        var intervals: [n_vregs]LiveInterval = undefined;
+        for (&intervals, 0..) |*iv, v| iv.* = .{ .vreg_idx = @intCast(v), .class = .gpr64 };
+        var lv = try Liveness.compute(alloc, &mf, preds, .{ .layout = places[0..n_blocks], .start = places[n_blocks..][0..n_blocks], .end = places[2 * n_blocks ..][0..n_blocks], .weight = places[3 * n_blocks ..][0..n_blocks] }, &intervals, true);
+        defer lv.deinit(alloc);
+        lv.defs.sort();
+
+        var use: [150]u64 = @splat(0);
+        var def: [150]u64 = @splat(0);
+        for (0..n_blocks) |b| for (mf.blocks.items[b].insts.items) |iid| {
+            const ops = mf.instOperands(iid);
+            const u = @as(u64, 1) << @intCast(ops[1].kind.reg.vreg.toIndex().?);
+            if (def[b] & u == 0) use[b] |= u;
+            def[b] |= @as(u64, 1) << @intCast(ops[0].kind.reg.vreg.toIndex().?);
+        };
+        var in: [150]u64 = @splat(0);
+        var out: [150]u64 = @splat(0);
+        var changed = true;
+        while (changed) {
+            changed = false;
+            for (0..n_blocks) |b| {
+                for (mf.blocks.items[b].succ_edges.items) |e| out[b] |= in[e.target.toIndex().?];
+                const new = use[b] | (out[b] & ~def[b]);
+                changed = changed or new != in[b];
+                in[b] = new;
+            }
+        }
+        for (0..n_blocks) |b| for (0..n_vregs) |v| {
+            const bit = @as(u64, 1) << @intCast(v);
+            try std.testing.expectEqual(in[b] & bit != 0, lv.live_in.isSet(b, v));
+            try std.testing.expectEqual(out[b] & bit != 0, lv.live_out.isSet(b, v));
+            try std.testing.expectEqual(def[b] & bit != 0, lv.defs.isSet(b, v));
+        };
+
+        // Ranges with holes: the live-in blocks of each value.
+        const segs = try alloc.alloc([2]u32, lv.live_in.runs.len);
+        defer alloc.free(segs);
+        for (segs, lv.live_in.runs) |*s, r| s.* = .{ 8 * r[0], 8 * r[1] + 5 };
+        for (&intervals, 0..) |*iv, v| {
+            iv.segs = segs[lv.live_in.offsets[v]..lv.live_in.offsets[v + 1]];
+            iv.has_range = iv.segs.len > 0;
+            if (iv.has_range) {
+                iv.start = iv.segs[0][0];
+                iv.end = iv.segs[iv.segs.len - 1][1];
+            }
+        }
+        var index = try RangeIndex.init(alloc, &intervals);
+        defer index.deinit();
+        for (&intervals) |*iv| if (iv.has_range) try index.add(3, iv);
+        for (0..2) |pass| {
+            for (&intervals) |*a| {
+                if (!a.has_range) continue;
+                var met: u64 = 0;
+                var it = index.overlapping(3, a);
+                while (it.next()) |v| {
+                    try std.testing.expectEqual(@as(u64, 0), met >> @intCast(v) & 1);
+                    met |= @as(u64, 1) << @intCast(v);
+                }
+                for (&intervals, 0..) |*b, v| {
+                    const there = b.has_range and !(pass == 1 and v % 3 == 0);
+                    try std.testing.expectEqual(there and intervalsOverlap(a, b), met >> @intCast(v) & 1 != 0);
+                }
+            }
+            if (pass == 0) for (&intervals, 0..) |*iv, v| if (iv.has_range and v % 3 == 0) index.remove(3, iv);
         }
     }
 }

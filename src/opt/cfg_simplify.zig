@@ -32,6 +32,17 @@ fn edgesIdentical(f: *const module_mod.Function, a: module_mod.Edge, b: module_m
     return true;
 }
 
+/// True when a branch goes to one block on both sides with different arguments.
+fn hasUnequalTwinEdges(func: *const module_mod.Function) bool {
+    for (func.block_order.items) |bid| {
+        const blk = &func.blocks.items[bid.toIndex().?];
+        if (!blk.alive or blk.insts.items.len == 0) continue;
+        const extra = func.inst_extras.items[blk.insts.items[blk.insts.items.len - 1].toIndex().?];
+        if (extra == .branch and ids.BlockId.eql(extra.branch.then_edge.target, extra.branch.else_edge.target)) return true;
+    }
+    return false;
+}
+
 /// Deletes the blocks no path from the entry reaches. The caller bumps the module revision.
 pub fn removeUnreachable(func: *module_mod.Function, cfg: *const cfg_mod.CfgAnalysis) bool {
     var changed = false;
@@ -97,6 +108,7 @@ pub fn run(
         }
 
         if (iter_changed) _ = mod.bumpRevision();
+        var merged = false;
         const cfg = try am.getCfg(mod, func_id);
 
         // 2. Delete unreachable blocks cleanly.
@@ -110,72 +122,86 @@ pub fn run(
             continue;
         }
 
-        // 3. Merge one `A -> jump B(args)` edge where `B != entry`, `B != A`, and `preds(B).len == 1`.
-        for (func.block_order.items) |aid| {
+        // 3. Merge every `A -> jump B(args)` edge where `B != entry`, `B != A`, and `preds(B).len == 1`.
+        // One analysis serves all of them: a merge hands B's edges to A, so no block gains or loses a
+        // predecessor and no block in front of A becomes mergeable. Each merge is charged as the
+        // iteration it used to be.
+        var renames: use_def_mod.Renames = .{};
+        defer renames.deinit(allocator);
+        const twins = hasUnequalTwinEdges(func);
+        merging: for (func.block_order.items) |aid| {
             const ai = aid.toIndex().?;
-            const a_blk = &func.blocks.items[ai];
-            if (!a_blk.alive or a_blk.insts.items.len == 0) continue;
-            const term_id = a_blk.insts.items[a_blk.insts.items.len - 1];
-            const ti = term_id.toIndex().?;
-            const extra = func.inst_extras.items[ti];
-            if (extra != .jump) continue;
-            const bid = extra.jump.target;
-            const bi = bid.toIndex().?;
-            if (bi == cfg.entry_block or bi == ai) continue;
-            const b_blk = &func.blocks.items[bi];
-            if (!b_blk.alive) continue;
-            if (cfg.preds(bid).len != 1) continue;
-            if (!budget.consumeRewrite(1)) break;
+            while (true) {
+                const a_blk = &func.blocks.items[ai];
+                if (!a_blk.alive or a_blk.insts.items.len == 0) break;
+                const term_id = a_blk.insts.items[a_blk.insts.items.len - 1];
+                const ti = term_id.toIndex().?;
+                const extra = func.inst_extras.items[ti];
+                if (extra != .jump) break;
+                const bid = extra.jump.target;
+                const bi = bid.toIndex().?;
+                if (bi == cfg.entry_block or bi == ai) break;
+                const b_blk = &func.blocks.items[bi];
+                if (!b_blk.alive) break;
+                if (cfg.preds(bid).len != 1) break;
+                if (!budget.consumeRewrite(1)) break :merging;
 
-            // Remove A's jump terminator.
-            _ = a_blk.insts.pop();
-            func.insts.items[ti].alive = false;
+                // Remove A's jump terminator.
+                _ = a_blk.insts.pop();
+                func.insts.items[ti].alive = false;
 
-            // Substitute B's parameters with A's incoming jump arguments.
-            const j_args = extra.jump.args.slice(module_mod.Operand, func.edge_arg_pool.items);
-            for (b_blk.params.items, j_args) |bp, arg| {
-                switch (arg) {
-                    .value => |v| {
-                        _ = use_def_mod.replaceAllUses(func, bp, v);
-                    },
-                    .literal => |lit| {
-                        const bp_ty = func.values.items[bp.toIndex().?].ty;
-                        const c_inst = try func.appendRichInst(
-                            allocator,
-                            aid,
-                            opcodes.info(.const_op).id,
-                            bp_ty,
-                            &.{.{ .literal = lit }},
-                            &.{bp_ty},
-                            &.{},
-                            .none,
-                            func.span,
-                            false,
-                            &mod.types,
-                            mod.ctx.limits,
-                        );
-                        const c_val = func.instResults(c_inst).?[0];
-                        _ = use_def_mod.replaceAllUses(func, bp, c_val);
-                    },
+                // Substitute B's parameters with A's incoming jump arguments.
+                const j_args = extra.jump.args.slice(module_mod.Operand, func.edge_arg_pool.items);
+                for (b_blk.params.items, j_args) |bp, arg| {
+                    const to = switch (arg) {
+                        .value => |v| v,
+                        .literal => |lit| lit: {
+                            const bp_ty = func.values.items[bp.toIndex().?].ty;
+                            const c_inst = try func.appendRichInst(
+                                allocator,
+                                aid,
+                                opcodes.info(.const_op).id,
+                                bp_ty,
+                                &.{.{ .literal = lit }},
+                                &.{bp_ty},
+                                &.{},
+                                .none,
+                                func.span,
+                                false,
+                                &mod.types,
+                                mod.ctx.limits,
+                            );
+                            break :lit func.instResults(c_inst).?[0];
+                        },
+                    };
+                    try renames.put(allocator, func, bp, to);
                 }
-            }
 
-            // Re-home B's instructions into A.
-            for (b_blk.insts.items) |iid| {
-                const i_idx = iid.toIndex().?;
-                if (!func.insts.items[i_idx].alive) continue;
-                func.insts.items[i_idx].block = aid;
-                try func.blocks.items[ai].insts.append(allocator, iid);
-            }
-            func.blocks.items[bi].insts.clearRetainingCapacity();
-            func.blocks.items[bi].params.clearRetainingCapacity();
-            func.blocks.items[bi].alive = false;
+                // Re-home B's instructions into A.
+                for (b_blk.insts.items) |iid| {
+                    const i_idx = iid.toIndex().?;
+                    if (!func.insts.items[i_idx].alive) continue;
+                    func.insts.items[i_idx].block = aid;
+                    try func.blocks.items[ai].insts.append(allocator, iid);
+                }
+                func.blocks.items[bi].insts.clearRetainingCapacity();
+                func.blocks.items[bi].params.clearRetainingCapacity();
+                func.blocks.items[bi].alive = false;
 
-            if (remarks) |rl| try rl.record(.{ .pass_id = "O1-CFG", .func = func_id, .kind = .applied, .reason = "merged single-predecessor block" });
-            iter_changed = true;
-            any_changed = true;
+                if (remarks) |rl| try rl.record(.{ .pass_id = "O1-CFG", .func = func_id, .kind = .applied, .reason = "merged single-predecessor block" });
+                any_changed = true;
+                // New arguments may make the two edges of a branch equal, which step 1 folds.
+                merged = true;
+                if (twins) {
+                    iter_changed = true;
+                    break :merging;
+                }
+                if (!budget.consumeVisit(1)) break :merging;
+            }
+        }
+        if (merged) {
+            renames.apply(func);
             _ = mod.bumpRevision();
-            break;
         }
     }
 
@@ -276,4 +302,61 @@ test "CFG simplification deletes unreachable blocks also without a budget" {
     defer am.deinit();
     var none = budget_mod.WorkBudget.forOptLevel(0);
     try std.testing.expect(!try run(alloc, &am, &mod, @fromBackingInt(0), &none, null)); // nothing left
+}
+
+test "M06/N04 CFG simplification merges whole chains under one analysis, and folds edges that become equal" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const alloc = std.testing.allocator;
+
+    // `@back` lists its chain from the end, so a new name gets a newer one. In `@twins` the arguments of
+    // the last branch are the same value once `m` is merged.
+    const src =
+        \\hir 0.1
+        \\module @chains
+        \\func @back(%x: i64) -> i64 [export] {
+        \\entry:
+        \\    jump a(%x)
+        \\c(%q: i64):
+        \\    %r = mul %q, 3
+        \\    ret %r
+        \\b(%p: i64):
+        \\    jump c(%p)
+        \\a(%o: i64):
+        \\    jump b(%o)
+        \\}
+        \\func @twins(%x: i64, %k: bool) -> i64 [export] {
+        \\entry:
+        \\    jump m(%x)
+        \\m(%y: i64):
+        \\    branch %k, out(%x), out(%y)
+        \\out(%z: i64):
+        \\    ret %z
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    var am = analysis_mod.AnalysisManager.init(alloc);
+    defer am.deinit();
+    for (0..2) |i| {
+        var budget = budget_mod.WorkBudget.forOptLevel(1);
+        try std.testing.expect(try run(alloc, &am, &mod, @fromBackingInt(@intCast(i)), &budget, null));
+        var alive: usize = 0;
+        for (mod.functions.items[i].blocks.items) |b| alive += @intFromBool(b.alive);
+        try std.testing.expectEqual(@as(usize, 1), alive);
+        // Three merges; a merge, a fold and a merge.
+        try std.testing.expectEqual(@as(u64, 3), budget.rewrites);
+    }
+    try verifier.verify(&mod, &diags, .{});
+    const f = &mod.functions.items[0];
+    const mul = f.blocks.items[0].insts.items[0];
+    const op = if (f.instRichOperands(mul)) |r| r[0].value else f.instOperands(mul).?[0];
+    try std.testing.expect(ids.ValueId.eql(op, f.params.items[0]));
 }
