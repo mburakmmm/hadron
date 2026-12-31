@@ -174,6 +174,8 @@ wait; running=0
 echo "drivers compiled after ${SECONDS}s"
 
 # Links rows "$rows" with their -$dopt drivers and a `main` that runs them in order into $bin.
+# Trap checks crash a forked child each. Where `core_pattern` is a pipe (Ubuntu, WSL) every crash starts
+# a reporting program, also with RLIMIT_CORE 0; a process that is not dumpable starts none.
 link_rows() { # <bin> <dopt> <rows> <cc...>
     local bin=$1 dopt=$2 rows=$3 i n=0 decl="" calls=""
     shift 3
@@ -186,7 +188,7 @@ link_rows() { # <bin> <dopt> <rows> <cc...>
         n=$((n + 1))
     done
     linked=$n
-    printf '#include <stdio.h>\n%s\nint main(int argc, char **argv) { int rc, bad = 0, ok = 0; (void)argc; %s\n if (ok == %d) printf("xcheck-bundle-ok %d\\n"); return bad; }\n' \
+    printf '#include <stdio.h>\n#ifdef __linux__\n#include <sys/prctl.h>\n#endif\n%s\nint main(int argc, char **argv) { int rc, bad = 0, ok = 0; (void)argc;\n#ifdef __linux__\n prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);\n#endif\n%s\n if (ok == %d) printf("xcheck-bundle-ok %d\\n"); return bad; }\n' \
         "$decl" "$calls" "$n" "$n" >"$bin.c"
     "$@" -std=c11 "$bin.c" "${inputs[@]}" "${libs[@]}" -o "$bin$exe_ext" 2>"$bin.err"
 }
