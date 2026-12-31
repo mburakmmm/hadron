@@ -260,6 +260,7 @@ typedef struct {
     uint32_t version;
     uint64_t max_input_bytes;
     uint64_t max_ir_values;
+    /* ... every limit of core/limits.zig, see include/hadron.h */
 } hc_context_options_t;
 
 uint32_t hc_get_abi_version(void);
@@ -336,7 +337,7 @@ Start serial, deterministic function-local compilation. Later freeze module-wide
 
 Content-addressed function cache uses canonical HIR body plus relevant global/type/signature/layout, external contracts, inlining dependencies, runtime helper versions, compiler/schema/ABI, target/CPU/features and optimization options. Do not key only on function text. Cache relocatable encoded function images or verified IR, never raw pointers or process-local code. Validate version, lengths, digest and trust boundary before reuse; untrusted native cache content must not execute simply because hash matches. Local cache opt-in or explicitly configured, bounded size/eviction and atomic writes. Cache misses correctness-equivalent; stale entries invalidated. Measure cold and warm separately; parallelism and caching never hide baseline compile latency. Incremental module invalidation follows dependencies, not timestamp alone.
 
-Resource limits configurable per context: input bytes, nesting, IR values/blocks/types, vector lanes, allocations, pass work/growth, emitted image bytes, relocations, diagnostic count and interpreter steps. Checked arithmetic before allocation/offset; errors distinct from HIR traps. Stable resource limits form part of compile options when relevant. Avoid unbounded recursion, adversarial hash collision cost and pathological optimization. Fuzz parser, decoder, verifier, encoder/relocation writer, linker reader and public API sequences. No global installation or network needed to build/test core.
+The limits on a module (`core/limits.zig`) can all be set, by `hc_context_options_t` and by `--max-<limit>=<N>`, and what exceeds one says its name and value (`HIR-E010`, `HIR-E001` for the input): the structure that refuses to grow records which (`limit_hit`, read with `Module.limitHit`), also inside a pass. Resource limits configurable per context: input bytes, nesting, IR values/blocks/types, vector lanes, allocations, pass work/growth, emitted image bytes, relocations, diagnostic count and interpreter steps. Checked arithmetic before allocation/offset; errors distinct from HIR traps. Stable resource limits form part of compile options when relevant. Avoid unbounded recursion, adversarial hash collision cost and pathological optimization. Fuzz parser, decoder, verifier, encoder/relocation writer, linker reader and public API sequences. No global installation or network needed to build/test core.
 
 ## 17. Acceptance and performance methodology
 
