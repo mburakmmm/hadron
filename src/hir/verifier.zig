@@ -252,7 +252,9 @@ const Verifier = struct {
                 }
             },
             .addr_sym => |sym| {
-                if (self.globals_by_sym.contains(sym.raw())) {
+                if (self.mod.tlsGlobal(sym) != null) {
+                    try self.report("HIR-E021", span, "addr(@{s}) is not a constant: every thread has its own", .{self.symName(sym)});
+                } else if (self.globals_by_sym.contains(sym.raw())) {
                     if (ty_data != .ptr) {
                         try self.report("HIR-E021", span, "addr(@{s}) requires data pointer type", .{self.symName(sym)});
                     }
@@ -3250,4 +3252,36 @@ test "M06/R01 tailcall: round trip, refusals, constant depth in the interpreter"
     var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
     defer diags.deinit();
     try std.testing.expectError(error.SyntaxError, parser.parse(&ctx, head ++ "func @f(%n: i64) -> i64 {\nentry:\n    %r = tailcall @f(%n)\n}\n", &diags));
+}
+
+test "M06/R02 thread-local globals: round trip and refusals" {
+    const printer = @import("printer.zig");
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\
+        \\extern global @far: i32 [tls]
+        \\global @plain: i64 = 1
+        \\global @near: ptr [align(16), tls, export] = addr(@plain)
+        \\func @f() -> ptr {
+        \\entry:
+        \\    %a = addr @near
+        \\    ret %a
+        \\}
+        \\
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch {};
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verify(&mod, &diags, .{});
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try printer.printModule(&mod, &out.writer);
+    try std.testing.expectEqualStrings(src, out.written());
+    // No link-time constant; and only variables can be thread-local.
+    try expectVerifyFail("hir 0.1\nmodule @t\nglobal @x: i32 [tls] = 1\nglobal @p: ptr = addr(@x)\n", "HIR-E021", .{});
+    try std.testing.expectError(error.SyntaxError, parser.parse(&ctx, "hir 0.1\nmodule @t\nfunc @f() -> void [tls] {\nentry:\n    ret\n}\n", &diags));
 }

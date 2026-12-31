@@ -174,9 +174,10 @@ fn writeSymbolAttrs(attrs: module_mod.SymbolAttrs, is_global: bool, w: *std.Io.W
     const has_cc = !is_global and attrs.cc != null and attrs.cc.? != .internal;
     const has_align = is_global and attrs.align_bytes != null;
     const has_readonly = is_global and attrs.is_readonly;
+    const has_tls = is_global and attrs.is_tls;
     const has_export = attrs.is_export;
 
-    if (!has_cc and !has_align and !has_readonly and !has_export) return;
+    if (!has_cc and !has_align and !has_readonly and !has_tls and !has_export) return;
 
     try w.writeAll(" [");
     if (has_cc) {
@@ -191,6 +192,11 @@ fn writeSymbolAttrs(attrs: module_mod.SymbolAttrs, is_global: bool, w: *std.Io.W
     if (has_readonly) {
         if (count > 0) try w.writeAll(", ");
         try w.writeAll("readonly");
+        count += 1;
+    }
+    if (has_tls) {
+        if (count > 0) try w.writeAll(", ");
+        try w.writeAll("tls");
         count += 1;
     }
     if (has_export) {

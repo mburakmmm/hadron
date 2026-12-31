@@ -1630,6 +1630,23 @@ fn emitTargetOp(
             try fixups.append(cb.allocator, .{ .offset = off_o, .kind = .aarch64_pageoff12, .symbol_name = sym_name });
         },
 
+        .addr_tls => {
+            const dst = ops[0].kind.reg.preg;
+            const name = mod.symbols.resolve(ops[1].kind.symbol).?;
+            _ = try cb.emit(encoder.mrsTpidr(dst));
+            try fixups.append(cb.allocator, .{ .offset = try cb.emit(try encoder.addImm(.x64, dst, dst, 0, true)), .kind = .aarch64_tprel_hi12, .symbol_name = name });
+            try fixups.append(cb.allocator, .{ .offset = try cb.emit(try encoder.addImm(.x64, dst, dst, 0, false)), .kind = .aarch64_tprel_lo12, .symbol_name = name });
+        },
+        .addr_tls_extern => {
+            const dst = ops[0].kind.reg.preg;
+            const t = ops[2].kind.reg.preg;
+            const name = mod.symbols.resolve(ops[1].kind.symbol).?;
+            try fixups.append(cb.allocator, .{ .offset = try cb.emit(try encoder.adrp(dst, 0)), .kind = .aarch64_gottprel_page21, .symbol_name = name });
+            try fixups.append(cb.allocator, .{ .offset = try cb.emit(try encoder.ldrUOff(.x64, dst, dst, 0)), .kind = .aarch64_gottprel_lo12, .symbol_name = name });
+            _ = try cb.emit(encoder.mrsTpidr(t));
+            _ = try cb.emit(try encoder.addReg(.x64, dst, t, dst));
+        },
+
         .frame_addr => {
             const slot = mfunc.frame_slots.items[ops[1].kind.frame_slot];
             const off_u32 = std.math.cast(u32, slot.offset) orelse return error.FrameOverflow;
@@ -1719,7 +1736,7 @@ fn emitTargetOp(
             try emitStackStore(cb, ops[0].constraint.any_in_class, src, out_off, byte_sz);
         },
 
-        .memcpy_call, .memmove_call, .memset_call => unreachable,
+        .memcpy_call, .memmove_call, .memset_call, .tls_call => unreachable,
 
         .ldr128 => try emitLdSt(cb, .q128, true, ops[0].kind.reg.preg, ops[1].kind.reg.preg, ops[2..]),
         .str128 => try emitLdSt(cb, .q128, false, ops[1].kind.reg.preg, ops[0].kind.reg.preg, ops[2..]),
@@ -2667,6 +2684,24 @@ fn classifyBaseStep(inst: mir.MInst, ops: []const mir.MOperand) ?BaseStep {
     return .{ .base = dst, .delta = delta };
 }
 
+/// The address of a thread-local variable in x0. The linkers know these sequences and shorten them.
+fn emitTlsCall(cb: *encoder.CodeBuffer, fixups: anytype, name: []const u8, elf: bool) !void {
+    const x0 = abi.PReg.gpr(0);
+    const x1 = abi.PReg.gpr(1);
+    const kinds: [2]image.FixupKind = if (elf) .{ .aarch64_tlsdesc_page21, .aarch64_tlsdesc_ld64 } else .{ .aarch64_tlvp_page21, .aarch64_tlvp_pageoff12 };
+    try fixups.append(cb.allocator, .{ .offset = try cb.emit(try encoder.adrp(x0, 0)), .kind = kinds[0], .symbol_name = name });
+    try fixups.append(cb.allocator, .{ .offset = try cb.emit(try encoder.ldrUOff(.x64, if (elf) x1 else x0, x0, 0)), .kind = kinds[1], .symbol_name = name });
+    if (!elf) {
+        _ = try cb.emit(try encoder.ldrUOff(.x64, x1, x0, 0));
+        _ = try cb.emit(try encoder.blr(x1));
+        return;
+    }
+    try fixups.append(cb.allocator, .{ .offset = try cb.emit(try encoder.addImm(.x64, x0, x0, 0, false)), .kind = .aarch64_tlsdesc_add, .symbol_name = name });
+    try fixups.append(cb.allocator, .{ .offset = try cb.emit(try encoder.blr(x1)), .kind = .aarch64_tlsdesc_call, .symbol_name = name });
+    _ = try cb.emit(encoder.mrsTpidr(x1));
+    _ = try cb.emit(try encoder.addReg(.x64, x0, x1, x0));
+}
+
 fn instTouchesGpr(inst: mir.MInst, ops: []const mir.MOperand, reg: abi.PReg) bool {
     if (inst.is_call or inst.is_terminator or inst.has_side_effects) return true;
     if (inst.clobber_gpr_mask != 0 and reg.index < 32 and (inst.clobber_gpr_mask & (@as(u32, 1) << @intCast(reg.index))) != 0) return true;
@@ -2984,7 +3019,9 @@ fn emitWith(
                         });
                     }
                 } else {
-                    if (inst.target_opcode != 0) {
+                    if (inst.target_opcode == @backingInt(selector.AArch64Op.tls_call)) {
+                        try emitTlsCall(&cb, &sym_fixups, mod.symbols.resolve(ops[0].kind.symbol) orelse return error.InvalidOperand, mfunc.shared);
+                    } else if (inst.target_opcode != 0) {
                         const aop: selector.AArch64Op = @fromBackingInt(@intCast(inst.target_opcode));
                         const helper_name: []const u8 = switch (aop) {
                             .memcpy_call => "memcpy",

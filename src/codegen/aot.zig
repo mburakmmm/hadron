@@ -218,6 +218,8 @@ pub const X86MirStats = struct {
 };
 
 pub const AotError = error{
+    /// macOS gives thread-local storage no more than 16 bytes of alignment.
+    UnsupportedTlsAlignment,
     ModuleNotVerified,
     UnsupportedTarget,
     UnsupportedInstruction,
@@ -472,6 +474,11 @@ pub fn compileModuleToImageWithOptions(
     var rodata_sec: ?u32 = null;
     var data_sec: ?u32 = null;
     var bss_sec: ?u32 = null;
+    var tdata_sec: ?u32 = null;
+    var tbss_sec: ?u32 = null;
+    var tvars_sec: ?u32 = null;
+    var tlv_names: std.heap.ArenaAllocator = .init(allocator);
+    defer tlv_names.deinit();
 
     var sym_map = std.StringHashMap(u32).init(allocator);
     defer sym_map.deinit();
@@ -481,10 +488,15 @@ pub fn compileModuleToImageWithOptions(
 
     // 1. Emit globals into .rodata / .data / .bss or record .extern_undef.
     for (mod.globals.items) |g| {
-        const name = mod.symbols.resolve(g.name) orelse return error.InvalidSymbol;
+        const sym_name = mod.symbols.resolve(g.name) orelse return error.InvalidSymbol;
+        const tls = g.attrs.is_tls;
+        // On Mach-O the variable is a descriptor, and what a thread starts with has a name of its own.
+        const tlv = tls and target.object_format == .macho and !g.is_extern;
+        const name = if (tlv) try std.fmt.allocPrint(tlv_names.allocator(), "{s}$tlv$init", .{sym_name}) else sym_name;
         if (g.is_extern) {
             const sym_idx = try img.addSymbol(.{
                 .name = name,
+                .is_tls = tls,
                 .binding = .extern_undef,
             });
             try sym_map.put(name, sym_idx);
@@ -493,17 +505,35 @@ pub fn compileModuleToImageWithOptions(
 
         const tl = layout_mod.layoutOf(target, &mod.types, g.ty) catch return error.LayoutOverflow;
         const g_align = @max(tl.@"align", g.attrs.align_bytes orelse 1);
-        const binding: image.SymbolBinding = if (g.attrs.is_export) .global else .local;
+        const binding: image.SymbolBinding = if (g.attrs.is_export and !tlv) .global else .local;
+        if (tlv) {
+            if (g_align > 16) return error.UnsupportedTlsAlignment;
+            const sec_idx = try ensureSection(&img, &tvars_sec, .tvars, "__thread_vars", 8);
+            const bytes = &img.sections.items[sec_idx].bytes;
+            const at = bytes.items.len;
+            try bytes.appendNTimes(allocator, 0, 24);
+            try pending.append(allocator, .{ .section_kind = .tvars, .offset = at, .kind = .abs64, .symbol_name = "_tlv_bootstrap" });
+            try pending.append(allocator, .{ .section_kind = .tvars, .offset = at + 16, .kind = .abs64, .symbol_name = name });
+            try sym_map.put(sym_name, try img.addSymbol(.{
+                .name = sym_name,
+                .binding = if (g.attrs.is_export) .global else .local,
+                .is_tls = true,
+                .section_index = sec_idx,
+                .offset = at,
+                .size = 24,
+            }));
+        }
 
-        const is_zero = (g.init == null or g.init.? == .zero);
+        const is_zero = (g.init == null or g.init.? == .zero) and !(tls and target.object_format == .coff);
         if (is_zero) {
-            const sec_idx = try ensureSection(&img, &bss_sec, .bss, "__bss", g_align);
+            const sec_idx = if (tls) try ensureSection(&img, &tbss_sec, .tbss, "__thread_bss", g_align) else try ensureSection(&img, &bss_sec, .bss, "__bss", g_align);
             const cur = img.sections.items[sec_idx].zero_fill_size;
             const aligned = (cur + g_align - 1) & ~(@as(u64, g_align) - 1);
             img.sections.items[sec_idx].zero_fill_size = aligned + tl.size;
             const sym_idx = try img.addSymbol(.{
                 .name = name,
                 .binding = binding,
+                .is_tls = tls,
                 .section_index = sec_idx,
                 .offset = aligned,
                 .size = tl.size,
@@ -515,17 +545,18 @@ pub fn compileModuleToImageWithOptions(
             // (ld64: "illegal text-relocations", lld: relocation in read-only section). Such
             // globals go to the data section: HIR `readonly` still forbids writes, only the page
             // protection differs (an RELRO/`__DATA_CONST` section is a later refinement).
-            const ro_ok = g.attrs.is_readonly and !initHasAddress(mod, g.init.?);
-            const sec_kind: image.SectionKind = if (ro_ok) .rodata else .data;
-            const sec_ptr = if (sec_kind == .rodata) &rodata_sec else &data_sec;
-            const sec_name = if (sec_kind == .rodata) "__const" else "__data";
+            const ro_ok = g.attrs.is_readonly and !initHasAddress(mod, g.init orelse .zero);
+            const sec_kind: image.SectionKind = if (tls) .tdata else if (ro_ok) .rodata else .data;
+            const sec_ptr = if (tls) &tdata_sec else if (sec_kind == .rodata) &rodata_sec else &data_sec;
+            const sec_name = if (tls) "__thread_data" else if (sec_kind == .rodata) "__const" else "__data";
             const sec_idx = try ensureSection(&img, sec_ptr, sec_kind, sec_name, g_align);
             const sec = &img.sections.items[sec_idx];
             const sym_off = try padArrayList(&sec.bytes, allocator, g_align);
-            try emitGlobalInitializer(allocator, target, mod, g.ty, g.init.?, sec_kind, &sec.bytes, &pending);
+            try emitGlobalInitializer(allocator, target, mod, g.ty, g.init orelse .zero, sec_kind, &sec.bytes, &pending);
             const sym_idx = try img.addSymbol(.{
                 .name = name,
                 .binding = binding,
+                .is_tls = tls,
                 .section_index = sec_idx,
                 .offset = sym_off,
                 .size = tl.size,
@@ -606,7 +637,9 @@ pub fn compileModuleToImageWithOptions(
             .text => text_sec.?,
             .rodata => rodata_sec.?,
             .data => data_sec.?,
-            .bss => unreachable,
+            .tdata => tdata_sec.?,
+            .tvars => tvars_sec.?,
+            .bss, .tbss => unreachable,
         };
         const target_sym = sym_map.get(pf.symbol_name) orelse blk: {
             const sym_idx = try img.addSymbol(.{
@@ -687,6 +720,7 @@ fn selectA64(
     var mf = try selector.selectFunctionWith(allocator, target, features.aarch64, mod, func, .{
         .min_table_cases = if (opts.opt_level == 2 or opts.opt_level == 3) 10 else switch_lower.table_min_cases,
         .default_nan = opts.opt_level == 2 or opts.opt_level == 3,
+        .shared = opts.pic and target.object_format == .elf,
     });
     errdefer mf.deinit();
     m_isel.end(.isel);
@@ -782,7 +816,7 @@ fn compileX86Mir(
 ) AotError!x64_codegen.EmittedX64Function {
     if (!features.sse2) return error.UnsupportedInstruction; // x86-64 floating point and vectors use SSE2
     const m_isel = profile_mod.begin(opts.profile);
-    var mf = x64_isel.selectFunctionWith(allocator, target, features, mod, func, .{ .size = opts.opt_level > 3, .wide_forms = ri.n_gpr_scratch < 5, .speed = opts.opt_level == 2 or opts.opt_level == 3 }) catch |err| switch (err) {
+    var mf = x64_isel.selectFunctionWith(allocator, target, features, mod, func, .{ .size = opts.opt_level > 3, .shared = opts.pic and target.object_format == .elf, .wide_forms = ri.n_gpr_scratch < 5, .speed = opts.opt_level == 2 or opts.opt_level == 3 }) catch |err| switch (err) {
         error.MirUnsupported => return error.UnsupportedInstruction,
         else => |e| return e,
     };
@@ -4888,4 +4922,64 @@ test "M06/R01 tailcall leaves no call at any level, or is refused by name" {
             else => {},
         };
     };
+}
+
+test "M06/R02 thread-local variables: models, sections, alignment" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\extern global @far: i32 [tls]
+        \\global @near: i32 [tls] = 3
+        \\global @zero: i64 [align(16), tls, export] = zero
+        \\func @f(%p: ptr) -> void [cc(c), export] {
+        \\entry:
+        \\    %a = addr @far
+        \\    store %p, %a
+        \\    %b = addr @near
+        \\    store %p, %b
+        \\    %c = addr @zero
+        \\    store %p, %c
+        \\    ret
+        \\}
+    ;
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| for ([_]u8{ 0, 2 }) |level| for ([_]bool{ false, true }) |pic| {
+        var img = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = level, .pic = pic });
+        defer img.deinit();
+        const arm = t.arch == .aarch64;
+        const shared = pic and t.object_format == .elf;
+        const inside: image.FixupKind = if (t.object_format == .macho) .aarch64_tlvp_page21 else if (t.object_format == .coff) .x86_64_secrel32 else if (shared) (if (arm) .aarch64_tlsdesc_page21 else .x86_64_tlsgd) else if (arm) .aarch64_tprel_hi12 else .x86_64_tpoff32;
+        const outside: image.FixupKind = if (t.object_format != .elf or shared) inside else if (arm) .aarch64_gottprel_page21 else .x86_64_gottpoff;
+        for ([_][]const u8{ "far", "near", "zero" }, [_]image.FixupKind{ outside, inside, inside }) |name, want| {
+            const found = for (img.fixups.items) |f| {
+                if (f.kind == want and std.mem.eql(u8, img.symbols.items[f.target_symbol].name, name)) break true;
+            } else false;
+            try std.testing.expect(found);
+            for (img.symbols.items) |s| if (std.mem.eql(u8, s.name, name)) try std.testing.expect(s.is_tls);
+        }
+        for (img.sections.items) |s| try std.testing.expect(s.kind == .text or s.kind == .tdata or s.kind == .tbss or s.kind == .tvars);
+        _ = try switch (t.object_format) {
+            .macho => @import("../object/macho.zig").writeObject(alloc, &img),
+            .elf => @import("../object/elf.zig").writeObject(alloc, &img),
+            else => @import("../object/coff.zig").writeObject(alloc, &img),
+        };
+    };
+    var wide = try parser.parse(&ctx, "hir 0.1\nmodule @t\nglobal @x: i32 [align(32), tls] = 3\n", &diags);
+    defer wide.deinit();
+    try @import("../hir/verifier.zig").verify(&wide, &diags, .{});
+    try std.testing.expectError(error.UnsupportedTlsAlignment, compileModuleToImageWithOptions(alloc, .aarch64_macos, .baselineFor(.aarch64_macos), &wide, .{}));
+    var ok = try compileModuleToImageWithOptions(alloc, .aarch64_linux, .baselineFor(.aarch64_linux), &wide, .{});
+    ok.deinit();
 }

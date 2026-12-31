@@ -36,12 +36,14 @@ const SHF_WRITE: u64 = 0x1;
 const SHF_ALLOC: u64 = 0x2;
 const SHF_EXECINSTR: u64 = 0x4;
 const SHF_INFO_LINK: u64 = 0x40;
+const SHF_TLS: u64 = 0x400;
 
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
 const STT_NOTYPE: u8 = 0;
 const STT_OBJECT: u8 = 1;
 const STT_FUNC: u8 = 2;
+const STT_TLS: u8 = 6;
 const STV_DEFAULT: u8 = 0;
 const STV_HIDDEN: u8 = 2;
 const SHN_UNDEF: u16 = 0;
@@ -112,6 +114,9 @@ fn elfSectionName(kind: image.SectionKind) []const u8 {
         .rodata => ".rodata",
         .data => ".data",
         .bss => ".bss",
+        .tdata => ".tdata",
+        .tbss => ".tbss",
+        .tvars => unreachable, // Mach-O only
     };
 }
 
@@ -124,6 +129,14 @@ fn mapRelocType(arch: target_mod.Arch, kind: image.FixupKind) ElfError!u32 {
             .aarch64_pageoff12 => R_AARCH64_ADD_ABS_LO12_NC,
             .aarch64_got_load_page21 => R_AARCH64_ADR_GOT_PAGE,
             .aarch64_got_load_pageoff12 => R_AARCH64_LD64_GOT_LO12_NC,
+            .aarch64_gottprel_page21 => 541, // R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21
+            .aarch64_gottprel_lo12 => 542, // R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC
+            .aarch64_tprel_hi12 => 549, // R_AARCH64_TLSLE_ADD_TPREL_HI12
+            .aarch64_tprel_lo12 => 551, // R_AARCH64_TLSLE_ADD_TPREL_LO12_NC
+            .aarch64_tlsdesc_page21 => 562, // R_AARCH64_TLSDESC_ADR_PAGE21
+            .aarch64_tlsdesc_ld64 => 563, // R_AARCH64_TLSDESC_LD64_LO12
+            .aarch64_tlsdesc_add => 564, // R_AARCH64_TLSDESC_ADD_LO12
+            .aarch64_tlsdesc_call => 569, // R_AARCH64_TLSDESC_CALL
             else => error.UnsupportedRelocation,
         },
         .x86_64 => switch (kind) {
@@ -131,6 +144,9 @@ fn mapRelocType(arch: target_mod.Arch, kind: image.FixupKind) ElfError!u32 {
             .x86_64_pc32 => R_X86_64_PC32,
             .x86_64_plt32 => R_X86_64_PLT32,
             .x86_64_gotpcrel => R_X86_64_REX_GOTPCRELX,
+            .x86_64_tlsgd => 19, // R_X86_64_TLSGD
+            .x86_64_gottpoff => 22, // R_X86_64_GOTTPOFF
+            .x86_64_tpoff32 => 23, // R_X86_64_TPOFF32
             else => error.UnsupportedRelocation,
         },
     };
@@ -172,11 +188,13 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     for (img.sections.items) |*sec| {
         const sname = elfSectionName(sec.kind);
         const name_off = try addStrTab(allocator, &shstrtab, sname);
-        const sh_type: u32 = if (sec.kind == .bss) SHT_NOBITS else SHT_PROGBITS;
+        const sh_type: u32 = if (sec.kind.isZeroFill()) SHT_NOBITS else SHT_PROGBITS;
         const sh_flags: u64 = switch (sec.kind) {
             .text => SHF_ALLOC | SHF_EXECINSTR,
             .rodata => SHF_ALLOC,
             .data, .bss => SHF_ALLOC | SHF_WRITE,
+            .tdata, .tbss => SHF_ALLOC | SHF_WRITE | SHF_TLS,
+            .tvars => return error.InvalidImage,
         };
         try sections.append(allocator, .{
             .sh_name = name_off,
@@ -214,7 +232,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
             const st_name = try addStrTab(allocator, &strtab, dec_name);
 
             const st_bind: u8 = if (is_local) STB_LOCAL else STB_GLOBAL;
-            const st_type: u8 = if (sym.section_index) |s_idx| blk: {
+            const st_type: u8 = if (sym.is_tls) STT_TLS else if (sym.section_index) |s_idx| blk: {
                 break :blk if (img.sections.items[s_idx].kind == .text) STT_FUNC else STT_OBJECT;
             } else STT_NOTYPE;
             const st_other: u8 = if (sym.visibility == .hidden and !is_local) STV_HIDDEN else STV_DEFAULT;

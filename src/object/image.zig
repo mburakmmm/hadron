@@ -89,6 +89,14 @@ pub const SectionKind = enum {
     rodata,
     data,
     bss,
+    /// Thread-local: what every thread starts with, and on Mach-O the descriptors that stand for the variables.
+    tdata,
+    tbss,
+    tvars,
+
+    pub fn isZeroFill(self: SectionKind) bool {
+        return self == .bss or self == .tbss;
+    }
 };
 
 pub const SymbolBinding = enum {
@@ -112,6 +120,21 @@ pub const FixupKind = enum {
     x86_64_plt32,
     x86_64_gotpcrel,
     abs64,
+    // Thread-local variables.
+    x86_64_tlsgd,
+    x86_64_gottpoff,
+    x86_64_tpoff32,
+    x86_64_secrel32,
+    aarch64_tlvp_page21,
+    aarch64_tlvp_pageoff12,
+    aarch64_tprel_hi12,
+    aarch64_tprel_lo12,
+    aarch64_gottprel_page21,
+    aarch64_gottprel_lo12,
+    aarch64_tlsdesc_page21,
+    aarch64_tlsdesc_ld64,
+    aarch64_tlsdesc_add,
+    aarch64_tlsdesc_call,
 
     pub fn width(self: FixupKind) u32 {
         return switch (self) {
@@ -129,7 +152,7 @@ pub const Section = struct {
     zero_fill_size: u64 = 0,
 
     pub fn logicalSize(self: *const Section) u64 {
-        return if (self.kind == .bss) self.zero_fill_size else self.bytes.items.len;
+        return if (self.kind.isZeroFill()) self.zero_fill_size else self.bytes.items.len;
     }
 
     pub fn deinit(self: *Section, allocator: std.mem.Allocator) void {
@@ -141,6 +164,7 @@ pub const Symbol = struct {
     name: []const u8,
     binding: SymbolBinding,
     visibility: SymbolVisibility = .default,
+    is_tls: bool = false,
     section_index: ?u32 = null,
     offset: u64 = 0,
     size: u64 = 0,
@@ -211,8 +235,8 @@ pub const EncodedImage = struct {
             if (sec.align_bytes == 0 or !std.math.isPowerOfTwo(sec.align_bytes)) {
                 return error.InvalidAlignment;
             }
-            if (sec.kind == .bss and sec.bytes.items.len > 0) return error.InvalidImage;
-            if (sec.kind != .bss and sec.zero_fill_size > 0) return error.InvalidImage;
+            if (sec.kind.isZeroFill() and sec.bytes.items.len > 0) return error.InvalidImage;
+            if (!sec.kind.isZeroFill() and sec.zero_fill_size > 0) return error.InvalidImage;
         }
 
         var seen_names = std.StringHashMap(void).init(self.allocator);
@@ -239,7 +263,7 @@ pub const EncodedImage = struct {
         for (self.fixups.items) |fix| {
             if (fix.section_index >= self.sections.items.len) return error.InvalidImage;
             const sec = &self.sections.items[fix.section_index];
-            if (sec.kind == .bss) return error.FixupOutOfBounds;
+            if (sec.kind.isZeroFill()) return error.FixupOutOfBounds;
             if (fix.target_symbol >= self.symbols.items.len) return error.InvalidSymbol;
             const end = std.math.add(u64, fix.offset, fix.kind.width()) catch return error.FixupOutOfBounds;
             if (end > sec.bytes.items.len) return error.FixupOutOfBounds;

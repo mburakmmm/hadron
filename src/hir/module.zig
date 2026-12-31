@@ -97,6 +97,8 @@ pub const SymbolAttrs = struct {
     cc: ?types.CallingConv = null,
     is_export: bool = false,
     is_readonly: bool = false,
+    /// Every thread has its own instance.
+    is_tls: bool = false,
     align_bytes: ?u32 = null,
 };
 
@@ -990,6 +992,11 @@ pub const Module = struct {
     pub fn externKind(self: *const Module, sym: ids.SymbolId) ?enum { func, global } {
         for (self.functions.items) |*f| if (ids.SymbolId.eql(f.name, sym)) return if (f.is_declaration) .func else null;
         for (self.globals.items) |*g| if (ids.SymbolId.eql(g.name, sym)) return if (g.is_extern) .global else null;
+        return null;
+    }
+
+    pub fn tlsGlobal(self: *const Module, sym: ids.SymbolId) ?*const Global {
+        for (self.globals.items) |*g| if (ids.SymbolId.eql(g.name, sym)) return if (g.attrs.is_tls) g else null;
         return null;
     }
 

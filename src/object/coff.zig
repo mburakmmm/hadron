@@ -56,6 +56,8 @@ fn coffSectionName(kind: image.SectionKind) []const u8 {
         .rodata => ".rdata",
         .data => ".data",
         .bss => ".bss",
+        .tdata => ".tls$",
+        .tbss, .tvars => unreachable, // zeros are in `.tls$` too
     };
 }
 
@@ -72,7 +74,8 @@ fn coffSectionCharacteristics(sec: image.Section) CoffError!u32 {
     return align_flag | switch (sec.kind) {
         .text => IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
         .rodata => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
-        .data => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
+        .tbss, .tvars => return error.InvalidImage,
+        .data, .tdata => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
         .bss => IMAGE_SCN_CNT_UNINITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
     };
 }
@@ -81,13 +84,8 @@ fn mapRelocType(kind: image.FixupKind) CoffError!u16 {
     return switch (kind) {
         .abs64 => IMAGE_REL_AMD64_ADDR64,
         .x86_64_pc32, .x86_64_plt32 => IMAGE_REL_AMD64_REL32,
-        .aarch64_branch26,
-        .aarch64_page21,
-        .aarch64_pageoff12,
-        .aarch64_got_load_page21,
-        .aarch64_got_load_pageoff12,
-        .x86_64_gotpcrel,
-        => error.UnsupportedRelocation,
+        .x86_64_secrel32 => 0x000b, // IMAGE_REL_AMD64_SECREL
+        else => error.UnsupportedRelocation,
     };
 }
 
@@ -229,6 +227,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
                         const patched = std.math.cast(i32, adj) orelse return error.AddendOutOfRange;
                         std.mem.writeInt(i32, bw.bytes.items[pos..][0..4], patched, .little);
                     },
+                    .x86_64_secrel32 => if (fix.addend != 0) return error.AddendOutOfRange,
                     else => return error.UnsupportedRelocation,
                 }
             }

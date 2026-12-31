@@ -107,6 +107,8 @@ pub const X86Op = enum(u16) {
     lea_frame,
     /// [def dst, symbol]: RIP-relative symbol address.
     lea_sym,
+    /// [def dst, symbol, imm ELF | extern << 1]: address of a thread-local variable without a call.
+    addr_tls,
     /// [def dst, imm caller offset, imm MemSize]: incoming stack argument at [rbp + 16 + offset].
     load_in_stack,
     /// [use value, imm offset, imm MemSize]: outgoing stack argument at [rsp + offset].
@@ -351,6 +353,8 @@ pub const CallKind = enum(u8) {
     memset,
     plain_ymm,
     varargs_ymm,
+    /// `__tls_get_addr` for the variable `ops[0]`, in a shared library.
+    tls,
 
     pub fn of(target_opcode: u16) CallKind {
         return @fromBackingInt(@truncate(target_opcode));
@@ -1370,6 +1374,8 @@ pub fn selectFunction(
 pub const Options = struct {
     /// Os/Oz: prefer fewer code bytes.
     size: bool = false,
+    /// Code for an ELF shared library.
+    shared: bool = false,
     /// Instructions that may hold more FP values than there are spill scratches.
     wide_forms: bool = true,
     /// O2 and O3: a vector whose lanes are taken out is not tested for NaN there (`fp_canon.Uses`),
@@ -2242,6 +2248,29 @@ pub fn selectFunctionWith(
                     });
                 },
                 .addr => {
+                    if (mod.tlsGlobal(extra.symbol)) |g| {
+                        const dst = val_to_vreg[results[0].toIndex().?];
+                        const sym: mir.MOperand = .{ .kind = .{ .symbol = extra.symbol }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+                        const elf = target.object_format == .elf;
+                        if (elf and options.shared) {
+                            const ri = RegInfo.forTarget(target);
+                            mf.has_calls = true;
+                            _ = try mf.appendInst(blk, .{
+                                .op = .call,
+                                .target_opcode = @backingInt(CallKind.tls),
+                                .clobber_gpr_mask = ri.caller_saved_gpr,
+                                .clobber_fp_mask = ri.caller_saved_fp,
+                                .clobbers_flags = true,
+                                .is_call = true,
+                                .has_side_effects = true,
+                            }, &.{ sym, .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .fixed = gprPreg(.rax).preg } } });
+                            continue;
+                        }
+                        var mi = targetInst(.addr_tls);
+                        mi.clobbers_flags = true;
+                        _ = try mf.appendInst(blk, mi, &.{ def(dst, .gpr64), sym, imm(@as(u64, @intFromBool(elf)) | @as(u64, @intFromBool(g.is_extern)) << 1) });
+                        continue;
+                    }
                     _ = try mf.appendInst(blk, targetInst(.lea_sym), &.{
                         def(val_to_vreg[results[0].toIndex().?], .gpr64),
                         .{ .kind = .{ .symbol = extra.symbol }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },

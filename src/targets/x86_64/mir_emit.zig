@@ -1448,6 +1448,27 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             const name = ec.mod.symbols.resolve(ops[1].kind.symbol) orelse return error.UnsupportedInstruction;
             try xb.leaRipRel(try gpr(ops[0]), name, ec.mod.needsGot(if (ec.elf) .elf else .coff, .x86_64, ops[1].kind.symbol, ec.shared));
         },
+        .addr_tls => {
+            const name = ec.mod.symbols.resolve(ops[1].kind.symbol) orelse return error.UnsupportedInstruction;
+            const dst = try gpr(ops[0]);
+            switch (immOf(ops[2])) {
+                1 => { // in the program itself: at a fixed distance from the thread pointer
+                    try xb.segmentOp(0x64, 0x8b, dst, 0);
+                    try xb.leaTls(dst, name, .x86_64_tpoff32);
+                },
+                3 => { // maybe in a shared library loaded with the program: the distance is in the GOT
+                    try xb.segmentOp(0x64, 0x8b, dst, 0);
+                    try xb.tlsRip(true, 0x03, dst, name, .x86_64_gottpoff);
+                },
+                else => { // Windows: `ThreadLocalStoragePointer[_tls_index]`, where the block of this module starts
+                    try xb.tlsRip(false, 0x8b, dst, "_tls_index", .x86_64_pc32);
+                    try xb.shlImm64(dst, 3);
+                    try xb.segmentOp(0x65, 0x03, dst, 0x58);
+                    try xb.loadGpr(.b64, dst, dst, 0);
+                    try xb.leaTls(dst, name, .x86_64_secrel32);
+                },
+            }
+        },
         .load_in_stack => {
             const off = std.math.cast(i32, 16 + immOf(ops[1])) orelse return error.LayoutOverflow;
             if (isFp(ops[0]) and immOf(ops[2]) == 4) {
@@ -2967,6 +2988,13 @@ pub fn emitFunction(
                         .memcpy => try xb.callRel32("memcpy"),
                         .memmove => try xb.callRel32("memmove"),
                         .memset => try xb.callRel32("memset"),
+                        .tls => {
+                            // Padded to the 16 bytes that linkers replace when the variable is nearer.
+                            try xb.emitByte(0x66);
+                            try xb.tlsRip(true, 0x8d, .rdi, mod.symbols.resolve(ops[0].kind.symbol) orelse return error.UnsupportedInstruction, .x86_64_tlsgd);
+                            for ([_]u8{ 0x66, 0x66, 0x48 }) |b| try xb.emitByte(b);
+                            try xb.callRel32("__tls_get_addr");
+                        },
                         .plain, .varargs, .plain_ymm, .varargs_ymm => switch (ops[0].kind) {
                             .symbol => |sym| try xb.callRel32(mod.symbols.resolve(sym) orelse return error.UnsupportedInstruction),
                             .reg => try xb.callReg(try gpr(ops[0])),

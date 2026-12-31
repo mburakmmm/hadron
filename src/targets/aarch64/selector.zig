@@ -165,6 +165,12 @@ pub const AArch64Op = enum(u16) {
     fmov_fp_to_gpr32,
     fmov_fp_to_gpr64,
     addr_sym,
+    /// Address of a thread-local variable of the program itself: [def dst, symbol].
+    addr_tls,
+    /// The same for one that may be in a shared library: [early_clobber_def dst, symbol, early_clobber_def t].
+    addr_tls_extern,
+    /// As a call that keeps nearly all registers: the descriptor of the variable knows how to find it.
+    tls_call,
     frame_addr,
     ldr8,
     ldr16,
@@ -1313,6 +1319,8 @@ pub fn selectFunction(
 }
 
 pub const Options = struct {
+    /// Code for an ELF shared library.
+    shared: bool = false,
     /// P6.V2: fewest cases of a jump table. An indirect jump that follows its data is predicted worse
     /// than the few compares of a small switch.
     min_table_cases: u32 = switch_lower.table_min_cases,
@@ -1361,12 +1369,13 @@ fn inHotLoop(allocator: std.mem.Allocator, func: *const module_mod.Function, pla
 }
 
 /// Whether other code runs before `func` returns.
-fn leavesFunction(func: *const module_mod.Function) bool {
+fn leavesFunction(mod: *const module_mod.Module, func: *const module_mod.Function) bool {
     for (func.block_order.items) |bid| for (func.blocks.items[bid.toIndex().?].insts.items) |iid| {
         const inst = func.insts.items[iid.toIndex().?];
         if (!inst.alive) continue;
         switch (opcodes.fromId(inst.opcode) orelse return true) {
             .call, .call_indirect, .memcpy, .memmove, .memset => return true,
+            .addr => if (mod.tlsGlobal(func.instExtra(iid).?.symbol) != null) return true,
             else => {},
         }
     };
@@ -1511,7 +1520,7 @@ pub fn selectFunctionWith(
     // or >= 2 times.
     var hoist = fp_canon.computeHoistNeeds(mod, func, nan_plan);
     var old_fpcr: mir.VReg = .invalid;
-    if (opts.default_nan and hoist.any() and !leavesFunction(func) and try inHotLoop(allocator, func, nan_plan)) {
+    if (opts.default_nan and hoist.any() and !leavesFunction(mod, func) and try inHotLoop(allocator, func, nan_plan)) {
         // `fminnum`/`fmaxnum` of two NaNs is one of the operands, picked by a select: no arithmetic
         // makes it canonical, so they keep their own check.
         for (nan_plan, func.values.items[0..nan_plan.len]) |*need, v| {
@@ -3360,6 +3369,29 @@ pub fn selectFunctionWith(
 
                 .addr => {
                     const dst = val_to_vreg[results[0].toIndex().?];
+                    if (mod.tlsGlobal(extra.symbol)) |g| {
+                        const sym: mir.MOperand = .{ .kind = .{ .symbol = extra.symbol }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } };
+                        const def: mir.MOperand = .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } };
+                        if (target.object_format == .macho or opts.shared) {
+                            mfunc.has_calls = true;
+                            _ = try mfunc.appendInst(cur_mblk, .{
+                                .op = .call,
+                                .target_opcode = @backingInt(AArch64Op.tls_call),
+                                .clobber_gpr_mask = 1 << 0 | 1 << 1 | 1 << 16 | 1 << 17 | 1 << 30,
+                                .clobbers_flags = true,
+                                .is_call = true,
+                                .has_side_effects = true,
+                            }, &.{ sym, .{ .kind = def.kind, .role = .def, .constraint = .{ .fixed = abi.PReg.gpr(0) } } });
+                        } else if (g.is_extern) {
+                            const t = try mfunc.newVReg(.gpr64);
+                            _ = try mfunc.appendInst(cur_mblk, targetInst(.addr_tls_extern, false), &.{
+                                .{ .kind = def.kind, .role = .early_clobber_def, .constraint = def.constraint },
+                                sym,
+                                .{ .kind = .{ .reg = .{ .vreg = t } }, .role = .early_clobber_def, .constraint = .{ .any_in_class = .gpr64 } },
+                            });
+                        } else _ = try mfunc.appendInst(cur_mblk, targetInst(.addr_tls, false), &.{ def, sym });
+                        continue;
+                    }
                     _ = try mfunc.appendInst(cur_mblk, targetInst(.addr_sym, false), &.{
                         .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
                         .{ .kind = .{ .symbol = extra.symbol }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },

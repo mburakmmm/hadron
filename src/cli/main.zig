@@ -916,7 +916,7 @@ fn handleBuild(
     ) catch |err| {
         if (err == error.UnsupportedTailCall) return refuseTail(stdout, stderr, parsed.json, tgt, &mod, hadron.codegen.aot.refusedTailCall(allocator, tgt, tgt_feats, &mod));
         const exit_code: u8 = switch (err) {
-            error.UnsupportedTarget, error.UnsupportedInstruction, error.UnsupportedAbiSignature => EXIT_UNSUPPORTED,
+            error.UnsupportedTarget, error.UnsupportedInstruction, error.UnsupportedAbiSignature, error.UnsupportedTlsAlignment => EXIT_UNSUPPORTED,
             error.LayoutOverflow, error.FrameOverflow, error.AddendOutOfRange, error.RelocationOverflow, error.OffsetOverflow, error.IdOverflow => EXIT_RESOURCE_LIMIT,
             else => EXIT_CLI_IO,
         };

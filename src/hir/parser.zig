@@ -487,6 +487,8 @@ const Parser = struct {
                     attrs.is_export = true;
                 } else if (std.mem.eql(u8, attr_tok.lexeme, "readonly") and allow_global) {
                     attrs.is_readonly = true;
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "tls") and allow_global) {
+                    attrs.is_tls = true;
                 } else if (std.mem.eql(u8, attr_tok.lexeme, "align") and allow_global) {
                     _ = try self.expect(.l_paren, "'('");
                     const n_tok = try self.expect(.int_lit, "alignment");
@@ -496,7 +498,7 @@ const Parser = struct {
                     }
                     attrs.align_bytes = align_val;
                     _ = try self.expect(.r_paren, "')'");
-                } else if (std.mem.eql(u8, attr_tok.lexeme, "may_unwind") or std.mem.eql(u8, attr_tok.lexeme, "tls")) {
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "may_unwind")) {
                     return self.fail("HIR-E004", error.UnsupportedCapability, attr_tok.span, "attribute '{s}' requires an unimplemented extension", .{attr_tok.lexeme});
                 } else {
                     return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "unknown or misplaced attribute '{s}'", .{attr_tok.lexeme});

@@ -73,6 +73,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "loop_costs")) return "loop_costs_driver.c";
     if (std.mem.eql(u8, fixture, "lane_consts")) return "lane_consts_driver.c";
     if (std.mem.eql(u8, fixture, "struct_abi")) return "struct_abi_driver.c";
+    if (std.mem.eql(u8, fixture, "thread_local")) return "thread_local_driver.c";
     if (std.mem.eql(u8, fixture, "tail_call")) return "tail_call_driver.c";
     if (std.mem.eql(u8, fixture, "struct_abi_wide")) return "struct_abi_wide_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_int")) return "mixed_int_driver.c";
@@ -289,6 +290,11 @@ pub fn main(init: std.process.Init) !void {
     const sab_driver = try cwd.readFileAlloc(io, "tests/fixtures/struct_abi_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(sab_driver);
     try out.writeFile(io, .{ .sub_path = "struct_abi_driver.c", .data = sab_driver });
+    const tls_src = try cwd.readFileAlloc(io, "tests/fixtures/thread_local.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(tls_src);
+    const tls_driver = try cwd.readFileAlloc(io, "tests/fixtures/thread_local_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(tls_driver);
+    try out.writeFile(io, .{ .sub_path = "thread_local_driver.c", .data = tls_driver });
     const tca_src = try cwd.readFileAlloc(io, "tests/fixtures/tail_call.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(tca_src);
     const tca_driver = try cwd.readFileAlloc(io, "tests/fixtures/tail_call_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -585,6 +591,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "struct_abi", .src = sab_src },
                     // M06/R01 `tailcall` to C and in loops a million deep (gen/tailabi.py of the dev kit).
                     .{ .name = "tail_call", .src = tca_src },
+                    // M06/R02 thread-local variables in 9 threads (gen/tlsabi.py of the dev kit).
+                    .{ .name = "thread_local", .src = tls_src },
                     // P6.R11 integer loops with values of different widths, interleaved channels.
                     .{ .name = "mixed_int", .src = mi_src },
                     // P6.R11 double-width values, stored values read back by the next trip, stack arrays.

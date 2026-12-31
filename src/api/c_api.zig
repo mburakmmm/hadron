@@ -1069,7 +1069,7 @@ fn emitObject(
     } catch |err| {
         const st: Status = switch (err) {
             error.ModuleNotVerified => .verification_failed,
-            error.UnsupportedTarget, error.UnsupportedInstruction, error.UnsupportedAbiSignature, error.UnsupportedTailCall => .unsupported,
+            error.UnsupportedTarget, error.UnsupportedInstruction, error.UnsupportedAbiSignature, error.UnsupportedTailCall, error.UnsupportedTlsAlignment => .unsupported,
             error.OutOfMemory => .out_of_memory,
             error.LayoutOverflow, error.FrameOverflow, error.AddendOutOfRange, error.RelocationOverflow, error.OffsetOverflow, error.IdOverflow => .resource_limit,
             else => .internal_error,

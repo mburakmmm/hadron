@@ -110,7 +110,7 @@ pub const X64Buffer = struct {
         return @intCast(self.bytes.items.len);
     }
 
-    fn emitByte(self: *X64Buffer, b: u8) !void {
+    pub fn emitByte(self: *X64Buffer, b: u8) !void {
         try self.bytes.append(self.allocator, b);
     }
 
@@ -349,6 +349,45 @@ pub const X64Buffer = struct {
             .symbol_name = symbol_name,
             .addend = -4,
         });
+    }
+
+    /// `op dst, segment:[disp]` on 64 bits.
+    pub fn segmentOp(self: *X64Buffer, prefix: u8, op: u8, dst: abi.Gpr, disp: i32) !void {
+        const d = @backingInt(dst);
+        try self.emitByte(prefix);
+        try self.emitRex(true, d, 0, 0, false);
+        try self.emitByte(op);
+        try self.emitByte((@as(u8, @as(u3, @truncate(d))) << 3) | 0b100);
+        try self.emitByte(0x25); // no base, no index
+        _ = try self.emitI32(disp);
+    }
+
+    /// `op dst, [rip + symbol]`
+    pub fn tlsRip(self: *X64Buffer, wide: bool, op: u8, dst: abi.Gpr, name: []const u8, kind: image.FixupKind) !void {
+        const d = @backingInt(dst);
+        try self.emitRex(wide, d, 0, 0, false);
+        try self.emitByte(op);
+        try self.emitByte((@as(u8, @as(u3, @truncate(d))) << 3) | 0b101);
+        try self.sym_fixups.append(self.allocator, .{ .offset = try self.emitI32(0), .kind = kind, .symbol_name = name, .addend = -4 });
+    }
+
+    /// `lea dst, [dst + offset of symbol]`
+    pub fn leaTls(self: *X64Buffer, dst: abi.Gpr, name: []const u8, kind: image.FixupKind) !void {
+        const d = @backingInt(dst);
+        const low: u8 = @as(u3, @truncate(d));
+        try self.emitRex(true, d, 0, d, false);
+        try self.emitByte(0x8d);
+        try self.emitByte(0b10 << 6 | low << 3 | low);
+        if (low == 4) try self.emitByte(0x24);
+        try self.sym_fixups.append(self.allocator, .{ .offset = try self.emitI32(0), .kind = kind, .symbol_name = name });
+    }
+
+    pub fn shlImm64(self: *X64Buffer, dst: abi.Gpr, n: u8) !void {
+        const d = @backingInt(dst);
+        try self.emitRex(true, 0, 0, d, false);
+        try self.emitByte(0xc1);
+        try self.emitByte(0xe0 | @as(u8, @as(u3, @truncate(d))));
+        try self.emitByte(n);
     }
 
     pub fn loadGpr(self: *X64Buffer, sz: MemSize, dst: abi.Gpr, base: abi.Gpr, disp: i32) !void {

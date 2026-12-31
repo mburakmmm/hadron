@@ -49,6 +49,8 @@ const ARM64_RELOC_PAGE21: u4 = 3;
 const ARM64_RELOC_PAGEOFF12: u4 = 4;
 const ARM64_RELOC_GOT_LOAD_PAGE21: u4 = 5;
 const ARM64_RELOC_GOT_LOAD_PAGEOFF12: u4 = 6;
+const ARM64_RELOC_TLVP_LOAD_PAGE21: u4 = 8;
+const ARM64_RELOC_TLVP_LOAD_PAGEOFF12: u4 = 9;
 const ARM64_RELOC_ADDEND: u4 = 10;
 
 const MachoSectionInfo = struct {
@@ -114,6 +116,9 @@ fn sectionMapping(sec: *const image.Section) struct { segname: []const u8, sectn
             .sectname = "__bss",
             .flags = S_ZEROFILL,
         },
+        .tdata => .{ .segname = "__DATA", .sectname = "__thread_data", .flags = 0x11 }, // S_THREAD_LOCAL_REGULAR
+        .tbss => .{ .segname = "__DATA", .sectname = "__thread_bss", .flags = 0x12 }, // S_THREAD_LOCAL_ZEROFILL
+        .tvars => .{ .segname = "__DATA", .sectname = "__thread_vars", .flags = 0x13 }, // S_THREAD_LOCAL_VARIABLES
     };
 }
 
@@ -133,10 +138,10 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
                     return error.AddendOutOfRange;
                 }
             },
-            .aarch64_got_load_page21, .aarch64_got_load_pageoff12 => {
+            .aarch64_got_load_page21, .aarch64_got_load_pageoff12, .aarch64_tlvp_page21, .aarch64_tlvp_pageoff12 => {
                 if (fix.addend != 0) return error.AddendOutOfRange;
             },
-            .x86_64_pc32, .x86_64_plt32, .x86_64_gotpcrel => return error.RelocationOverflow,
+            else => return error.RelocationOverflow,
             .abs64 => {},
         }
     }
@@ -152,7 +157,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     var m_sec_idx: u32 = 0;
     for ([_]bool{ false, true }) |want_bss| {
         for (img.sections.items, 0..) |*sec, orig_idx| {
-            if ((sec.kind == .bss) != want_bss) continue;
+            if (sec.kind.isZeroFill() != want_bss) continue;
             const map = sectionMapping(sec);
             sec_infos[m_sec_idx] = .{
                 .orig_index = @intCast(orig_idx),
@@ -190,7 +195,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
         const orig_sec = &img.sections.items[si.orig_index];
         vm_cursor = try checkedAlignUpU64(vm_cursor, orig_sec.align_bytes);
         si.addr = vm_cursor;
-        if (orig_sec.kind != .bss) {
+        if (!orig_sec.kind.isZeroFill()) {
             const foff = try checkedAddU64(base_data_off, vm_cursor);
             si.file_off = std.math.cast(u32, foff) orelse return error.OffsetOverflow;
             if (si.size > 0) has_file_data = true;
@@ -337,12 +342,14 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
                     .reloc_type = rtype,
                 });
             },
-            .aarch64_got_load_page21, .aarch64_got_load_pageoff12 => {
-                const is_pcrel: u1 = if (fix.kind == .aarch64_got_load_page21) 1 else 0;
-                const rtype: u4 = if (fix.kind == .aarch64_got_load_page21)
-                    ARM64_RELOC_GOT_LOAD_PAGE21
-                else
-                    ARM64_RELOC_GOT_LOAD_PAGEOFF12;
+            .aarch64_got_load_page21, .aarch64_got_load_pageoff12, .aarch64_tlvp_page21, .aarch64_tlvp_pageoff12 => {
+                const is_pcrel: u1 = if (fix.kind == .aarch64_got_load_page21 or fix.kind == .aarch64_tlvp_page21) 1 else 0;
+                const rtype: u4 = switch (fix.kind) {
+                    .aarch64_got_load_page21 => ARM64_RELOC_GOT_LOAD_PAGE21,
+                    .aarch64_got_load_pageoff12 => ARM64_RELOC_GOT_LOAD_PAGEOFF12,
+                    .aarch64_tlvp_page21 => ARM64_RELOC_TLVP_LOAD_PAGE21,
+                    else => ARM64_RELOC_TLVP_LOAD_PAGEOFF12,
+                };
                 try sec_relocs[ms].append(allocator, .{
                     .addr = fix_addr,
                     .symbolnum = symnum24,
@@ -352,7 +359,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
                     .reloc_type = rtype,
                 });
             },
-            .x86_64_pc32, .x86_64_plt32, .x86_64_gotpcrel => return error.RelocationOverflow,
+            else => return error.RelocationOverflow,
         }
     }
 
@@ -452,7 +459,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     for (0..nsects) |mi| {
         const si = sec_infos[mi];
         const orig_sec = &img.sections.items[si.orig_index];
-        if (orig_sec.kind == .bss) continue;
+        if (orig_sec.kind.isZeroFill()) continue;
         const cur = bw.bytes.items.len;
         if (si.file_off > cur) {
             try bw.writeZeros(si.file_off - cur);

@@ -1656,6 +1656,11 @@ pub fn dmb(crm: u4) u32 {
     return 0xd503_30bf | (@as(u32, crm) << 8);
 }
 
+/// `mrs xt, tpidr_el0`: the thread pointer
+pub fn mrsTpidr(rt: abi.PReg) u32 {
+    return 0xd53b_d040 | @as(u32, rt.index);
+}
+
 /// `mrs xt, fpcr`
 pub fn mrsFpcr(rt: abi.PReg) u32 {
     return 0xd53b_4400 | @as(u32, rt.index);
