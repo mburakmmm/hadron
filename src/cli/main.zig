@@ -749,6 +749,21 @@ fn handleSchema(parsed: *const ParsedArgs, stdout: *std.Io.Writer, stderr: *std.
     return EXIT_OK;
 }
 
+/// A `tailcall` that the target cannot carry out in the frame of the function called `name`.
+fn refuseTail(stdout: *std.Io.Writer, stderr: *std.Io.Writer, json: bool, tgt: hadron.target.descriptor.Target, mod: *const hadron.hir.module.Module, name: hadron.ids.SymbolId) !u8 {
+    const text = mod.symbols.resolve(name) orelse "?";
+    if (json) {
+        try stdout.writeAll("{\"ok\":false,\"stage\":\"abi\",\"error\":\"UnsupportedTailCall\",\"function\":");
+        try writeJsonString(stdout, text);
+        try stdout.writeAll("}\n");
+        try stdout.flush();
+    } else {
+        try stderr.print("hadron: a tailcall in '{s}' is not possible for {s}: its arguments need more stack than the function received itself, or a copy in the frame that ends\n", .{ text, tgt.canonical_triple });
+        try stderr.flush();
+    }
+    return EXIT_UNSUPPORTED;
+}
+
 fn handleBuild(
     gpa: std.mem.Allocator,
     io: std.Io,
@@ -876,6 +891,7 @@ fn handleBuild(
                 }
                 return EXIT_UNSUPPORTED;
             }
+            if (err == error.UnsupportedTailCall) return refuseTail(stdout, stderr, parsed.json, tgt, &mod, mod.refused_tail);
             if (parsed.json) {
                 try stdout.writeAll("{\"ok\":false,\"stage\":\"optimize\",\"error\":\"OptFailed\"}\n");
                 try stdout.flush();
@@ -894,6 +910,7 @@ fn handleBuild(
         &mod,
         .{ .opt_level = @backingInt(level) },
     ) catch |err| {
+        if (err == error.UnsupportedTailCall) return refuseTail(stdout, stderr, parsed.json, tgt, &mod, hadron.codegen.aot.refusedTailCall(allocator, tgt, tgt_feats, &mod));
         const exit_code: u8 = switch (err) {
             error.UnsupportedTarget, error.UnsupportedInstruction, error.UnsupportedAbiSignature => EXIT_UNSUPPORTED,
             error.LayoutOverflow, error.FrameOverflow, error.AddendOutOfRange, error.RelocationOverflow, error.OffsetOverflow, error.IdOverflow => EXIT_RESOURCE_LIMIT,

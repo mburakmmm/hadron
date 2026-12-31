@@ -594,8 +594,15 @@ pub const TypePool = struct {
     }
 
     /// The type of a variadic call instruction: the types of the arguments after the fixed ones.
-    pub fn internVarargs(self: *TypePool, tys: []const ids.TypeId, exts: []const AbiExt) TypeError!ids.TypeId {
-        return self.internFnPtrExt(tys, exts, &.{}, &.{}, .c, false);
+    /// With `tail` it marks a `tailcall`: the call and the `ret` behind it are one transfer.
+    pub fn internVarargs(self: *TypePool, tys: []const ids.TypeId, exts: []const AbiExt, tail: bool) TypeError!ids.TypeId {
+        return self.internFnPtrExt(tys, exts, if (tail) &.{bool_id} else &.{}, &.{}, .c, false);
+    }
+
+    /// Whether `inst_ty`, the type of a call instruction, marks a `tailcall`.
+    pub fn isTailCall(self: *const TypePool, inst_ty: ids.TypeId) bool {
+        const d = self.get(inst_ty) orelse return false;
+        return d == .fnptr and d.fnptr.results.len > 0;
     }
 
     /// The types `internVarargs` was given; none for a call without further arguments.

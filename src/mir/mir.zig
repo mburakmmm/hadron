@@ -99,6 +99,8 @@ pub const MInst = struct {
     is_call: bool = false,
     /// P6.R3: this call may become a jump when its result is returned at once (`tail_call.zig`).
     may_tail: bool = false,
+    /// A `tailcall` of the program: it becomes a jump at every level, or the function is refused.
+    must_tail: bool = false,
     has_side_effects: bool = false,
     /// M05P/P2.3 two-address hint: operand index (into this instruction's operands) of the use the
     /// allocator should try to place in the same register as operand 0 (the def), 0 = none. A hint
@@ -170,6 +172,8 @@ pub const MFunction = struct {
     has_carry_links: bool = false,
     /// The function hands out addresses inside its own frame (`stackalloc`).
     frame_exposed: bool = false,
+    /// Whether some call has `must_tail`.
+    has_tail_calls: bool = false,
     /// P6.R3: the block that sets up the frame when the early returns need none (`shrink_wrap.zig`).
     prologue_at: ?MBlockId = null,
     /// Registers used in front of it: they must not get a call-preserved register.

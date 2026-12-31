@@ -74,29 +74,7 @@ fn isValue(op: Operand, v: ids.ValueId) bool {
 
 /// Whether `term` returns exactly `vals`: a `ret`, or a jump to a block that only returns its parameters.
 pub fn returnsValues(func: *const module_mod.Function, term: ids.InstId, vals: []const ids.ValueId) bool {
-    const op = instOp(func, term) orelse return false;
-    if (op == .ret) {
-        if (operandCount(func, term) != vals.len) return false;
-        for (vals, 0..) |v, k| if (!isValue(operandAt(func, term, k), v)) return false;
-        return true;
-    }
-    if (op != .jump) return false;
-    const edge = func.instExtra(term).?.jump;
-    const target = &func.blocks.items[edge.target.toIndex().?];
-    const ret = for (target.insts.items) |iid| {
-        if (isAlive(func, iid)) break iid;
-    } else return false;
-    if (instOp(func, ret) != .ret or operandCount(func, ret) != vals.len) return false;
-    const args = edge.args.slice(Operand, func.edge_arg_pool.items);
-    for (vals, 0..) |v, k| {
-        const r = operandAt(func, ret, k);
-        if (r != .value) return false;
-        const pi = for (target.params.items, 0..) |p, i| {
-            if (ids.ValueId.eql(p, r.value)) break i;
-        } else return false;
-        if (!isValue(args[pi], v)) return false;
-    }
-    return true;
+    return func.returnsValues(term, vals);
 }
 
 fn accumulates(op: opcodes.Opcode) bool {

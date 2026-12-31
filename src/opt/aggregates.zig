@@ -31,7 +31,7 @@ const TP = types.TypePool;
 const ValueId = ids.ValueId;
 const TypeId = ids.TypeId;
 const AbiExt = types.AbiExt;
-pub const Error = module_mod.ModuleError || std.mem.Allocator.Error || error{UnsupportedAbiSignature};
+pub const Error = module_mod.ModuleError || std.mem.Allocator.Error || error{ UnsupportedAbiSignature, UnsupportedTailCall };
 
 /// More fields than this are carried as chunks.
 const max_fields = 16;
@@ -615,6 +615,8 @@ const Body = struct {
     out: []ValueId = &.{},
     /// Stack copies, placed at the start of the entry block when the walk is done.
     slots: std.ArrayList(ids.InstId) = .empty,
+    /// The `ret` of the `tailcall` just rewritten is written already.
+    tail_done: bool = false,
 
     fn init(c: *Context, func: *module_mod.Function, sig: *const Sig) Error!Body {
         const gpa = c.mod.ctx.allocator;
@@ -810,15 +812,20 @@ const Body = struct {
         try s.func.blocks.items[s.b.block.toIndex().?].insts.append(s.gpa, iid);
     }
 
-    fn call(s: *Body, op: opcodes.Opcode, sig: *const Sig, callee: ?Operand, args: []const Operand, results: []const ValueId, extra: module_mod.InstExtra) Error!void {
+    fn call(s: *Body, op: opcodes.Opcode, tail: bool, sig: *const Sig, callee: ?Operand, args: []const Operand, results: []const ValueId, extra: module_mod.InstExtra) Error!void {
         const a = s.c.arena;
         const pool = &s.c.mod.types;
-        const ty = if (sig.fixed < sig.param_tys.len) try pool.internVarargs(sig.param_tys[sig.fixed..], sig.param_exts[sig.fixed..]) else TP.void_id;
+        const ty = if (sig.fixed < sig.param_tys.len) try pool.internVarargs(sig.param_tys[sig.fixed..], sig.param_exts[sig.fixed..], tail) else if (tail) try pool.internVarargs(&.{}, &.{}, true) else TP.void_id;
+        // The callee answers to our caller: its hidden pointers are ours. Copies would be in our frame.
+        if (tail) for (sig.params) |p| if (p.kind == .address) return s.refuse();
+        if (tail and (sig.hidden != s.sig.hidden or !std.mem.eql(TypeId, sig.result_tys, s.sig.result_tys))) return s.refuse();
+        var hidden: usize = 0;
         var ops: std.ArrayList(Operand) = .empty;
         if (callee) |x| try ops.append(a, s.use(x));
         const slots = try a.alloc(ValueId, results.len);
         for (sig.results, slots) |r, *p| if (r.kind == .address) {
-            p.* = try s.slot(try s.c.layout(r.ty), r.al);
+            p.* = if (tail) s.out[hidden] else try s.slot(try s.c.layout(r.ty), r.al);
+            hidden += 1;
             try ops.append(a, .{ .value = p.* });
         };
         for (sig.params, args) |p, arg| switch (p.kind) {
@@ -833,6 +840,13 @@ const Body = struct {
         };
         const iid = try s.func.appendRichInst(s.gpa, s.b.block, opcodes.info(op).id, ty, ops.items, sig.result_tys, &.{}, extra, s.b.span, false, &s.c.mod.types, s.c.mod.ctx.limits);
         const got = try a.dupe(ValueId, s.func.instResults(iid).?);
+        if (tail) {
+            const out = try a.alloc(Operand, got.len);
+            for (got, out) |v, *o| o.* = .{ .value = v };
+            _ = try s.b.emit(.ret, TP.void_id, out, null, .none);
+            s.tail_done = true;
+            return;
+        }
         var k: usize = 0;
         for (sig.results, results, slots) |r, res, p| {
             s.now[res.toIndex().?] = switch (r.kind) {
@@ -846,6 +860,11 @@ const Body = struct {
                 .address => 0,
             };
         }
+    }
+
+    fn refuse(s: *Body) Error {
+        s.c.mod.refused_tail = s.func.name;
+        return error.UnsupportedTailCall;
     }
 
     fn inst(s: *Body, iid: ids.InstId) Error!void {
@@ -883,7 +902,7 @@ const Body = struct {
                 const own = if (s.c.mod.types.varargTypes(rec.ty).len > 0) (try s.c.variadicSig(base, rec.ty)) orelse return error.UnsupportedAbiSignature else null;
                 const sig = if (own) |*x| x else base;
                 if (!sig.changed()) return s.keep(iid);
-                try s.call(op, sig, null, ops, results, extra);
+                try s.call(op, s.c.mod.types.isTailCall(rec.ty), sig, null, ops, results, extra);
                 return s.drop(iid);
             },
             .call_indirect => {
@@ -893,10 +912,14 @@ const Body = struct {
                 var sig = (try s.c.fnptrSig(ty)) orelse return error.UnsupportedAbiSignature;
                 if (s.c.mod.types.varargTypes(rec.ty).len > 0) sig = (try s.c.variadicSig(&sig, rec.ty)) orelse return error.UnsupportedAbiSignature;
                 if (!sig.changed()) return s.keep(iid);
-                try s.call(op, &sig, ops[0], ops[1..], results, extra);
+                try s.call(op, s.c.mod.types.isTailCall(rec.ty), &sig, ops[0], ops[1..], results, extra);
                 return s.drop(iid);
             },
             .ret => {
+                if (s.tail_done) {
+                    s.tail_done = false;
+                    return s.drop(iid);
+                }
                 if (!s.sig.changed()) return s.keep(iid);
                 var out: std.ArrayList(Operand) = .empty;
                 var hidden: usize = 0;

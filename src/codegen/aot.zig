@@ -130,7 +130,7 @@ const A64SchedPolicy = struct {
             .vfadd32, .vfadd64, .vfsub32, .vfsub64, .vfmul32, .vfmul64, .vfmin32, .vfmin64, .vfmax32, .vfmax64, .vscvtf32, .vucvtf32, .vscvtf64, .vucvtf64, .vfcvtzs32, .vfcvtzs64, .vfcvtzu32, .vfcvtzu64, .vfcvtl, .vfcvtn => .{ .latency = cpu.vec_fp_lat },
             .vfmla32, .vfmla64 => .{ .latency = cpu.fp_fma_lat },
             .vfdiv32, .vfdiv64, .vfsqrt32, .vfsqrt64 => .{ .latency = cpu.fp_div_lat },
-            .load_in_stack, .store_out_stack, .guard_trap, .add_trap_s32, .add_trap_s64, .add_trap_u32, .add_trap_u64, .sub_trap_s32, .sub_trap_s64, .sub_trap_u32, .sub_trap_u64, .mul_trap_s32, .mul_trap_s64, .mul_trap_u32, .mul_trap_u64, .memcpy_call, .memmove_call, .memset_call, .fence, .atomic_load, .atomic_store, .atomic_rmw, .atomic_cmpxchg => .{ .barrier = true },
+            .load_in_stack, .store_out_stack, .store_in_stack, .guard_trap, .add_trap_s32, .add_trap_s64, .add_trap_u32, .add_trap_u64, .sub_trap_s32, .sub_trap_s64, .sub_trap_u32, .sub_trap_u64, .mul_trap_s32, .mul_trap_s64, .mul_trap_u32, .mul_trap_u64, .memcpy_call, .memmove_call, .memset_call, .fence, .atomic_load, .atomic_store, .atomic_rmw, .atomic_cmpxchg => .{ .barrier = true },
             .add_carry => .{ .latency = cpu.int_alu_lat, .reads_flags = true },
             else => .{ .latency = cpu.int_alu_lat },
         };
@@ -170,7 +170,7 @@ const X64SchedPolicy = struct {
             } else .{ .latency = cpu.vec_alu_lat },
             .vbin, .yblend, .vzero, .vneg, .vshift_imm, .yshift_imm, .vshift_var, .vmask, .vicmp, .vfcmp, .vselect, .vsat_imm, .vsplat, .vextract, .vinsert, .yshuffle, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16, .vconst => .{ .latency = cpu.vec_alu_lat },
             .mul_wide, .mul_high => .{ .latency = cpu.int_mul_lat },
-            .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .div_step, .ovf, .sat, .sat_imm, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
+            .load_in_stack, .store_out_stack, .store_in_stack, .guard, .divrem, .divrem_both, .div_step, .ovf, .sat, .sat_imm, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
             .add_carry => .{ .latency = cpu.int_alu_lat, .reads_flags = true },
             else => .{ .latency = cpu.int_alu_lat },
         };
@@ -220,6 +220,7 @@ pub const AotError = error{
     UnsupportedTarget,
     UnsupportedInstruction,
     UnsupportedAbiSignature,
+    UnsupportedTailCall,
     FunctionIsDeclaration,
     LayoutOverflow,
     MirVerifyFailed,
@@ -654,6 +655,21 @@ pub fn compileX86Function(
     return x64_codegen.compileFunction(allocator, target, features, mod, func);
 }
 
+/// The first function with a `tailcall` that the target cannot carry out. For diagnostics.
+pub fn refusedTailCall(allocator: std.mem.Allocator, target: target_mod.Target, features: features_mod.TargetFeatures, mod: *const module_mod.Module) ids.SymbolId {
+    for (mod.functions.items) |*f| {
+        if (f.is_declaration) continue;
+        if (target.arch == .aarch64) {
+            var mf = selector.selectFunctionWith(allocator, target, features.aarch64, mod, f, .{}) catch |err| if (err == error.UnsupportedTailCall) return f.name else continue;
+            mf.deinit();
+        } else {
+            var mf = x64_isel.selectFunctionWith(allocator, target, features.x86_64, mod, f, .{}) catch |err| if (err == error.UnsupportedTailCall) return f.name else continue;
+            mf.deinit();
+        }
+    }
+    return .invalid;
+}
+
 /// AArch64 selection, MIR combines and register allocation of one function over `regs`.
 fn selectA64(
     allocator: std.mem.Allocator,
@@ -726,7 +742,8 @@ fn compileA64(
         _ = try tail_call.run(allocator, &mf, a64_abi.caller_saved_gpr_mask & ~@as(u32, 7 << 16 | 1 << 30));
         if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false, false);
         m_pp.end(.mir_combine);
-    }
+    } else if (mf.has_tail_calls) _ = try tail_call.run(allocator, &mf, 0);
+    if (tail_call.missed(&mf)) return error.UnsupportedTailCall;
     if (opts.opt_level == 2 or opts.opt_level == 3) {
         const m_sched = profile_mod.begin(opts.profile);
         const cpu = cost_mod.CpuModel.forTune(target.arch, features.aarch64.tune);
@@ -796,7 +813,8 @@ fn compileX86Mir(
         _ = try tail_call.run(allocator, &mf, ri.caller_saved_gpr);
         if (opts.opt_level > 3 and try tail_merge.run(allocator, &mf) > 0) _ = try jump_thread.run(allocator, &mf, false, false);
         m_pp.end(.mir_combine);
-    }
+    } else if (mf.has_tail_calls) _ = try tail_call.run(allocator, &mf, 0);
+    if (tail_call.missed(&mf)) return error.UnsupportedTailCall;
     if (opts.opt_level == 2 or opts.opt_level == 3) {
         const m_sched = profile_mod.begin(opts.profile);
         const cpu = cost_mod.CpuModel.forTune(target.arch, features.tune);
@@ -4484,7 +4502,7 @@ test "P6.R3 early returns: the prologue moves behind them unless they need the f
             _ = mir_peephole.run(&mf, mir_peephole.DefaultPolicy{});
             _ = try jump_thread.run(alloc, &mf, false, false);
             const stack_op: u16 = if (t.arch == .aarch64) @intCast(@backingInt(selector.AArch64Op.load_in_stack)) else @intCast(@backingInt(x64_isel.X86Op.load_in_stack));
-            const early = try shrink_wrap.check(alloc, &mf, regs.callee_gpr, regs.callee_fp, stack_op);
+            const early = try shrink_wrap.check(alloc, &mf, regs.callee_gpr, regs.callee_fp, &.{stack_op});
             errdefer std.debug.print("{s} {t} {t} O{d}\n", .{ name, t.arch, t.abi, level });
             if (std.mem.eql(u8, name, "er_many")) continue; // depends on the number of registers
             const stays = std.mem.eql(u8, name, "er_stack") or std.mem.eql(u8, name, "er_frame");
@@ -4811,5 +4829,56 @@ test "M06/R01 addresses of extern symbols come from the GOT where a shared libra
         }
         const arm = t.arch == .aarch64;
         try std.testing.expectEqual([4]bool{ arm or t.object_format == .elf, arm, false, false }, got);
+    };
+}
+
+test "M06/R01 tailcall leaves no call at any level, or is refused by name" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const pipeline = @import("../opt/pipeline.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    const nine = "%a: i64, %b: i64, %c: i64, %d: i64, %e: i64, %f: i64, %g: i64, %h: i64, %i: i64";
+    const Case = struct { decls: []const u8, params: []const u8, result: []const u8, body: []const u8, refused: []const target_mod.Abi = &.{} };
+    const all = [_]target_mod.Abi{ .sysv, .win64, .apple_arm64, .aapcs64 };
+    for ([_]Case{
+        // The stack arguments change places; the frame is exposed; the callee is private and small.
+        .{ .decls = "extern func @g(" ++ nine ++ ") -> i64 [cc(c)]", .params = nine, .result = "i64", .body = "    %s = stackalloc.i64 1\n    store %s, %a\n    tailcall @g(%i, %h, %g, %f, %e, %d, %c, %b, %a)" },
+        .{ .decls = "func @g(%a: i64) -> i64 [cc(c)] {\nentry:\n    ret 5\n}", .params = "%a: i64", .result = "i64", .body = "    tailcall @g(%a)" },
+        .{ .decls = "extern func @g(%a: i64) -> struct<i64, i64, i64> [cc(c)]", .params = "%a: i64", .result = "struct<i64, i64, i64>", .body = "    %p = addr @g\n    tailcall.indirect %p(%a)" },
+        .{ .decls = "extern func @g(%a: ptr, ...) -> i32 [cc(c)]", .params = "%a: ptr", .result = "i32", .body = "    tailcall @g(%a, f64:1.5)", .refused = &.{.apple_arm64} },
+        .{ .decls = "extern func @g(" ++ nine ++ ") -> i64 [cc(c)]", .params = "%a: i64", .result = "i64", .body = "    tailcall @g(%a, 1, 2, 3, 4, 5, 6, 7, 8)", .refused = &all },
+        .{ .decls = "extern func @g(%a: struct<i64, i64, i64>) -> i64 [cc(c)]", .params = "%a: struct<i64, i64, i64>", .result = "i64", .body = "    tailcall @g(%a)", .refused = &.{ .win64, .apple_arm64, .aapcs64 } },
+    }, 0..) |c, k| for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| for ([_]pipeline.OptLevel{ .o0, .o1, .o2, .o3, .os, .oz }) |level| {
+        errdefer std.debug.print("case {d} {t} {t} {t}\n", .{ k, t.arch, t.abi, level });
+        const src = try std.fmt.allocPrint(alloc, "hir 0.1\nmodule @t\n{s}\nfunc @f({s}) -> {s} [cc(c), export] {{\nentry:\n{s}\n}}\n", .{ c.decls, c.params, c.result, c.body });
+        var m = try parser.parse(&ctx, src, &diags);
+        defer m.deinit();
+        errdefer for (diags.items.items) |d| std.debug.print("{s}\n", .{d.message});
+        try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+        const feats = features_mod.TargetFeatures.baselineFor(t);
+        const made: AotError!image.EncodedImage = if (pipeline.runWithFeatures(alloc, &m, t, feats, level, null)) |_|
+            compileModuleToImageWithOptions(alloc, t, feats, &m, .{ .opt_level = @backingInt(level) })
+        else |err| if (err == error.UnsupportedTailCall) error.UnsupportedTailCall else return err;
+        if (std.mem.findScalar(target_mod.Abi, c.refused, t.abi) != null) {
+            try std.testing.expectError(error.UnsupportedTailCall, made);
+            const who = if (m.refused_tail.isValid()) m.refused_tail else refusedTailCall(alloc, t, feats, &m);
+            try std.testing.expectEqualStrings("f", m.symbols.resolve(who).?);
+            continue;
+        }
+        var img = try made;
+        defer img.deinit();
+        const code = img.sections.items[0].bytes.items;
+        for (img.fixups.items) |f| switch (f.kind) {
+            .aarch64_branch26 => try std.testing.expectEqual(0b000101, std.mem.readInt(u32, code[@intCast(f.offset)..][0..4], .little) >> 26),
+            .x86_64_plt32 => try std.testing.expectEqual(0xe9, code[@intCast(f.offset - 1)]),
+            else => {},
+        };
     };
 }

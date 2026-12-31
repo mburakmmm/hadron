@@ -1711,9 +1711,10 @@ fn emitTargetOp(
             try emitStackLoad(cb, ops[0].constraint.any_in_class, dst, total_off, byte_sz);
         },
 
-        .store_out_stack => {
+        .store_out_stack, .store_in_stack => {
             const src = ops[0].kind.reg.preg;
-            const out_off = std.math.cast(u32, ops[1].kind.imm_u64) orelse return error.FrameOverflow;
+            const off = std.math.cast(u32, ops[1].kind.imm_u64) orelse return error.FrameOverflow;
+            const out_off = if (aop == .store_out_stack) off else std.math.add(u32, layout.frame_size, off) catch return error.FrameOverflow;
             const byte_sz: ?u32 = if (ops.len > 2) @intCast(ops[2].kind.imm_u64) else null;
             try emitStackStore(cb, ops[0].constraint.any_in_class, src, out_off, byte_sz);
         },
@@ -2749,7 +2750,7 @@ fn emitWith(
     var sym_fixups: std.ArrayList(SymFixup) = .empty;
     errdefer sym_fixups.deinit(allocator);
 
-    const early = try shrink_wrap.check(allocator, mfunc, ~abi.caller_saved_gpr_mask | 1 << 30, ~abi.caller_saved_fp_mask, @intCast(@backingInt(selector.AArch64Op.load_in_stack)));
+    const early = try shrink_wrap.check(allocator, mfunc, ~abi.caller_saved_gpr_mask | 1 << 30, ~abi.caller_saved_fp_mask, &.{ @intCast(@backingInt(selector.AArch64Op.load_in_stack)), @intCast(@backingInt(selector.AArch64Op.store_in_stack)) });
     defer if (early) |e| allocator.free(e);
     if (early == null) try frame.emitPrologue(&cb, layout);
 

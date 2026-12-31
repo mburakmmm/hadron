@@ -30,6 +30,7 @@ pub const CodegenError = error{
     UnsupportedTarget,
     UnsupportedInstruction,
     UnsupportedAbiSignature,
+    UnsupportedTailCall,
     FunctionIsDeclaration,
     LayoutOverflow,
     OutOfMemory,
@@ -1938,6 +1939,7 @@ pub fn compileFunction(
                 },
 
                 .call, .call_indirect => {
+                    if (mod.types.isTailCall(inst.ty)) return error.UnsupportedTailCall; // measurement backend
                     const is_indirect = (hop == .call_indirect);
                     var p_tys: std.ArrayList(ids.TypeId) = .empty;
                     defer p_tys.deinit(allocator);

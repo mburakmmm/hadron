@@ -47,6 +47,7 @@ pub const O1Stats = struct {
 pub const O1Error = module_mod.ModuleError || error{
     /// A struct crosses a C boundary for which the target has no mapping here (`aggregates.zig`).
     UnsupportedAbiSignature,
+    UnsupportedTailCall,
     ModuleNotVerified,
     PostOptVerifyFailed,
 };

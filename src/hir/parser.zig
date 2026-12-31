@@ -1178,8 +1178,15 @@ const Parser = struct {
         }
 
         const op_tok = try self.expect(.ident, "instruction opcode");
-        if (std.mem.eql(u8, op_tok.lexeme, "tailcall") or std.mem.eql(u8, op_tok.lexeme, "invoke") or std.mem.eql(u8, op_tok.lexeme, "lifetime.end")) {
+        if (std.mem.eql(u8, op_tok.lexeme, "invoke") or std.mem.eql(u8, op_tok.lexeme, "lifetime.end")) {
             return self.fail("HIR-E004", error.UnsupportedCapability, op_tok.span, "opcode '{s}' requires an unimplemented extension", .{op_tok.lexeme});
+        }
+
+        // A `tailcall` is kept as a marked call and the `ret` of its results.
+        const tail = std.mem.eql(u8, op_tok.lexeme, "tailcall") or std.mem.eql(u8, op_tok.lexeme, "tailcall.indirect");
+        const mnemonic = if (tail) op_tok.lexeme["tail".len..] else op_tok.lexeme;
+        if (tail and result_names_raw.items.len != 0) {
+            return self.fail("HIR-E005", error.SyntaxError, op_tok.span, "terminator '{s}' cannot produce SSA results", .{op_tok.lexeme});
         }
 
         // Handle `const.@Alias` where `.` stopped before `@`.
@@ -1197,7 +1204,7 @@ const Parser = struct {
             explicit_ty = try self.parseType(false);
             split_op = .{ .op = base_op, .type_suffix = null };
         } else {
-            split_op = opcodes.resolveMnemonic(op_tok.lexeme) orelse {
+            split_op = opcodes.resolveMnemonic(mnemonic) orelse {
                 return self.fail("HIR-E006", error.UnknownOpcode, op_tok.span, "unknown or malformed opcode '{s}'", .{op_tok.lexeme});
             };
             if (split_op.type_suffix) |suffix| {
@@ -1492,7 +1499,9 @@ const Parser = struct {
             try res_types.append(self.ctx.allocator, r_ty);
         }
 
-        if (varargs.items.len > 0) explicit_ty = try self.mod.types.internVarargs(varargs.items, &.{});
+        if (tail) try res_types.appendNTimes(self.ctx.allocator, types.TypePool.i64_id, func.result_types.items.len);
+        if (tail) try res_syms.appendNTimes(self.ctx.allocator, .invalid, func.result_types.items.len);
+        if (tail or varargs.items.len > 0) explicit_ty = try self.mod.types.internVarargs(varargs.items, &.{}, tail);
         const inst_id = try func.appendRichInst(
             self.ctx.allocator,
             blk_id,
@@ -1508,6 +1517,12 @@ const Parser = struct {
             self.ctx.limits,
         );
         const created_results = func.instResults(inst_id).?;
+        if (tail) {
+            operands.clearRetainingCapacity();
+            for (created_results) |v| try operands.append(self.ctx.allocator, .{ .value = v });
+            _ = try func.appendRichInst(self.ctx.allocator, blk_id, opcodes.info(.ret).id, types.TypePool.void_id, operands.items, &.{}, &.{}, .none, start_span, true, &self.mod.types, self.ctx.limits);
+            return true;
+        }
         for (result_names_raw.items, created_results) |r_tok, val_id| {
             try value_map.put(self.ctx.allocator, r_tok.lexeme, val_id);
         }

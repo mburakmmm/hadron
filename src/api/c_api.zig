@@ -1020,7 +1020,7 @@ export fn hc_emit_object(
                 const st: Status = switch (err) {
                     error.OutOfMemory => .out_of_memory,
                     error.ResourceLimitExceeded, error.IdOverflow => .resource_limit,
-                    error.UnsupportedAbiSignature => .unsupported,
+                    error.UnsupportedAbiSignature, error.UnsupportedTailCall => .unsupported,
                     else => .internal_error,
                 };
                 emitSingleDiag(diag_out, max_diags, "OPT-E001", @errorName(err));
@@ -1033,7 +1033,7 @@ export fn hc_emit_object(
     } catch |err| {
         const st: Status = switch (err) {
             error.ModuleNotVerified => .verification_failed,
-            error.UnsupportedTarget, error.UnsupportedInstruction, error.UnsupportedAbiSignature => .unsupported,
+            error.UnsupportedTarget, error.UnsupportedInstruction, error.UnsupportedAbiSignature, error.UnsupportedTailCall => .unsupported,
             error.OutOfMemory => .out_of_memory,
             error.LayoutOverflow, error.FrameOverflow, error.AddendOutOfRange, error.RelocationOverflow, error.OffsetOverflow, error.IdOverflow => .resource_limit,
             else => .internal_error,

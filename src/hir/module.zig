@@ -5,6 +5,7 @@ const arena_mod = @import("../core/arena.zig");
 const context = @import("../core/context.zig");
 const diag = @import("../core/diag.zig");
 const types = @import("types.zig");
+const opcodes = @import("opcodes.zig");
 
 pub const ModuleError = limits_mod.LimitError || types.TypeError || error{
     InvalidFunction,
@@ -578,6 +579,61 @@ pub const Function = struct {
         return val_id;
     }
 
+    /// The instruction behind `iid` in its block.
+    pub fn instAfter(self: *const Function, iid: ids.InstId) ?ids.InstId {
+        const list = self.blocks.items[self.insts.items[iid.toIndex().?].block.toIndex().?].insts.items;
+        const at = std.mem.findScalarLast(ids.InstId, list, iid) orelse return null;
+        for (list[at + 1 ..]) |next| if (self.insts.items[next.toIndex().?].alive) return next;
+        return null;
+    }
+
+    /// Whether `term` returns exactly `vals`, itself or through a jump to a block that only returns.
+    pub fn returnsValues(self: *const Function, term: ids.InstId, vals: []const ids.ValueId) bool {
+        const op = opcodes.fromId(self.insts.items[term.toIndex().?].opcode) orelse return false;
+        if (op == .ret) {
+            if (self.operandCount(term) != vals.len) return false;
+            for (vals, 0..) |v, k| if (!isValue(self.operandAt(term, k), v)) return false;
+            return true;
+        }
+        if (op != .jump) return false;
+        const edge = self.instExtra(term).?.jump;
+        const target = &self.blocks.items[edge.target.toIndex().?];
+        const ret = for (target.insts.items) |iid| {
+            if (self.insts.items[iid.toIndex().?].alive) break iid;
+        } else return false;
+        if (opcodes.fromId(self.insts.items[ret.toIndex().?].opcode) != .ret or self.operandCount(ret) != vals.len) return false;
+        const args = edge.args.slice(Operand, self.edge_arg_pool.items);
+        for (vals, 0..) |v, k| {
+            const r = self.operandAt(ret, k);
+            if (r != .value) return false;
+            const pi = for (target.params.items, 0..) |p, i| {
+                if (ids.ValueId.eql(p, r.value)) break i;
+            } else return false;
+            if (!isValue(args[pi], v)) return false;
+        }
+        return true;
+    }
+
+    /// Whether the call `iid` is a `tailcall` that nothing has come behind.
+    pub fn tailReturns(self: *const Function, iid: ids.InstId) bool {
+        const next = self.instAfter(iid) orelse return false;
+        return self.returnsValues(next, self.instResults(iid) orelse &.{});
+    }
+
+    fn operandCount(self: *const Function, iid: ids.InstId) usize {
+        if (self.instRichOperands(iid)) |r| return r.len;
+        return if (self.instOperands(iid)) |o| o.len else 0;
+    }
+
+    fn operandAt(self: *const Function, iid: ids.InstId, k: usize) Operand {
+        if (self.instRichOperands(iid)) |r| return r[k];
+        return .{ .value = self.instOperands(iid).?[k] };
+    }
+
+    fn isValue(o: Operand, v: ids.ValueId) bool {
+        return o == .value and ids.ValueId.eql(o.value, v);
+    }
+
     pub fn setFuncParamName(self: *Function, param_idx: usize, name: ids.SymbolId) void {
         const val_id = self.params.items[param_idx];
         self.value_names.items[val_id.toIndex().?] = name;
@@ -895,6 +951,8 @@ pub const Module = struct {
     /// The 128/64-bit division step added by `opt/expand_scalar.zig`, or invalid. A function of that
     /// name written by the user is not noted here.
     div_step: ids.SymbolId = .invalid,
+    /// The function whose `tailcall` made lowering fail with `UnsupportedTailCall`.
+    refused_tail: ids.SymbolId = .invalid,
     revision: ids.Revision = .initial,
     verified_revision: ?ids.Revision = null,
 

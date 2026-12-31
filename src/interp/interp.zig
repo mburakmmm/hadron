@@ -114,6 +114,8 @@ const ExecContext = struct {
     max_steps: u64,
     max_call_depth: u32,
     steps: u64 = 0,
+    /// Set by a `tailcall`: the frame that ran it is left, then this call takes its place.
+    tail: ?struct { func_idx: usize, args: []RuntimeValue } = null,
 
     fn allocVecLanes(self: *ExecContext, lanes: usize) error{OutOfMemory}![]RuntimeValue {
         return try self.vec_arena.allocator().alloc(RuntimeValue, lanes);
@@ -1074,7 +1076,18 @@ fn initializeGlobals(ec: *ExecContext) !?ExecStatus {
     return null;
 }
 
-fn invokeCallee(
+fn invokeCallee(ec: *ExecContext, func_idx: usize, arg_vals: []const RuntimeValue, depth: u32) error{OutOfMemory}!ExecStatus {
+    var status = try invokeOnce(ec, func_idx, arg_vals, depth);
+    while (ec.tail) |t| {
+        ec.tail = null;
+        defer ec.allocator.free(t.args);
+        ec.allocator.free(status.returned);
+        status = try invokeOnce(ec, t.func_idx, t.args, depth);
+    }
+    return status;
+}
+
+fn invokeOnce(
     ec: *ExecContext,
     func_idx: usize,
     arg_vals: []const RuntimeValue,
@@ -1738,6 +1751,10 @@ fn executeInst(
                 };
                 call_args.appendAssumeCapacity(rv);
             }
+            if (ec.mod.types.isTailCall(inst.ty)) {
+                ec.tail = .{ .func_idx = f_idx, .args = try call_args.toOwnedSlice(ec.allocator) };
+                return .{ .ret_vals = &.{} };
+            }
             const status = try invokeCallee(ec, f_idx, call_args.items, depth + 1);
             switch (status) {
                 .returned => |vals| {
@@ -1771,6 +1788,10 @@ fn executeInst(
                     return .{ .unsupported = "call.indirect argument type unsupported" };
                 };
                 call_args.appendAssumeCapacity(rv);
+            }
+            if (ec.mod.types.isTailCall(inst.ty)) {
+                ec.tail = .{ .func_idx = fn_val.func_idx, .args = try call_args.toOwnedSlice(ec.allocator) };
+                return .{ .ret_vals = &.{} };
             }
             const status = try invokeCallee(ec, fn_val.func_idx, call_args.items, depth + 1);
             switch (status) {
@@ -2529,7 +2550,7 @@ pub fn runFunction(
         };
     }
 
-    const status = try executeFunctionFrame(&ec, func, args, 0);
+    const status = try invokeCallee(&ec, target_func_idx.?, args, 0);
     return .{
         .allocator = allocator,
         .vec_arena = ec.vec_arena,

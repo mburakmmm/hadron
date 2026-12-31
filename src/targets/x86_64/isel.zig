@@ -41,6 +41,7 @@ pub const SelectError = error{
     MirUnsupported,
     /// The signature has no representation in the target calling convention.
     UnsupportedAbiSignature,
+    UnsupportedTailCall,
     LayoutOverflow,
     IdOverflow,
     OutOfMemory,
@@ -110,6 +111,8 @@ pub const X86Op = enum(u16) {
     load_in_stack,
     /// [use value, imm offset, imm MemSize]: outgoing stack argument at [rsp + offset].
     store_out_stack,
+    /// Same for the arguments of our own caller, which a `tailcall` replaces: at [rbp + 16 + offset].
+    store_in_stack,
     /// [def dst(fp), early_clobber_def t(gpr64), imm bits, imm is64]
     fconst,
     /// [def|early_clobber_def dst, use a, use b, imm FBinKind, imm is64] (sub/div: early-clobber)
@@ -1202,6 +1205,8 @@ fn selectCall(
     ops: []const module_mod.Operand,
     results: []const ids.ValueId,
     extra: module_mod.InstExtra,
+    /// For a `tailcall`: where our own arguments came in.
+    own: ?[]const abi.ArgLocation,
 ) SelectError!void {
     const mod = ctx.mod;
     const func = ctx.func;
@@ -1247,6 +1252,7 @@ fn selectCall(
     };
     defer csig.deinit();
     for (csig.results) |loc| if (loc == .stack) return error.MirUnsupported;
+    if (own) |mine| if (stackEnd(csig.params) > stackEnd(mine)) return error.UnsupportedTailCall;
 
     var mops: std.ArrayList(mir.MOperand) = .empty;
     defer mops.deinit(allocator);
@@ -1289,7 +1295,7 @@ fn selectCall(
                 }
             },
             .stack => |st| {
-                var mi = targetInst(.store_out_stack);
+                var mi = targetInst(if (own != null) .store_in_stack else .store_out_stack);
                 mi.has_side_effects = true;
                 _ = try mf.appendInst(blk, mi, &.{ use(vr, rc), imm(st.offset), imm(if (isXmmClass(rc)) xmmMemSize(rc) else 3) });
             },
@@ -1298,7 +1304,8 @@ fn selectCall(
     // Callee-defined narrow results only have their low 8/16 bits specified: re-zero-extend.
     var fixups: [4]struct { tmp: mir.VReg, dst: mir.VReg, kind: ExtKind } = undefined;
     var n_fix: usize = 0;
-    for (results, csig.results) |rv, loc| {
+    // The results of a tail call are for our caller.
+    if (own == null) for (results, csig.results) |rv, loc| {
         const dst = ctx.val_to_vreg[rv.toIndex().?];
         if (loc == .xmm) {
             try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .fixed = fpPreg(loc.xmm).preg } });
@@ -1313,10 +1320,10 @@ fn selectCall(
             n_fix += 1;
         }
         try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = target_vr } }, .role = .def, .constraint = .{ .fixed = gprPreg(loc.gpr).preg } });
-    }
+    };
     const ri = RegInfo.forTarget(ctx.target);
     mf.has_calls = true;
-    mf.outgoing_arg_bytes = @max(mf.outgoing_arg_bytes, csig.stack_bytes);
+    if (own == null) mf.outgoing_arg_bytes = @max(mf.outgoing_arg_bytes, csig.stack_bytes) else mf.has_tail_calls = true;
     if (ctx.target.abi == .win64) mf.outgoing_arg_bytes = @max(mf.outgoing_arg_bytes, 32); // home space
     const kind: CallKind = if (csig.needs_varargs_al) (if (ymm_args) .varargs_ymm else .varargs) else if (ymm_args) .plain_ymm else .plain;
     _ = try mf.appendInst(blk, .{
@@ -1327,11 +1334,21 @@ fn selectCall(
         .clobbers_flags = true,
         .is_call = true,
         .may_tail = !ymm_args and mayTail(csig.params),
+        .must_tail = own != null,
         .has_side_effects = true,
     }, mops.items);
     for (fixups[0..n_fix]) |fx| {
         _ = try mf.appendInst(blk, targetInst(.ext), &.{ def(fx.dst, .gpr32), use(fx.tmp, .gpr64), imm(@backingInt(fx.kind)) });
     }
+}
+
+/// End of the last stack argument.
+fn stackEnd(params: []const abi.ArgLocation) u32 {
+    var end: u32 = 0;
+    for (params) |loc| if (loc == .stack) {
+        end = @max(end, loc.stack.offset + std.mem.alignForward(u32, loc.stack.size, 8));
+    };
+    return end;
 }
 
 fn mayTail(params: []const abi.ArgLocation) bool {
@@ -2302,7 +2319,15 @@ pub fn selectFunctionWith(
                     var u: [3]mir.MOperand = undefined;
                     for (&u, ops[0..3]) |*x, o| x.* = use(try ctx.operand(blk, o, 64), .gpr64);
                     _ = try mf.appendInst(blk, mi, &.{ ecDef(val_to_vreg[results[0].toIndex().?], .gpr64), u[0], u[1], u[2] });
-                } else try selectCall(&ctx, blk, hop == .call_indirect, inst.ty, ops, results, extra),
+                } else {
+                    const tail = mod.types.isTailCall(inst.ty);
+                    if (tail and !func.tailReturns(iid)) return error.UnsupportedTailCall;
+                    try selectCall(&ctx, blk, hop == .call_indirect, inst.ty, ops, results, extra, if (tail) sig.params else null);
+                    if (tail) {
+                        _ = try mf.appendInst(blk, .{ .op = .ret, .is_terminator = true }, &.{});
+                        break;
+                    }
+                },
                 .switch_term => {
                     const cases = extra.switch_data.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
                     const bits = try ctx.valBits(ops[0].value);

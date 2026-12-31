@@ -457,7 +457,7 @@ pub fn runTracked(
                     const callee_sum = cg.summaries[callee_idx];
                     const callback = !cfg_opts.size_mode and cfg_opts.callback_bonus_insts > 0 and passesCallback(caller, iid, callee);
                     const last_call = refs[callee_idx] == 1 and !callee.attrs.is_export and callee_sum.inst_count <= cfg_opts.last_call_insts;
-                    if (callee_sum.is_recursive or callee_sum.has_stackalloc or
+                    if (callee_sum.is_recursive or callee_sum.has_stackalloc or callee_sum.has_tail_call or
                         callee_sum.block_count == 0 or callee_sum.block_count > @max(cfg_opts.max_callee_blocks * @as(u32, if (callback) 2 else 1), if (last_call) cfg_opts.last_call_blocks else 0))
                     {
                         if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "recursive, stackalloc, or multi-block limit" });

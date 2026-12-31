@@ -12,7 +12,7 @@ const mir = @import("mir.zig");
 /// down and jump. `stable_gprs` are the registers an epilogue does not change: an indirect callee
 /// must be in one of them. Returns the number of calls changed.
 pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, stable_gprs: u32) error{OutOfMemory}!u32 {
-    if (!mf.has_calls or mf.frame_exposed) return 0;
+    if (!mf.has_calls or (mf.frame_exposed and !mf.has_tail_calls)) return 0;
     var changed: u32 = 0;
     var others = false;
     for (mf.block_order.items) |bid| {
@@ -20,7 +20,7 @@ pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, stable_gprs: u32) e
         for (blk.insts.items, 0..) |iid, i| {
             const inst = &mf.insts.items[iid.toIndex().?];
             if (!inst.is_call) continue;
-            if (inst.may_tail and calleeStays(mf, iid, stable_gprs) and returnsFrom(mf, bid, i + 1)) {
+            if ((inst.must_tail or (inst.may_tail and !mf.frame_exposed)) and calleeStays(mf, iid, stable_gprs, inst.must_tail) and returnsFrom(mf, bid, i + 1)) {
                 inst.is_terminator = true;
                 blk.insts.shrinkRetainingCapacity(i + 1);
                 blk.succ_edges.clearRetainingCapacity();
@@ -37,6 +37,16 @@ pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, stable_gprs: u32) e
         try dropUnreached(allocator, mf);
     }
     return changed;
+}
+
+/// Whether a `must_tail` call is still a call after `run`.
+pub fn missed(mf: *const mir.MFunction) bool {
+    if (!mf.has_tail_calls) return false;
+    for (mf.block_order.items) |bid| for (mf.blocks.items[bid.toIndex().?].insts.items) |iid| {
+        const inst = mf.insts.items[iid.toIndex().?];
+        if (inst.must_tail and !inst.is_terminator) return true;
+    };
+    return false;
 }
 
 /// Takes the blocks that no edge enters any more (the shared return) out of the layout.
@@ -60,10 +70,11 @@ fn dropUnreached(allocator: std.mem.Allocator, mf: *mir.MFunction) error{OutOfMe
     }
 }
 
-fn calleeStays(mf: *const mir.MFunction, iid: mir.MInstId, stable_gprs: u32) bool {
+/// The allocator puts the callee of a `must_tail` call where the epilogue leaves it.
+fn calleeStays(mf: *const mir.MFunction, iid: mir.MInstId, stable_gprs: u32, must: bool) bool {
     return switch (mf.instOperands(iid)[0].kind) {
         .symbol => true,
-        .reg => |r| r == .preg and stable_gprs >> @intCast(r.preg.index) & 1 != 0,
+        .reg => |r| r == .preg and (must or stable_gprs >> @intCast(r.preg.index) & 1 != 0),
         else => false,
     };
 }

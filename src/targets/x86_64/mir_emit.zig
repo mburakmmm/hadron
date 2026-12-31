@@ -1457,14 +1457,15 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
                 try xb.loadGpr(memSize(immOf(ops[2])), try gpr(ops[0]), .rbp, off);
             }
         },
-        .store_out_stack => {
-            const off = std.math.cast(i32, immOf(ops[1])) orelse return error.LayoutOverflow;
+        .store_out_stack, .store_in_stack => {
+            const base: abi.Gpr, const skip: u64 = if (op == .store_out_stack) .{ .rsp, 0 } else .{ .rbp, 16 };
+            const off = std.math.cast(i32, skip + immOf(ops[1])) orelse return error.LayoutOverflow;
             if (isFp(ops[0]) and immOf(ops[2]) == 4) {
-                try xb.movdquStore(.rsp, off, try xmm(ops[0]));
+                try xb.movdquStore(base, off, try xmm(ops[0]));
             } else if (isFp(ops[0])) {
-                try xb.storeXmm(if (immOf(ops[2]) == 3) .f64 else .f32, .rsp, off, try xmm(ops[0]));
+                try xb.storeXmm(if (immOf(ops[2]) == 3) .f64 else .f32, base, off, try xmm(ops[0]));
             } else {
-                try xb.storeGpr(.b64, .rsp, off, try gpr(ops[0]));
+                try xb.storeGpr(.b64, base, off, try gpr(ops[0]));
             }
         },
         .fconst => {
@@ -2733,7 +2734,7 @@ fn needsFrameBase(mf: *const mir.MFunction) bool {
     for (mf.block_order.items) |bid| for (mf.blocks.items[bid.toIndex().?].insts.items) |iid| {
         const inst = mf.insts.items[iid.toIndex().?];
         if (inst.op == .call and !inst.is_terminator) return true;
-        if (inst.op == .target_op and inst.target_opcode == @backingInt(isel.X86Op.load_in_stack)) return true;
+        if (inst.op == .target_op and (inst.target_opcode == @backingInt(isel.X86Op.load_in_stack) or inst.target_opcode == @backingInt(isel.X86Op.store_in_stack))) return true;
     };
     return false;
 }
@@ -2801,7 +2802,7 @@ pub fn emitFunction(
 
     // Touching the guard pages takes r10, which may hold a value in front of a delayed prologue.
     const probes = win and fr.sub_bytes >= 4096;
-    const early = if (probes) null else try shrink_wrap.check(allocator, mf, ri.callee_gpr, ri.callee_fp, @intCast(@backingInt(isel.X86Op.load_in_stack)));
+    const early = if (probes) null else try shrink_wrap.check(allocator, mf, ri.callee_gpr, ri.callee_fp, &.{ @intCast(@backingInt(isel.X86Op.load_in_stack)), @intCast(@backingInt(isel.X86Op.store_in_stack)) });
     defer if (early) |e| allocator.free(e);
     if (early == null) try emitPrologue(&xb, fr, win);
 
@@ -2946,8 +2947,10 @@ pub fn emitFunction(
                 },
                 .call => if (inst.is_terminator) {
                     // P6.R3 sibling call: arguments and an indirect callee are in caller-saved registers.
-                    if (framed) try emitEpilogue(&xb, fr, uses_ymm);
-                    if (isel.CallKind.of(inst.target_opcode) == .varargs) try setVectorCount(&xb, inst.target_opcode);
+                    const kind = isel.CallKind.of(inst.target_opcode);
+                    const passes_ymm = kind == .plain_ymm or kind == .varargs_ymm;
+                    if (framed) try emitEpilogue(&xb, fr, uses_ymm and !passes_ymm);
+                    if (kind == .varargs or kind == .varargs_ymm) try setVectorCount(&xb, inst.target_opcode);
                     switch (ops[0].kind) {
                         .symbol => |sym| try xb.jmpSymbol(mod.symbols.resolve(sym) orelse return error.UnsupportedInstruction),
                         .reg => try xb.jmpReg(try gpr(ops[0])),

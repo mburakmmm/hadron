@@ -390,6 +390,17 @@ const Verifier = struct {
         return true;
     }
 
+    /// The transfer of a `tailcall`: its callee answers to our caller.
+    fn verifyTail(self: *Verifier, func: *const module_mod.Function, iid: ids.InstId, cc: types.CallingConv, result_tys: []const ids.TypeId, ext_ctx: anytype, span: ?diag.SourceSpan) error{OutOfMemory}!void {
+        if (!self.mod.types.isTailCall(func.insts.items[iid.toIndex().?].ty)) return;
+        if (cc != func.cc) return self.report("HIR-E021", span, "tailcall needs a callee with the calling convention of the caller", .{});
+        const same = result_tys.len == func.result_types.items.len and for (result_tys, func.result_types.items, 0..) |a, b, k| {
+            if (!ids.TypeId.eql(a, b) or ext_ctx.at(k) != func.resultExt(k)) break false;
+        } else true;
+        if (!same) return self.report("HIR-E021", span, "tailcall needs a callee with the results of the caller", .{});
+        if (!func.tailReturns(iid)) try self.report("HIR-E021", span, "a tail call must be returned at once", .{});
+    }
+
     fn funcPointerType(self: *Verifier, func: *const module_mod.Function) types.TypeError!ids.TypeId {
         var param_tys: std.ArrayList(ids.TypeId) = .empty;
         defer param_tys.deinit(self.alloc());
@@ -1809,6 +1820,13 @@ const Verifier = struct {
                 for (callee.result_types.items, 0..) |rt, r_idx| {
                     setResultType(func, inst_id, r_idx, rt);
                 }
+                const Exts = struct {
+                    f: *const module_mod.Function,
+                    fn at(e: @This(), k: usize) types.AbiExt {
+                        return e.f.resultExt(k);
+                    }
+                };
+                try self.verifyTail(func, inst_id, callee.cc, callee.result_types.items, Exts{ .f = callee }, span);
             },
 
             .call_indirect => {
@@ -1851,6 +1869,14 @@ const Verifier = struct {
                 for (result_tys, 0..) |rt, r_idx| {
                     setResultType(func, inst_id, r_idx, rt);
                 }
+                const Exts = struct {
+                    pool: *const types.TypePool,
+                    list: @FieldType(@FieldType(types.TypeData, "fnptr"), "result_exts"),
+                    fn at(e: @This(), k: usize) types.AbiExt {
+                        return e.pool.extAt(e.list, k);
+                    }
+                };
+                try self.verifyTail(func, inst_id, fn_ty.fnptr.cc, result_tys, Exts{ .pool = &self.mod.types, .list = fn_ty.fnptr.result_exts }, span);
             },
 
             .jump => {
@@ -3156,4 +3182,72 @@ test "M06/R01 variadic declarations, pointers and calls: round trip and refusals
             return error.TestUnexpectedResult;
         } else |_| {}
     }
+}
+
+test "M06/R01 tailcall: round trip, refusals, constant depth in the interpreter" {
+    const printer = @import("printer.zig");
+    const interp = @import("../interp/interp.zig");
+    const head = "hir 0.1\nmodule @t\n\nextern func @p(%f: ptr, ...) -> i32 [cc(c)]\nextern func @n(%a: i64) -> i8 [signext] [cc(c)]\n\n";
+    const src = head ++
+        \\func @even(%n: i64) -> (i64, i32) {
+        \\entry:
+        \\    %z = icmp.eq %n, 0
+        \\    branch %z, a, b
+        \\a:
+        \\    ret %n, 7
+        \\b:
+        \\    %m = sub %n, 1
+        \\    tailcall @odd(%m)
+        \\}
+        \\
+        \\func @odd(%n: i64) -> (i64, i32) {
+        \\entry:
+        \\    %m = sub %n, 1
+        \\    %f = addr @even
+        \\    tailcall.indirect %f(%m)
+        \\}
+        \\
+        \\func @say(%s: ptr) -> i32 [cc(c)] {
+        \\entry:
+        \\    tailcall @p(%s, i32:3, f64:0.5)
+        \\}
+        \\
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch {};
+    {
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+        errdefer for (diags.items.items) |d| std.debug.print("{s}\n", .{d.message});
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verify(&mod, &diags, .{});
+        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer out.deinit();
+        try printer.printModule(&mod, &out.writer);
+        try std.testing.expectEqualStrings(src, out.written());
+        var r = try interp.runFunction(std.testing.allocator, &mod, "even", &.{.{ .i64_val = 2000 }}, .{ .max_call_depth = 2 });
+        defer r.deinit();
+        try std.testing.expectEqual(0, r.status.returned[0].i64_val);
+        try std.testing.expectEqual(7, r.status.returned[1].i32_val);
+    }
+    const bad = [_][]const u8{
+        "func @f(%n: i64) -> i64 {\nentry:\n    tailcall @g(%n)\n}\nfunc @g(%n: i64) -> i32 {\nentry:\n    ret 1\n}\n",
+        "func @f(%n: i64) -> void {\nentry:\n    tailcall @g(%n)\n}\nfunc @g(%n: i64) -> i32 {\nentry:\n    ret 1\n}\n",
+        "func @f(%s: ptr) -> i32 {\nentry:\n    tailcall @p(%s)\n}\n", // another calling convention
+        "func @f(%n: i64) -> i8 [zeroext] [cc(c)] {\nentry:\n    tailcall @n(%n)\n}\n", // another extension
+        "func @f(%n: i64) -> i8 [signext] [cc(c)] {\nentry:\n    tailcall @n(%n, 1)\n}\n",
+    };
+    for (bad) |body| {
+        const text = try std.mem.concat(std.testing.allocator, u8, &.{ head, body });
+        defer std.testing.allocator.free(text);
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, text, &diags);
+        defer mod.deinit();
+        try std.testing.expectError(error.VerificationFailed, verify(&mod, &diags, .{}));
+    }
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+    defer diags.deinit();
+    try std.testing.expectError(error.SyntaxError, parser.parse(&ctx, head ++ "func @f(%n: i64) -> i64 {\nentry:\n    %r = tailcall @f(%n)\n}\n", &diags));
 }

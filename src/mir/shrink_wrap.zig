@@ -247,8 +247,8 @@ fn newName(renamed: []const mir.VReg, v: mir.VReg) mir.VReg {
 }
 
 /// After register allocation: the blocks that run without a frame, by block index, or null when the
-/// prologue has to stay at the start. `stack_op` is the target operation that reads stack arguments.
-pub fn check(allocator: std.mem.Allocator, mf: *const mir.MFunction, saved_gprs: u32, saved_fps: u32, stack_op: u16) error{OutOfMemory}!?[]bool {
+/// prologue has to stay at the start. `stack_ops` are the target operations on stack arguments.
+pub fn check(allocator: std.mem.Allocator, mf: *const mir.MFunction, saved_gprs: u32, saved_fps: u32, stack_ops: []const u16) error{OutOfMemory}!?[]bool {
     const at = mf.prologue_at orelse return null;
     const early = try allocator.alloc(bool, mf.blocks.items.len);
     var keep = false;
@@ -266,7 +266,7 @@ pub fn check(allocator: std.mem.Allocator, mf: *const mir.MFunction, saved_gprs:
             const inst = mf.insts.items[iid.toIndex().?];
             if (inst.is_call and !inst.is_terminator) return null;
             if (inst.op == .spill_store or inst.op == .spill_reload or inst.op == .jump_table) return null;
-            if (inst.op == .target_op and inst.target_opcode == stack_op) return null;
+            if (inst.op == .target_op and std.mem.findScalar(u16, stack_ops, inst.target_opcode) != null) return null;
             for (mf.instOperands(iid)) |o| switch (o.kind) {
                 .frame_slot => return null,
                 .reg => |r| {

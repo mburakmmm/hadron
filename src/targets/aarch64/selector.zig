@@ -180,6 +180,8 @@ pub const AArch64Op = enum(u16) {
     strf64,
     load_in_stack,
     store_out_stack,
+    /// Same for the arguments of our own caller, which a `tailcall` replaces.
+    store_in_stack,
     guard_trap,
     add_checked_s32,
     add_checked_s64,
@@ -429,6 +431,7 @@ pub const SelectError = error{
     UnsupportedTarget,
     UnsupportedInstruction,
     UnsupportedAbiSignature,
+    UnsupportedTailCall,
     FunctionIsDeclaration,
     LayoutOverflow,
     MirVerifyFailed,
@@ -886,6 +889,15 @@ fn selectVecCompare(
         .{ .kind = .{ .reg = .{ .vreg = b } }, .role = .use, .constraint = .{ .any_in_class = .vec128 } },
         .{ .kind = .{ .imm_u64 = @as(u64, @backingInt(kind)) | (@as(u64, @backingInt(sz)) << 8) }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
     });
+}
+
+/// End of the last stack argument.
+fn stackEnd(params: []const abi.ArgLocation) u32 {
+    var end: u32 = 0;
+    for (params) |loc| if (loc == .stack) {
+        end = @max(end, loc.stack.offset + loc.stack.size);
+    };
+    return end;
 }
 
 fn targetInst(aop: AArch64Op, has_side_effects: bool) mir.MInst {
@@ -3581,6 +3593,9 @@ pub fn selectFunctionWith(
                     };
                     defer csig.deinit();
 
+                    const tail = mod.types.isTailCall(inst.ty);
+                    if (tail and (!func.tailReturns(inst_id) or stackEnd(csig.params) > stackEnd(fn_sig.params))) return error.UnsupportedTailCall;
+
                     const arg_ops = if (is_indirect) ops[1..] else ops;
                     var call_mops: std.ArrayList(mir.MOperand) = .empty;
                     defer call_mops.deinit(allocator);
@@ -3626,7 +3641,7 @@ pub fn selectFunctionWith(
                                 });
                             },
                             .stack => |st| {
-                                _ = try mfunc.appendInst(cur_mblk, targetInst(.store_out_stack, true), &.{
+                                _ = try mfunc.appendInst(cur_mblk, targetInst(if (tail) .store_in_stack else .store_out_stack, true), &.{
                                     .{ .kind = .{ .reg = .{ .vreg = arg_vr } }, .role = .use, .constraint = .{ .any_in_class = rc } },
                                     .{ .kind = .{ .imm_u64 = st.offset }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
                                     .{ .kind = .{ .imm_u64 = st.size }, .role = .use, .constraint = .{ .any_in_class = .gpr32 } },
@@ -3639,7 +3654,8 @@ pub fn selectFunctionWith(
                     var narrow_fixups: std.ArrayList(NarrowFixup) = .empty;
                     defer narrow_fixups.deinit(allocator);
 
-                    for (results, call_res_tys.items, csig.results) |res_id, r_ty, loc| {
+                    // The results of a tail call are for our caller.
+                    if (!tail) for (results, call_res_tys.items, csig.results) |res_id, r_ty, loc| {
                         const res_vr = val_to_vreg[res_id.toIndex().?];
                         const r_bits = intBitWidth(&mod.types, r_ty, target);
                         if (call_cc == .c and (r_bits == 8 or r_bits == 16)) {
@@ -3663,22 +3679,28 @@ pub fn selectFunctionWith(
                                 .constraint = .{ .fixed = loc.reg },
                             });
                         }
-                    }
+                    };
 
                     mfunc.has_calls = true;
-                    mfunc.outgoing_arg_bytes = @max(mfunc.outgoing_arg_bytes, csig.stack_bytes);
+                    if (tail) mfunc.has_tail_calls = true else mfunc.outgoing_arg_bytes = @max(mfunc.outgoing_arg_bytes, csig.stack_bytes);
                     const may_tail = for (csig.params) |loc| {
                         if (loc == .stack) break false;
                     } else true;
                     _ = try mfunc.appendInst(cur_mblk, .{
                         .op = .call,
                         .may_tail = may_tail,
+                        .must_tail = tail,
                         .clobber_gpr_mask = csig.clobber_gpr_mask,
                         .clobber_fp_mask = csig.clobber_fp_mask,
                         .clobbers_flags = true,
                         .is_call = true,
                         .has_side_effects = true,
                     }, call_mops.items);
+
+                    if (tail) {
+                        _ = try mfunc.appendInst(cur_mblk, .{ .op = .ret, .is_terminator = true }, &.{});
+                        break;
+                    }
 
                     for (narrow_fixups.items) |fx| {
                         _ = try mfunc.appendInst(cur_mblk, targetInst(fx.op, false), &.{

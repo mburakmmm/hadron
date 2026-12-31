@@ -387,7 +387,10 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
 
                 try w.writeAll("    ");
                 const results = func.instResults(inst_id).?;
-                if (results.len > 0) {
+                const tail = (inst.opcode == opcodes.info(.call).id or inst.opcode == opcodes.info(.call_indirect).id) and mod.types.isTailCall(inst.ty) and func.tailReturns(inst_id);
+                if (tail) {
+                    try w.writeAll("tail");
+                } else if (results.len > 0) {
                     for (results, 0..) |r_val, r_idx| {
                         if (r_idx > 0) try w.writeAll(", ");
                         try writeValueName(mod, func, r_val, w);
@@ -578,6 +581,7 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                     },
                 }
                 try w.writeByte('\n');
+                if (tail) break; // its `ret` is part of it
             }
         }
         try w.writeAll("}\n");
