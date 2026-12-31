@@ -1535,7 +1535,7 @@ test "cli typed argument parsing and output formatting" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     try writeVersion(&out.writer);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "hadron 0.6.0-dev.1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "hadron " ++ hadron.version.compiler_version) != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "engines: interpreter") != null);
 }
 
@@ -1674,6 +1674,11 @@ test "schemas/capabilities.json agrees with implemented optimization levels and 
     defer std.testing.allocator.free(bytes);
     const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, bytes, .{});
     defer parsed.deinit();
+    // The file is installed with the SDK: its versions are those of this build.
+    const v = hadron.version;
+    const abi = std.fmt.comptimePrint("{d}.{d}", .{ v.abi_major, v.abi_minor });
+    for ([_][2][]const u8{ .{ "compiler_version", v.compiler_version }, .{ "hir_format_version", v.hir_format_version }, .{ "c_abi_version", abi } }) |e|
+        try std.testing.expectEqualStrings(e[1], parsed.value.object.get(e[0]).?.string);
     const targets = parsed.value.object.get("targets").?.array.items;
     try std.testing.expectEqual(@as(usize, 4), targets.len);
     const max_bits_expected: i64 = 128;
