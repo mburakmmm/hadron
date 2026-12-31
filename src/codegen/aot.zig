@@ -197,6 +197,8 @@ pub const AotOptions = struct {
     opt_level: u8 = 0,
     /// Forces the x86-64 per-value stack-slot backend (measurement/differential baseline only).
     x86_stack_backend: bool = false,
+    /// ELF: the code goes into a shared library. Without effect on Mach-O and COFF, whose code always can.
+    pic: bool = false,
     /// Optional x86-64 backend counters, accumulated across calls (not owned).
     x86_stats: ?*X86MirStats = null,
     /// Optional compile-phase profile (M05P/P1.1), accumulated across calls (not owned).
@@ -651,6 +653,7 @@ pub fn compileX86Function(
         }
         return compileX86Mir(allocator, target, features, mod, func, opts, stats, RegInfo.forTargetManyScratch(target));
     }
+    if (opts.pic and target.object_format == .elf) return error.UnsupportedInstruction;
     if (stats) |st| st.stack_functions += 1;
     return x64_codegen.compileFunction(allocator, target, features, mod, func);
 }
@@ -753,6 +756,7 @@ fn compileA64(
     _ = carry_link.run(&mf, A64LinkPolicy{});
     const m_emit = profile_mod.begin(opts.profile);
     const flayout = try frame.buildFrameLayout(&mf, alloc_res, false);
+    mf.shared = opts.pic and target.object_format == .elf;
     const emitted = try emit.emitFunction(allocator, mod, &mf, &flayout, code_align.forTune(target, features.aarch64.tune, opts.opt_level));
     m_emit.end(.emit);
     if (opts.profile) |p| {
@@ -836,6 +840,7 @@ fn compileX86Mir(
     }
     const m_emit = profile_mod.begin(opts.profile);
     defer m_emit.end(.emit);
+    mf.shared = opts.pic and target.object_format == .elf;
     const emitted = x64_mir_emit.emitFunction(allocator, target, mod, &mf, code_align.forTarget(target, opts.opt_level), features.avx) catch |err| switch (err) {
         error.UnsupportedInstruction => return error.UnsupportedInstruction,
         error.LayoutOverflow => return error.LayoutOverflow,
@@ -4813,8 +4818,8 @@ test "M06/R01 addresses of extern symbols come from the GOT where a shared libra
     var m = try parser.parse(&ctx, src, &diags);
     defer m.deinit();
     try @import("../hir/verifier.zig").verify(&m, &diags, .{});
-    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| for ([_]u8{ 0, 2 }) |level| {
-        var img = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = level });
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| for ([_]u8{ 0, 2 }) |level| for ([_]bool{ false, true }) |pic| {
+        var img = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = level, .pic = pic });
         defer img.deinit();
         var got: [4]bool = @splat(false);
         for (img.fixups.items) |f| {
@@ -4828,7 +4833,9 @@ test "M06/R01 addresses of extern symbols come from the GOT where a shared libra
             };
         }
         const arm = t.arch == .aarch64;
-        try std.testing.expectEqual([4]bool{ arm or t.object_format == .elf, arm, false, false }, got);
+        const is_elf = t.object_format == .elf;
+        // In a shared library (M06/R02a) whatever is exported too; `here` never leaves the file.
+        try std.testing.expectEqual([4]bool{ arm or is_elf, arm or (pic and is_elf), false, pic and is_elf }, got);
     };
 }
 

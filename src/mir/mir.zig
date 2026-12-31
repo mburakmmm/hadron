@@ -174,6 +174,8 @@ pub const MFunction = struct {
     frame_exposed: bool = false,
     /// Whether some call has `must_tail`.
     has_tail_calls: bool = false,
+    /// Code for an ELF shared library (`Module.needsGot`).
+    shared: bool = false,
     /// P6.R3: the block that sets up the frame when the early returns need none (`shrink_wrap.zig`).
     prologue_at: ?MBlockId = null,
     /// Registers used in front of it: they must not get a call-preserved register.

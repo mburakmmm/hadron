@@ -967,6 +967,16 @@ fn emitSingleDiag(diag_out: ?*?*DiagnosticsHandle, max_diags: u32, code: []const
     };
 }
 
+const HC_EMIT_OPTIONS_VERSION: u32 = 1;
+const HC_EMIT_PIC: u32 = 1 << 0;
+
+const CEmitOptions = extern struct {
+    struct_size: u32,
+    version: u32,
+    opt_level: u32,
+    flags: u32,
+};
+
 export fn hc_emit_object(
     mod: ?*const ModuleHandle,
     target: ?*const TargetHandle,
@@ -974,6 +984,32 @@ export fn hc_emit_object(
     out: ?*?*BufferHandle,
     diag_out: ?*?*DiagnosticsHandle,
 ) callconv(.c) i32 {
+    return emitObject(mod, target, opt_level, 0, out, diag_out);
+}
+
+export fn hc_emit_object_with_options(
+    mod: ?*const ModuleHandle,
+    target: ?*const TargetHandle,
+    opts: ?*const CEmitOptions,
+    out: ?*?*BufferHandle,
+    diag_out: ?*?*DiagnosticsHandle,
+) callconv(.c) i32 {
+    if (diag_out) |d| d.* = null;
+    if (out) |o| o.* = null;
+    const o = opts orelse return statusCode(.invalid_argument);
+    if (o.struct_size < @sizeOf(CEmitOptions)) return statusCode(.invalid_argument);
+    if (o.version != HC_EMIT_OPTIONS_VERSION or o.flags & ~HC_EMIT_PIC != 0) return statusCode(.unsupported);
+    return emitObject(mod, target, o.opt_level, o.flags, out, diag_out);
+}
+
+fn emitObject(
+    mod: ?*const ModuleHandle,
+    target: ?*const TargetHandle,
+    opt_level: u32,
+    flags: u32,
+    out: ?*?*BufferHandle,
+    diag_out: ?*?*DiagnosticsHandle,
+) i32 {
     if (diag_out) |d| d.* = null;
     const out_slot = out orelse return statusCode(.invalid_argument);
     out_slot.* = null;
@@ -1026,9 +1062,9 @@ export fn hc_emit_object(
                 emitSingleDiag(diag_out, max_diags, "OPT-E001", @errorName(err));
                 return statusCode(st);
             };
-            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level) });
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level), .pic = flags & HC_EMIT_PIC != 0 });
         } else {
-            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &mh.mod, .{ .opt_level = 0 });
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &mh.mod, .{ .opt_level = 0, .pic = flags & HC_EMIT_PIC != 0 });
         }
     } catch |err| {
         const st: Status = switch (err) {

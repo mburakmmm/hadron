@@ -36,6 +36,7 @@ const ParsedArgs = struct {
     emit_kind: EmitKind = .obj,
     opt_level: u32 = 0,
     opt_explicit: bool = false,
+    pic: bool = false,
     engine: []const u8 = "interpreter",
     target_triple: ?[]const u8 = null,
     cpu: ?[]const u8 = null,
@@ -146,6 +147,8 @@ fn parseCliArgs(allocator: std.mem.Allocator, argv: []const []const u8) !ParsedA
             if (i + 1 >= argv.len) return error.InvalidFlagValue;
             i += 1;
             res.output_path = argv[i];
+        } else if (std.mem.eql(u8, a, "--pic")) {
+            res.pic = true;
         } else if (std.mem.eql(u8, a, "-O0")) {
             res.opt_level = 0;
             res.opt_explicit = true;
@@ -307,6 +310,7 @@ fn writeHelp(writer: *std.Io.Writer) !void {
         \\      --cpu=<name>                               Target CPU profile (e.g. generic, apple-m4, x86-64-v3, znver4)
         \\      --features=<+f,-f,...>                     Target ISA feature toggles
         \\      -O0, -O1, -O2, -O3, -Os, -Oz               Optimization level (O1 vectorizes loops; O2/O3 loops+SLP; Os/Oz SLP only)
+        \\      --pic                                      Code for a shared library (needed on Linux only)
         \\      --linker=<path>                            Explicit platform linker executable
         \\      --sysroot=<path>                           Explicit SDK/sysroot for linking
         \\      --link-input=<path>                        Additional object/archive/C input for link
@@ -908,7 +912,7 @@ fn handleBuild(
         tgt,
         tgt_feats,
         &mod,
-        .{ .opt_level = @backingInt(level) },
+        .{ .opt_level = @backingInt(level), .pic = parsed.pic },
     ) catch |err| {
         if (err == error.UnsupportedTailCall) return refuseTail(stdout, stderr, parsed.json, tgt, &mod, hadron.codegen.aot.refusedTailCall(allocator, tgt, tgt_feats, &mod));
         const exit_code: u8 = switch (err) {

@@ -59,7 +59,7 @@ const R_AARCH64_LD64_GOT_LO12_NC: u32 = 312;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
 const R_X86_64_PLT32: u32 = 4;
-const R_X86_64_GOTPCREL: u32 = 9;
+const R_X86_64_REX_GOTPCRELX: u32 = 42; // of a `mov`: the linker may make it a `lea`
 
 const SectionMeta = struct {
     sh_name: u32 = 0,
@@ -130,7 +130,7 @@ fn mapRelocType(arch: target_mod.Arch, kind: image.FixupKind) ElfError!u32 {
             .abs64 => R_X86_64_64,
             .x86_64_pc32 => R_X86_64_PC32,
             .x86_64_plt32 => R_X86_64_PLT32,
-            .x86_64_gotpcrel => R_X86_64_GOTPCREL,
+            .x86_64_gotpcrel => R_X86_64_REX_GOTPCRELX,
             else => error.UnsupportedRelocation,
         },
     };

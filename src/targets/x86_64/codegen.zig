@@ -1813,7 +1813,7 @@ pub fn compileFunction(
                 .addr => {
                     const dst_val = results[0];
                     const sym_name = mod.symbols.resolve(extra.symbol).?;
-                    try xb.leaRipRel(.rax, sym_name, target.object_format == .elf and mod.externKind(extra.symbol) == .func);
+                    try xb.leaRipRel(.rax, sym_name, mod.needsGot(target.object_format, .x86_64, extra.symbol, false));
                     try storeGprResult(&xb, slot_off, dst_val, 64, .rax);
                 },
 

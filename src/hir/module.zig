@@ -4,6 +4,7 @@ const limits_mod = @import("../core/limits.zig");
 const arena_mod = @import("../core/arena.zig");
 const context = @import("../core/context.zig");
 const diag = @import("../core/diag.zig");
+const target_mod = @import("../target/target.zig");
 const types = @import("types.zig");
 const opcodes = @import("opcodes.zig");
 
@@ -990,6 +991,23 @@ pub const Module = struct {
         for (self.functions.items) |*f| if (ids.SymbolId.eql(f.name, sym)) return if (f.is_declaration) .func else null;
         for (self.globals.items) |*g| if (ids.SymbolId.eql(g.name, sym)) return if (g.is_extern) .global else null;
         return null;
+    }
+
+    /// Whether other linked files can see the definition of `sym`.
+    fn isExported(self: *const Module, sym: ids.SymbolId) bool {
+        for (self.functions.items) |*f| if (ids.SymbolId.eql(f.name, sym)) return f.attrs.is_export;
+        for (self.globals.items) |*g| if (ids.SymbolId.eql(g.name, sym)) return g.attrs.is_export;
+        return false;
+    }
+
+    /// Whether the address of `sym` must come from the GOT. `shared`: the code goes into an ELF shared
+    /// library, where the program may hold the one valid address of anything exported: a copy of a
+    /// variable, or its own entry for a function.
+    pub fn needsGot(self: *const Module, format: target_mod.ObjectFormat, arch: target_mod.Arch, sym: ids.SymbolId, shared: bool) bool {
+        if (format == .coff) return false;
+        const outside = self.externKind(sym);
+        if (shared and format == .elf) return outside != null or self.isExported(sym);
+        return if (arch == .aarch64) outside != null else outside == .func;
     }
 
     pub fn internSymbol(self: *Module, text: []const u8) arena_mod.StringInterner.InternError!ids.SymbolId {

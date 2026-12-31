@@ -24,7 +24,7 @@ static int check_status_name(hc_status_t code, const char *expected) {
 int main(void) {
     /* 1. ABI version & status names */
     const uint32_t abi = hc_get_abi_version();
-    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 2);
+    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 3);
     if (check_status_name(HC_STATUS_OK, "ok") != 0) return 1;
     if (check_status_name(HC_STATUS_INVALID_ARGUMENT, "invalid_argument") != 0) return 1;
     if (check_status_name(HC_STATUS_VERIFICATION_FAILED, "verification_failed") != 0) return 1;
@@ -248,6 +248,21 @@ int main(void) {
     CHECK(hc_buffer_view(obj_buf, &x64_ptr, &x64_len) == HC_STATUS_OK);
     CHECK(x64_len >= 64u);
     CHECK(x64_ptr[0] == 0x7fu && x64_ptr[1] == 'E' && x64_ptr[2] == 'L' && x64_ptr[3] == 'F');
+    {
+        /* ABI 0.3: emission with options. */
+        hc_buffer_t *pic_buf = NULL;
+        hc_emit_options_t eo = {sizeof eo, HC_EMIT_OPTIONS_VERSION, HC_OPT_O2, HC_EMIT_PIC};
+        CHECK(hc_emit_object_with_options(mod, linux_x64, &eo, &pic_buf, NULL) == HC_STATUS_OK);
+        CHECK(pic_buf != NULL);
+        hc_buffer_destroy(pic_buf);
+        eo.flags = 1u << 31;
+        CHECK(hc_emit_object_with_options(mod, linux_x64, &eo, &pic_buf, NULL) == HC_STATUS_UNSUPPORTED);
+        CHECK(pic_buf == NULL);
+        eo.flags = 0u;
+        eo.struct_size = 4u;
+        CHECK(hc_emit_object_with_options(mod, linux_x64, &eo, &pic_buf, NULL) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_emit_object_with_options(mod, linux_x64, NULL, &pic_buf, NULL) == HC_STATUS_INVALID_ARGUMENT);
+    }
     CHECK(x64_ptr[4] == 2u && x64_ptr[18] == 0x3eu && x64_ptr[19] == 0x00u);
     hc_buffer_destroy(obj_buf);
     obj_buf = NULL;

@@ -240,6 +240,25 @@ hc_status_t hc_emit_object(
     uint32_t opt_level,
     hc_buffer_t **out,
     hc_diagnostics_t **diag);
+
+/* ABI 0.3 (append-only). Emission with options; hc_emit_object is the same with no flags. */
+#define HC_EMIT_OPTIONS_VERSION 1u
+/* The object goes into a shared library. Needed on Linux; no effect on macOS and Windows, whose code always can. */
+#define HC_EMIT_PIC (1u << 0)
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t version;
+    uint32_t opt_level;
+    uint32_t flags;
+} hc_emit_options_t;
+
+hc_status_t hc_emit_object_with_options(
+    const hc_module_t *mod,
+    const hc_target_t *target,
+    const hc_emit_options_t *opts,
+    hc_buffer_t **out,
+    hc_diagnostics_t **diag);
 hc_status_t hc_module_destroy(hc_module_t *mod);
 
 /* Owned byte buffer */

@@ -535,6 +535,7 @@ const ColdToInt = struct {
 const EmitCtx = struct {
     mod: *const module_mod.Module,
     elf: bool = false,
+    shared: bool = false,
     slot_off: []const i32,
     allocator: std.mem.Allocator,
     cold: std.ArrayList(ColdCanon) = .empty,
@@ -1445,7 +1446,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
         .lea_frame => try xb.leaDisp(try gpr(ops[0]), .rbp, ec.slot_off[ops[1].kind.frame_slot]),
         .lea_sym => {
             const name = ec.mod.symbols.resolve(ops[1].kind.symbol) orelse return error.UnsupportedInstruction;
-            try xb.leaRipRel(try gpr(ops[0]), name, ec.elf and ec.mod.externKind(ops[1].kind.symbol) == .func);
+            try xb.leaRipRel(try gpr(ops[0]), name, ec.mod.needsGot(if (ec.elf) .elf else .coff, .x86_64, ops[1].kind.symbol, ec.shared));
         },
         .load_in_stack => {
             const off = std.math.cast(i32, 16 + immOf(ops[1])) orelse return error.LayoutOverflow;
@@ -2810,7 +2811,7 @@ pub fn emitFunction(
     defer allocator.free(block_offsets);
     @memset(block_offsets, 0);
 
-    var ectx: EmitCtx = .{ .mod = mod, .elf = target.object_format == .elf, .slot_off = slot_off, .allocator = allocator };
+    var ectx: EmitCtx = .{ .mod = mod, .elf = target.object_format == .elf, .shared = mf.shared, .slot_off = slot_off, .allocator = allocator };
     defer ectx.cold.deinit(allocator);
     defer ectx.cold_minmax.deinit(allocator);
     defer ectx.cold_to_int.deinit(allocator);
