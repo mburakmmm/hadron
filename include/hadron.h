@@ -33,6 +33,8 @@ typedef struct hc_interp_result hc_interp_result_t;
 
 #define HC_CONTEXT_OPTIONS_VERSION 1u
 
+/* Set struct_size to sizeof(hc_context_options_t) and version to the constant above; a limit of 0 keeps the
+ * default. */
 typedef struct {
     uint32_t struct_size;
     uint32_t version;
@@ -41,6 +43,18 @@ typedef struct {
     uint32_t max_diagnostics;
     uint32_t reserved;
     uint64_t max_interp_steps;
+    /* ABI 0.6 (append-only): the rest of the limits on a module. What exceeds one is refused with
+     * HC_STATUS_RESOURCE_LIMIT, and parsing gives a diagnostic with the name and value of the limit.
+     * max_ir_values is the limit on the values of one function. max_symbols counts every distinct name,
+     * those of values and blocks too. max_nesting_depth may be 1024 at most. */
+    uint32_t max_nesting_depth;
+    uint32_t max_types;
+    uint32_t max_symbols;
+    uint32_t max_functions;
+    uint32_t max_blocks_per_func;
+    uint32_t max_insts_per_func;
+    uint32_t max_vector_lanes;
+    uint32_t max_aggregate_fields;
 } hc_context_options_t;
 
 #define HC_SEVERITY_ERROR 0u

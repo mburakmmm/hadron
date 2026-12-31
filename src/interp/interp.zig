@@ -351,6 +351,13 @@ pub fn signExtendToI128(val: RuntimeValue, pointer_bits: u16) i128 {
     };
 }
 
+fn sameSignature(mod: *const module_mod.Module, f: *const module_mod.Function, params: ids.IndexSpan, results: ids.IndexSpan) bool {
+    const ps = mod.types.listSlice(params);
+    if (ps.len != f.params.items.len) return false;
+    for (ps, f.params.items) |t, v| if (!ids.TypeId.eql(t, f.values.items[v.toIndex().?].ty)) return false;
+    return std.mem.eql(ids.TypeId, mod.types.listSlice(results), f.result_types.items);
+}
+
 pub fn zeroExtendToU64(val: RuntimeValue) u64 {
     return switch (val) {
         .i8_val => |v| v,
@@ -1006,11 +1013,12 @@ fn writeGlobalInitRecursive(
                 try alloc.ptr_tags.put(ec.mem.allocator, offset, t);
             }
         },
-        .addr_sym => |sym| {
+        .addr_sym => |a| {
+            const sym = a.sym;
             var rv: RuntimeValue = undefined;
             if (ec.findGlobalIndex(sym)) |g_idx| {
                 const aid = ec.global_allocs[g_idx];
-                rv = .{ .ptr_val = if (aid != 0) ec.mem.pointerFromAlloc(aid) else .null_ptr };
+                rv = .{ .ptr_val = if (aid != 0) ec.mem.ptrAdd(ec.mem.pointerFromAlloc(aid), a.offset) else .null_ptr };
             } else if (ec.findFuncIndex(sym)) |f_idx| {
                 rv = .{ .fnptr_val = .{ .func_idx = @intCast(f_idx) } };
             } else unreachable;
@@ -1461,8 +1469,10 @@ fn executeInst(
         },
 
         .ptrtoint => {
-            const p = slots[ops[0].value.toIndex().?].?.ptr_val;
-            const addr = ec.mem.ptrToInt(p);
+            const addr = switch (slots[ops[0].value.toIndex().?].?) {
+                .fnptr_val => |f| f.address(),
+                else => |p| ec.mem.ptrToInt(p.ptr_val),
+            };
             const dst_data = ec.mod.types.get(inst.ty).?;
             switch (dst_data) {
                 .i8, .i16, .i32, .i64, .isize => slots[results[0].toIndex().?] = packIntValue(dst_data, addr, ec.target.pointer_bits),
@@ -1474,6 +1484,14 @@ fn executeInst(
         .inttoptr => {
             const src = slots[ops[0].value.toIndex().?].?;
             const raw = zeroExtendToU64(src);
+            if (ec.mod.types.get(inst.ty).? == .fnptr) {
+                const f: memory_mod.FnPtrVal = .at(raw);
+                if (raw != 0 and f.func_idx >= ec.mod.functions.items.len) {
+                    return .{ .unsupported = "inttoptr of a number that is no function address" };
+                }
+                slots[results[0].toIndex().?] = .{ .fnptr_val = f };
+                return .next;
+            }
             slots[results[0].toIndex().?] = .{ .ptr_val = ec.mem.intToPtr(raw) };
             return .next;
         },
@@ -1782,6 +1800,11 @@ fn executeInst(
                 return .{ .memory_violation = .null_deref };
             }
             const callee = &ec.mod.functions.items[fn_val.func_idx];
+            // Only a pointer that went through a number or raw memory can name another signature.
+            const sig = ec.mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?.fnptr;
+            if (!sameSignature(ec.mod, callee, sig.params, sig.results)) {
+                return .{ .unsupported = "call.indirect of a function with another signature" };
+            }
             var call_args: std.ArrayList(RuntimeValue) = .empty;
             defer call_args.deinit(ec.allocator);
             try call_args.ensureUnusedCapacity(ec.allocator, ops.len - 1);

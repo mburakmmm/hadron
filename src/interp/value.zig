@@ -167,7 +167,7 @@ pub fn fromLiteralForTarget(
         .null_ptr => {
             return switch (ty_data) {
                 .ptr => .{ .ptr_val = .null_ptr },
-                .fnptr => .{ .fnptr_val = .{ .func_idx = std.math.maxInt(u32) } },
+                .fnptr => .{ .fnptr_val = .null_fn },
                 else => error.UnsupportedType,
             };
         },
@@ -244,7 +244,7 @@ pub fn encodeScalarBytes(
         },
         .fnptr_val => |fp| {
             const pbytes = target.pointerBytes();
-            const synth: u64 = if (fp.func_idx == std.math.maxInt(u32)) 0 else 0x8000_0000 + @as(u64, fp.func_idx) * 16;
+            const synth = fp.address();
             if (pbytes == 4) {
                 std.mem.writeInt(u32, out_buf[0..4], @truncate(synth), endian);
             } else {
@@ -307,7 +307,11 @@ pub fn decodeScalarBytes(
             if (tag) |t| {
                 if (t.kind == .fn_ptr) break :blk .{ .ok = .{ .fnptr_val = t.kind.fn_ptr } };
             }
-            break :blk .{ .ok = .{ .fnptr_val = .{ .func_idx = std.math.maxInt(u32) } } };
+            const addr: u64 = if (target.pointerBytes() == 4)
+                std.mem.readInt(u32, data[0..4], endian)
+            else
+                std.mem.readInt(u64, data[0..8], endian);
+            break :blk .{ .ok = .{ .fnptr_val = .at(addr) } };
         },
         else => .{ .unsupported = "load type unsupported in M01 scalar/memory interpreter" },
     };

@@ -129,7 +129,7 @@ const Parser = struct {
 
     fn enterNesting(self: *Parser, span: diag.SourceSpan) ParseError!void {
         if (self.depth >= self.ctx.limits.max_nesting_depth) {
-            return self.fail("HIR-E010", error.ResourceLimitExceeded, span, "maximum nesting depth ({d}) exceeded", .{self.ctx.limits.max_nesting_depth});
+            return self.fail("HIR-E010", error.ResourceLimitExceeded, span, limit_text, .{ "max_nesting_depth", self.ctx.limits.max_nesting_depth });
         }
         self.depth += 1;
     }
@@ -319,6 +319,7 @@ const Parser = struct {
             _ = try self.expect(.r_angle, "'>'");
 
             return (if (is_svec) self.mod.types.internSvec(lanes, elem) else self.mod.types.internVec(lanes, elem)) catch |err| {
+                if (err == error.ResourceLimitExceeded) return err; // `parse` names it
                 return self.fail("HIR-E020", err, head_tok.span, "invalid vector type: {s}", .{@errorName(err)});
             };
         }
@@ -356,6 +357,7 @@ const Parser = struct {
             }
             _ = try self.expect(.r_angle, "'>'");
             return self.mod.types.internStruct(fields.items, is_packed) catch |err| {
+                if (err == error.ResourceLimitExceeded) return err; // `parse` names it
                 return self.fail("HIR-E020", err, head_tok.span, "invalid struct type: {s}", .{@errorName(err)});
             };
         }
@@ -752,12 +754,19 @@ const Parser = struct {
                 const lp = self.advance();
                 try self.enterNesting(lp.span);
                 const sym_tok = try self.expect(.global_id, "@symbol");
+                var offset: i32 = 0;
+                if (self.peek().kind == .comma) {
+                    _ = self.advance();
+                    const tok_off = try self.expect(.int_lit, "byte offset");
+                    offset = std.math.cast(i32, try self.parseIntLiteral(tok_off)) orelse
+                        return self.fail("HIR-E005", error.SyntaxError, tok_off.span, "the offset of addr(@{s}, ...) must fit in 32 signed bits, found '{s}'", .{ sym_tok.lexeme, tok_off.lexeme });
+                }
                 _ = try self.expect(.r_paren, "')'");
                 self.leaveNesting();
-                return .{ .addr_sym = try self.mod.internSymbol(sym_tok.lexeme) };
+                return .{ .addr_sym = .{ .sym = try self.mod.internSymbol(sym_tok.lexeme), .offset = offset } };
             }
             const sym_tok = try self.expect(.global_id, "@symbol");
-            return .{ .addr_sym = try self.mod.internSymbol(sym_tok.lexeme) };
+            return .{ .addr_sym = .{ .sym = try self.mod.internSymbol(sym_tok.lexeme) } };
         }
         if (tok.kind == .l_bracket or tok.kind == .l_brace) {
             const is_struct = tok.kind == .l_brace;
@@ -1650,6 +1659,8 @@ const Parser = struct {
     }
 };
 
+const limit_text = "resource limit {s} ({d}) exceeded";
+
 /// Parses textual HIR into a new `Module` owned by `ctx`, recording diagnostics on `diags`.
 pub fn parse(ctx: *context.Context, source: []const u8, diags: *diag.DiagnosticBag) ParseError!module_mod.Module {
     if (source.len > ctx.limits.max_input_bytes) {
@@ -1662,7 +1673,11 @@ pub fn parse(ctx: *context.Context, source: []const u8, diags: *diag.DiagnosticB
         return error.ResourceLimitExceeded;
     }
 
-    var mod = try module_mod.Module.init(ctx);
+    var mod = module_mod.Module.init(ctx) catch |err| {
+        // Only the built-in types are in it.
+        if (err == error.ResourceLimitExceeded) try diags.addError("HIR-E010", null, limit_text, .{ "max_types", ctx.limits.max_types });
+        return err;
+    };
     errdefer mod.deinit();
 
     var parser = Parser.init(ctx, &mod, diags, source);
@@ -1670,7 +1685,16 @@ pub fn parse(ctx: *context.Context, source: []const u8, diags: *diag.DiagnosticB
 
     parser.parseModule() catch |err| {
         if (err == error.OutOfMemory) return err;
-        return if (parser.lexicalError()) |tok| parser.reportInvalid(tok) else err;
+        if (parser.lexicalError()) |tok| return parser.reportInvalid(tok);
+        if (diags.count() == 0) switch (err) {
+            // The structure that refused to grow knows why, not the place in the grammar.
+            error.ResourceLimitExceeded => if (mod.limitHit()) |l| {
+                try diags.add("HIR-E010", .@"error", parser.cur.span, parser.cur_func_name, parser.cur_block_name, limit_text, .{ @tagName(l), ctx.limits.get(l) });
+            },
+            error.IdOverflow => try diags.add("HIR-E010", .@"error", parser.cur.span, parser.cur_func_name, parser.cur_block_name, "the module has more than 32-bit numbers can count", .{}),
+            else => {},
+        };
+        return err;
     };
     if (parser.first_invalid) |tok| return parser.reportInvalid(tok);
 
@@ -1818,4 +1842,39 @@ test "streaming parser: peak heap is a small multiple of the source and the modu
     // Memory needed only while parsing (mostly the growing function list) is a small part of it.
     try std.testing.expect(counting.peak - counting.live <= counting.live / 10);
     for (mod.functions.items) |*func| try std.testing.expect(!func.hasSlack());
+}
+
+test "every limit on a module names itself and its value" {
+    const Limit = @import("../core/limits.zig").Limit;
+    const head = "hir 0.1\nmodule @m\n";
+    const body = head ++ "func @f(%a: i64, %b: i64) -> i64 {\ne:\n    %c = add %a, %b\n    jump x(%c)\nx(%d: i64):\n    ret %d\n}\nextern func @g(%a: i64) -> void\n";
+    for ([_]struct { Limit, u32, []const u8 }{
+        .{ .max_input_bytes, 9, body },
+        .{ .max_nesting_depth, 1, head ++ "type @T = array<2, array<2, i8>>\n" },
+        .{ .max_types, 3, body },
+        .{ .max_types, 20, head ++ "type @T = struct<array<2, i8>, array<3, i8>, array<4, i8>, array<5, i8>, array<6, i8>, array<7, i8>>\n" },
+        .{ .max_symbols, 4, body },
+        .{ .max_functions, 1, body },
+        .{ .max_blocks_per_func, 1, body },
+        .{ .max_insts_per_func, 2, body },
+        .{ .max_values_per_func, 1, body },
+        .{ .max_values_per_func, 2, body },
+        .{ .max_values_per_func, 3, body },
+        .{ .max_vector_lanes, 4, head ++ "type @T = vec<8, i8>\n" },
+        .{ .max_aggregate_fields, 2, head ++ "type @T = struct<i8, i8, i8>\n" },
+        .{ .max_aggregate_fields, 1, body },
+    }) |case| {
+        const limit, const value, const source = case;
+        errdefer std.debug.print("{s} = {d}\n", .{ @tagName(limit), value });
+        var ctx = context.Context.init(std.testing.allocator, .{});
+        defer ctx.deinit() catch unreachable;
+        try std.testing.expect(ctx.limits.set(limit, value));
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+        defer diags.deinit();
+        try std.testing.expectError(error.ResourceLimitExceeded, parse(&ctx, source, &diags));
+        try std.testing.expectEqual(@as(usize, 1), diags.count());
+        var text: [32]u8 = undefined;
+        const want = try std.fmt.bufPrint(&text, "{s} ({d})", .{ @tagName(limit), value });
+        try std.testing.expect(std.mem.indexOf(u8, diags.items.items[0].message, want) != null);
+    }
 }

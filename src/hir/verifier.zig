@@ -251,7 +251,8 @@ const Verifier = struct {
                     try self.report("HIR-E022", span, "global initializer literal does not fit target type", .{});
                 }
             },
-            .addr_sym => |sym| {
+            .addr_sym => |a| {
+                const sym = a.sym;
                 if (self.mod.tlsGlobal(sym) != null) {
                     try self.report("HIR-E021", span, "addr(@{s}) is not a constant: every thread has its own", .{self.symName(sym)});
                 } else if (self.globals_by_sym.contains(sym.raw())) {
@@ -263,6 +264,8 @@ const Verifier = struct {
                     const expected_fnptr = self.funcPointerType(f) catch return error.OutOfMemory;
                     if (!ids.TypeId.eql(ty_id, expected_fnptr)) {
                         try self.report("HIR-E021", span, "addr(@{s}) fnptr signature mismatch", .{self.symName(sym)});
+                    } else if (a.offset != 0) {
+                        try self.report("HIR-E021", span, "addr(@{s}, {d}): the address of a function takes no offset", .{ self.symName(sym), a.offset });
                     }
                 } else {
                     try self.report("HIR-E018", span, "undefined symbol '@{s}' in global initializer", .{self.symName(sym)});
@@ -450,7 +453,7 @@ const Verifier = struct {
             try self.report("HIR-E003", null, "unsupported HIR version {d}.{d}", .{ self.mod.hir_major, self.mod.hir_minor });
         }
         if (self.mod.functions.items.len > self.mod.ctx.limits.max_functions) {
-            try self.report("HIR-E010", null, "function count exceeds max_functions", .{});
+            try self.report("HIR-E010", null, "resource limit max_functions ({d}) exceeded", .{self.mod.ctx.limits.max_functions});
         }
 
         for (self.mod.globals.items, 0..) |g, idx| {
@@ -1568,8 +1571,8 @@ const Verifier = struct {
                     return;
                 }
                 const src_ty = func.values.items[ops[0].value.toIndex().?].ty;
-                if (!isDataPtr(self.mod.types.get(src_ty).?)) {
-                    try self.report("HIR-E021", span, "ptrtoint requires data pointer operand", .{});
+                if (!isAnyPtr(self.mod.types.get(src_ty).?)) {
+                    try self.report("HIR-E021", span, "ptrtoint requires pointer operand", .{});
                     return;
                 }
                 if (!isIntType(self.mod.types.get(inst.ty) orelse .void)) {
@@ -1589,8 +1592,8 @@ const Verifier = struct {
                     try self.report("HIR-E021", span, "inttoptr requires integer operand", .{});
                     return;
                 }
-                if (!isDataPtr(self.mod.types.get(inst.ty) orelse .void)) {
-                    try self.report("HIR-E021", span, "inttoptr destination must be data pointer", .{});
+                if (!isAnyPtr(self.mod.types.get(inst.ty) orelse .void)) {
+                    try self.report("HIR-E021", span, "inttoptr destination must be a pointer", .{});
                     return;
                 }
                 setResultType(func, inst_id, 0, inst.ty);
@@ -3384,5 +3387,65 @@ test "M06/R02 roots of a call: round trip, the interpreter, refusals" {
             std.debug.print("{s}\n", .{line});
             return e;
         };
+    }
+}
+
+test "M06/N03 addresses with an offset in data, function addresses as numbers" {
+    const interp = @import("../interp/interp.zig");
+    const head = "hir 0.1\nmodule @m\nglobal @g: array<4, i32> = [1, 2, 3, 4]\nglobal @t: i64 [tls] = 1\nfunc @f(%x: i64) -> i64 [cc(c)] {\na:\n    ret %x\n}\n";
+    for ([_][2][]const u8{
+        .{ "global @p: ptr = addr(@g, -8)\n", "" },
+        .{ "global @p: fnptr<(i64)->i64, c> = addr(@f, 0)\n", "" },
+        .{ "global @p: fnptr<(i64)->i64, c> = addr(@f, 4)\n", "takes no offset" },
+        .{ "global @p: ptr = addr(@t, 4)\n", "is not a constant" },
+        .{ "global @p: i64 = addr(@g, 4)\n", "requires data pointer type" },
+        .{ "global @p: ptr = addr(@h, 4)\n", "undefined symbol" },
+        .{ "func @q(%x: f64) -> i64 {\na:\n    %n = ptrtoint.i64 %x\n    ret %n\n}\n", "requires pointer operand" },
+        .{ "func @q(%x: i64) -> f64 {\na:\n    %n = inttoptr.f64 %x\n    ret %n\n}\n", "must be a pointer" },
+    }) |case| {
+        const src = try std.mem.concat(std.testing.allocator, u8, &.{ head, case[0] });
+        defer std.testing.allocator.free(src);
+        var ctx = @import("../core/context.zig").Context.init(std.testing.allocator, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        if (case[1].len == 0) {
+            try verify(&mod, &diags, .{});
+        } else {
+            try std.testing.expect(std.meta.isError(verify(&mod, &diags, .{})));
+            try std.testing.expect(std.mem.indexOf(u8, diags.items.items[0].message, case[1]) != null);
+        }
+    }
+
+    // The interpreter calls what a number names only if a function of this signature is there.
+    const src = head ++
+        \\func @two(%x: i64, %y: i64) -> i64 [cc(c)] {
+        \\a:
+        \\    ret %y
+        \\}
+        \\func @call(%k: i64) -> i64 {
+        \\a:
+        \\    %f = addr @f
+        \\    %n = ptrtoint.i64 %f
+        \\    %m = add %n, %k
+        \\    %g = inttoptr.fnptr<(i64)->i64, c> %m
+        \\    %r = call.indirect %g(77)
+        \\    ret %r
+        \\}
+        \\
+    ;
+    var ctx = @import("../core/context.zig").Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verify(&mod, &diags, .{});
+    for ([_]u64{ 0, 1, 16, 1 << 20 }) |k| {
+        var r = try interp.runFunction(std.testing.allocator, &mod, "call", &.{.{ .i64_val = k }}, .{});
+        defer r.deinit();
+        if (k == 0) try std.testing.expectEqual(@as(u64, 77), r.status.returned[0].i64_val) else try std.testing.expect(r.status == .unsupported);
     }
 }

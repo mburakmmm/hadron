@@ -556,10 +556,10 @@ fn countReferences(allocator: std.mem.Allocator, mod: *const module_mod.Module, 
     @memset(refs, 0);
     for (mod.functions.items) |*f| if (!f.is_declaration) addReferences(f, by_name, refs, 1);
     for (mod.globals.items) |g| if (g.init) |i| if (i == .addr_sym) {
-        if (by_name.get(i.addr_sym.raw())) |t| refs[t] += 1;
+        if (by_name.get(i.addr_sym.sym.raw())) |t| refs[t] += 1;
     };
     for (mod.global_init_pool.items) |i| if (i == .addr_sym) {
-        if (by_name.get(i.addr_sym.raw())) |t| refs[t] += 1;
+        if (by_name.get(i.addr_sym.sym.raw())) |t| refs[t] += 1;
     };
     return refs;
 }

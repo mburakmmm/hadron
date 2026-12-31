@@ -1,0 +1,220 @@
+hir 0.1
+module @address_data
+
+; Addresses with an offset in global data, and function addresses as numbers.
+
+type @Str = struct<i64, i64, array<6, i8>>
+type @Slot = struct<i32, ptr, i64, ptr>
+type @Pair = struct<i64, i64>
+
+global @str: @Str [readonly] = {-1, 5, [104, 101, 108, 108, 111, 0]}
+global @words: array<8, i32> [export] = [10, 11, 12, 13, 14, 15, 16, 17]
+global @zeros: array<4, i64> = zero
+extern global @c_table: array<16, i32>
+
+; One address for each: plain, into the object, its end, before it, imported, in nested data.
+global @text: ptr [export] = addr(@str, 16)
+global @text_ro: ptr [readonly, export] = addr(@str, 0x10)
+global @inside: ptr [export] = addr(@words, 12)
+global @behind: ptr [export] = addr(@words, 32)
+global @before: ptr [export] = addr(@words, -4)
+global @far: ptr [export] = addr(@words, 2147483647)
+global @far_down: ptr [export] = addr(@words, -4096)
+global @into_zeros: ptr [export] = addr(@zeros, 24)
+global @from_c: ptr [export] = addr(@c_table, 20)
+global @itself: ptr [export] = addr(@itself, 8)
+global @slots: array<2, @Slot> [export] = [{7, addr(@str, 17), 8, addr(@words, 4)}, {9, addr(@c_table, 60), 10, addr(@slots, 32)}]
+
+global @vtable: array<2, fnptr<(i64)->i64, c>> [export] = [addr(@twice), addr(@from_driver)]
+
+extern func @from_driver(%x: i64) -> i64 [cc(c)]
+
+func @twice(%x: i64) -> i64 [cc(c)] {
+entry:
+    %r = add %x, %x
+    ret %r
+}
+
+func @swap(%p: @Pair) -> @Pair [cc(c)] {
+entry:
+    %i = stackalloc.@Pair 1 [align(8)]
+    %o = stackalloc.@Pair 1 [align(8)]
+    store %i, %p [align(8)]
+    %i1 = ptradd %i, 8
+    %o1 = ptradd %o, 8
+    %a = load.i64 %i [align(8)]
+    %b = load.i64 %i1 [align(8)]
+    store %o, %b [align(8)]
+    store %o1, %a [align(8)]
+    %q = load.@Pair %o [align(8)]
+    ret %q
+}
+
+func @zeros_addr() -> ptr [cc(c), export] {
+entry:
+    %p = addr @zeros
+    ret %p
+}
+
+func @read_text(%i: isize) -> i32 [cc(c), export] {
+entry:
+    %g = addr @text
+    %t = load.ptr %g [align(8)]
+    %p = ptradd %t, %i
+    %c = load.i8 %p [align(1)]
+    %r = zext.i32 %c
+    ret %r
+}
+
+func @twice_addr() -> i64 [cc(c), export] {
+entry:
+    %f = addr @twice
+    %n = ptrtoint.i64 %f
+    ret %n
+}
+
+func @driver_addr() -> isize [cc(c), export] {
+entry:
+    %f = addr @from_driver
+    %n = ptrtoint.isize %f
+    ret %n
+}
+
+func @addr_of(%f: fnptr<(i64)->i64, c>) -> i64 [cc(c), export] {
+entry:
+    %n = ptrtoint.i64 %f
+    ret %n
+}
+
+func @low_half(%f: fnptr<(i64)->i64, c>) -> i32 [cc(c), export] {
+entry:
+    %n = ptrtoint.i32 %f
+    ret %n
+}
+
+func @call_number(%n: i64, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %f = inttoptr.fnptr<(i64)->i64, c> %n
+    %r = call.indirect %f(%x)
+    ret %r
+}
+
+; A code address kept in memory as another number.
+func @hidden(%pick: bool, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %s = stackalloc.i64 1 [align(8)]
+    %a = addr @twice
+    %b = addr @from_driver
+    %f = select %pick, %a, %b
+    %n = ptrtoint.i64 %f
+    %m = xor %n, 23130
+    store %s, %m [align(8)]
+    jump back
+back:
+    %v = load.i64 %s [align(8)]
+    %k = xor %v, 23130
+    %g = inttoptr.fnptr<(i64)->i64, c> %k
+    %r = call.indirect %g(%x)
+    ret %r
+}
+
+func @null_number() -> i64 [cc(c), export] {
+entry:
+    %z = const.i64 0
+    %f = inttoptr.fnptr<(i64)->i64, c> %z
+    %e = ptrcmp.eq %f, null
+    %n = ptrtoint.i64 %f
+    %i = booltoint.i64 %e
+    %r = add %n, %i
+    ret %r
+}
+
+; The signature changes when structs become registers.
+func @by_value(%a: i64, %b: i64) -> i64 [cc(c), export] {
+entry:
+    %f = addr @swap
+    %n = ptrtoint.i64 %f
+    %g = inttoptr.fnptr<(@Pair)->@Pair, c> %n
+    %m = stackalloc.@Pair 1 [align(8)]
+    %m1 = ptradd %m, 8
+    store %m, %a [align(8)]
+    store %m1, %b [align(8)]
+    %p = load.@Pair %m [align(8)]
+    %q = call.indirect %g(%p)
+    store %m, %q [align(8)]
+    %x = load.i64 %m [align(8)]
+    %y = load.i64 %m1 [align(8)]
+    %d = sub %x, %y
+    ret %d
+}
+
+; Stores through an address made from a number, read back through the pointer it came from (HIR.md 6.1).
+func @raw_slot(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %k = const.i64 7
+    %s = stackalloc.i64 2 [align(8)]
+    store %s, %n [align(8)]
+    %i = ptrtoint.i64 %s
+    %q = inttoptr.ptr %i
+    store %q, %k [align(8)]
+    %v = load.i64 %s [align(8)]
+    ret %v
+}
+
+func @raw_param(%p: ptr, %x: i64) -> i64 [cc(c), export] {
+entry:
+    %one = const.i64 1
+    %k = const.i64 7
+    store %p, %one [align(8)]
+    %q = inttoptr.ptr %x
+    store %q, %k [align(8)]
+    %v = load.i64 %p [align(8)]
+    ret %v
+}
+
+func @raw_global(%x: i64) -> i32 [cc(c), export] {
+entry:
+    %one = const.i32 1
+    %k = const.i32 7
+    %p = addr @words
+    store %p, %one [align(4)]
+    %q = inttoptr.ptr %x
+    store %q, %k [align(4)]
+    %v = load.i32 %p [align(4)]
+    ret %v
+}
+
+func @raw_both(%x: i64, %y: i64) -> i64 [cc(c), export] {
+entry:
+    %one = const.i64 1
+    %k = const.i64 7
+    %p = inttoptr.ptr %x
+    %q = inttoptr.ptr %y
+    store %p, %one [align(8)]
+    store %q, %k [align(8)]
+    %v = load.i64 %p [align(8)]
+    ret %v
+}
+
+; All of it without C, for the interpreter.
+func @self_check() -> i64 [cc(c), export] {
+entry:
+    %t = addr @twice
+    %n = ptrtoint.i64 %t
+    %a = call @call_number(%n, 21)
+    %m = call @hidden(true, 50)
+    %z = call @null_number()
+    %v = call @by_value(3, 10)
+    %c = call @read_text(1)
+    %cw = zext.i64 %c
+    %sg = addr @inside
+    %sp = load.ptr %sg [align(8)]
+    %w = load.i32 %sp [align(4)]
+    %ww = zext.i64 %w
+    %s0 = add %a, %m
+    %s1 = add %s0, %z
+    %s2 = add %s1, %v
+    %s3 = add %s2, %cw
+    %s4 = add %s3, %ww
+    ret %s4
+}

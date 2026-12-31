@@ -453,6 +453,28 @@ fn appendLiteralBytes(
     }
 }
 
+/// C compilers on x86-64 assume more than the alignment of the type for a global of another object, and use
+/// instructions that fault without it: 16 for an array of 16 bytes or more (System V ABI 3.1.2), on Windows
+/// up to 16 by the size of whatever it is.
+fn cAlignOfGlobal(target: target_mod.Target, ty: types.TypeData, size: u64) u32 {
+    if (target.arch != .x86_64) return 1;
+    if (target.object_format == .coff) return if (size >= 64) 16 else if (size >= 8) 8 else if (size >= 2) 4 else 1;
+    return if (ty == .array and size >= 16) 16 else 1;
+}
+
+test "exported globals have the alignment that C assumes" {
+    const linux = try target_mod.Target.fromTriple("x86_64-unknown-linux-gnu");
+    const windows = try target_mod.Target.fromTriple("x86_64-pc-windows-msvc");
+    const arm = try target_mod.Target.fromTriple("aarch64-unknown-linux-gnu");
+    const array: types.TypeData = .{ .array = .{ .len = 1, .elem = types.TypePool.i64_id } };
+    // From clang 23: the alignment of `extern` declarations.
+    for ([_]struct { types.TypeData, u64, u32, u32 }{ .{ array, 8, 1, 8 }, .{ array, 16, 16, 8 }, .{ array, 64, 16, 16 }, .{ .i64, 8, 1, 8 }, .{ .i64, 64, 1, 16 } }) |c| {
+        try std.testing.expectEqual(c[2], cAlignOfGlobal(linux, c[0], c[1]));
+        try std.testing.expectEqual(c[3], cAlignOfGlobal(windows, c[0], c[1]));
+        try std.testing.expectEqual(@as(u32, 1), cAlignOfGlobal(arm, c[0], c[1]));
+    }
+}
+
 /// True when a global initializer contains a symbol address (directly or in an aggregate).
 fn initHasAddress(mod: *const module_mod.Module, gi: module_mod.GlobalInit) bool {
     return switch (gi) {
@@ -488,8 +510,8 @@ fn emitGlobalInitializer(
         .scalar => |lit| {
             try appendLiteralBytes(allocator, target, &mod.types, ty_id, lit, out);
         },
-        .addr_sym => |sym_id| {
-            const sym_name = mod.symbols.resolve(sym_id) orelse return error.InvalidGlobalInitializer;
+        .addr_sym => |a| {
+            const sym_name = mod.symbols.resolve(a.sym) orelse return error.InvalidGlobalInitializer;
             const off: u64 = @intCast(out.items.len);
             try out.appendNTimes(allocator, 0, @intCast(tl.size));
             if (tl.size != 8) return error.InvalidGlobalInitializer;
@@ -498,6 +520,7 @@ fn emitGlobalInitializer(
                 .offset = off,
                 .kind = .abs64,
                 .symbol_name = sym_name,
+                .addend = a.offset,
             });
         },
         .aggregate => |agg| {
@@ -608,7 +631,8 @@ pub fn compileModuleToImageWithOptions(
         }
 
         const tl = layout_mod.layoutOf(target, &mod.types, g.ty) catch return error.LayoutOverflow;
-        const g_align = @max(tl.@"align", g.attrs.align_bytes orelse 1);
+        const c_align = if (g.attrs.is_export) cAlignOfGlobal(target, mod.types.get(g.ty).?, tl.size) else 1;
+        const g_align = @max(tl.@"align", g.attrs.align_bytes orelse 1, c_align);
         const binding: image.SymbolBinding = if (g.attrs.is_export and !tlv) .global else .local;
         if (tlv) {
             if (g_align > 16) return error.UnsupportedTlsAlignment;

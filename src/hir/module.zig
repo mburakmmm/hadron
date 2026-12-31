@@ -148,10 +148,13 @@ pub const TypeAlias = struct {
     span: diag.SourceSpan = .{},
 };
 
+/// `addr(@symbol, offset)`: the address `offset` bytes behind the start of a symbol.
+pub const SymbolOffset = struct { sym: ids.SymbolId, offset: i32 = 0 };
+
 pub const GlobalInit = union(enum) {
     zero,
     scalar: Literal,
-    addr_sym: ids.SymbolId,
+    addr_sym: SymbolOffset,
     aggregate: struct {
         elements: ids.IndexSpan,
         is_struct: bool,
@@ -222,6 +225,12 @@ pub const Function = struct {
     edge_arg_pool: std.ArrayList(Operand) = .empty,
     switch_cases: std.ArrayList(SwitchCase) = .empty,
     shuffle_indices: std.ArrayList(u32) = .empty,
+    limit_hit: ?limits_mod.Limit = null,
+
+    fn limited(self: *Function, limit: limits_mod.Limit) limits_mod.LimitError {
+        self.limit_hit = limit;
+        return error.ResourceLimitExceeded;
+    }
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -233,6 +242,7 @@ pub const Function = struct {
         type_pool: *const types.TypePool,
         limits: limits_mod.ResourceLimits,
     ) ModuleError!Function {
+        // `Module.createFunction` names the limit.
         if (param_types.len > limits.max_aggregate_fields or result_types.len > limits.max_aggregate_fields) {
             return error.ResourceLimitExceeded;
         }
@@ -553,7 +563,7 @@ pub const Function = struct {
         name: ids.SymbolId,
         limits: limits_mod.ResourceLimits,
     ) ModuleError!ids.BlockId {
-        try limits_mod.ResourceLimits.checkCount(self.blocks.items.len, limits.max_blocks_per_func);
+        if (self.blocks.items.len >= limits.max_blocks_per_func) return self.limited(.max_blocks_per_func);
         const block_id = try ids.BlockId.fromIndex(self.blocks.items.len);
 
         try self.blocks.ensureUnusedCapacity(allocator, 1);
@@ -593,7 +603,7 @@ pub const Function = struct {
         if (block_idx == 0) return error.EntryBlockParamNotAllowed;
         if (!type_pool.isValueType(ty)) return error.InvalidType;
 
-        try limits_mod.ResourceLimits.checkCount(self.values.items.len, limits.max_values_per_func);
+        if (self.values.items.len >= limits.max_values_per_func) return self.limited(.max_values_per_func);
         const val_id = try ids.ValueId.fromIndex(self.values.items.len);
 
         try self.values.ensureUnusedCapacity(allocator, 1);
@@ -695,14 +705,11 @@ pub const Function = struct {
             if (!type_pool.isValueType(rt)) return error.InvalidType;
         }
 
-        try limits_mod.ResourceLimits.checkCount(self.insts.items.len, limits.max_insts_per_func);
+        if (self.insts.items.len >= limits.max_insts_per_func) return self.limited(.max_insts_per_func);
         const inst_id = try ids.InstId.fromIndex(self.insts.items.len);
 
-        const next_val_count = try limits_mod.ResourceLimits.checkedAddU64(
-            @intCast(self.values.items.len),
-            @intCast(result_types.len),
-            @intCast(limits.max_values_per_func),
-        );
+        const next_val_count = self.values.items.len + result_types.len;
+        if (next_val_count > limits.max_values_per_func) return self.limited(.max_values_per_func);
         if (next_val_count > ids.ValueId.invalid_raw) return error.IdOverflow;
 
         if (self.operand_pool.items.len + operands.len > std.math.maxInt(u32)) return error.IdOverflow;
@@ -799,14 +806,11 @@ pub const Function = struct {
             if (!type_pool.isValueType(rt)) return error.InvalidType;
         }
 
-        try limits_mod.ResourceLimits.checkCount(self.insts.items.len, limits.max_insts_per_func);
+        if (self.insts.items.len >= limits.max_insts_per_func) return self.limited(.max_insts_per_func);
         const inst_id = try ids.InstId.fromIndex(self.insts.items.len);
 
-        const next_val_count = try limits_mod.ResourceLimits.checkedAddU64(
-            @intCast(self.values.items.len),
-            @intCast(result_types.len),
-            @intCast(limits.max_values_per_func),
-        );
+        const next_val_count = self.values.items.len + result_types.len;
+        if (next_val_count > limits.max_values_per_func) return self.limited(.max_values_per_func);
         if (next_val_count > ids.ValueId.invalid_raw) return error.IdOverflow;
 
         if (self.rich_operand_pool.items.len + operands.len > std.math.maxInt(u32)) return error.IdOverflow;
@@ -999,6 +1003,7 @@ pub const Module = struct {
     type_aliases: std.ArrayList(TypeAlias) = .empty,
     globals: std.ArrayList(Global) = .empty,
     global_init_pool: std.ArrayList(GlobalInit) = .empty,
+    limit_hit: ?limits_mod.Limit = null,
     functions: std.ArrayList(Function) = .empty,
     files: std.ArrayList(SourceFile) = .empty,
     locs: std.ArrayList(Loc) = .empty,
@@ -1072,13 +1077,31 @@ pub const Module = struct {
         return if (arch == .aarch64) outside != null else outside == .func;
     }
 
+    fn limited(self: *Module, limit: limits_mod.Limit) limits_mod.LimitError {
+        self.limit_hit = limit;
+        return error.ResourceLimitExceeded;
+    }
+
+    fn named(self: *Module, err: anytype, limit: limits_mod.Limit) @TypeOf(err) {
+        if (err == error.ResourceLimitExceeded) self.limit_hit = limit;
+        return err;
+    }
+
+    /// The limit behind an `error.ResourceLimitExceeded` of this module, its types or functions.
+    pub fn limitHit(self: *const Module) ?limits_mod.Limit {
+        if (self.limit_hit orelse self.types.limit_hit) |l| return l;
+        return for (self.functions.items) |*f| {
+            if (f.limit_hit) |l| break l;
+        } else null;
+    }
+
     pub fn internSymbol(self: *Module, text: []const u8) arena_mod.StringInterner.InternError!ids.SymbolId {
-        const res = try self.symbols.intern(
+        const res = self.symbols.intern(
             self.ctx.allocator,
             self.arena.allocator(),
             text,
             self.ctx.limits.max_symbols,
-        );
+        ) catch |err| return self.named(err, .max_symbols);
         if (res.inserted) {
             _ = self.bumpRevision();
         }
@@ -1099,7 +1122,7 @@ pub const Module = struct {
 
     /// Adds a source file. Its number is free and not 0, its name not empty and without control characters.
     pub fn addFile(self: *Module, number: u32, name: []const u8) !void {
-        try limits_mod.ResourceLimits.checkCount(self.files.items.len, self.ctx.limits.max_symbols);
+        if (self.files.items.len >= self.ctx.limits.max_symbols) return self.limited(.max_symbols);
         try self.files.append(self.ctx.allocator, .{ .number = number, .name = try self.arena.allocator().dupe(u8, name) });
         _ = self.bumpRevision();
     }
@@ -1170,20 +1193,20 @@ pub const Module = struct {
         cc: types.CallingConv,
         is_declaration: bool,
     ) ModuleError!ids.FuncId {
-        try limits_mod.ResourceLimits.checkCount(self.functions.items.len, self.ctx.limits.max_functions);
+        if (self.functions.items.len >= self.ctx.limits.max_functions) return self.limited(.max_functions);
         const func_id = try ids.FuncId.fromIndex(self.functions.items.len);
 
         // Functions are large: by a quarter at a time, not by half.
         const n = self.functions.items.len;
         if (n == self.functions.capacity) try self.functions.ensureTotalCapacityPrecise(self.ctx.allocator, n + n / 4 + 4);
 
-        const sym_res = try self.symbols.intern(
+        const sym_res = self.symbols.intern(
             self.ctx.allocator,
             self.arena.allocator(),
             name_text,
             self.ctx.limits.max_symbols,
-        );
-        var func = try Function.init(
+        ) catch |err| return self.named(err, .max_symbols);
+        var func = Function.init(
             self.ctx.allocator,
             sym_res.id,
             param_types,
@@ -1192,7 +1215,7 @@ pub const Module = struct {
             is_declaration,
             &self.types,
             self.ctx.limits,
-        );
+        ) catch |err| return self.named(err, if (@max(param_types.len, result_types.len) > self.ctx.limits.max_aggregate_fields) .max_aggregate_fields else .max_values_per_func);
         errdefer func.deinit(self.ctx.allocator);
 
         self.functions.appendAssumeCapacity(func);

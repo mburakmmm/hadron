@@ -253,9 +253,10 @@ fn writeGlobalInit(mod: *const module_mod.Module, gi: module_mod.GlobalInit, w: 
     switch (gi) {
         .zero => try w.writeAll("zero"),
         .scalar => |lit| try writeLiteral(mod, lit, w),
-        .addr_sym => |sym| {
+        .addr_sym => |a| {
             try w.writeAll("addr(@");
-            try writeSymbol(mod, sym, w);
+            try writeSymbol(mod, a.sym, w);
+            if (a.offset != 0) try w.print(", {d}", .{a.offset});
             try w.writeByte(')');
         },
         .aggregate => |agg| {

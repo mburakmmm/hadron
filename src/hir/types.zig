@@ -317,6 +317,7 @@ const DedupMap = std.HashMapUnmanaged(ids.TypeId, void, StoredContext, std.hash_
 pub const TypePool = struct {
     allocator: std.mem.Allocator,
     limits: limits_mod.ResourceLimits,
+    limit_hit: ?limits_mod.Limit = null,
     types: std.ArrayList(TypeData) = .empty,
     type_lists: std.ArrayList(ids.TypeId) = .empty,
     ext_lists: std.ArrayList(AbiExt) = .empty,
@@ -423,10 +424,15 @@ pub const TypePool = struct {
         return self.dedup_map.getKeyAdapted(key, ctx);
     }
 
+    fn limited(self: *TypePool, limit: limits_mod.Limit) limits_mod.LimitError {
+        self.limit_hit = limit;
+        return error.ResourceLimitExceeded;
+    }
+
     fn insertCompound(self: *TypePool, key: LookupKey) TypeError!ids.TypeId {
         if (self.lookupExisting(key)) |existing| return existing;
 
-        try limits_mod.ResourceLimits.checkCount(self.types.items.len, self.limits.max_types);
+        if (self.types.items.len >= self.limits.max_types) return self.limited(.max_types);
         const new_id = try ids.TypeId.fromIndex(self.types.items.len);
 
         const extra_list_items: usize = switch (key) {
@@ -518,7 +524,7 @@ pub const TypePool = struct {
 
     pub fn internVec(self: *TypePool, lanes: u32, elem: ids.TypeId) TypeError!ids.TypeId {
         if (lanes == 0) return error.ZeroLaneVector;
-        if (lanes > self.limits.max_vector_lanes) return error.ResourceLimitExceeded;
+        if (lanes > self.limits.max_vector_lanes) return self.limited(.max_vector_lanes);
         if (!self.isScalarVectorElem(elem)) return error.InvalidVectorElement;
 
         return self.insertCompound(.{ .vec = .{ .lanes = lanes, .elem = elem } });
@@ -526,7 +532,7 @@ pub const TypePool = struct {
 
     pub fn internSvec(self: *TypePool, lanes: u32, elem: ids.TypeId) TypeError!ids.TypeId {
         if (lanes == 0) return error.ZeroLaneVector;
-        if (lanes > self.limits.max_vector_lanes) return error.ResourceLimitExceeded;
+        if (lanes > self.limits.max_vector_lanes) return self.limited(.max_vector_lanes);
         if (!self.isScalarVectorElem(elem)) return error.InvalidVectorElement;
 
         return self.insertCompound(.{ .svec = .{ .lanes = lanes, .elem = elem } });
@@ -540,7 +546,7 @@ pub const TypePool = struct {
     }
 
     pub fn internStruct(self: *TypePool, fields: []const ids.TypeId, packed_layout: bool) TypeError!ids.TypeId {
-        if (fields.len > self.limits.max_aggregate_fields) return error.ResourceLimitExceeded;
+        if (fields.len > self.limits.max_aggregate_fields) return self.limited(.max_aggregate_fields);
         for (fields) |field_id| {
             const data = self.get(field_id) orelse return error.InvalidType;
             if (data == .void) return error.VoidNotAllowed;
@@ -570,7 +576,7 @@ pub const TypePool = struct {
         variadic: bool,
     ) TypeError!ids.TypeId {
         if (params.len > self.limits.max_aggregate_fields or results.len > self.limits.max_aggregate_fields) {
-            return error.ResourceLimitExceeded;
+            return self.limited(.max_aggregate_fields);
         }
         for (params) |p| {
             const data = self.get(p) orelse return error.InvalidType;

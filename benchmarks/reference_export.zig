@@ -302,7 +302,7 @@ fn forEachRef(c: *const Ctx, func: *const Function, out: *std.ArrayList(ids.Symb
 fn globalRefs(c: *const Ctx, gi: module_mod.GlobalInit, out: *std.ArrayList(ids.SymbolId)) !void {
     switch (gi) {
         .zero, .scalar => {},
-        .addr_sym => |s| try out.append(c.a, s),
+        .addr_sym => |a| try out.append(c.a, a.sym),
         .aggregate => |agg| for (agg.elements.slice(module_mod.GlobalInit, c.mod.global_init_pool.items)) |e| try globalRefs(c, e, out),
     }
 }
@@ -328,7 +328,10 @@ fn globalData(c: *const Ctx, g: *const module_mod.Global) Error!Data {
 fn writeInit(c: *const Ctx, buf: []u8, off: u64, ty: ids.TypeId, gi: module_mod.GlobalInit, relocs: *std.ArrayList(Reloc)) Error!void {
     switch (gi) {
         .zero => {},
-        .addr_sym => |s| try relocs.append(c.a, .{ .off = off, .sym = s }),
+        .addr_sym => |a| {
+            if (a.offset != 0) return error.Unsupported;
+            try relocs.append(c.a, .{ .off = off, .sym = a.sym });
+        },
         .scalar => |lit| {
             const l = try c.layoutOf(ty);
             const bits: u64 = if (isFloat(c, ty)) try floatBits(c, ty, lit) else wrapInt(litInt(lit) orelse return error.Unsupported, 64);

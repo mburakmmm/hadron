@@ -1,5 +1,6 @@
 #include "hadron.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -24,7 +25,7 @@ static int check_status_name(hc_status_t code, const char *expected) {
 int main(void) {
     /* 1. ABI version & status names */
     const uint32_t abi = hc_get_abi_version();
-    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 5);
+    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 6);
     if (check_status_name(HC_STATUS_OK, "ok") != 0) return 1;
     if (check_status_name(HC_STATUS_INVALID_ARGUMENT, "invalid_argument") != 0) return 1;
     if (check_status_name(HC_STATUS_VERIFICATION_FAILED, "verification_failed") != 0) return 1;
@@ -54,6 +55,53 @@ int main(void) {
     opts.max_interp_steps = 10000u;
     CHECK(hc_context_create(&opts, &ctx) == HC_STATUS_OK);
     CHECK(ctx != NULL);
+
+    /* Every limit can be set, and what exceeds one says its name and value. */
+    {
+        static const char text[] = "hir 0.1\nmodule @m\n\nfunc @f(%a: i64) -> i64 [cc(c), export] {\nentry:\n"
+                                   "    %b = add %a, 1\n    %c = add %b, %b\n    ret %c\n}\n";
+        static const struct { size_t field; const char *want; } cases[] = {
+            {offsetof(hc_context_options_t, max_types), "resource limit max_types (1) exceeded"},
+            {offsetof(hc_context_options_t, max_symbols), "resource limit max_symbols (1) exceeded"},
+            {offsetof(hc_context_options_t, max_insts_per_func), "resource limit max_insts_per_func (1) exceeded"},
+        };
+        hc_context_t *lim = NULL;
+        hc_module_t *lm = NULL;
+        hc_diagnostics_t *ld = NULL;
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            hc_context_options_t lo;
+            memset(&lo, 0, sizeof lo);
+            lo.struct_size = sizeof lo;
+            lo.version = HC_CONTEXT_OPTIONS_VERSION;
+            uint32_t one = 1u;
+            memcpy((char *)&lo + cases[i].field, &one, sizeof one);
+            CHECK(hc_context_create(&lo, &lim) == HC_STATUS_OK);
+            CHECK(hc_module_parse(lim, (const uint8_t *)text, sizeof text - 1, &lm, &ld) == HC_STATUS_RESOURCE_LIMIT);
+            uint64_t n_diag = 0;
+            CHECK(lm == NULL && ld != NULL && hc_diagnostics_count(ld, &n_diag) == HC_STATUS_OK && n_diag == 1u);
+            hc_diagnostic_view_t dv;
+            memset(&dv, 0, sizeof dv);
+            dv.struct_size = sizeof dv;
+            CHECK(hc_diagnostics_get(ld, 0, &dv) == HC_STATUS_OK);
+            CHECK(dv.message_len == strlen(cases[i].want) && memcmp(dv.message, cases[i].want, (size_t)dv.message_len) == 0);
+            hc_diagnostics_destroy(ld);
+            ld = NULL;
+            CHECK(hc_context_destroy(lim) == HC_STATUS_OK);
+        }
+        /* A caller built for ABI 0.5 passes the shorter struct: what lies behind it is not read. */
+        hc_context_options_t shorter;
+        memset(&shorter, 0xff, sizeof shorter);
+        memset(&shorter, 0, offsetof(hc_context_options_t, max_nesting_depth));
+        shorter.struct_size = (uint32_t)offsetof(hc_context_options_t, max_nesting_depth);
+        shorter.version = HC_CONTEXT_OPTIONS_VERSION;
+        CHECK(hc_context_create(&shorter, &lim) == HC_STATUS_OK);
+        CHECK(hc_module_parse(lim, (const uint8_t *)text, sizeof text - 1, &lm, &ld) == HC_STATUS_OK);
+        CHECK(hc_module_destroy(lm) == HC_STATUS_OK);
+        lm = NULL;
+        CHECK(hc_context_destroy(lim) == HC_STATUS_OK);
+        shorter.struct_size = sizeof shorter;
+        CHECK(hc_context_create(&shorter, &lim) == HC_STATUS_INVALID_ARGUMENT); /* nesting depth over 1024 */
+    }
 
     /* 3. Target creation & invalid triple rejection */
     hc_target_t *bad_tgt = NULL;

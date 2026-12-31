@@ -2,7 +2,7 @@
   "schema_version": "0.1",
   "compiler_version": "0.6.0-dev.1",
   "hir_format_version": "0.1",
-  "c_abi_version": "0.5",
+  "c_abi_version": "0.6",
   "milestone": "M06",
   "targets": [
     {

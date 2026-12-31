@@ -46,6 +46,17 @@ const CContextOptions = extern struct {
     max_diagnostics: u32,
     reserved: u32,
     max_interp_steps: u64,
+    // ABI 0.6; a caller built for an older version passes a smaller `struct_size`.
+    max_nesting_depth: u32,
+    max_types: u32,
+    max_symbols: u32,
+    max_functions: u32,
+    max_blocks_per_func: u32,
+    max_insts_per_func: u32,
+    max_vector_lanes: u32,
+    max_aggregate_fields: u32,
+
+    const size_0_1 = @offsetOf(CContextOptions, "max_nesting_depth");
 };
 
 const CDiagnosticView = extern struct {
@@ -212,15 +223,16 @@ export fn hc_context_create(opts: ?*const CContextOptions, out: ?*?*ContextHandl
     out_slot.* = null;
 
     var limits: limits_mod.ResourceLimits = .{};
-    if (opts) |o| {
-        if (o.struct_size < @sizeOf(CContextOptions)) return statusCode(.invalid_argument);
-        if (o.version != HC_CONTEXT_OPTIONS_VERSION) return statusCode(.unsupported);
-        if (o.max_input_bytes != 0) limits.max_input_bytes = o.max_input_bytes;
-        if (o.max_ir_values != 0) {
-            limits.max_values_per_func = std.math.cast(u32, o.max_ir_values) orelse return statusCode(.invalid_argument);
+    if (opts) |given| {
+        if (given.struct_size < CContextOptions.size_0_1) return statusCode(.invalid_argument);
+        if (given.version != HC_CONTEXT_OPTIONS_VERSION) return statusCode(.unsupported);
+        var o = std.mem.zeroes(CContextOptions);
+        const n = @min(given.struct_size, @sizeOf(CContextOptions));
+        @memcpy(std.mem.asBytes(&o)[0..n], @as([*]const u8, @ptrCast(given))[0..n]);
+        inline for (comptime std.enums.values(limits_mod.Limit)) |l| {
+            const value = @field(o, if (l == .max_values_per_func) "max_ir_values" else @tagName(l));
+            if (value != 0 and !limits.set(l, value)) return statusCode(.invalid_argument);
         }
-        if (o.max_diagnostics != 0) limits.max_diagnostics = o.max_diagnostics;
-        if (o.max_interp_steps != 0) limits.max_interp_steps = o.max_interp_steps;
     }
 
     const handle = c_alloc.create(ContextHandle) catch return statusCode(.out_of_memory);
@@ -1082,12 +1094,21 @@ fn emitObject(
             defer printed.deinit();
             printer_mod.printModule(&mh.mod, &printed.writer) catch return statusCode(.out_of_memory);
 
-            var tmp_ctx = context_mod.Context.init(scratch, mh.ctx_handle.ctx.limits);
+            // The text is the compiler's own, and its size no business of the caller.
+            var tmp_limits = mh.ctx_handle.ctx.limits;
+            tmp_limits.max_input_bytes = std.math.maxInt(u64);
+            var tmp_ctx = context_mod.Context.init(scratch, tmp_limits);
             defer tmp_ctx.deinit() catch {};
             var tmp_diags = diag_mod.DiagnosticBag.init(scratch, max_diags);
             defer tmp_diags.deinit();
 
-            var opt_mod = parser_mod.parse(&tmp_ctx, printed.written(), &tmp_diags) catch return statusCode(.internal_error);
+            var opt_mod = parser_mod.parse(&tmp_ctx, printed.written(), &tmp_diags) catch |err| {
+                emitSingleDiag(diag_out, max_diags, "OPT-E001", if (tmp_diags.count() > 0) tmp_diags.items.items[0].message else @errorName(err));
+                return switch (err) {
+                    error.OutOfMemory, error.ResourceLimitExceeded, error.IdOverflow => mapParseError(err),
+                    else => statusCode(.internal_error),
+                };
+            };
             defer opt_mod.deinit();
             verifier_mod.verify(&opt_mod, &tmp_diags, .{}) catch return statusCode(.verification_failed);
 
@@ -1098,7 +1119,12 @@ fn emitObject(
                     error.UnsupportedAbiSignature, error.UnsupportedTailCall => .unsupported,
                     else => .internal_error,
                 };
-                emitSingleDiag(diag_out, max_diags, "OPT-E001", @errorName(err));
+                var text: [96]u8 = undefined;
+                const limit = if (err == error.ResourceLimitExceeded) opt_mod.limitHit() else null;
+                emitSingleDiag(diag_out, max_diags, "OPT-E001", if (limit) |l|
+                    std.fmt.bufPrint(&text, "resource limit {s} ({d}) exceeded", .{ @tagName(l), tmp_limits.get(l) }) catch unreachable
+                else
+                    @errorName(err));
                 return statusCode(st);
             };
             break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level), .pic = flags & HC_EMIT_PIC != 0, .unwind_tables = flags & HC_EMIT_NO_UNWIND_TABLES == 0, .line_tables = flags & HC_EMIT_NO_LINE_TABLES == 0 });

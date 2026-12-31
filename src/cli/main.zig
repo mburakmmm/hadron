@@ -47,6 +47,7 @@ const ParsedArgs = struct {
     sysroot: ?[]const u8 = null,
     func_name: []const u8 = "main",
     max_steps: ?u64 = null,
+    limits: hadron.limits.ResourceLimits = .{},
     op_filter: ?[]const u8 = null,
     raw_args: std.ArrayList([]const u8) = .empty,
     link_inputs: std.ArrayList([]const u8) = .empty,
@@ -81,6 +82,24 @@ fn writeJsonString(w: *std.Io.Writer, s: []const u8) !void {
         }
     }
     try w.writeByte('"');
+}
+
+/// `--max-input-bytes` for `max_input_bytes`, and so on for every limit.
+fn limitFlag(limit: hadron.limits.Limit) []const u8 {
+    return switch (limit) {
+        inline else => |l| comptime blk: {
+            var name = ("--" ++ @tagName(l)).*;
+            std.mem.replaceScalar(u8, &name, '_', '-');
+            const text = name;
+            break :blk &text;
+        },
+    };
+}
+
+fn limitOfFlag(flag: []const u8) ?hadron.limits.Limit {
+    return for (std.enums.values(hadron.limits.Limit)) |l| {
+        if (std.mem.eql(u8, limitFlag(l), flag)) break l;
+    } else null;
 }
 
 fn parseCliArgs(allocator: std.mem.Allocator, argv: []const []const u8) !ParsedArgs {
@@ -203,6 +222,11 @@ fn parseCliArgs(allocator: std.mem.Allocator, argv: []const []const u8) !ParsedA
             res.archive_kind = std.meta.stringToEnum(hadron.object.archive.Kind, a["--format=".len..]) orelse return error.InvalidFlagValue;
         } else if (std.mem.startsWith(u8, a, "--max-steps=")) {
             res.max_steps = std.fmt.parseInt(u64, a["--max-steps=".len..], 10) catch return error.InvalidFlagValue;
+        } else if (std.mem.startsWith(u8, a, "--max-")) {
+            const eq = std.mem.indexOfScalar(u8, a, '=') orelse return error.UnknownFlag;
+            const limit = limitOfFlag(a[0..eq]) orelse return error.UnknownFlag;
+            const value = std.fmt.parseInt(u64, a[eq + 1 ..], 10) catch return error.InvalidFlagValue;
+            if (!res.limits.set(limit, value)) return error.InvalidFlagValue;
         } else if (std.mem.startsWith(u8, a, "--arg=")) {
             try res.raw_args.append(allocator, a["--arg=".len..]);
         } else if (std.mem.startsWith(u8, a, "-")) {
@@ -328,6 +352,9 @@ fn writeHelp(writer: *std.Io.Writer) !void {
         \\  link -o <app> [--entry=<symbol>] [--json] <file.o|lib.a>...
         \\                                                 Link a static x86-64 Linux executable without startup code (no external tool)
         \\  explain [--opt=O0|O1|O2|O3|Os|Oz] [--target=...] [--cpu=...] [--features=...] [--json] <file.hir>  Show optimizer metrics and pass remarks
+        \\  verify, format, run, build and explain also take the limits on their input, --max-<limit>=<N>:
+        \\      input-bytes, nesting-depth, types, symbols, functions, blocks-per-func, insts-per-func, values-per-func,
+        \\      vector-lanes, aggregate-fields, diagnostics, interp-steps
         \\  schema [--op=<mnemonic>] [--json]              Inspect enabled HIR opcode schema
         \\  targets [--json]                               List configured targets and AOT support
         \\  target-info [--target=<triple>] [--json]       Inspect target layout and capabilities
@@ -457,6 +484,47 @@ fn readInputFileBounded(allocator: std.mem.Allocator, io: std.Io, path: []const 
     return std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(@intCast(max_bytes)));
 }
 
+fn refuseInput(stdout: *std.Io.Writer, stderr: *std.Io.Writer, json: bool, path: []const u8, limits: hadron.limits.ResourceLimits, err: anyerror) !u8 {
+    const too_long = err == error.StreamTooLong;
+    if (json) {
+        try stdout.writeAll("{\"ok\":false,\"stage\":\"io\",\"error\":");
+        try writeJsonString(stdout, if (too_long) "ResourceLimitExceeded" else @errorName(err));
+        if (too_long) try stdout.print(",\"limit\":\"max_input_bytes\",\"value\":{d}", .{limits.max_input_bytes});
+        try stdout.writeAll("}\n");
+        try stdout.flush();
+    } else {
+        if (too_long)
+            try stderr.print("hadron: '{s}': resource limit max_input_bytes ({d}) exceeded (raise it with --max-input-bytes=<N>)\n", .{ path, limits.max_input_bytes })
+        else
+            try stderr.print("hadron: failed to read '{s}': {s}\n", .{ path, @errorName(err) });
+        try stderr.flush();
+    }
+    return if (too_long) EXIT_RESOURCE_LIMIT else EXIT_CLI_IO;
+}
+
+fn parseExitCode(err: anyerror) u8 {
+    return switch (err) {
+        error.UnsupportedCapability, error.UnsupportedVersion => EXIT_UNSUPPORTED,
+        error.ResourceLimitExceeded, error.IdOverflow => EXIT_RESOURCE_LIMIT,
+        else => EXIT_INVALID_IR,
+    };
+}
+
+/// A pass needed more of something than the limits allow. Null: it failed for another reason.
+fn refuseGrowth(stdout: *std.Io.Writer, stderr: *std.Io.Writer, json: bool, mod: *const hadron.hir.module.Module, err: anyerror) !?u8 {
+    if (err != error.ResourceLimitExceeded) return null;
+    const limit = mod.limitHit() orelse return null;
+    const value = mod.ctx.limits.get(limit);
+    if (json) {
+        try stdout.print("{{\"ok\":false,\"stage\":\"optimize\",\"error\":\"ResourceLimitExceeded\",\"limit\":\"{s}\",\"value\":{d}}}\n", .{ @tagName(limit), value });
+        try stdout.flush();
+    } else {
+        try stderr.print("hadron: resource limit {s} ({d}) exceeded while optimizing (raise it with {s}=<N>)\n", .{ @tagName(limit), value, limitFlag(limit) });
+        try stderr.flush();
+    }
+    return EXIT_RESOURCE_LIMIT;
+}
+
 fn handleVerifyOrRun(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -464,22 +532,10 @@ fn handleVerifyOrRun(
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
 ) !u8 {
-    const limits: hadron.limits.ResourceLimits = .{};
+    const limits = parsed.limits;
     const path = parsed.file_path.?;
 
-    const source = readInputFileBounded(allocator, io, path, limits.max_input_bytes) catch |err| {
-        const exit_code: u8 = if (err == error.StreamTooLong) EXIT_RESOURCE_LIMIT else EXIT_CLI_IO;
-        if (parsed.json) {
-            try stdout.writeAll("{\"ok\":false,\"error\":");
-            try writeJsonString(stdout, @errorName(err));
-            try stdout.writeAll("}\n");
-            try stdout.flush();
-        } else {
-            try stderr.print("hadron: failed to read '{s}': {s}\n", .{ path, @errorName(err) });
-            try stderr.flush();
-        }
-        return exit_code;
-    };
+    const source = readInputFileBounded(allocator, io, path, limits.max_input_bytes) catch |err| return refuseInput(stdout, stderr, parsed.json, path, limits, err);
     defer allocator.free(source);
 
     var ctx = hadron.context.Context.init(allocator, limits);
@@ -489,11 +545,7 @@ fn handleVerifyOrRun(
     defer diags.deinit();
 
     var mod = hadron.hir.parser.parse(&ctx, source, &diags) catch |err| {
-        const code: u8 = switch (err) {
-            error.UnsupportedCapability, error.UnsupportedVersion => EXIT_UNSUPPORTED,
-            error.ResourceLimitExceeded, error.IdOverflow => EXIT_RESOURCE_LIMIT,
-            else => EXIT_INVALID_IR,
-        };
+        const code = parseExitCode(err);
         if (parsed.json) {
             try stdout.writeAll("{\"ok\":false,\"stage\":\"parse\",\"diagnostics\":");
             try writeDiagnosticsJsonArray(stdout, &diags);
@@ -652,7 +704,7 @@ fn handleVerifyOrRun(
                 try writeJsonString(stdout, @tagName(rl));
                 try stdout.writeAll("}\n");
             } else {
-                try stdout.print("resource_limit: {s} ({d} steps)\n", .{ @tagName(rl), outcome.steps_executed });
+                try stdout.print("resource_limit: {s} ({d} steps){s}\n", .{ @tagName(rl), outcome.steps_executed, if (rl == .steps_exceeded) "; raise the limit with --max-steps=<N>" else "" });
             }
             try stdout.flush();
             return EXIT_RESOURCE_LIMIT;
@@ -830,21 +882,9 @@ fn handleBuild(
     defer pool.deinit();
     const allocator = pool.allocator();
 
-    const limits: hadron.limits.ResourceLimits = .{};
+    const limits = parsed.limits;
     const in_path = parsed.file_path.?;
-    var source = readInputFileBounded(allocator, io, in_path, limits.max_input_bytes) catch |err| {
-        const exit_code: u8 = if (err == error.StreamTooLong) EXIT_RESOURCE_LIMIT else EXIT_CLI_IO;
-        if (parsed.json) {
-            try stdout.writeAll("{\"ok\":false,\"stage\":\"io\",\"error\":");
-            try writeJsonString(stdout, @errorName(err));
-            try stdout.writeAll("}\n");
-            try stdout.flush();
-        } else {
-            try stderr.print("hadron: failed to read '{s}': {s}\n", .{ in_path, @errorName(err) });
-            try stderr.flush();
-        }
-        return exit_code;
-    };
+    var source = readInputFileBounded(allocator, io, in_path, limits.max_input_bytes) catch |err| return refuseInput(stdout, stderr, parsed.json, in_path, limits, err);
     defer allocator.free(source);
 
     var ctx = hadron.context.Context.init(allocator, limits);
@@ -854,11 +894,7 @@ fn handleBuild(
     defer diags.deinit();
 
     var mod = hadron.hir.parser.parse(&ctx, source, &diags) catch |err| {
-        const code: u8 = switch (err) {
-            error.UnsupportedCapability, error.UnsupportedVersion => EXIT_UNSUPPORTED,
-            error.ResourceLimitExceeded, error.IdOverflow => EXIT_RESOURCE_LIMIT,
-            else => EXIT_INVALID_IR,
-        };
+        const code = parseExitCode(err);
         if (parsed.json) {
             try stdout.writeAll("{\"ok\":false,\"stage\":\"parse\",\"diagnostics\":");
             try writeDiagnosticsJsonArray(stdout, &diags);
@@ -904,6 +940,7 @@ fn handleBuild(
                 return EXIT_UNSUPPORTED;
             }
             if (err == error.UnsupportedTailCall) return refuseTail(stdout, stderr, parsed.json, tgt, &mod, mod.refused_tail);
+            if (try refuseGrowth(stdout, stderr, parsed.json, &mod, err)) |code| return code;
             if (parsed.json) {
                 try stdout.writeAll("{\"ok\":false,\"stage\":\"optimize\",\"error\":\"OptFailed\"}\n");
                 try stdout.flush();
@@ -1148,21 +1185,9 @@ fn handleExplain(
         return EXIT_UNSUPPORTED;
     };
 
-    const limits: hadron.limits.ResourceLimits = .{};
+    const limits = parsed.limits;
     const in_path = parsed.file_path.?;
-    const source = readInputFileBounded(allocator, io, in_path, limits.max_input_bytes) catch |err| {
-        const exit_code: u8 = if (err == error.StreamTooLong) EXIT_RESOURCE_LIMIT else EXIT_CLI_IO;
-        if (parsed.json) {
-            try stdout.writeAll("{\"ok\":false,\"stage\":\"io\",\"error\":");
-            try writeJsonString(stdout, @errorName(err));
-            try stdout.writeAll("}\n");
-            try stdout.flush();
-        } else {
-            try stderr.print("hadron: failed to read '{s}': {s}\n", .{ in_path, @errorName(err) });
-            try stderr.flush();
-        }
-        return exit_code;
-    };
+    const source = readInputFileBounded(allocator, io, in_path, limits.max_input_bytes) catch |err| return refuseInput(stdout, stderr, parsed.json, in_path, limits, err);
     defer allocator.free(source);
 
     var ctx = hadron.context.Context.init(allocator, limits);
@@ -1170,7 +1195,7 @@ fn handleExplain(
     var diags = hadron.diag.DiagnosticBag.init(allocator, limits.max_diagnostics);
     defer diags.deinit();
 
-    var mod = hadron.hir.parser.parse(&ctx, source, &diags) catch {
+    var mod = hadron.hir.parser.parse(&ctx, source, &diags) catch |err| {
         if (parsed.json) {
             try stdout.writeAll("{\"ok\":false,\"stage\":\"parse\",\"diagnostics\":");
             try writeDiagnosticsJsonArray(stdout, &diags);
@@ -1180,7 +1205,7 @@ fn handleExplain(
             try writeDiagnosticsText(stderr, &diags);
             try stderr.flush();
         }
-        return EXIT_INVALID_IR;
+        return parseExitCode(err);
     };
     defer mod.deinit();
 
@@ -1214,6 +1239,7 @@ fn handleExplain(
     defer rl.deinit();
 
     const metrics = hadron.opt.pipeline.runWithFeatures(allocator, &mod, tgt, ex_feats, level, &rl) catch |err| {
+        if (try refuseGrowth(stdout, stderr, parsed.json, &mod, err)) |code| return code;
         if (parsed.json) {
             try stdout.writeAll("{\"ok\":false,\"stage\":\"optimize\",\"error\":");
             try writeJsonString(stdout, @errorName(err));
@@ -1667,6 +1693,40 @@ test "cli explain and builds across O1/O2/O3/Os/Oz with vectorizer policies" {
 
     // Unknown optimization spellings are rejected by the argument parser.
     try std.testing.expectError(error.InvalidFlagValue, parseCliArgs(std.testing.allocator, &.{ "hadron", "explain", "--opt=O9", hir_path }));
+}
+
+test "limits: every one has an option, and what exceeds one says which" {
+    const gpa = std.testing.allocator;
+    for (std.enums.values(hadron.limits.Limit)) |l| {
+        const flag = try std.fmt.allocPrint(gpa, "{s}=77", .{limitFlag(l)});
+        defer gpa.free(flag);
+        var p = try parseCliArgs(gpa, &.{ "hadron", "verify", flag, "x.hir" });
+        defer p.deinit(gpa);
+        try std.testing.expectEqual(@as(u64, 77), p.limits.get(l));
+    }
+    for ([_][]const u8{ "--max-types=0", "--max-types=4294967296", "--max-types=x", "--max-nesting-depth=1025" }) |f|
+        try std.testing.expectError(error.InvalidFlagValue, parseCliArgs(gpa, &.{ "hadron", "verify", f, "x.hir" }));
+    for ([_][]const u8{ "--max-types", "--max-nothing=1" }) |f|
+        try std.testing.expectError(error.UnknownFlag, parseCliArgs(gpa, &.{ "hadron", "verify", f, "x.hir" }));
+
+    const path = "tests/fixtures/address_data.hir";
+    for ([_][2][]const u8{ .{ "--max-input-bytes=100", "resource limit max_input_bytes (100) exceeded" }, .{ "--max-symbols=5", "resource limit max_symbols (5) exceeded" } }) |case| {
+        for ([_][]const u8{ "verify", "build", "explain" }) |cmd| {
+            var p = try parseCliArgs(gpa, &.{ "hadron", cmd, case[0], path });
+            defer p.deinit(gpa);
+            var out: std.Io.Writer.Allocating = .init(gpa);
+            defer out.deinit();
+            var err: std.Io.Writer.Allocating = .init(gpa);
+            defer err.deinit();
+            const code = switch (p.cmd) {
+                .build => try handleBuild(gpa, std.testing.io, &p, &out.writer, &err.writer),
+                .explain => try handleExplain(gpa, std.testing.io, &p, &out.writer, &err.writer),
+                else => try handleVerifyOrRun(gpa, std.testing.io, &p, &out.writer, &err.writer),
+            };
+            try std.testing.expectEqual(EXIT_RESOURCE_LIMIT, code);
+            try std.testing.expect(std.mem.indexOf(u8, err.written(), case[1]) != null);
+        }
+    }
 }
 
 test "schemas/capabilities.json agrees with implemented optimization levels and vectorizer width" {

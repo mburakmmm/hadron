@@ -17,6 +17,20 @@ pub const PointerVal = struct {
 
 pub const FnPtrVal = struct {
     func_idx: u32,
+
+    pub const null_fn: FnPtrVal = .{ .func_idx = std.math.maxInt(u32) };
+    const base = 0x8000_0000;
+
+    /// The number that stands for the address of the function; 0 is null.
+    pub fn address(self: FnPtrVal) u64 {
+        return if (self.func_idx == null_fn.func_idx) 0 else base + @as(u64, self.func_idx) * 16;
+    }
+
+    /// The function at `addr`; null for any other number.
+    pub fn at(addr: u64) FnPtrVal {
+        if (addr < base or (addr - base) % 16 != 0) return null_fn;
+        return .{ .func_idx = std.math.cast(u32, (addr - base) / 16) orelse return null_fn };
+    }
 };
 
 pub const StoredPtrTag = struct {

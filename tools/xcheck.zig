@@ -78,6 +78,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "tail_call")) return "tail_call_driver.c";
     if (std.mem.eql(u8, fixture, "stack_slots")) return "stack_slots_driver.c";
     if (std.mem.eql(u8, fixture, "widen_spill")) return "widen_spill_driver.c";
+    if (std.mem.eql(u8, fixture, "address_data")) return "address_data_driver.c";
     if (std.mem.eql(u8, fixture, "struct_abi_wide")) return "struct_abi_wide_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_int")) return "mixed_int_driver.c";
     if (std.mem.eql(u8, fixture, "wide_carry")) return "wide_carry_driver.c";
@@ -318,6 +319,11 @@ pub fn main(init: std.process.Init) !void {
     const wsp_driver = try cwd.readFileAlloc(io, "tests/fixtures/widen_spill_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(wsp_driver);
     try out.writeFile(io, .{ .sub_path = "widen_spill_driver.c", .data = wsp_driver });
+    const adr_src = try cwd.readFileAlloc(io, "tests/fixtures/address_data.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(adr_src);
+    const adr_driver = try cwd.readFileAlloc(io, "tests/fixtures/address_data_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(adr_driver);
+    try out.writeFile(io, .{ .sub_path = "address_data_driver.c", .data = adr_driver });
     const tca_src = try cwd.readFileAlloc(io, "tests/fixtures/tail_call.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(tca_src);
     const tca_driver = try cwd.readFileAlloc(io, "tests/fixtures/tail_call_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -622,6 +628,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "stack_slots", .src = ssl_src },
                     // 32-bit values widened and spilled (gen/widen.py of the dev kit).
                     .{ .name = "widen_spill", .src = wsp_src },
+                    // M06/N03 addresses with an offset in data, function addresses as numbers.
+                    .{ .name = "address_data", .src = adr_src },
                     // P6.R11 integer loops with values of different widths, interleaved channels.
                     .{ .name = "mixed_int", .src = mi_src },
                     // P6.R11 double-width values, stored values read back by the next trip, stack arrays.
