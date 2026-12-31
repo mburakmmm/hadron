@@ -810,6 +810,10 @@ fn moveTemp(ri: *const RegInfo, bank: abi.RegBank, moves: []const parallel_copy.
     return .{ .bank = bank, .index = @intCast(31 - @clz(free)) };
 }
 
+fn isSpillSlot(mfunc: *const mir.MFunction, slot: u32) bool {
+    return mfunc.frame_slots.items[slot].kind == .spill;
+}
+
 fn emitSeqMoves(
     ri: *const RegInfo,
     mfunc: *mir.MFunction,
@@ -822,6 +826,10 @@ fn emitSeqMoves(
         const rc = canonicalMoveClass(mv.class);
         const bank = bankOf(rc);
         const scratch0 = if (bank == .gpr) ri.gpr_scratch[0] else ri.fp_scratch[0];
+        // A spill slot is written whole and never read beyond its end; anything else is wrong code.
+        const bytes = spillSizeAndAlign(rc).size;
+        if (mv.dst == .stack and isSpillSlot(mfunc, mv.dst.stack) and mfunc.frame_slots.items[mv.dst.stack].size != bytes) return error.ImpossibleConstraint;
+        if (mv.src == .stack and isSpillSlot(mfunc, mv.src.stack) and mfunc.frame_slots.items[mv.src.stack].size < bytes) return error.ImpossibleConstraint;
 
         switch (mv.dst) {
             .reg => |dr| switch (mv.src) {
@@ -1643,7 +1651,8 @@ pub fn allocateWithRegs(
                                 .stack => |slot| {
                                     const s0 = if (bankOf(entry.class) == .gpr) ri.gpr_scratch[0] else ri.fp_scratch[0];
                                     try remat.emitRemat(&ri, mfunc, target, &new_insts, entry, s0);
-                                    try emitSingleMove(&ri, mfunc, &new_insts, .{ .stack = slot }, .{ .reg = .{ .preg = s0 } }, entry.class, &res);
+                                    // As wide as the slot: `entry` may be the 32-bit value that a `zext` copies.
+                                    try emitSingleMove(&ri, mfunc, &new_insts, .{ .stack = slot }, .{ .reg = .{ .preg = s0 } }, dst_info.class, &res);
                                 },
                                 .imm => return error.ImpossibleConstraint,
                             }
@@ -1652,6 +1661,19 @@ pub fn allocateWithRegs(
                     }
                     const dst_info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, ops[0].kind.reg, locs, mfunc);
                     const src_info = try regOperandToMoveLocAt(sp_ptr, b_idx, pos, ops[1].kind.reg, locs, mfunc);
+                    // A widening copy is the `zext` of a value whose upper half is known to be zero in its
+                    // register: a spilled result needs all 8 bytes, a spilled source has only 4.
+                    if (ops[0].kind.reg == .vreg and ops[1].kind.reg == .vreg and
+                        dst_info.class == .gpr64 and src_info.class == .gpr32 and dst_info.ml == .stack)
+                    {
+                        var from = src_info.ml;
+                        if (from == .stack) {
+                            from = .{ .reg = .{ .preg = ri.gpr_scratch[0] } };
+                            try emitSingleMove(&ri, mfunc, &new_insts, from, src_info.ml, .gpr32, &res);
+                        }
+                        try emitSingleMove(&ri, mfunc, &new_insts, dst_info.ml, from, .gpr64, &res);
+                        break :copy;
+                    }
                     // A fixed physical register has no class of its own: size the move by the vreg side
                     // (an entry `i32` parameter copied into a spilled gpr32 slot must store 4 bytes,
                     // a vector parameter all 16). Between two vregs the narrower class wins: a

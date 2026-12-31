@@ -77,6 +77,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "gc_roots")) return "gc_roots_driver.c";
     if (std.mem.eql(u8, fixture, "tail_call")) return "tail_call_driver.c";
     if (std.mem.eql(u8, fixture, "stack_slots")) return "stack_slots_driver.c";
+    if (std.mem.eql(u8, fixture, "widen_spill")) return "widen_spill_driver.c";
     if (std.mem.eql(u8, fixture, "struct_abi_wide")) return "struct_abi_wide_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_int")) return "mixed_int_driver.c";
     if (std.mem.eql(u8, fixture, "wide_carry")) return "wide_carry_driver.c";
@@ -312,6 +313,11 @@ pub fn main(init: std.process.Init) !void {
     const ssl_driver = try cwd.readFileAlloc(io, "tests/fixtures/stack_slots_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(ssl_driver);
     try out.writeFile(io, .{ .sub_path = "stack_slots_driver.c", .data = ssl_driver });
+    const wsp_src = try cwd.readFileAlloc(io, "tests/fixtures/widen_spill.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(wsp_src);
+    const wsp_driver = try cwd.readFileAlloc(io, "tests/fixtures/widen_spill_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(wsp_driver);
+    try out.writeFile(io, .{ .sub_path = "widen_spill_driver.c", .data = wsp_driver });
     const tca_src = try cwd.readFileAlloc(io, "tests/fixtures/tail_call.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(tca_src);
     const tca_driver = try cwd.readFileAlloc(io, "tests/fixtures/tail_call_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -614,6 +620,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "gc_roots", .src = gcr_src },
                     // M06/N01 variables in stack slots (gen/slots.py of the dev kit).
                     .{ .name = "stack_slots", .src = ssl_src },
+                    // 32-bit values widened and spilled (gen/widen.py of the dev kit).
+                    .{ .name = "widen_spill", .src = wsp_src },
                     // P6.R11 integer loops with values of different widths, interleaved channels.
                     .{ .name = "mixed_int", .src = mi_src },
                     // P6.R11 double-width values, stored values read back by the next trip, stack arrays.
