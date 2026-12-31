@@ -119,6 +119,8 @@ fn sectionMapping(sec: *const image.Section) struct { segname: []const u8, sectn
         .tbss => .{ .segname = "__DATA", .sectname = "__thread_bss", .flags = 0x12 }, // S_THREAD_LOCAL_ZEROFILL
         // Coalesced, no table of contents, no static symbols, live as long as what it describes.
         .eh_frame => .{ .segname = "__TEXT", .sectname = "__eh_frame", .flags = 0x6800_000b },
+        // Lives as long as what it describes.
+        .stack_map => .{ .segname = "__TEXT", .sectname = "__hadron_gcmap", .flags = 0x0800_0000 },
         .compact_unwind => .{ .segname = "__LD", .sectname = "__compact_unwind", .flags = 0x0200_0000 }, // S_ATTR_DEBUG
         .pdata, .xdata, .codeview => unreachable, // COFF only
         .debug_line => .{ .segname = "__DWARF", .sectname = "__debug_line", .flags = 0x0200_0000 },
@@ -148,7 +150,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
                 if (fix.addend != 0) return error.AddendOutOfRange;
             },
             else => return error.RelocationOverflow,
-            .abs64, .pcrel64 => {},
+            .abs64, .pcrel32, .pcrel64 => {},
         }
     }
 
@@ -218,11 +220,15 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     const seg_fileoff: u64 = if (has_file_data or seg_filesize > 0) base_data_off else 0;
 
     // 4. Sort symbols into Mach-O canonical buckets: local, defined global, extern_undef.
-    // Distances are written as the difference of two symbols: this one stands for the start of `__eh_frame`.
-    const eh_sec: ?usize = for (img.sections.items, 0..) |sec, i| {
-        if (sec.kind == .eh_frame) break i;
-    } else null;
-    const extra: u32 = @intFromBool(eh_sec != null);
+    // Distances are written as the difference of two symbols: these stand for the starts of the sections
+    // that hold some.
+    var starts: [2]u32 = undefined;
+    var extra: u32 = 0;
+    for (img.sections.items, 0..) |sec, i| if (sec.kind == .eh_frame or sec.kind == .stack_map) {
+        if (extra == starts.len) return error.InvalidImage;
+        starts[extra] = @intCast(i);
+        extra += 1;
+    };
     const nsyms: usize = img.symbols.items.len + extra;
     const orig_to_macho_sym = try allocator.alloc(u32, img.symbols.items.len);
     defer allocator.free(orig_to_macho_sym);
@@ -245,10 +251,10 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     try strtab.append(allocator, 0); // index 0 is required empty NUL string
 
     var m_sym_idx: u32 = extra;
-    if (eh_sec) |s| {
+    for (starts[0..extra], mapped_syms[0..extra]) |s, *m| {
         // Without the leading `_` of all others; linkers drop names that start with `l`.
-        mapped_syms[0] = .{ .strx = 1, .n_type = N_SECT, .n_sect = std.math.cast(u8, orig_to_macho_sec[s] + 1) orelse return error.OffsetOverflow, .n_desc = 0, .n_value = sec_infos[orig_to_macho_sec[s]].addr };
-        try strtab.appendSlice(allocator, "leh_frame\x00");
+        m.* = .{ .strx = @intCast(strtab.items.len), .n_type = N_SECT, .n_sect = std.math.cast(u8, orig_to_macho_sec[s] + 1) orelse return error.OffsetOverflow, .n_desc = 0, .n_value = sec_infos[orig_to_macho_sec[s]].addr };
+        try strtab.appendSlice(allocator, if (img.sections.items[s].kind == .eh_frame) "leh_frame\x00" else "lgcmap\x00");
     }
     for ([_]image.SymbolBinding{ .local, .global, .extern_undef }) |want_bind| {
         for (img.symbols.items, 0..) |sym, orig_idx| {
@@ -333,10 +339,11 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
                     .reloc_type = ARM64_RELOC_UNSIGNED,
                 });
             },
-            .pcrel64 => {
-                if (img.sections.items[fix.section_index].kind != .eh_frame) return error.RelocationOverflow;
-                try sec_relocs[ms].append(allocator, .{ .addr = fix_addr, .symbolnum = 0, .pcrel = 0, .length = 3, .extern_bit = 1, .reloc_type = 1 }); // ARM64_RELOC_SUBTRACTOR
-                try sec_relocs[ms].append(allocator, .{ .addr = fix_addr, .symbolnum = symnum24, .pcrel = 0, .length = 3, .extern_bit = 1, .reloc_type = ARM64_RELOC_UNSIGNED });
+            .pcrel32, .pcrel64 => {
+                const start = std.mem.findScalar(u32, starts[0..extra], fix.section_index) orelse return error.RelocationOverflow;
+                const length: u2 = if (fix.kind == .pcrel32) 2 else 3;
+                try sec_relocs[ms].append(allocator, .{ .addr = fix_addr, .symbolnum = @intCast(start), .pcrel = 0, .length = length, .extern_bit = 1, .reloc_type = 1 }); // ARM64_RELOC_SUBTRACTOR
+                try sec_relocs[ms].append(allocator, .{ .addr = fix_addr, .symbolnum = symnum24, .pcrel = 0, .length = length, .extern_bit = 1, .reloc_type = ARM64_RELOC_UNSIGNED });
             },
             .aarch64_branch26, .aarch64_page21, .aarch64_pageoff12 => {
                 if (fix.addend != 0) {
@@ -491,13 +498,15 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
         try bw.writeBytes(orig_sec.bytes.items);
     }
     for (sorted_fixups) |fix| {
-        if (fix.kind != .abs64 and fix.kind != .pcrel64) continue;
+        if (fix.kind != .abs64 and fix.kind != .pcrel32 and fix.kind != .pcrel64) continue;
         const sym = img.symbols.items[fix.target_symbol];
         const value = if (fix.kind == .abs64 and img.sections.items[fix.section_index].kind.isDebug())
             fix.addend + @as(i64, @intCast(sec_infos[orig_to_macho_sec[sym.section_index.?]].addr + sym.offset))
         else if (fix.kind == .abs64) fix.addend else fix.addend - @as(i64, @intCast(fix.offset));
         const payload = bw.bytes.items[sec_infos[orig_to_macho_sec[fix.section_index]].file_off..][0..img.sections.items[fix.section_index].bytes.items.len];
-        std.mem.writeInt(u64, payload[@intCast(fix.offset)..][0..8], @bitCast(value), .little);
+        if (fix.kind == .pcrel32) {
+            std.mem.writeInt(i32, payload[@intCast(fix.offset)..][0..4], std.math.cast(i32, value) orelse return error.AddendOutOfRange, .little);
+        } else std.mem.writeInt(u64, payload[@intCast(fix.offset)..][0..8], @bitCast(value), .little);
     }
     const target_end_of_data = base_data_off + seg_filesize;
     if (bw.bytes.items.len < target_end_of_data) {

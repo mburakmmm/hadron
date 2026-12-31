@@ -27,6 +27,7 @@ const carry_link = @import("../../mir/carry_link.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const features_mod = @import("../../target/features.zig");
 const mir = @import("../../mir/mir.zig");
+const roots_mod = @import("../../mir/roots.zig");
 const jump_thread = @import("../../mir/jump_thread.zig");
 const switch_lower = @import("../../mir/switch_lower.zig");
 const RegInfo = @import("../../mir/reginfo.zig").RegInfo;
@@ -964,6 +965,7 @@ const Ctx = struct {
     fold_idx: []const bool = &.{},
     /// P6.R11: frame slot of every `stackalloc` selected so far; accesses address it directly.
     slots: std.AutoHashMapUnmanaged(ids.ValueId, u32) = .empty,
+    roots: roots_mod.Roots = .{},
     clear: addr_fold.ClearUpper = .{},
     /// P6.R5: 256-bit masks selected so far.
     wide_masks: std.AutoHashMapUnmanaged(ids.ValueId, WideMask) = .empty,
@@ -1265,7 +1267,12 @@ fn selectCall(
     } else {
         try mops.append(allocator, .{ .kind = .{ .symbol = extra.symbol }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } });
     }
-    const arg_ops = if (is_indirect) ops[1..] else ops;
+    const n_roots = mod.types.rootCount(inst_ty);
+    const arg_ops = ops[@intFromBool(is_indirect) .. ops.len - n_roots];
+    for (ops[ops.len - n_roots ..], 0..) |r, k| {
+        if (ctx.roots.has(blk, k, if (r == .value) r.value else null)) continue;
+        try ctx.roots.store(mf, blk, k, try ctx.anyOperand(blk, r, types.TypePool.ptr_host_id));
+    }
     var ymm_args = false;
     for (r_tys.items) |t| if (!ctx.ymm and abi.isVec256(ctx.target, &mod.types, t)) return error.UnsupportedAbiSignature;
     for (arg_ops, p_tys.items, p_exts.items, csig.params, 0..) |ao, p_ty, p_ext, loc, k| {
@@ -1309,7 +1316,7 @@ fn selectCall(
     var fixups: [4]struct { tmp: mir.VReg, dst: mir.VReg, kind: ExtKind } = undefined;
     var n_fix: usize = 0;
     // The results of a tail call are for our caller.
-    if (own == null) for (results, csig.results) |rv, loc| {
+    if (own == null) for (results[0 .. results.len - n_roots], csig.results) |rv, loc| {
         const dst = ctx.val_to_vreg[rv.toIndex().?];
         if (loc == .xmm) {
             try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = dst } }, .role = .def, .constraint = .{ .fixed = fpPreg(loc.xmm).preg } });
@@ -1325,6 +1332,7 @@ fn selectCall(
         }
         try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = target_vr } }, .role = .def, .constraint = .{ .fixed = gprPreg(loc.gpr).preg } });
     };
+    for (0..n_roots) |k| try mops.append(allocator, ctx.roots.operand(k));
     const ri = RegInfo.forTarget(ctx.target);
     mf.has_calls = true;
     if (own == null) mf.outgoing_arg_bytes = @max(mf.outgoing_arg_bytes, csig.stack_bytes) else mf.has_tail_calls = true;
@@ -1337,10 +1345,12 @@ fn selectCall(
         .clobber_fp_mask = ri.caller_saved_fp,
         .clobbers_flags = true,
         .is_call = true,
-        .may_tail = !ymm_args and mayTail(csig.params),
+        .may_tail = n_roots == 0 and !ymm_args and mayTail(csig.params),
         .must_tail = own != null,
+        .safepoint = mod.types.safepointRoots(inst_ty) != null,
         .has_side_effects = true,
     }, mops.items);
+    for (results[results.len - n_roots ..], 0..) |r, k| try ctx.roots.load(mf, blk, k, ctx.val_to_vreg[r.toIndex().?], r);
     for (fixups[0..n_fix]) |fx| {
         _ = try mf.appendInst(blk, targetInst(.ext), &.{ def(fx.dst, .gpr32), use(fx.tmp, .gpr64), imm(@backingInt(fx.kind)) });
     }
@@ -1485,6 +1495,7 @@ pub fn selectFunctionWith(
         .speed = options.speed,
     };
     defer ctx.slots.deinit(allocator);
+    defer ctx.roots.deinit(allocator);
     defer ctx.clear.deinit(allocator);
     defer ctx.wide_masks.deinit(allocator);
 
@@ -2526,6 +2537,7 @@ pub fn selectFunctionWith(
     }
     annotateTwoAddress(&mf);
     mf.cur_loc = 0;
+    try ctx.roots.finish(&mf);
     return mf;
 }
 

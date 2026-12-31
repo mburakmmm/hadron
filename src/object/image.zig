@@ -98,6 +98,8 @@ pub const SectionKind = enum {
     compact_unwind,
     pdata,
     xdata,
+    /// What `codegen/stack_map.zig` writes.
+    stack_map,
     /// Line tables: DWARF, and CodeView on COFF.
     debug_line,
     debug_info,
@@ -137,7 +139,7 @@ pub const FixupKind = enum {
     x86_64_plt32,
     x86_64_gotpcrel,
     abs64,
-    /// Distance from the field to the target, which must be defined in the image. 8 bytes on Mach-O.
+    /// Distance from the field to the target, which must be defined in the image.
     pcrel32,
     pcrel64,
     /// COFF: address from the start of the image.

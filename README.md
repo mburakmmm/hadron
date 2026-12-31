@@ -105,6 +105,7 @@ zig build test --summary all
 Building produces a self-contained SDK in `zig-out/`:
 - `bin/hadron` — Compiler & HIR inspector CLI
 - `include/hadron.h` — Stable C11/C++ public API header
+- `include/hadron_gcmap.h` — Reader of the stack maps, for runtimes with a garbage collector
 - `lib/libhadron.{a,dylib,so,lib}` — Static and shared native libraries
 - `share/hadron/schemas/{hir_opcodes.json,capabilities.json}` — Machine-readable opcode and capability manifests
 

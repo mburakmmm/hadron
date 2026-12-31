@@ -59,6 +59,7 @@ fn coffSectionName(kind: image.SectionKind) []const u8 {
         .tdata => ".tls$",
         .pdata => ".pdata",
         .xdata => ".xdata",
+        .stack_map => ".hgcm$m", // linkers sort by what follows `$`: a runtime puts its marks around it
         .codeview => ".debug$S",
         .tbss, .tvars, .eh_frame, .compact_unwind, .debug_line, .debug_info, .debug_abbrev => unreachable, // zeros are in `.tls$` too
     };
@@ -76,7 +77,7 @@ fn coffSectionCharacteristics(sec: image.Section) CoffError!u32 {
     const align_flag = try coffSectionAlignFlag(sec.align_bytes);
     return align_flag | switch (sec.kind) {
         .text => IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
-        .rodata, .pdata, .xdata => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
+        .rodata, .pdata, .xdata, .stack_map => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
         .codeview => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | 0x0200_0000, // IMAGE_SCN_MEM_DISCARDABLE
         .tbss, .tvars, .eh_frame, .compact_unwind, .debug_line, .debug_info, .debug_abbrev => return error.InvalidImage,
         .data, .tdata => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
@@ -87,7 +88,7 @@ fn coffSectionCharacteristics(sec: image.Section) CoffError!u32 {
 fn mapRelocType(kind: image.FixupKind) CoffError!u16 {
     return switch (kind) {
         .abs64 => IMAGE_REL_AMD64_ADDR64,
-        .x86_64_pc32, .x86_64_plt32 => IMAGE_REL_AMD64_REL32,
+        .x86_64_pc32, .x86_64_plt32, .pcrel32 => IMAGE_REL_AMD64_REL32,
         .image_rel32 => 0x0003, // IMAGE_REL_AMD64_ADDR32NB
         .section_index16 => 0x000a, // IMAGE_REL_AMD64_SECTION
         .x86_64_secrel32 => 0x000b, // IMAGE_REL_AMD64_SECREL
@@ -223,7 +224,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
                         const patched = std.math.add(i64, existing, fix.addend) catch return error.AddendOutOfRange;
                         std.mem.writeInt(i64, bw.bytes.items[pos..][0..8], patched, .little);
                     },
-                    .x86_64_pc32, .x86_64_plt32 => {
+                    .x86_64_pc32, .x86_64_plt32, .pcrel32 => {
                         // COFF IMAGE_REL_AMD64_REL32 computes `S + disp - (P + 4)` while Hadron uses `S + addend - P`.
                         const existing: i64 = std.mem.readInt(i32, bw.bytes.items[pos..][0..4], .little);
                         const sum = std.math.add(i64, existing, fix.addend) catch return error.AddendOutOfRange;

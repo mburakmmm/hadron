@@ -1282,6 +1282,7 @@ const Parser = struct {
             }
         }
 
+        var n_roots: ?usize = null;
         var varargs: std.ArrayList(ids.TypeId) = .empty;
         defer varargs.deinit(self.ctx.allocator);
         const meta = opcodes.info(split_op.op);
@@ -1546,9 +1547,30 @@ const Parser = struct {
             .stackalloc, .load, .store, .vload_masked, .vstore_masked, .gather, .scatter, .atomic_load, .atomic_store, .atomic_rmw, .atomic_cmpxchg, .fence => {},
             else => if (self.peek().kind == .l_bracket) {
                 _ = self.advance();
-                const attr_tok = try self.expect(.ident, "'loc'");
-                if (!std.mem.eql(u8, attr_tok.lexeme, "loc")) return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "unknown attribute '{s}'", .{attr_tok.lexeme});
-                try self.parseLoc(attr_tok, &self.inst_loc, self.func_file);
+                var attr_tok = try self.expect(.ident, "'loc'");
+                if ((meta.syntax == .call or meta.syntax == .call_indirect) and std.mem.eql(u8, attr_tok.lexeme, "roots")) {
+                    if (tail) return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "a tail call leaves no frame that could hold 'roots'", .{});
+                    const first = operands.items.len;
+                    const lp = try self.expect(.l_paren, "'('");
+                    try self.enterNesting(lp.span);
+                    while (self.peek().kind != .r_paren) {
+                        const root = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, operands.items.len);
+                        try operands.append(self.ctx.allocator, root);
+                        if (self.peek().kind != .comma) break;
+                        _ = self.advance();
+                    }
+                    _ = try self.expect(.r_paren, "')'");
+                    self.leaveNesting();
+                    n_roots = operands.items.len - first;
+                    if (self.peek().kind == .comma) {
+                        _ = self.advance();
+                        attr_tok = try self.expect(.ident, "'loc'");
+                    }
+                }
+                if (n_roots == null or !std.mem.eql(u8, attr_tok.lexeme, "roots")) {
+                    if (!std.mem.eql(u8, attr_tok.lexeme, "loc")) return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "unknown attribute '{s}'", .{attr_tok.lexeme});
+                    try self.parseLoc(attr_tok, &self.inst_loc, self.func_file);
+                }
                 _ = try self.expect(.r_bracket, "']'");
             },
         }
@@ -1583,7 +1605,9 @@ const Parser = struct {
 
         if (tail) try res_types.appendNTimes(self.ctx.allocator, types.TypePool.i64_id, func.result_types.items.len);
         if (tail) try res_syms.appendNTimes(self.ctx.allocator, .invalid, func.result_types.items.len);
-        if (tail or varargs.items.len > 0) explicit_ty = try self.mod.types.internVarargs(varargs.items, &.{}, tail);
+        if (n_roots) |n| {
+            explicit_ty = try self.mod.types.internSafepoint(varargs.items, &.{}, n);
+        } else if (tail or varargs.items.len > 0) explicit_ty = try self.mod.types.internVarargs(varargs.items, &.{}, tail);
         const inst_id = try func.appendRichInst(
             self.ctx.allocator,
             blk_id,

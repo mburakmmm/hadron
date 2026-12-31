@@ -1,5 +1,6 @@
 const std = @import("std");
 const unwind = @import("../../codegen/unwind.zig");
+const stack_map = @import("../../codegen/stack_map.zig");
 const lines = @import("../../codegen/lines.zig");
 const builtin = @import("builtin");
 const ids = @import("../../core/ids.zig");
@@ -23,9 +24,11 @@ pub const EmittedX64Function = struct {
     /// Null: the measurement backend records nothing.
     unwind: ?unwind.Table = null,
     lines: ?lines.Table = null,
+    stack_map: ?stack_map.Table = null,
 
     pub fn deinit(self: *EmittedX64Function) void {
         if (self.unwind) |*t| t.deinit();
+        if (self.stack_map) |*t| t.deinit();
         if (self.lines) |*l| l.deinit();
         self.allocator.free(self.code);
         self.allocator.free(self.fixups);
@@ -1948,6 +1951,7 @@ pub fn compileFunction(
 
                 .call, .call_indirect => {
                     if (mod.types.isTailCall(inst.ty)) return error.UnsupportedTailCall; // measurement backend
+                    if (mod.types.safepointRoots(inst.ty) != null) return error.UnsupportedInstruction;
                     const is_indirect = (hop == .call_indirect);
                     var p_tys: std.ArrayList(ids.TypeId) = .empty;
                     defer p_tys.deinit(allocator);

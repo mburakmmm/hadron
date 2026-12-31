@@ -1743,7 +1743,8 @@ fn executeInst(
             defer call_args.deinit(ec.allocator);
             try call_args.ensureUnusedCapacity(ec.allocator, ops.len);
             const more = ec.mod.types.varargTypes(if (callee.variadic) inst.ty else .invalid);
-            for (ops, 0..) |arg_op, k| {
+            const roots = ops[ops.len - ec.mod.types.rootCount(inst.ty) ..];
+            for (ops[0 .. ops.len - roots.len], 0..) |arg_op, k| {
                 const n = callee.params.items.len;
                 const p_ty = if (k < n) callee.values.items[callee.params.items[k].toIndex().?].ty else more[k - n];
                 const rv = resolveOperand(ec, slots, arg_op, p_ty) catch {
@@ -1759,8 +1760,12 @@ fn executeInst(
             switch (status) {
                 .returned => |vals| {
                     defer ec.allocator.free(vals);
-                    for (results, vals) |res_id, v| {
+                    for (results[0..vals.len], vals) |res_id, v| {
                         slots[res_id.toIndex().?] = v;
+                    }
+                    // No collector runs here, so every reference stays what it was.
+                    for (results[vals.len..], roots) |res_id, r| {
+                        slots[res_id.toIndex().?] = resolveOperand(ec, slots, r, types.TypePool.ptr_host_id) catch unreachable;
                     }
                     return .next;
                 },
@@ -1781,7 +1786,8 @@ fn executeInst(
             defer call_args.deinit(ec.allocator);
             try call_args.ensureUnusedCapacity(ec.allocator, ops.len - 1);
             const more = ec.mod.types.varargTypes(if (callee.variadic) inst.ty else .invalid);
-            for (ops[1..], 0..) |arg_op, k| {
+            const roots = ops[ops.len - ec.mod.types.rootCount(inst.ty) ..];
+            for (ops[1 .. ops.len - roots.len], 0..) |arg_op, k| {
                 const n = callee.params.items.len;
                 const p_ty = if (k < n) callee.values.items[callee.params.items[k].toIndex().?].ty else more[k - n];
                 const rv = resolveOperand(ec, slots, arg_op, p_ty) catch {
@@ -1797,8 +1803,12 @@ fn executeInst(
             switch (status) {
                 .returned => |vals| {
                     defer ec.allocator.free(vals);
-                    for (results, vals) |res_id, v| {
+                    for (results[0..vals.len], vals) |res_id, v| {
                         slots[res_id.toIndex().?] = v;
+                    }
+                    // No collector runs here, so every reference stays what it was.
+                    for (results[vals.len..], roots) |res_id, r| {
+                        slots[res_id.toIndex().?] = resolveOperand(ec, slots, r, types.TypePool.ptr_host_id) catch unreachable;
                     }
                     return .next;
                 },

@@ -888,6 +888,43 @@ fn emitSingleMove(
     try emitSeqMoves(ri, mfunc, out_insts, &one, res);
 }
 
+/// The results of an instruction go from the registers it leaves them in to where they live. One may
+/// live where another one is left.
+fn emitPostDefs(
+    allocator: std.mem.Allocator,
+    ri: *const RegInfo,
+    mfunc: *mir.MFunction,
+    out_insts: *std.ArrayList(mir.MInstId),
+    moves: []const parallel_copy.ParallelMove,
+    res: *RegAllocResult,
+) !void {
+    const clash = for (moves, 0..) |a, i| {
+        if (for (moves[i + 1 ..]) |b| {
+            if (parallel_copy.MoveLoc.eql(a.dst, b.src)) break true;
+        } else false) break true;
+    } else false;
+    if (!clash) {
+        for (moves) |m| try emitSingleMove(ri, mfunc, out_insts, m.dst, m.src, m.class, res);
+        return;
+    }
+    for ([_]abi.RegBank{ .gpr, .fp }) |bank| {
+        var own: std.ArrayList(parallel_copy.ParallelMove) = .empty;
+        defer own.deinit(allocator);
+        for (moves) |m| if ((bankOf(canonicalMoveClass(m.class)) == .gpr) == (bank == .gpr)) try own.append(allocator, m);
+        // A result that is spilled may have been left in a scratch register.
+        const scratches = if (bank == .gpr) ri.gpr_scratch[0..ri.n_gpr_scratch] else ri.fp_scratch[0..ri.n_fp_scratch];
+        const temp = for (scratches) |t| {
+            const loc: parallel_copy.MoveLoc = .{ .reg = .{ .preg = t } };
+            if (for (own.items) |m| {
+                if (parallel_copy.MoveLoc.eql(m.src, loc)) break false;
+            } else true) break t;
+        } else try moveTemp(ri, bank, own.items);
+        const seq = try parallel_copy.resolveParallelMoves(allocator, own.items, .{ .reg = .{ .preg = temp } });
+        defer allocator.free(seq);
+        try emitSeqMoves(ri, mfunc, out_insts, seq, res);
+    }
+}
+
 /// Performs fast linear-scan register allocation over `mfunc`, inserting spills, reloads,
 /// and cycle-safe ABI/call/return parallel-copy moves, then verifies allocated MIR invariants.
 pub fn allocateLinearScan(
@@ -1539,8 +1576,7 @@ pub fn allocateWithRegs(
     defer post_inst_ops.deinit(allocator);
     var pre_fixed_moves: std.ArrayList(struct { dst: abi.PReg, src: parallel_copy.MoveLoc, class: mir.RegClass }) = .empty;
     defer pre_fixed_moves.deinit(allocator);
-    const PostDefMove = struct { dst: parallel_copy.MoveLoc, src: parallel_copy.MoveLoc, class: mir.RegClass };
-    var post_def_moves: std.ArrayList(PostDefMove) = .empty;
+    var post_def_moves: std.ArrayList(parallel_copy.ParallelMove) = .empty;
     defer post_def_moves.deinit(allocator);
     const PostSeqRemat = struct { dst: abi.PReg, entry: remat.RematEntry };
     var post_seq_remats: std.ArrayList(PostSeqRemat) = .empty;
@@ -1715,9 +1751,7 @@ pub fn allocateWithRegs(
                     const new_call_id = try mfunc.createInst(inst, ops);
                     try new_insts.append(allocator, new_call_id);
 
-                    for (post_def_moves.items) |pm| {
-                        try emitSingleMove(&ri, mfunc, &new_insts, pm.dst, pm.src, pm.class, &res);
-                    }
+                    try emitPostDefs(allocator, &ri, mfunc, &new_insts, post_def_moves.items, &res);
                 },
 
                 .ret => {
@@ -2007,9 +2041,7 @@ pub fn allocateWithRegs(
                     const new_id = try mfunc.createInst(inst, ops);
                     try new_insts.append(allocator, new_id);
 
-                    for (post_def_moves.items) |pm| {
-                        try emitSingleMove(&ri, mfunc, &new_insts, pm.dst, pm.src, pm.class, &res);
-                    }
+                    try emitPostDefs(allocator, &ri, mfunc, &new_insts, post_def_moves.items, &res);
                 },
             }
 
@@ -3085,4 +3117,35 @@ test "P5.3 regalloc: a late source keeps its register while the result is writte
             }
         }
     };
+}
+
+test "M06/R02 regalloc: results that live where other results are left" {
+    const alloc = std.testing.allocator;
+    const gpr = struct {
+        fn f(i: u5) parallel_copy.MoveLoc {
+            return .{ .reg = .{ .preg = .{ .bank = .gpr, .index = i } } };
+        }
+    }.f;
+    for ([_]target_mod.Target{ .x86_64_linux, .aarch64_macos }) |t| {
+        const ri = RegInfo.forTarget(t);
+        var mf = mir.MFunction.init(alloc, .invalid);
+        defer mf.deinit();
+        var out: std.ArrayList(mir.MInstId) = .empty;
+        defer out.deinit(alloc);
+        var res: RegAllocResult = undefined;
+        // 1 <- 0, 3 <- 1, 0 <- 2: a chain in the wrong order. 1 <- 0, 0 <- 1: a cycle.
+        for ([_][]const [2]u5{ &.{ .{ 1, 0 }, .{ 3, 1 }, .{ 0, 2 } }, &.{ .{ 1, 0 }, .{ 0, 1 } } }) |case| {
+            var moves: [3]parallel_copy.ParallelMove = undefined;
+            for (case, moves[0..case.len]) |c, *m| m.* = .{ .dst = gpr(c[0]), .src = gpr(c[1]), .class = .gpr64 };
+            out.clearRetainingCapacity();
+            try emitPostDefs(alloc, &ri, &mf, &out, moves[0..case.len], &res);
+            var regs: [32]u32 = undefined;
+            for (&regs, 0..) |*r, i| r.* = @intCast(i);
+            for (out.items) |id| {
+                const ops = mf.instOperands(id);
+                regs[ops[0].kind.reg.preg.index] = regs[ops[1].kind.reg.preg.index];
+            }
+            for (case) |c| try std.testing.expectEqual(@as(u32, c[1]), regs[c[0]]);
+        }
+    }
 }

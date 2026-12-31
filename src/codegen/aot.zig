@@ -1,5 +1,6 @@
 const std = @import("std");
 const unwind = @import("unwind.zig");
+const stack_map = @import("stack_map.zig");
 const line_tables = @import("lines.zig");
 const builtin = @import("builtin");
 const ids = @import("../core/ids.zig");
@@ -320,6 +321,11 @@ const UnwindSections = struct {
     }
 };
 
+fn addStackMap(img: *image.EncodedImage, sec: *?u32, refs: *std.ArrayList(stack_map.Ref), name: []const u8, t: *const stack_map.Table) !void {
+    const i = try ensureSection(img, sec, .stack_map, "__hadron_gcmap", 4);
+    try stack_map.add(&img.sections.items[i].bytes, refs, img.allocator, name, t);
+}
+
 /// Puts the line tables into sections of their own.
 fn addLineTables(img: *image.EncodedImage, sym_map: *std.StringHashMap(u32), text: u32, unit: *line_tables.Unit) !void {
     try unit.finish(img.sections.items[text].bytes.items.len);
@@ -570,6 +576,9 @@ pub fn compileModuleToImageWithOptions(
     var tvars_sec: ?u32 = null;
     var uw: UnwindSections = .{};
     defer uw.ranges.deinit(allocator);
+    var map_sec: ?u32 = null;
+    var map_refs: std.ArrayList(stack_map.Ref) = .empty;
+    defer map_refs.deinit(allocator);
     var unit: line_tables.Unit = .{ .allocator = allocator, .mod = mod, .format = if (target.object_format == .coff) .codeview else .dwarf };
     defer unit.deinit();
     var tlv_names: std.heap.ArenaAllocator = .init(allocator);
@@ -702,6 +711,7 @@ pub fn compileModuleToImageWithOptions(
                 emitted.fixups,
             );
             if (opts.unwind_tables) try uw.add(&img, &pending, &sym_map, name, &emitted.unwind, @intCast(emitted.code.len));
+            if (emitted.stack_map.points.items.len > 0) try addStackMap(&img, &map_sec, &map_refs, name, &emitted.stack_map);
             if (opts.line_tables) if (emitted.lines) |*t| try unit.add(name, func, t, @intCast(emitted.code.len));
         } else {
             var emitted = try compileX86Function(allocator, target, features.x86_64, mod, func, opts, opts.x86_stats);
@@ -724,9 +734,11 @@ pub fn compileModuleToImageWithOptions(
                 emitted.fixups,
             );
             if (opts.unwind_tables) if (emitted.unwind) |*t| try uw.add(&img, &pending, &sym_map, name, t, @intCast(emitted.code.len));
+            if (emitted.stack_map) |*t| if (t.points.items.len > 0) try addStackMap(&img, &map_sec, &map_refs, name, t);
             if (opts.line_tables) if (emitted.lines) |*t| try unit.add(name, func, t, @intCast(emitted.code.len));
         }
     }
+    for (map_refs.items) |r| try img.addFixup(.{ .section_index = map_sec.?, .offset = r.offset, .kind = .pcrel32, .target_symbol = sym_map.get(r.symbol).?, .addend = r.addend });
 
     const m_fin = profile_mod.begin(opts.profile);
     defer m_fin.end(.image_finalize);
@@ -742,7 +754,7 @@ pub fn compileModuleToImageWithOptions(
             .compact_unwind => uw.compact.?,
             .pdata => uw.pdata.?,
             .xdata => uw.xdata.?,
-            .bss, .tbss, .debug_line, .debug_info, .debug_abbrev, .codeview => unreachable,
+            .bss, .tbss, .debug_line, .debug_info, .debug_abbrev, .codeview, .stack_map => unreachable,
         };
         const target_sym = sym_map.get(pf.symbol_name) orelse blk: {
             const sym_idx = try img.addSymbol(.{
@@ -5315,4 +5327,60 @@ test "M06/R02 line tables: rows, no influence on code, none when not asked for" 
         };
         try std.testing.expectEqual(@as(u32, 1), seen);
     }
+}
+
+test "M06/R02 stack maps: a record per call with roots, none without" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\extern func @g(%x: i64) -> i64 [cc(c)]
+        \\func @f(%x: i64, %p: ptr, %q: ptr) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %a, %p1, %q1 = call @g(%x) [roots(%p, %q)]
+        \\    %b = call @g(%a) [roots()]
+        \\    %c, %q2 = call @g(%b) [roots(%q1)]
+        \\    %d = load.i64 %q2
+        \\    %e = add %c, %d
+        \\    ret %e
+        \\}
+    ;
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| for ([_]u8{ 0, 1, 2 }) |level| {
+        for ([_]bool{ true, false }) |with| {
+            const text = if (with) src else "hir 0.1\nmodule @t\nextern func @g(%x: i64) -> i64 [cc(c)]\nfunc @f(%x: i64) -> i64 [cc(c), export] {\nentry:\n    %a = call @g(%x)\n    %b = add %a, 1\n    ret %b\n}\n";
+            var diags = diag.DiagnosticBag.init(alloc, 8);
+            var m = try parser.parse(&ctx, text, &diags);
+            defer m.deinit();
+            try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+            var img = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = level });
+            defer img.deinit();
+            const map: ?[]const u8 = for (img.sections.items) |*s| {
+                if (s.kind == .stack_map) break s.bytes.items;
+            } else null;
+            if (!with) {
+                try std.testing.expect(map == null);
+                continue;
+            }
+            const w = try alloc.alloc(u32, @divExact(map.?.len, 4));
+            @memcpy(std.mem.sliceAsBytes(w), map.?);
+            try std.testing.expectEqualSlices(u32, &.{ stack_map.magic, 4 * (4 + 3 * 4 + 3), 1, 3 }, w[0..4]);
+            var at: usize = 4;
+            for ([_]u32{ 2, 0, 1 }) |n| {
+                const size = w[at + 1];
+                const ret = w[at + 2];
+                try std.testing.expect(size % 16 == 0 and ret + 8 <= size);
+                try std.testing.expectEqual(n, w[at + 3]);
+                for (w[at + 4 ..][0..n]) |o| try std.testing.expect(o % 8 == 0 and o + 8 <= ret);
+                at += 4 + n;
+            }
+            try std.testing.expectEqual(w.len, at);
+        }
+    };
 }

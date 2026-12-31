@@ -812,10 +812,14 @@ const Body = struct {
         try s.func.blocks.items[s.b.block.toIndex().?].insts.append(s.gpa, iid);
     }
 
-    fn call(s: *Body, op: opcodes.Opcode, tail: bool, sig: *const Sig, callee: ?Operand, args: []const Operand, results: []const ValueId, extra: module_mod.InstExtra) Error!void {
+    /// `args` and `results` end with the roots, if `roots` is not null.
+    fn call(s: *Body, op: opcodes.Opcode, tail: bool, roots: ?usize, sig: *const Sig, callee: ?Operand, operands: []const Operand, all_results: []const ValueId, extra: module_mod.InstExtra) Error!void {
         const a = s.c.arena;
         const pool = &s.c.mod.types;
-        const ty = if (sig.fixed < sig.param_tys.len) try pool.internVarargs(sig.param_tys[sig.fixed..], sig.param_exts[sig.fixed..], tail) else if (tail) try pool.internVarargs(&.{}, &.{}, true) else TP.void_id;
+        const n_roots = roots orelse 0;
+        const args = operands[0 .. operands.len - n_roots];
+        const results = all_results[0 .. all_results.len - n_roots];
+        const ty = if (roots) |n| try pool.internSafepoint(sig.param_tys[@min(sig.fixed, sig.param_tys.len)..], sig.param_exts[@min(sig.fixed, sig.param_exts.len)..], n) else if (sig.fixed < sig.param_tys.len) try pool.internVarargs(sig.param_tys[sig.fixed..], sig.param_exts[sig.fixed..], tail) else if (tail) try pool.internVarargs(&.{}, &.{}, true) else TP.void_id;
         // The callee answers to our caller: its hidden pointers are ours. Copies would be in our frame.
         if (tail) for (sig.params) |p| if (p.kind == .address) return s.refuse();
         if (tail and (sig.hidden != s.sig.hidden or !std.mem.eql(TypeId, sig.result_tys, s.sig.result_tys))) return s.refuse();
@@ -838,7 +842,11 @@ const Body = struct {
                 try ops.append(a, .{ .value = copy });
             },
         };
-        const iid = try s.func.appendRichInst(s.gpa, s.b.block, opcodes.info(op).id, ty, ops.items, sig.result_tys, &.{}, extra, s.b.span, false, &s.c.mod.types, s.c.mod.ctx.limits);
+        for (operands[args.len..]) |r| try ops.append(a, s.use(r));
+        const res_tys = try a.alloc(TypeId, sig.result_tys.len + n_roots);
+        @memcpy(res_tys[0..sig.result_tys.len], sig.result_tys);
+        @memset(res_tys[sig.result_tys.len..], TP.ptr_host_id);
+        const iid = try s.func.appendRichInst(s.gpa, s.b.block, opcodes.info(op).id, ty, ops.items, res_tys, &.{}, extra, s.b.span, false, &s.c.mod.types, s.c.mod.ctx.limits);
         const got = try a.dupe(ValueId, s.func.instResults(iid).?);
         if (tail) {
             const out = try a.alloc(Operand, got.len);
@@ -860,6 +868,7 @@ const Body = struct {
                 .address => 0,
             };
         }
+        for (all_results[results.len..], sig.result_tys.len..) |res, i| s.now[res.toIndex().?] = got[i..][0..1];
     }
 
     fn refuse(s: *Body) Error {
@@ -902,7 +911,7 @@ const Body = struct {
                 const own = if (s.c.mod.types.varargTypes(rec.ty).len > 0) (try s.c.variadicSig(base, rec.ty)) orelse return error.UnsupportedAbiSignature else null;
                 const sig = if (own) |*x| x else base;
                 if (!sig.changed()) return s.keep(iid);
-                try s.call(op, s.c.mod.types.isTailCall(rec.ty), sig, null, ops, results, extra);
+                try s.call(op, s.c.mod.types.isTailCall(rec.ty), s.c.mod.types.safepointRoots(rec.ty), sig, null, ops, results, extra);
                 return s.drop(iid);
             },
             .call_indirect => {
@@ -912,7 +921,7 @@ const Body = struct {
                 var sig = (try s.c.fnptrSig(ty)) orelse return error.UnsupportedAbiSignature;
                 if (s.c.mod.types.varargTypes(rec.ty).len > 0) sig = (try s.c.variadicSig(&sig, rec.ty)) orelse return error.UnsupportedAbiSignature;
                 if (!sig.changed()) return s.keep(iid);
-                try s.call(op, s.c.mod.types.isTailCall(rec.ty), &sig, ops[0], ops[1..], results, extra);
+                try s.call(op, s.c.mod.types.isTailCall(rec.ty), s.c.mod.types.safepointRoots(rec.ty), &sig, ops[0], ops[1..], results, extra);
                 return s.drop(iid);
             },
             .ret => {

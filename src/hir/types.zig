@@ -599,10 +599,32 @@ pub const TypePool = struct {
         return self.internFnPtrExt(tys, exts, if (tail) &.{bool_id} else &.{}, &.{}, .c, false);
     }
 
+    /// M06/R02e: `internVarargs` for a call with `roots`, the last `n_roots` operands and results.
+    pub fn internSafepoint(self: *TypePool, tys: []const ids.TypeId, exts: []const AbiExt, n_roots: usize) TypeError!ids.TypeId {
+        const marks = try self.allocator.alloc(ids.TypeId, n_roots + 1);
+        defer self.allocator.free(marks);
+        @memset(marks, ptr_host_id);
+        marks[0] = isize_id;
+        return self.internFnPtrExt(tys, exts, marks, &.{}, .c, false);
+    }
+
+    /// The number of `roots` of a call of type `inst_ty`; null for a call without the attribute.
+    pub fn safepointRoots(self: *const TypePool, inst_ty: ids.TypeId) ?usize {
+        const d = self.get(inst_ty) orelse return null;
+        if (d != .fnptr or d.fnptr.results.len == 0) return null;
+        const marks = self.listSlice(d.fnptr.results);
+        return if (ids.TypeId.eql(marks[0], isize_id)) marks.len - 1 else null;
+    }
+
+    /// How many operands, and how many results, of a call of type `inst_ty` are roots.
+    pub fn rootCount(self: *const TypePool, inst_ty: ids.TypeId) usize {
+        return self.safepointRoots(inst_ty) orelse 0;
+    }
+
     /// Whether `inst_ty`, the type of a call instruction, marks a `tailcall`.
     pub fn isTailCall(self: *const TypePool, inst_ty: ids.TypeId) bool {
         const d = self.get(inst_ty) orelse return false;
-        return d == .fnptr and d.fnptr.results.len > 0;
+        return d == .fnptr and d.fnptr.results.len > 0 and ids.TypeId.eql(self.listSlice(d.fnptr.results)[0], bool_id);
     }
 
     /// The types `internVarargs` was given; none for a call without further arguments.

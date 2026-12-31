@@ -8,6 +8,7 @@ const image = @import("../../object/image.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
 const unwind = @import("../../codegen/unwind.zig");
+const stack_map = @import("../../codegen/stack_map.zig");
 const lines = @import("../../codegen/lines.zig");
 const div_facts = @import("../../opt/div_facts.zig");
 const frame = @import("frame.zig");
@@ -27,6 +28,7 @@ pub const EmittedFunction = struct {
     fixups: []SymFixup,
     unwind: unwind.Table,
     lines: ?lines.Table = null,
+    stack_map: stack_map.Table,
     /// Start of the function in bytes that the code was laid out for.
     align_bytes: u32 = 4,
 
@@ -34,6 +36,7 @@ pub const EmittedFunction = struct {
         self.allocator.free(self.code);
         self.allocator.free(self.fixups);
         self.unwind.deinit();
+        self.stack_map.deinit();
         if (self.lines) |*l| l.deinit();
     }
 };
@@ -2799,6 +2802,8 @@ fn emitWith(
     errdefer table.deinit();
     frame.describe(layout, &table);
     cb.unwind = &table;
+    var maps: stack_map.Table = .{ .allocator = allocator, .frame_size = layout.frame_size, .return_at = layout.fp_lr_offset + 8 };
+    errdefer maps.deinit();
     var places: ?lines.Table = if (mfunc.has_locs) .{ .allocator = allocator } else null;
     errdefer if (places) |*l| l.deinit();
 
@@ -3072,6 +3077,11 @@ fn emitWith(
                     } else {
                         return error.InvalidOperand;
                     }
+                    if (inst.safepoint) {
+                        const first = maps.offsets.items.len;
+                        for (ops) |o| if (o.kind == .frame_slot) try maps.offsets.append(allocator, @intCast(mfunc.frame_slots.items[o.kind.frame_slot].offset));
+                        try maps.points.append(allocator, .{ .at = cb.currentOffset(), .n_roots = @intCast(maps.offsets.items.len - first) });
+                    }
                 },
                 .ret => {
                     if (framed) try frame.emitEpilogue(&cb, layout);
@@ -3144,6 +3154,7 @@ fn emitWith(
         .fixups = fixups_owned,
         .unwind = table,
         .lines = places,
+        .stack_map = maps,
         .align_bytes = align_bytes,
     };
 }

@@ -8,6 +8,7 @@
 //!   rsp is 16-byte aligned after the prologue.
 const std = @import("std");
 const unwind = @import("../../codegen/unwind.zig");
+const stack_map = @import("../../codegen/stack_map.zig");
 const lines = @import("../../codegen/lines.zig");
 const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
@@ -2868,6 +2869,11 @@ pub fn emitFunction(
     describe(fr, win, &table);
     table.body_pushes = !win;
     xb.unwind = &table;
+    // From `rsp` at a call to `rbp`; above it lie the saved `rbp` and the return address.
+    const below_base = 8 * fr.n_saved_gprs + fr.sub_bytes;
+    var maps: stack_map.Table = .{ .allocator = allocator, .frame_size = below_base + 16, .return_at = below_base + 8 };
+    errdefer maps.deinit();
+    xb.stack_map = &maps;
     var places: ?lines.Table = if (mf.has_locs) .{ .allocator = allocator } else null;
     errdefer if (places) |*l| l.deinit();
     if (places) |*l| {
@@ -3060,6 +3066,11 @@ pub fn emitFunction(
                             else => return error.UnsupportedInstruction,
                         },
                     }
+                    if (inst.safepoint) {
+                        const first = maps.offsets.items.len;
+                        for (ops) |o| if (o.kind == .frame_slot) try maps.offsets.append(allocator, @intCast(@as(i64, below_base) + slot_off[o.kind.frame_slot]));
+                        try maps.points.append(allocator, .{ .at = xb.currentOffset(), .n_roots = @intCast(maps.offsets.items.len - first) });
+                    }
                 },
                 .trap => try xb.ud2(),
                 .target_op => try emitTargetOp(&xb, @fromBackingInt(@intCast(inst.target_opcode)), ops, &ectx),
@@ -3081,7 +3092,7 @@ pub fn emitFunction(
     errdefer allocator.free(code);
     const fixups = try allocator.dupe(encoder.SymFixup, xb.sym_fixups.items);
     xb.deinit();
-    return .{ .allocator = allocator, .code = code, .fixups = fixups, .unwind = table, .lines = places };
+    return .{ .allocator = allocator, .code = code, .fixups = fixups, .unwind = table, .lines = places, .stack_map = maps };
 }
 
 test "P6.R16d shared NaN test: one compare of the tested values, the others only in the cold part" {

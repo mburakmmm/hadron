@@ -36,6 +36,7 @@ const SHF_WRITE: u64 = 0x1;
 const SHF_ALLOC: u64 = 0x2;
 const SHF_EXECINSTR: u64 = 0x4;
 const SHF_INFO_LINK: u64 = 0x40;
+const SHF_LINK_ORDER: u64 = 0x80;
 const SHF_TLS: u64 = 0x400;
 
 const STB_LOCAL: u8 = 0;
@@ -117,6 +118,7 @@ fn elfSectionName(kind: image.SectionKind) []const u8 {
         .tdata => ".tdata",
         .tbss => ".tbss",
         .eh_frame => ".eh_frame",
+        .stack_map => "hadron_gcmap", // a C identifier: linkers define `__start_` and `__stop_` symbols
         .debug_line => ".debug_line",
         .debug_info => ".debug_info",
         .debug_abbrev => ".debug_abbrev",
@@ -199,6 +201,8 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
         const sh_flags: u64 = switch (sec.kind) {
             .text => SHF_ALLOC | SHF_EXECINSTR,
             .rodata, .eh_frame => SHF_ALLOC,
+            // `--gc-sections` of lld and new GNU linkers drops what only `__start_` symbols name: this one stays with its code.
+            .stack_map => SHF_ALLOC | SHF_LINK_ORDER,
             .data, .bss => SHF_ALLOC | SHF_WRITE,
             .tdata, .tbss => SHF_ALLOC | SHF_WRITE | SHF_TLS,
             .debug_line, .debug_info, .debug_abbrev => 0,
@@ -209,6 +213,9 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
             .sh_type = sh_type,
             .sh_flags = sh_flags,
             .sh_size = sec.logicalSize(),
+            .sh_link = if (sec.kind == .stack_map) for (img.sections.items, 1..) |code, i| {
+                if (code.kind == .text) break @intCast(i);
+            } else return error.InvalidImage else 0,
             .sh_addralign = sec.align_bytes,
         });
     }

@@ -101,6 +101,8 @@ pub const MInst = struct {
     may_tail: bool = false,
     /// A `tailcall` of the program: it becomes a jump at every level, or the function is refused.
     must_tail: bool = false,
+    /// M06/R02e: a call with `roots`. Its operands of kind `frame_slot` hold them.
+    safepoint: bool = false,
     has_side_effects: bool = false,
     /// M05P/P2.3 two-address hint: operand index (into this instruction's operands) of the use the
     /// allocator should try to place in the same register as operand 0 (the def), 0 = none. A hint

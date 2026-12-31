@@ -118,6 +118,7 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(lib_shared);
 
     b.installFile("include/hadron.h", "include/hadron.h");
+    b.installFile("include/hadron_gcmap.h", "include/hadron_gcmap.h");
     b.installFile("schemas/hir_opcodes.json", "share/hadron/schemas/hir_opcodes.json");
     b.installFile("schemas/capabilities.json", "share/hadron/schemas/capabilities.json");
 

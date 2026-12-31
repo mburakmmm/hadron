@@ -392,6 +392,31 @@ const Verifier = struct {
         return true;
     }
 
+    /// The `roots` of a call are its last operands, and its last results are what they are afterwards.
+    fn verifyRoots(self: *Verifier, func: *module_mod.Function, iid: ids.InstId, ops: []const module_mod.Operand, n_results: usize, span: ?diag.SourceSpan) error{OutOfMemory}!bool {
+        const n = self.mod.types.rootCount(func.insts.items[iid.toIndex().?].ty);
+        if (n > ops.len) {
+            try self.report("HIR-E021", span, "call with fewer operands than roots", .{});
+            return false;
+        }
+        const ptr = types.TypePool.ptr_host_id;
+        for (ops[ops.len - n ..], 1..) |o, k| {
+            const ok = switch (o) {
+                .value => |v| ids.TypeId.eql(func.values.items[v.toIndex().?].ty, ptr),
+                .literal => |lit| self.literalFitsType(lit, ptr),
+            };
+            if (!ok) {
+                try self.report("HIR-E021", span, "root {d} of a call must be a 'ptr'", .{k});
+                return false;
+            }
+        }
+        const results = func.instResults(iid);
+        if (results != null and results.?.len == n_results + n) {
+            for (n_results..n_results + n) |k| setResultType(func, iid, k, ptr);
+        }
+        return true;
+    }
+
     /// The transfer of a `tailcall`: its callee answers to our caller.
     fn verifyTail(self: *Verifier, func: *const module_mod.Function, iid: ids.InstId, cc: types.CallingConv, result_tys: []const ids.TypeId, ext_ctx: anytype, span: ?diag.SourceSpan) error{OutOfMemory}!void {
         if (!self.mod.types.isTailCall(func.insts.items[iid.toIndex().?].ty)) return;
@@ -1794,8 +1819,11 @@ const Verifier = struct {
                     return;
                 };
                 const callee = &self.mod.functions.items[f_idx];
-                if (!try self.verifyVarargs(func, inst.ty, callee.variadic, ops, callee.params.items.len, span)) return;
-                const fixed = ops[0 .. ops.len - self.mod.types.varargTypes(inst.ty).len];
+                const n_roots = self.mod.types.rootCount(inst.ty);
+                if (!try self.verifyRoots(func, inst_id, ops, callee.result_types.items.len, span)) return;
+                const args = ops[0 .. ops.len - n_roots];
+                if (!try self.verifyVarargs(func, inst.ty, callee.variadic, args, callee.params.items.len, span)) return;
+                const fixed = args[0 .. args.len - self.mod.types.varargTypes(inst.ty).len];
                 if (fixed.len != callee.params.items.len) {
                     try self.report("HIR-E021", span, "call to '@{s}' passes {d} arguments, expected {d}", .{ self.symName(extra.symbol), fixed.len, callee.params.items.len });
                     return;
@@ -1815,8 +1843,8 @@ const Verifier = struct {
                         },
                     }
                 }
-                if (results.len != callee.result_types.items.len) {
-                    try self.report("HIR-E021", span, "call result count mismatch: got {d}, expected {d}", .{ results.len, callee.result_types.items.len });
+                if (results.len != callee.result_types.items.len + n_roots) {
+                    try self.report("HIR-E021", span, "call result count mismatch: got {d}, expected {d}", .{ results.len, callee.result_types.items.len + n_roots });
                     return;
                 }
                 for (callee.result_types.items, 0..) |rt, r_idx| {
@@ -1844,8 +1872,11 @@ const Verifier = struct {
                 }
                 const param_tys = self.mod.types.listSlice(fn_ty.fnptr.params);
                 const result_tys = self.mod.types.listSlice(fn_ty.fnptr.results);
-                if (!try self.verifyVarargs(func, inst.ty, fn_ty.fnptr.variadic, ops[1..], param_tys.len, span)) return;
-                const args = ops[1 .. ops.len - self.mod.types.varargTypes(inst.ty).len];
+                const n_roots = self.mod.types.rootCount(inst.ty);
+                if (!try self.verifyRoots(func, inst_id, ops[1..], result_tys.len, span)) return;
+                const passed = ops[1 .. ops.len - n_roots];
+                if (!try self.verifyVarargs(func, inst.ty, fn_ty.fnptr.variadic, passed, param_tys.len, span)) return;
+                const args = passed[0 .. passed.len - self.mod.types.varargTypes(inst.ty).len];
                 if (args.len != param_tys.len) {
                     try self.report("HIR-E021", span, "call.indirect passes {d} arguments, expected {d}", .{ args.len, param_tys.len });
                     return;
@@ -1864,8 +1895,8 @@ const Verifier = struct {
                         },
                     }
                 }
-                if (results.len != result_tys.len) {
-                    try self.report("HIR-E021", span, "call.indirect result count mismatch: got {d}, expected {d}", .{ results.len, result_tys.len });
+                if (results.len != result_tys.len + n_roots) {
+                    try self.report("HIR-E021", span, "call.indirect result count mismatch: got {d}, expected {d}", .{ results.len, result_tys.len + n_roots });
                     return;
                 }
                 for (result_tys, 0..) |rt, r_idx| {
@@ -3284,4 +3315,74 @@ test "M06/R02 thread-local globals: round trip and refusals" {
     // No link-time constant; and only variables can be thread-local.
     try expectVerifyFail("hir 0.1\nmodule @t\nglobal @x: i32 [tls] = 1\nglobal @p: ptr = addr(@x)\n", "HIR-E021", .{});
     try std.testing.expectError(error.SyntaxError, parser.parse(&ctx, "hir 0.1\nmodule @t\nfunc @f() -> void [tls] {\nentry:\n    ret\n}\n", &diags));
+}
+
+test "M06/R02 roots of a call: round trip, the interpreter, refusals" {
+    const interp = @import("../interp/interp.zig");
+    const printer = @import("printer.zig");
+    const head =
+        \\hir 0.1
+        \\module @t
+        \\
+        \\file 1 "a.x"
+        \\extern func @n(%a: ptr) -> i64 [cc(c)]
+        \\
+        \\
+    ;
+    const src = head ++
+        \\func @two(%a: ptr) -> (ptr, i64) {
+        \\entry:
+        \\    ret %a, 5
+        \\}
+        \\
+        \\func @f() -> i64 {
+        \\entry:
+        \\    %a = stackalloc.i64 1 [align(8)]
+        \\    %b = stackalloc.i64 1 [align(8)]
+        \\    %p, %x, %b2, %z, %b3 = call @two(%a) [roots(%b, null, %b)]
+        \\    %q, %y = call @two(%b2) [roots()]
+        \\    %g = addr @two
+        \\    %h, %w, %q2 = call.indirect %g(%p) [roots(%q), loc(1, 3, 4)]
+        \\    %e = ptrcmp.eq %q2, %b3
+        \\    %i = booltoint.i64 %e
+        \\    %n = ptrcmp.eq %z, null
+        \\    %j = booltoint.i64 %n
+        \\    %k = shl %j, 1
+        \\    %l = or %i, %k
+        \\    %s = add %l, %w
+        \\    ret %s
+        \\}
+        \\
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch {};
+    {
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+        errdefer for (diags.items.items) |d| std.debug.print("{s}\n", .{d.message});
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verify(&mod, &diags, .{});
+        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer out.deinit();
+        try printer.printModule(&mod, &out.writer);
+        try std.testing.expectEqualStrings(src, out.written());
+        var r = try interp.runFunction(std.testing.allocator, &mod, "f", &.{}, .{});
+        defer r.deinit();
+        try std.testing.expectEqual(8, r.status.returned[0].i64_val);
+    }
+    // A root is a `ptr`; one result per root, behind those of the callee.
+    try expectVerifyFail(head ++ "func @f(%a: ptr, %i: i64) -> void {\nentry:\n    %x, %r = call @n(%a) [roots(%i)]\n    ret\n}\n", "HIR-E021", .{});
+    for ([_][]const u8{ "%x = call @n(%a) [roots(%a)]", "%x, %r = call @n(%a) [roots()]", "%x, %r, %s = call @n(%a) [roots(%a)]", "tailcall @n(%a) [roots(%a)]", "%x = call @n(%a) [root(%a)]", "%x, %r = call @n(%a) [roots(%a), roots(%a)]" }) |line| {
+        const text = try std.mem.concat(std.testing.allocator, u8, &.{ head, "func @f(%a: ptr) -> i64 [cc(c)] {\nentry:\n    ", line, "\n    ret 1\n}\n" });
+        defer std.testing.allocator.free(text);
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+        var mod = parser.parse(&ctx, text, &diags) catch continue;
+        defer mod.deinit();
+        std.testing.expectError(error.VerificationFailed, verify(&mod, &diags, .{})) catch |e| {
+            std.debug.print("{s}\n", .{line});
+            return e;
+        };
+    }
 }

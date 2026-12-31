@@ -77,6 +77,8 @@ const Linker = struct {
     defined: std.StringArrayHashMapUnmanaged(Place) = .empty,
     /// Names somebody needs, with the first file that does; removed when they are defined.
     wanted: std.StringArrayHashMapUnmanaged(u32) = .empty,
+    /// First and last address of the stack maps (`codegen/stack_map.zig`), which lie next to each other.
+    stack_maps: [2]u64 = .{ 0, 0 },
 
     fn fail(self: *Linker, e: Error, comptime fmt: []const u8, args: anytype) Error {
         self.diag.set(fmt, args);
@@ -191,6 +193,9 @@ pub fn link(gpa: std.mem.Allocator, inputs: []const Input, opts: Options, diag: 
             if (l.wanted.contains(e.symbol)) return l.fail(error.InvalidInput, "{s}: the index promises '{s}' in '{s}', which does not define it", .{ lib.name, e.symbol, m.name });
         };
     }
+    for (l.files.items) |f| for (f.object.sections) |s| if (std.mem.eql(u8, s.name, stack_map_section)) {
+        for (stack_map_marks) |n| _ = l.wanted.swapRemove(n);
+    };
     if (l.wanted.count() > 0) {
         const by = l.wanted.values()[0];
         if (by == std.math.maxInt(u32)) return l.fail(error.UndefinedSymbol, "the entry symbol '{s}' is not defined", .{l.wanted.keys()[0]});
@@ -202,6 +207,10 @@ pub fn link(gpa: std.mem.Allocator, inputs: []const Input, opts: Options, diag: 
     if (place != .section or classOf(file.sections[place.section]) != .text) return l.fail(error.InvalidInput, "the entry symbol '{s}' is not in code", .{opts.entry});
     return layout(gpa, &l);
 }
+
+const stack_map_section = "hadron_gcmap";
+/// What other linkers define around a section of that name, and `hadron_gcmap.h` asks for.
+const stack_map_marks = [2][]const u8{ "__start_" ++ stack_map_section, "__stop_" ++ stack_map_section };
 
 const Piece = struct { file: u32, section: u32 };
 
@@ -226,8 +235,9 @@ fn classOf(s: elf_read.Section) ?Class {
 fn layout(gpa: std.mem.Allocator, l: *Linker) Error![]u8 {
     const arena = l.arena;
     var outs = [_]Output{ .{ .name = ".rodata" }, .{ .name = ".text" }, .{ .name = ".data" }, .{ .name = ".bss" } };
-    for (l.files.items, 0..) |f, fi| for (f.object.sections, 0..) |s, si| {
+    for ([_]bool{ false, true }) |maps| for (l.files.items, 0..) |f, fi| for (f.object.sections, 0..) |s, si| {
         const class = classOf(s) orelse continue;
+        if (std.mem.eql(u8, s.name, stack_map_section) != maps) continue;
         if (class == .text and s.kind == elf_read.SHT_NOBITS) return l.fail(error.Unsupported, "{s}: {s}: code without contents", .{ l.title(fi), s.name });
         try outs[@backingInt(class)].pieces.append(arena, .{ .file = @intCast(fi), .section = @intCast(si) });
     };
@@ -262,6 +272,10 @@ fn layout(gpa: std.mem.Allocator, l: *Linker) Error![]u8 {
             f.address[p.section] = address;
             if (s.size > limit or address + s.size - l.opts.base > limit) return l.fail(error.TooLarge, "the image is larger than {d} bytes", .{limit});
             address += s.size;
+            if (std.mem.eql(u8, s.name, stack_map_section)) {
+                if (l.stack_maps[0] == 0) l.stack_maps[0] = f.address[p.section];
+                l.stack_maps[1] = address;
+            }
         }
         if (class == @backingInt(Class.data)) {
             address = std.mem.alignForward(u64, address, 8);
@@ -311,7 +325,9 @@ fn addressOf(l: *const Linker, p: Place) u64 {
     return switch (s.place) {
         .section => |i| f.address[i] + s.value,
         .absolute => s.value,
-        .undefined, .common => 0, // an undefined weak symbol
+        .undefined, .common => for (stack_map_marks, l.stack_maps) |n, a| {
+            if (std.mem.eql(u8, s.name, n)) break a;
+        } else 0, // an undefined weak symbol
     };
 }
 
@@ -627,4 +643,40 @@ test "L02 damaged objects never crash the linker" {
         linked += 1;
     };
     try testing.expect(linked > 0 and refused > 200);
+}
+
+test "M06/R02 the marks around the stack maps" {
+    const alloc = testing.allocator;
+    const start = try startObject(alloc);
+    defer alloc.free(start);
+    // value: rax = &__stop_hadron_gcmap - &__start_hadron_gcmap
+    const code = "\x48\x8d\x05\x00\x00\x00\x00" ++ "\x48\x8d\x0d\x00\x00\x00\x00" ++ "\x48\x29\xc8\xc3";
+    const value = try makeObject(alloc, code, "", "", 0, &.{.{ .name = "value" }}, &.{
+        .{ .at = 3, .kind = .x86_64_pc32, .to = stack_map_marks[1], .addend = -4 },
+        .{ .at = 10, .kind = .x86_64_pc32, .to = stack_map_marks[0], .addend = -4 },
+    });
+    defer alloc.free(value);
+    var maps: [2][]u8 = undefined;
+    for (&maps, [_][]const u8{ "FIRST-MAP---", "SECOND-MAP--" }) |*m, text| {
+        var img = image_mod.EncodedImage.init(alloc, target_mod.Target.x86_64_linux);
+        defer img.deinit();
+        // Constants in between: the maps still lie next to each other.
+        for ([_]image_mod.SectionKind{ .text, .stack_map, .rodata }, [_][]const u8{ "\xc3", text, "constant" }) |kind, bytes| {
+            const i = try img.addSection(kind, "section", 4);
+            try img.sections.items[i].bytes.appendSlice(alloc, bytes);
+        }
+        m.* = try elf.writeObject(alloc, &img);
+    }
+    defer for (maps) |m| alloc.free(m);
+    var diag: Diagnostic = .{};
+    // Without any map the marks stay undefined, as for other linkers.
+    try testing.expectError(error.UndefinedSymbol, link(alloc, &.{ .{ .name = "start.o", .bytes = start }, .{ .name = "value.o", .bytes = value } }, .{}, &diag));
+    const exe = try link(alloc, &.{ .{ .name = "start.o", .bytes = start }, .{ .name = "value.o", .bytes = value }, .{ .name = "a.o", .bytes = maps[0] }, .{ .name = "b.o", .bytes = maps[1] } }, .{}, &diag);
+    defer alloc.free(exe);
+    try testing.expect(std.mem.indexOf(u8, exe, "FIRST-MAP---SECOND-MAP--") != null);
+    // File offsets and addresses differ by whole pages, so the distances can be read from the file.
+    const at = std.mem.indexOf(u8, exe, code[0..3]).?;
+    const stop = std.mem.readInt(i32, exe[at + 3 ..][0..4], .little) + 7;
+    const first = std.mem.readInt(i32, exe[at + 10 ..][0..4], .little) + 14;
+    try testing.expectEqual(24, stop - first);
 }

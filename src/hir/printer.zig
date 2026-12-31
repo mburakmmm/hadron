@@ -183,6 +183,18 @@ fn writeLoc(mod: *const module_mod.Module, id: u32, func_loc: u32, open: *bool, 
     } else try w.print("loc({d}, {d}, {d})", .{ l.file, l.line, l.col });
 }
 
+/// The `roots` of a call, also when there are none.
+fn writeRoots(mod: *const module_mod.Module, func: *const module_mod.Function, inst_ty: ids.TypeId, roots: []const module_mod.Operand, open: *bool, w: *std.Io.Writer) !void {
+    if (mod.types.safepointRoots(inst_ty) == null) return;
+    try nextAttr(open, w);
+    try w.writeAll("roots(");
+    for (roots, 0..) |r, i| {
+        if (i > 0) try w.writeAll(", ");
+        try writeOperand(mod, func, r, w);
+    }
+    try w.writeByte(')');
+}
+
 fn writeSymbolAttrs(open: *bool, attrs: module_mod.SymbolAttrs, is_global: bool, w: *std.Io.Writer) !void {
     if (!is_global and attrs.cc != null and attrs.cc.? != .internal) {
         try nextAttr(open, w);
@@ -502,26 +514,30 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                         try writeMemAttrs(&open, extra.mem_attrs, w);
                     },
                     .call => {
+                        const n = ops.len - mod.types.rootCount(inst.ty);
                         try w.writeAll(" @");
                         try writeSymbol(mod, extra.symbol, w);
                         try w.writeByte('(');
-                        for (ops, 0..) |arg, i| {
+                        for (ops[0..n], 0..) |arg, i| {
                             if (i > 0) try w.writeAll(", ");
-                            try writeVarargType(mod, inst.ty, i, ops.len, w);
+                            try writeVarargType(mod, inst.ty, i, n, w);
                             try writeOperand(mod, func, arg, w);
                         }
                         try w.writeByte(')');
+                        try writeRoots(mod, func, inst.ty, ops[n..], &open, w);
                     },
                     .call_indirect => {
+                        const n = ops.len - mod.types.rootCount(inst.ty);
                         try w.writeByte(' ');
                         try writeOperand(mod, func, ops[0], w);
                         try w.writeByte('(');
-                        for (ops[1..], 0..) |arg, i| {
+                        for (ops[1..n], 0..) |arg, i| {
                             if (i > 0) try w.writeAll(", ");
-                            try writeVarargType(mod, inst.ty, i, ops.len - 1, w);
+                            try writeVarargType(mod, inst.ty, i, n - 1, w);
                             try writeOperand(mod, func, arg, w);
                         }
                         try w.writeByte(')');
+                        try writeRoots(mod, func, inst.ty, ops[n..], &open, w);
                     },
                     .jump => {
                         try w.writeByte(' ');

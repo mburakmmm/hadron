@@ -15,6 +15,8 @@ pub const FuncEffectSummary = struct {
     has_extern_call: bool = false,
     has_stackalloc: bool = false,
     has_tail_call: bool = false,
+    /// Some call has `roots`.
+    has_safepoint: bool = false,
     is_recursive: bool = false,
     inst_count: u32 = 0,
     block_count: u32 = 0,
@@ -144,6 +146,7 @@ pub const CallGraph = struct {
 
                     const hop = opcodes.fromId(inst.opcode);
                     if ((hop == .call or hop == .call_indirect) and mod.types.isTailCall(inst.ty)) sum.has_tail_call = true;
+                    if ((hop == .call or hop == .call_indirect) and mod.types.safepointRoots(inst.ty) != null) sum.has_safepoint = true;
                     if (hop == .call) {
                         const extra = f.instExtra(iid) orelse .none;
                         if (extra == .symbol) {

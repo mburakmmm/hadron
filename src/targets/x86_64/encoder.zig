@@ -1,6 +1,7 @@
 const std = @import("std");
 const unwind = @import("../../codegen/unwind.zig");
 const lines = @import("../../codegen/lines.zig");
+const stack_map = @import("../../codegen/stack_map.zig");
 const image = @import("../../object/image.zig");
 const abi = @import("abi.zig");
 
@@ -99,6 +100,7 @@ pub const X64Buffer = struct {
     /// Records how the frame changes.
     unwind: ?*unwind.Table = null,
     lines: ?*lines.Table = null,
+    stack_map: ?*stack_map.Table = null,
 
     pub fn init(allocator: std.mem.Allocator) X64Buffer {
         return .{ .allocator = allocator };

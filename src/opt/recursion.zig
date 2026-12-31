@@ -51,8 +51,9 @@ fn isAlive(func: *const module_mod.Function, iid: ids.InstId) bool {
     return func.insts.items[iid.toIndex().?].alive;
 }
 
-fn calledSymbol(func: *const module_mod.Function, iid: ids.InstId) ?ids.SymbolId {
-    if (instOp(func, iid) != .call) return null;
+/// None for a call with `roots`: a stack walk may start in its callee, and the roots are results.
+fn calledSymbol(mod: *const module_mod.Module, func: *const module_mod.Function, iid: ids.InstId) ?ids.SymbolId {
+    if (instOp(func, iid) != .call or mod.types.safepointRoots(func.insts.items[iid.toIndex().?].ty) != null) return null;
     const extra = func.instExtra(iid) orelse return null;
     return if (extra == .symbol) extra.symbol else null;
 }
@@ -127,7 +128,7 @@ fn tailSiteAt(mod: *const module_mod.Module, func: *const module_mod.Function, b
 
 const Shape = struct { insts: u32 = 0, blocks: u32 = 0, stackalloc: bool = false, calls_self: bool = false };
 
-fn shapeOf(func: *const module_mod.Function) Shape {
+fn shapeOf(mod: *const module_mod.Module, func: *const module_mod.Function) Shape {
     var s: Shape = .{};
     for (func.block_order.items) |bid| {
         const blk = &func.blocks.items[bid.toIndex().?];
@@ -137,7 +138,7 @@ fn shapeOf(func: *const module_mod.Function) Shape {
             if (!isAlive(func, iid)) continue;
             s.insts += 1;
             if (effects_mod.classifyInst(func, iid).is_allocation) s.stackalloc = true;
-            if (calledSymbol(func, iid)) |sym| {
+            if (calledSymbol(mod, func, iid)) |sym| {
                 if (sym.raw() == func.name.raw()) s.calls_self = true;
             }
         }
@@ -157,7 +158,7 @@ fn collectSites(
         if (!blk.alive) continue;
         for (blk.insts.items, 0..) |iid, pos| {
             if (!isAlive(func, iid)) continue;
-            const sym = calledSymbol(func, iid) orelse continue;
+            const sym = calledSymbol(mod, func, iid) orelse continue;
             if (sym.raw() != callee.raw()) continue;
             if (tailSiteAt(mod, func, bid, pos)) |site| try out.append(allocator, site);
         }
@@ -189,7 +190,7 @@ pub fn run(
         const func = &mod.functions.items[fi];
         sites.clearRetainingCapacity();
         try collectSites(allocator, mod, func, func.name, &sites);
-        if (sites.items.len > 0 and !shapeOf(func).stackalloc and own.consumeRewrite(sites.items.len)) {
+        if (sites.items.len > 0 and !shapeOf(mod, func).stackalloc and own.consumeRewrite(sites.items.len)) {
             try makeLoop(allocator, mod, fi, &sites);
             touched = true;
             if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = @fromBackingInt(@intCast(fi)), .kind = .applied, .reason = "tail recursion became a loop" });
@@ -226,10 +227,10 @@ fn inlinePartners(
         var pos = blk.insts.items.len;
         const at: usize = while (pos > 0) {
             pos -= 1;
-            if (isAlive(func, blk.insts.items[pos]) and calledSymbol(func, blk.insts.items[pos]) != null) break pos;
+            if (isAlive(func, blk.insts.items[pos]) and calledSymbol(mod, func, blk.insts.items[pos]) != null) break pos;
         } else continue;
         const call = blk.insts.items[at];
-        const gi = sym_to_func.get(calledSymbol(func, call).?.raw()) orelse continue;
+        const gi = sym_to_func.get(calledSymbol(mod, func, call).?.raw()) orelse continue;
         if (gi == fi) continue;
         const partner = &mod.functions.items[gi];
         if (partner.is_declaration) continue;
@@ -239,12 +240,12 @@ fn inlinePartners(
         scratch.clearRetainingCapacity();
         try collectSites(allocator, mod, partner, func.name, scratch);
         if (scratch.items.len == 0) continue;
-        const shape = shapeOf(partner);
+        const shape = shapeOf(mod, partner);
         if (shape.stackalloc or shape.calls_self or shape.insts > cfg.max_partner_insts or shape.blocks > cfg.max_partner_blocks) {
             if (remarks) |rl| try rl.record(.{ .pass_id = pass_id, .func = @fromBackingInt(@intCast(fi)), .kind = .missed, .reason = "mutual recursion: partner too large, self-recursive or with stackalloc" });
             continue;
         }
-        if (shapeOf(func).stackalloc) return inlined > 0; // the loop could not be formed
+        if (shapeOf(mod, func).stackalloc) return inlined > 0; // the loop could not be formed
         if (!budget.consumeGrowth(shape.insts) or !budget.consumeRewrite(1)) break;
         try inliner_mod.inlineCallSite(allocator, mod, fi, bid, at, call, gi);
         inlined += 1;
@@ -606,7 +607,7 @@ fn callsIn(mod: *const module_mod.Module, name: []const u8) !struct { self: u32,
         var all: u32 = 0;
         for (f.blocks.items) |blk| if (blk.alive) for (blk.insts.items) |iid| {
             if (!isAlive(f, iid)) continue;
-            const sym = calledSymbol(f, iid) orelse continue;
+            const sym = calledSymbol(mod, f, iid) orelse continue;
             all += 1;
             if (sym.raw() == f.name.raw()) self += 1;
         };
@@ -694,5 +695,26 @@ test "P6.R3 pipeline: O1/Os/Oz keep mutual recursion, O2/O3 turn it into a loop"
         try std.testing.expectEqual(@as(u32, 0), (try callsIn(&mod, "gcd")).all);
         const speed = level == .o2 or level == .o3;
         try std.testing.expectEqual(@as(u32, if (speed) 0 else 1), (try callsIn(&mod, "even")).all);
+    }
+}
+
+test "M06/R02 a tail call with roots stays a call: its frame holds them" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    for ([_][2][]const u8{ .{ "%r, %q", "[roots(%p)]" }, .{ "%r", "" } }, [_]bool{ false, true }) |call, becomes_loop| {
+        const src = try std.fmt.allocPrint(std.testing.allocator, "hir 0.1\nmodule @t\nfunc @f(%n: i64, %p: ptr) -> i64 [export] {{\nentry:\n    %z = icmp.sle %n, 0\n    branch %z, out, rec\nout:\n    ret 0\nrec:\n    %m = sub %n, 1\n    {s} = call @f(%m, %p) {s}\n    ret %r\n}}\n", .{ call[0], call[1] });
+        defer std.testing.allocator.free(src);
+        var ctx = context.Context.init(std.testing.allocator, .{});
+        defer ctx.deinit() catch unreachable;
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verifier.verify(&mod, &diags, .{});
+        var budget = budget_mod.WorkBudget.forOptLevel(2);
+        try std.testing.expectEqual(becomes_loop, try run(std.testing.allocator, &mod, .{}, &budget, null));
+        try verifier.verify(&mod, &diags, .{});
     }
 }

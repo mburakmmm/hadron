@@ -74,6 +74,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "lane_consts")) return "lane_consts_driver.c";
     if (std.mem.eql(u8, fixture, "struct_abi")) return "struct_abi_driver.c";
     if (std.mem.eql(u8, fixture, "thread_local")) return "thread_local_driver.c";
+    if (std.mem.eql(u8, fixture, "gc_roots")) return "gc_roots_driver.c";
     if (std.mem.eql(u8, fixture, "tail_call")) return "tail_call_driver.c";
     if (std.mem.eql(u8, fixture, "struct_abi_wide")) return "struct_abi_wide_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_int")) return "mixed_int_driver.c";
@@ -295,6 +296,16 @@ pub fn main(init: std.process.Init) !void {
     const tls_driver = try cwd.readFileAlloc(io, "tests/fixtures/thread_local_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(tls_driver);
     try out.writeFile(io, .{ .sub_path = "thread_local_driver.c", .data = tls_driver });
+    const gcr_src = try cwd.readFileAlloc(io, "tests/fixtures/gc_roots.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(gcr_src);
+    const gcr_driver = try cwd.readFileAlloc(io, "tests/fixtures/gc_roots_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(gcr_driver);
+    const gcmap_h = try cwd.readFileAlloc(io, "include/hadron_gcmap.h", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(gcmap_h);
+    const gcr_whole = try std.mem.replaceOwned(u8, allocator, gcr_driver, "#include \"hadron_gcmap.h\"", gcmap_h);
+    defer allocator.free(gcr_whole);
+    if (gcr_whole.len == gcr_driver.len) return error.DriverIncludeMissing;
+    try out.writeFile(io, .{ .sub_path = "gc_roots_driver.c", .data = gcr_whole });
     const tca_src = try cwd.readFileAlloc(io, "tests/fixtures/tail_call.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(tca_src);
     const tca_driver = try cwd.readFileAlloc(io, "tests/fixtures/tail_call_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -593,6 +604,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "tail_call", .src = tca_src },
                     // M06/R02 thread-local variables in 9 threads (gen/tlsabi.py of the dev kit).
                     .{ .name = "thread_local", .src = tls_src },
+                    // M06/R02 `roots` under a moving collector, reference counts (gen/gcroots.py of the dev kit).
+                    .{ .name = "gc_roots", .src = gcr_src },
                     // P6.R11 integer loops with values of different widths, interleaved channels.
                     .{ .name = "mixed_int", .src = mi_src },
                     // P6.R11 double-width values, stored values read back by the next trip, stack arrays.

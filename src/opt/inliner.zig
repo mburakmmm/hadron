@@ -101,6 +101,8 @@ pub fn inlineCallSite(
         for (ops) |v| try call_ops_buf.append(allocator, .{ .value = v });
     }
 
+    const n_roots = mod.types.rootCount(caller.insts.items[call_iid.toIndex().?].ty);
+
     var call_res_buf: std.ArrayList(ids.ValueId) = .empty;
     defer call_res_buf.deinit(allocator);
     if (caller.instResults(call_iid)) |res| {
@@ -220,6 +222,8 @@ pub fn inlineCallSite(
             }
 
             if (old_hop == .ret) {
+                // Nothing moved the references of the caller: `run` keeps the call if the callee has safepoints.
+                try remapped_ops.appendSlice(allocator, call_ops_buf.items[call_ops_buf.items.len - n_roots ..]);
                 var ret_edge: module_mod.Edge = .{ .target = cont_blk, .args = .empty };
                 if (remapped_ops.items.len > 0) {
                     if (caller.edge_arg_pool.items.len + remapped_ops.items.len > std.math.maxInt(u32)) {
@@ -464,6 +468,13 @@ pub fn runTracked(
                         continue;
                     }
 
+                    // M06/R02e: the references of the caller live in its frame while the callee is at a
+                    // safepoint; a copy of the callee would have to add them to its own.
+                    if (callee_sum.has_safepoint and mod.types.rootCount(caller.insts.items[iid.toIndex().?].ty) > 0) {
+                        if (remarks) |rl| try rl.record(.{ .pass_id = "O1-INLINE", .func = caller_fid, .kind = .missed, .reason = "call with roots of a callee with safepoints" });
+                        continue;
+                    }
+
                     if (cfg_opts.size_mode and !last_call) {
                         const n_args = if (caller.instRichOperands(iid)) |r| r.len else if (caller.instOperands(iid)) |o| o.len else 0;
                         if (callee_sum.inst_count > callSequenceInsts(n_args)) {
@@ -511,6 +522,7 @@ pub fn runTracked(
                     // module grows at most linearly. `block_count` (the `max_callee_blocks` shape
                     // limit) deliberately stays the callee's own pre-pass CFG size.
                     cg.summaries[caller_idx].inst_count += callee_sum.inst_count;
+                    if (callee_sum.has_safepoint) cg.summaries[caller_idx].has_safepoint = true;
                     inlines += 1;
                     any_changed = true;
                     _ = mod.bumpRevision();
@@ -1255,5 +1267,64 @@ test "P6.V2 a local function used once moves to its call, one used twice stays" 
         try std.testing.expectEqual(once, try run(al, &mod, .{ .last_call_insts = 256 }, &budget, null));
         try std.testing.expectEqual(@as(usize, if (once) 1 else 2), mod.functions.items.len);
         try verifier.verify(&mod, &diags, .{});
+    }
+}
+
+test "M06/R02 a call with roots is inlined unless a collection could start in the callee" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    const verifier = @import("../hir/verifier.zig");
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\extern func @alloc(%n: i64) -> ptr [cc(c)]
+        \\func @leaf(%x: i64) -> i64 {
+        \\entry:
+        \\    %r = add %x, 1
+        \\    ret %r
+        \\}
+        \\func @safe(%x: i64) -> ptr {
+        \\entry:
+        \\    %r = call @alloc(%x) [roots()]
+        \\    ret %r
+        \\}
+        \\func @through(%x: i64) -> ptr {
+        \\entry:
+        \\    %r = call @safe(%x) [roots()]
+        \\    ret %r
+        \\}
+        \\func @a(%x: i64, %p: ptr) -> (i64, ptr) [export] {
+        \\entry:
+        \\    %r, %q = call @leaf(%x) [roots(%p)]
+        \\    ret %r, %q
+        \\}
+        \\func @b(%x: i64, %p: ptr) -> (ptr, ptr) [export] {
+        \\entry:
+        \\    %r, %q = call @safe(%x) [roots(%p)]
+        \\    ret %r, %q
+        \\}
+        \\func @c(%x: i64, %p: ptr) -> (ptr, ptr) [export] {
+        \\entry:
+        \\    %r, %q = call @through(%x) [roots(%p)]
+        \\    ret %r, %q
+        \\}
+    ;
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(std.testing.allocator, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    try verifier.verify(&mod, &diags, .{});
+    var budget = budget_mod.WorkBudget.forOptLevel(2);
+    try std.testing.expect(try run(std.testing.allocator, &mod, .{}, &budget, null));
+    try verifier.verify(&mod, &diags, .{});
+    for ([_][]const u8{ "a", "b", "c" }, [_]?usize{ null, 1, 1 }) |name, want| {
+        var roots: ?usize = null;
+        for (mod.functions.items) |*f| if (std.mem.eql(u8, mod.symbols.resolve(f.name).?, name)) for (f.insts.items) |inst| {
+            if (inst.alive and opcodes.fromId(inst.opcode) == .call) roots = mod.types.rootCount(inst.ty);
+        };
+        try std.testing.expectEqual(want, roots);
     }
 }

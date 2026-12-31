@@ -16,6 +16,7 @@ const carry_link = @import("../../mir/carry_link.zig");
 const features_mod = @import("../../target/features.zig");
 const math_helpers = @import("../../target/math_helpers.zig");
 const mir = @import("../../mir/mir.zig");
+const roots_mod = @import("../../mir/roots.zig");
 const jump_thread = @import("../../mir/jump_thread.zig");
 const switch_lower = @import("../../mir/switch_lower.zig");
 const abi = @import("abi.zig");
@@ -1402,6 +1403,8 @@ pub fn selectFunctionWith(
     mfunc.cur_loc = func.loc;
     mfunc.func_loc = func.loc;
     errdefer mfunc.deinit();
+    var roots: roots_mod.Roots = .{};
+    defer roots.deinit(allocator);
     // P6.S1: growing the largest list by copies held it twice.
     try mfunc.operand_pool.ensureTotalCapacity(allocator, func.insts.items.len * 6);
 
@@ -3632,7 +3635,12 @@ pub fn selectFunctionWith(
                     const tail = mod.types.isTailCall(inst.ty);
                     if (tail and (!func.tailReturns(inst_id) or stackEnd(csig.params) > stackEnd(fn_sig.params))) return error.UnsupportedTailCall;
 
-                    const arg_ops = if (is_indirect) ops[1..] else ops;
+                    const n_roots = mod.types.rootCount(inst.ty);
+                    const arg_ops = ops[@intFromBool(is_indirect) .. ops.len - n_roots];
+                    for (ops[ops.len - n_roots ..], 0..) |r, k| {
+                        if (roots.has(cur_mblk, k, if (r == .value) r.value else null)) continue;
+                        try roots.store(&mfunc, cur_mblk, k, try materializeOperand(&mfunc, cur_mblk, r, types.TypePool.ptr_host_id, val_to_vreg, &mod.types));
+                    }
                     var call_mops: std.ArrayList(mir.MOperand) = .empty;
                     defer call_mops.deinit(allocator);
 
@@ -3691,7 +3699,7 @@ pub fn selectFunctionWith(
                     defer narrow_fixups.deinit(allocator);
 
                     // The results of a tail call are for our caller.
-                    if (!tail) for (results, call_res_tys.items, csig.results) |res_id, r_ty, loc| {
+                    if (!tail) for (results[0 .. results.len - n_roots], call_res_tys.items, csig.results) |res_id, r_ty, loc| {
                         const res_vr = val_to_vreg[res_id.toIndex().?];
                         const r_bits = intBitWidth(&mod.types, r_ty, target);
                         if (call_cc == .c and (r_bits == 8 or r_bits == 16)) {
@@ -3717,15 +3725,17 @@ pub fn selectFunctionWith(
                         }
                     };
 
+                    for (0..n_roots) |k| try call_mops.append(allocator, roots.operand(k));
                     mfunc.has_calls = true;
                     if (tail) mfunc.has_tail_calls = true else mfunc.outgoing_arg_bytes = @max(mfunc.outgoing_arg_bytes, csig.stack_bytes);
-                    const may_tail = for (csig.params) |loc| {
+                    const may_tail = n_roots == 0 and for (csig.params) |loc| {
                         if (loc == .stack) break false;
                     } else true;
                     _ = try mfunc.appendInst(cur_mblk, .{
                         .op = .call,
                         .may_tail = may_tail,
                         .must_tail = tail,
+                        .safepoint = mod.types.safepointRoots(inst.ty) != null,
                         .clobber_gpr_mask = csig.clobber_gpr_mask,
                         .clobber_fp_mask = csig.clobber_fp_mask,
                         .clobbers_flags = true,
@@ -3738,6 +3748,7 @@ pub fn selectFunctionWith(
                         break;
                     }
 
+                    for (results[results.len - n_roots ..], 0..) |r, k| try roots.load(&mfunc, cur_mblk, k, val_to_vreg[r.toIndex().?], r);
                     for (narrow_fixups.items) |fx| {
                         _ = try mfunc.appendInst(cur_mblk, targetInst(fx.op, false), &.{
                             .{ .kind = .{ .reg = .{ .vreg = fx.dst } }, .role = .def, .constraint = .{ .any_in_class = .gpr32 } },
@@ -4266,6 +4277,7 @@ pub fn selectFunctionWith(
 
     mir.verifyMir(&mfunc, .{}) catch return error.MirVerifyFailed;
     mfunc.cur_loc = 0;
+    try roots.finish(&mfunc);
     return mfunc;
 }
 
