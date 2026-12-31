@@ -72,6 +72,8 @@ const Sig = struct {
     param_exts: []const AbiExt,
     result_tys: []const TypeId,
     result_exts: []const AbiExt,
+    /// How many of `param_tys` belong to parameters; the rest are the further arguments of one call.
+    fixed: usize,
 
     fn changed(s: *const Sig) bool {
         for (s.params) |p| if (p.kind != .same) return true;
@@ -91,7 +93,8 @@ fn isAggregate(pool: *const TP, ty: TypeId) bool {
 fn mayChange(pool: *const TP, ty: TypeId) bool {
     return switch (pool.get(ty) orelse return false) {
         .struct_type, .array, .vec, .i128, .f128, .f16, .bf16 => true,
-        .fnptr => |f| for (pool.listSlice(f.params)) |p| {
+        // A variadic one: its calls may.
+        .fnptr => |f| if (f.variadic) true else for (pool.listSlice(f.params)) |p| {
             if (mayChange(pool, p)) break true;
         } else for (pool.listSlice(f.results)) |r| {
             if (mayChange(pool, r)) break true;
@@ -110,6 +113,7 @@ fn hasSuchValues(pool: *const TP, f: *const module_mod.Function) bool {
 }
 
 fn signatureMayChange(pool: *const TP, f: *const module_mod.Function) bool {
+    if (f.variadic) return true;
     for (f.params.items) |p| if (mayChange(pool, f.values.items[p.toIndex().?].ty)) return true;
     for (f.result_types.items) |r| if (mayChange(pool, r)) return true;
     return false;
@@ -210,6 +214,15 @@ pub fn unsupported(allocator: std.mem.Allocator, mod: *module_mod.Module, target
         const s = c.functionSig(f) catch null;
         if (s == null) return mod.symbols.resolve(f.name);
     };
+    // Further arguments of a variadic call.
+    for (mod.functions.items) |*f| for (f.insts.items, f.inst_extras.items) |inst, extra| {
+        if (!inst.alive or inst.opcode != opcodes.info(.call).id or mod.types.varargTypes(inst.ty).len == 0) continue;
+        const callee = for (mod.functions.items) |*g| {
+            if (ids.SymbolId.eql(g.name, extra.symbol)) break g;
+        } else continue;
+        const base = (c.functionSig(callee) catch null) orelse continue;
+        if ((c.variadicSig(&base, inst.ty) catch null) == null) return mod.symbols.resolve(callee.name);
+    };
     return null;
 }
 
@@ -230,12 +243,36 @@ const Context = struct {
     fn functionSig(c: *Context, f: *const module_mod.Function) Error!?Sig {
         const tys = try c.arena.alloc(TypeId, f.params.items.len);
         for (f.params.items, tys) |p, *t| t.* = f.values.items[p.toIndex().?].ty;
-        return c.signature(tys, f.param_exts.items, f.result_types.items, f.result_exts.items, f.cc);
+        return c.signature(tys, f.param_exts.items, f.result_types.items, f.result_exts.items, f.cc, if (f.variadic) tys.len else null);
+    }
+
+    /// `base` for one call with further arguments, whose types `inst_ty` lists.
+    fn variadicSig(c: *Context, base: *const Sig, inst_ty: TypeId) Error!?Sig {
+        const pool = &c.mod.types;
+        const more = pool.varargTypes(inst_ty);
+        const n = base.params.len;
+        const tys = try c.arena.alloc(TypeId, n + more.len);
+        const exts = try c.arena.alloc(AbiExt, n + more.len);
+        for (tys, exts, 0..) |*t, *e, i| {
+            t.* = if (i < n) base.params[i].ty else more[i - n];
+            e.* = if (i < n) base.params[i].ext else pool.varargExt(inst_ty, i - n);
+        }
+        const rts = try c.arena.alloc(TypeId, base.results.len);
+        const res = try c.arena.alloc(AbiExt, base.results.len);
+        for (base.results, rts, res) |r, *t, *e| {
+            t.* = r.ty;
+            e.* = r.ext;
+        }
+        return c.signature(tys, exts, rts, res, .c, n);
     }
 
     fn callsChanged(c: *const Context, f: *const module_mod.Function) bool {
         for (f.insts.items, f.inst_extras.items) |inst, extra| {
-            if (!inst.alive or inst.opcode != opcodes.info(.call).id) continue;
+            if (!inst.alive) continue;
+            const direct = inst.opcode == opcodes.info(.call).id;
+            if (!direct and inst.opcode != opcodes.info(.call_indirect).id) continue;
+            for (c.mod.types.varargTypes(inst.ty)) |t| if (mayChange(&c.mod.types, t)) return true;
+            if (!direct) continue;
             // An unsupported callee is reported by the rewrite.
             const s = c.by_name.get(extra.symbol.raw()) orelse continue;
             if (s.* == null or s.*.?.changed()) return true;
@@ -252,7 +289,7 @@ const Context = struct {
         if (c.data(ty) != .fnptr or !mayChange(&c.mod.types, ty)) return ty;
         if (c.fnptrs.get(ty)) |t| return t;
         const s = (try c.fnptrSig(ty)) orelse return ty;
-        const new = try c.mod.types.internFnPtrExt(s.param_tys, s.param_exts, s.result_tys, s.result_exts, c.data(ty).fnptr.cc);
+        const new = try c.mod.types.internFnPtrExt(s.param_tys, s.param_exts, s.result_tys, s.result_exts, c.data(ty).fnptr.cc, c.data(ty).fnptr.variadic);
         try c.fnptrs.put(c.arena, ty, new);
         return new;
     }
@@ -267,7 +304,7 @@ const Context = struct {
         for (pe, 0..) |*e, i| e.* = pool.extAt(f.param_exts, i);
         const re = try c.arena.alloc(AbiExt, rs.len);
         for (re, 0..) |*e, i| e.* = pool.extAt(f.result_exts, i);
-        return c.signature(ps, pe, rs, re, f.cc);
+        return c.signature(ps, pe, rs, re, f.cc, if (f.variadic) ps.len else null);
     }
 
     /// Appends the scalar fields of `ty`; false when there are too many.
@@ -472,9 +509,11 @@ const Context = struct {
     }
 
     /// SysV: a 256-bit vector on the stack lies at a multiple of 32, which no frame here promises.
-    fn wideInRegisters(c: *const Context, ps: []const Part) bool {
+    /// For a variadic callee GCC uses registers and LLVM the stack.
+    fn wideInRegisters(c: *const Context, ps: []const Part, variadic: bool) bool {
         var used: [2]usize = .{ 0, 0 };
         for (ps) |p| {
+            if (variadic and c.vectorBytes(p.ty) == 32) return false;
             var need: [2]usize = .{ 0, 0 };
             switch (p.kind) {
                 .same => need[@intFromBool(c.isFp(p.ty) or c.data(p.ty) == .vec)] = 1,
@@ -491,14 +530,15 @@ const Context = struct {
     }
 
     /// Null when the target's C ABI has no mapping for it here.
-    fn signature(c: *Context, params: []const TypeId, pexts: []const AbiExt, results: []const TypeId, rexts: []const AbiExt, cc: types.CallingConv) Error!?Sig {
+    fn signature(c: *Context, params: []const TypeId, pexts: []const AbiExt, results: []const TypeId, rexts: []const AbiExt, cc: types.CallingConv, variadic_after: ?usize) Error!?Sig {
+        const n_fixed = variadic_after orelse params.len;
         const pool = &c.mod.types;
         const ps = try c.arena.alloc(Part, params.len);
         const rs = try c.arena.alloc(Part, results.len);
         for (params, ps, 0..) |ty, *p, i| {
             p.* = if (isAggregate(pool, ty)) (try c.part(ty, cc, false)) orelse return null else (try c.scalarPart(ty, types.extAtSlice(pexts, i), cc, false)) orelse return null;
         }
-        if (cc == .c and c.target.abi == .sysv and !c.wideInRegisters(ps)) return null;
+        if (cc == .c and c.target.abi == .sysv and !c.wideInRegisters(ps, variadic_after != null)) return null;
         // A private signature with too many results for the registers returns its aggregates in memory.
         var gp: usize = 0;
         var fp: usize = 0;
@@ -540,21 +580,26 @@ const Context = struct {
             try rt.append(c.arena, TP.ptr_host_id);
             try re.append(c.arena, .none);
         }
-        for (ps) |p| switch (p.kind) {
-            .same => {
-                try pt.append(c.arena, p.ty);
-                try pe.append(c.arena, p.ext);
-            },
-            .direct => for (p.pieces, p.exts) |x, e| {
-                try pt.append(c.arena, x.ty);
-                try pe.append(c.arena, e);
-            },
-            .address => {
-                try pt.append(c.arena, TP.ptr_host_id);
-                try pe.append(c.arena, .none);
-            },
-        };
-        return .{ .params = ps, .results = rs, .hidden = hidden, .returns_ptr = returns_ptr, .param_tys = pt.items, .param_exts = pe.items, .result_tys = rt.items, .result_exts = re.items };
+        var fixed: usize = 0;
+        for (ps, 0..) |p, i| {
+            if (i == n_fixed) fixed = pt.items.len;
+            switch (p.kind) {
+                .same => {
+                    try pt.append(c.arena, p.ty);
+                    try pe.append(c.arena, p.ext);
+                },
+                .direct => for (p.pieces, p.exts) |x, e| {
+                    try pt.append(c.arena, x.ty);
+                    try pe.append(c.arena, e);
+                },
+                .address => {
+                    try pt.append(c.arena, TP.ptr_host_id);
+                    try pe.append(c.arena, .none);
+                },
+            }
+        }
+        if (n_fixed == ps.len) fixed = pt.items.len;
+        return .{ .params = ps, .results = rs, .hidden = hidden, .returns_ptr = returns_ptr, .param_tys = pt.items, .param_exts = pe.items, .result_tys = rt.items, .result_exts = re.items, .fixed = fixed };
     }
 };
 
@@ -767,6 +812,8 @@ const Body = struct {
 
     fn call(s: *Body, op: opcodes.Opcode, sig: *const Sig, callee: ?Operand, args: []const Operand, results: []const ValueId, extra: module_mod.InstExtra) Error!void {
         const a = s.c.arena;
+        const pool = &s.c.mod.types;
+        const ty = if (sig.fixed < sig.param_tys.len) try pool.internVarargs(sig.param_tys[sig.fixed..], sig.param_exts[sig.fixed..]) else TP.void_id;
         var ops: std.ArrayList(Operand) = .empty;
         if (callee) |x| try ops.append(a, s.use(x));
         const slots = try a.alloc(ValueId, results.len);
@@ -784,7 +831,7 @@ const Body = struct {
                 try ops.append(a, .{ .value = copy });
             },
         };
-        const iid = try s.func.appendRichInst(s.gpa, s.b.block, opcodes.info(op).id, TP.void_id, ops.items, sig.result_tys, &.{}, extra, s.b.span, false, &s.c.mod.types, s.c.mod.ctx.limits);
+        const iid = try s.func.appendRichInst(s.gpa, s.b.block, opcodes.info(op).id, ty, ops.items, sig.result_tys, &.{}, extra, s.b.span, false, &s.c.mod.types, s.c.mod.ctx.limits);
         const got = try a.dupe(ValueId, s.func.instResults(iid).?);
         var k: usize = 0;
         for (sig.results, results, slots) |r, res, p| {
@@ -832,7 +879,9 @@ const Body = struct {
             },
             .call => {
                 const known = s.c.by_name.get(extra.symbol.raw()) orelse return error.InvalidFunction;
-                const sig = if (known.*) |*x| x else return error.UnsupportedAbiSignature;
+                const base = if (known.*) |*x| x else return error.UnsupportedAbiSignature;
+                const own = if (s.c.mod.types.varargTypes(rec.ty).len > 0) (try s.c.variadicSig(base, rec.ty)) orelse return error.UnsupportedAbiSignature else null;
+                const sig = if (own) |*x| x else base;
                 if (!sig.changed()) return s.keep(iid);
                 try s.call(op, sig, null, ops, results, extra);
                 return s.drop(iid);
@@ -841,7 +890,8 @@ const Body = struct {
                 // Values keep their old function pointer types until the walk is done.
                 const ty = s.tyOf(ops[0].value);
                 if (!mayChange(&s.c.mod.types, ty)) return s.keep(iid);
-                const sig = (try s.c.fnptrSig(ty)) orelse return error.UnsupportedAbiSignature;
+                var sig = (try s.c.fnptrSig(ty)) orelse return error.UnsupportedAbiSignature;
+                if (s.c.mod.types.varargTypes(rec.ty).len > 0) sig = (try s.c.variadicSig(&sig, rec.ty)) orelse return error.UnsupportedAbiSignature;
                 if (!sig.changed()) return s.keep(iid);
                 try s.call(op, &sig, ops[0], ops[1..], results, extra);
                 return s.drop(iid);
@@ -1289,4 +1339,54 @@ test "M06/R01 struct signatures without a C mapping are refused by name" {
             try std.testing.expectEqualStrings("f", unsupported(std.testing.allocator, &m, t, .baselineFor(t)).?);
         }
     }
+}
+
+test "M06/R01 further arguments of a variadic call become what the ABI passes" {
+    var fx: Fixture = .init();
+    defer fx.deinit();
+    errdefer for (fx.diags.items.items) |d| std.debug.print("{s}\n", .{d.message});
+    const src =
+        \\hir 0.1
+        \\module @t requires [simd]
+        \\extern func @p(%f: ptr, ...) -> i32 [cc(c)]
+        \\func @f(%s: ptr, %c: bool) -> i32 {
+        \\entry:
+        \\    %v = load.struct<i32, f32> %s
+        \\    %x = load.TYPE %s
+        \\    %g = addr @p
+        \\    branch %c, a, b
+        \\a:
+        \\    %m = call @p(%s, i32:1, i128:7, struct<i32, f32>:%v, TYPE:%x)
+        \\    ret %m
+        \\b:
+        \\    %n = call.indirect %g(%s, i32:1, i128:7, struct<i32, f32>:%v, TYPE:%x)
+        \\    ret %n
+        \\}
+    ;
+    for ([_][]const u8{ "i64", "vec<4, i64>" }, [_]bool{ true, false }) |ty, ok| for (all_targets) |t| {
+        const text = try std.mem.replaceOwned(u8, std.testing.allocator, src, "TYPE", ty);
+        defer std.testing.allocator.free(text);
+        var m = try fx.parse(text);
+        defer m.deinit();
+        if (!ok and t.abi != .win64) {
+            try std.testing.expectError(error.UnsupportedAbiSignature, run(std.testing.allocator, &m, t, .baselineFor(t)));
+            try std.testing.expectEqualStrings("p", unsupported(std.testing.allocator, &m, t, .baselineFor(t)).?);
+            continue;
+        } else if (!ok) continue;
+        try std.testing.expect(try run(std.testing.allocator, &m, t, .baselineFor(t)));
+        try @import("../hir/verifier.zig").verify(&m, &fx.diags, .{});
+        var seen: usize = 0;
+        for (m.functions.items[1].insts.items) |inst| {
+            const tys = m.types.varargTypes(inst.ty);
+            const op = opcodes.fromId(inst.opcode).?;
+            if (!inst.alive or (op != .call and op != .call_indirect)) continue;
+            seen += 1;
+            const want: []const TypeId = if (t.abi == .win64)
+                &.{ TP.i32_id, TP.ptr_host_id, TP.i64_id, TP.i64_id }
+            else
+                &.{ TP.i32_id, TP.i64_id, TP.i64_id, TP.i64_id, TP.i64_id };
+            try std.testing.expectEqualSlices(TypeId, want, tys);
+        }
+        try std.testing.expectEqual(2, seen);
+    };
 }

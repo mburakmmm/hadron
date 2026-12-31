@@ -4761,3 +4761,55 @@ test "P6.R16c Apple M: a compare and its select in a loop share a 64-byte line" 
     try std.testing.expectEqual(@as(u32, 0), split[0]);
     try std.testing.expect(split[1] > 0);
 }
+
+test "M06/R01 addresses of extern symbols come from the GOT where a shared library may hold them" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\extern func @far(%a: i32, ...) -> i32 [cc(c)]
+        \\extern global @there: i32
+        \\global @here: i32 = 1
+        \\func @near(%p: ptr) -> void [cc(c), export] {
+        \\entry:
+        \\    %a = addr @far
+        \\    store %p, %a
+        \\    %b = addr @there
+        \\    store %p, %b
+        \\    %c = addr @here
+        \\    store %p, %c
+        \\    %d = addr @near
+        \\    store %p, %d
+        \\    ret
+        \\}
+    ;
+    var m = try parser.parse(&ctx, src, &diags);
+    defer m.deinit();
+    try @import("../hir/verifier.zig").verify(&m, &diags, .{});
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| for ([_]u8{ 0, 2 }) |level| {
+        var img = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = level });
+        defer img.deinit();
+        var got: [4]bool = @splat(false);
+        for (img.fixups.items) |f| {
+            const name = img.symbols.items[f.target_symbol].name;
+            const at = for ([_][]const u8{ "far", "there", "here", "near" }, 0..) |n, i| {
+                if (std.mem.eql(u8, n, name)) break i;
+            } else continue;
+            got[at] = switch (f.kind) {
+                .aarch64_got_load_page21, .aarch64_got_load_pageoff12, .x86_64_gotpcrel => true,
+                else => false,
+            };
+        }
+        const arm = t.arch == .aarch64;
+        try std.testing.expectEqual([4]bool{ arm or t.object_format == .elf, arm, false, false }, got);
+    };
+}

@@ -1729,8 +1729,10 @@ fn executeInst(
             var call_args: std.ArrayList(RuntimeValue) = .empty;
             defer call_args.deinit(ec.allocator);
             try call_args.ensureUnusedCapacity(ec.allocator, ops.len);
-            for (ops, callee.params.items) |arg_op, p_val| {
-                const p_ty = callee.values.items[p_val.toIndex().?].ty;
+            const more = ec.mod.types.varargTypes(if (callee.variadic) inst.ty else .invalid);
+            for (ops, 0..) |arg_op, k| {
+                const n = callee.params.items.len;
+                const p_ty = if (k < n) callee.values.items[callee.params.items[k].toIndex().?].ty else more[k - n];
                 const rv = resolveOperand(ec, slots, arg_op, p_ty) catch {
                     return .{ .unsupported = "call argument type unsupported" };
                 };
@@ -1761,8 +1763,10 @@ fn executeInst(
             var call_args: std.ArrayList(RuntimeValue) = .empty;
             defer call_args.deinit(ec.allocator);
             try call_args.ensureUnusedCapacity(ec.allocator, ops.len - 1);
-            for (ops[1..], callee.params.items) |arg_op, p_val| {
-                const p_ty = callee.values.items[p_val.toIndex().?].ty;
+            const more = ec.mod.types.varargTypes(if (callee.variadic) inst.ty else .invalid);
+            for (ops[1..], 0..) |arg_op, k| {
+                const n = callee.params.items.len;
+                const p_ty = if (k < n) callee.values.items[callee.params.items[k].toIndex().?].ty else more[k - n];
                 const rv = resolveOperand(ec, slots, arg_op, p_ty) catch {
                     return .{ .unsupported = "call.indirect argument type unsupported" };
                 };

@@ -240,8 +240,7 @@ fn split(mod: *module_mod.Module, f_idx: usize, end: ids.ValueId, limit: i64) !b
     const args = try gpa.alloc(Operand, func.params.items.len);
     defer gpa.free(args);
     for (args, func.params.items) |*a, p| a.* = .{ .value = p };
-    const ret_ty = if (func.result_types.items.len == 0) void_id else func.result_types.items[0];
-    const call = try func.appendRichInst(gpa, long, opcodes.info(.call).id, ret_ty, args, func.result_types.items, &.{}, .{ .symbol = name }, func.span, false, &mod.types, limits);
+    const call = try func.appendRichInst(gpa, long, opcodes.info(.call).id, void_id, args, func.result_types.items, &.{}, .{ .symbol = name }, func.span, false, &mod.types, limits);
     const results = func.instResults(call) orelse &.{};
     const back = try gpa.alloc(Operand, results.len);
     defer gpa.free(back);

@@ -727,9 +727,11 @@ pub fn compileFunction(
                 var r_exts: std.ArrayList(types.AbiExt) = .empty;
                 defer r_exts.deinit(allocator);
                 var cc: types.CallingConv = .internal;
+                var variadic = false;
                 if (hop == .call_indirect) {
                     const fn_ty = mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?.fnptr;
                     cc = fn_ty.cc;
+                    variadic = fn_ty.variadic;
                     try p_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.params));
                     try r_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.results));
                     for (0..p_tys.items.len) |i| try p_exts.append(allocator, mod.types.extAt(fn_ty.param_exts, i));
@@ -739,6 +741,7 @@ pub fn compileFunction(
                     for (mod.functions.items) |*f| {
                         if (ids.SymbolId.eql(f.name, extra.symbol)) {
                             cc = f.cc;
+                            variadic = f.variadic;
                             for (f.params.items) |pv| try p_tys.append(allocator, f.values.items[pv.toIndex().?].ty);
                             try r_tys.appendSlice(allocator, f.result_types.items);
                             try p_exts.appendSlice(allocator, f.param_exts.items);
@@ -747,7 +750,9 @@ pub fn compileFunction(
                         }
                     }
                 }
-                var csig = abi.classifySignature(allocator, target, &mod.types, p_tys.items, r_tys.items, cc, p_exts.items, r_exts.items) catch return error.UnsupportedAbiSignature;
+                const fixed = p_tys.items.len;
+                if (variadic) try mod.types.appendVarargs(allocator, inst.ty, &p_tys, &p_exts);
+                var csig = abi.classifyCall(allocator, target, &mod.types, p_tys.items, r_tys.items, cc, p_exts.items, r_exts.items, if (variadic) fixed else null) catch return error.UnsupportedAbiSignature;
                 defer csig.deinit();
                 max_out_stack = @max(max_out_stack, csig.stack_bytes);
             } else if ((hop == .memcpy or hop == .memmove or hop == .memset) and target.abi == .win64) {
@@ -1807,7 +1812,7 @@ pub fn compileFunction(
                 .addr => {
                     const dst_val = results[0];
                     const sym_name = mod.symbols.resolve(extra.symbol).?;
-                    try xb.leaRipRel(.rax, sym_name);
+                    try xb.leaRipRel(.rax, sym_name, target.object_format == .elf and mod.externKind(extra.symbol) == .func);
                     try storeGprResult(&xb, slot_off, dst_val, 64, .rax);
                 },
 
@@ -1943,11 +1948,13 @@ pub fn compileFunction(
                     var r_exts: std.ArrayList(types.AbiExt) = .empty;
                     defer r_exts.deinit(allocator);
                     var cc: types.CallingConv = .internal;
+                    var variadic = false;
                     var sym_name: []const u8 = "";
 
                     if (is_indirect) {
                         const fn_ty = mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?.fnptr;
                         cc = fn_ty.cc;
+                        variadic = fn_ty.variadic;
                         const p_slice = mod.types.listSlice(fn_ty.params);
                         try p_tys.appendSlice(allocator, p_slice);
                         for (0..p_slice.len) |i| try p_exts.append(allocator, mod.types.extAt(fn_ty.param_exts, i));
@@ -1958,6 +1965,7 @@ pub fn compileFunction(
                         for (mod.functions.items) |*f| {
                             if (ids.SymbolId.eql(f.name, extra.symbol)) {
                                 cc = f.cc;
+                                variadic = f.variadic;
                                 for (f.params.items, 0..) |pv, i| {
                                     try p_tys.append(allocator, f.values.items[pv.toIndex().?].ty);
                                     try p_exts.append(allocator, f.paramExt(i));
@@ -1969,7 +1977,9 @@ pub fn compileFunction(
                         }
                     }
 
-                    var csig = abi.classifySignature(allocator, target, &mod.types, p_tys.items, r_tys.items, cc, p_exts.items, r_exts.items) catch return error.UnsupportedAbiSignature;
+                    const fixed = p_tys.items.len;
+                    if (variadic) try mod.types.appendVarargs(allocator, inst.ty, &p_tys, &p_exts);
+                    var csig = abi.classifyCall(allocator, target, &mod.types, p_tys.items, r_tys.items, cc, p_exts.items, r_exts.items, if (variadic) fixed else null) catch return error.UnsupportedAbiSignature;
                     defer csig.deinit();
 
                     const arg_ops = if (is_indirect) ops[1..] else ops;
@@ -2003,7 +2013,7 @@ pub fn compileFunction(
                         }
                     }
 
-                    for (arg_ops, p_tys.items, p_exts.items, csig.params) |ao, p_ty, p_ext, loc| {
+                    for (arg_ops, p_tys.items, p_exts.items, csig.params, 0..) |ao, p_ty, p_ext, loc, k| {
                         const data = mod.types.get(p_ty).?;
                         switch (loc) {
                             .gpr => |gpr| {
@@ -2020,6 +2030,7 @@ pub fn compileFunction(
                             .xmm => |xmm| {
                                 if (abi.isVec256(target, &mod.types, p_ty)) return error.UnsupportedAbiSignature;
                                 try loadXmmOperand(&xb, mod, slot_off, ao, p_ty, xmm);
+                                if (csig.variadic and target.abi == .win64) try xb.movXmmToGpr(.w64, abi.win64_gpr_arg_regs[k], xmm);
                             },
                             .stack => {},
                         }
@@ -2030,7 +2041,7 @@ pub fn compileFunction(
                         try xb.vzeroupper();
                     }
                     if (csig.needs_varargs_al) {
-                        try xb.movImm32(.rax, 0);
+                        try xb.movImm32(.rax, csig.vector_args);
                     }
                     if (is_indirect) {
                         try loadGprOperand(&xb, mod, slot_off, ops[0], func.values.items[ops[0].value.toIndex().?].ty, .r11, 64);

@@ -171,9 +171,24 @@ pub fn classifySignature(
     param_tys: []const ids.TypeId,
     result_tys: []const ids.TypeId,
     cc: types.CallingConv,
+    param_exts: []const types.AbiExt,
+    result_exts: []const types.AbiExt,
+) AbiError!CallSignature {
+    return classifyCall(allocator, target, pool, param_tys, result_tys, cc, param_exts, result_exts, null);
+}
+
+/// `fixed`: how many of the arguments a variadic callee has parameters for.
+pub fn classifyCall(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    pool: *const types.TypePool,
+    param_tys: []const ids.TypeId,
+    result_tys: []const ids.TypeId,
+    cc: types.CallingConv,
     /// Marks of `opt/aggregates.zig`; may be shorter than the lists.
     param_exts: []const types.AbiExt,
     result_exts: []const types.AbiExt,
+    fixed: ?usize,
 ) AbiError!CallSignature {
     if (target.arch != .aarch64) return error.UnsupportedAbiTarget;
     if (cc == .gpu_kernel) return error.UnsupportedAbiSignature;
@@ -196,6 +211,12 @@ pub fn classifySignature(
         if (ext == .result_ptr) {
             params[i] = .{ .reg = PReg.gpr(8) };
             continue;
+        }
+        if (target.abi == .apple_arm64 and i >= fixed orelse param_tys.len) {
+            // Apple passes them on the stack only, each from a multiple of 8.
+            ngrn = 8;
+            nsrn = 8;
+            if (ext != .part_next) nsaa = alignUpU32(nsaa, 8);
         }
         if (ext == .part16 and isGpScalar(data)) {
             // An even register (Apple: any) and its neighbour, or the stack at a multiple of 16.
@@ -236,8 +257,9 @@ pub fn classifySignature(
                 const tl = layout_mod.layoutOf(target, pool, ty_id) catch return error.UnsupportedAbiSignature;
                 const natural = target.abi == .apple_arm64 or packed_float;
                 const slot_size: u32 = if (isVec128(target, pool, ty_id)) 16 else if (natural) @intCast(tl.size) else 8;
-                // Linux: a vector in a packed struct has the alignment of the struct.
-                const loose = target.abi != .apple_arm64 and (ext == .part or ext == .part_next);
+                // A vector in a packed struct has the alignment of the struct; Apple: only where the
+                // callee has no parameter for it.
+                const loose = (target.abi != .apple_arm64 or i >= fixed orelse param_tys.len) and (ext == .part or ext == .part_next);
                 const slot_align: u32 = if (isVec128(target, pool, ty_id)) (if (loose) 8 else 16) else if (natural) tl.@"align" else 8;
                 nsaa = alignUpU32(nsaa, slot_align);
                 params[i] = .{ .stack = .{ .offset = nsaa, .size = slot_size, .@"align" = slot_align } };
@@ -312,4 +334,20 @@ test "apple arm64 reserved x18, symbol decoration, and stack arg packing" {
     defer sig_hir.deinit();
     try std.testing.expect(PReg.eql(PReg.gpr(0), sig_hir.results[0].reg));
     try std.testing.expect(PReg.eql(PReg.fp(0), sig_hir.results[1].reg));
+}
+
+test "M06/R01 variadic arguments: Apple on the stack, Linux as others" {
+    const TP = types.TypePool;
+    var pool = try TP.init(std.testing.allocator, .{});
+    defer pool.deinit();
+    const tys = [_]ids.TypeId{ TP.ptr_host_id, TP.i32_id, TP.f64_id, TP.i64_id, TP.i64_id, TP.f32_id, TP.f32_id, TP.i32_id };
+    const exts = [_]types.AbiExt{ .none, .none, .none, .part16, .part_next, .part, .part_next, .none };
+    var apple = try classifyCall(std.testing.allocator, .aarch64_macos, &pool, &tys, &.{}, .c, &exts, &.{}, 1);
+    defer apple.deinit();
+    try std.testing.expectEqual(PReg.gpr(0), apple.params[0].reg);
+    for ([_]u32{ 0, 8, 16, 24, 32, 36, 40 }, apple.params[1..]) |off, loc| try std.testing.expectEqual(off, loc.stack.offset);
+    var linux = try classifyCall(std.testing.allocator, .aarch64_linux, &pool, &tys, &.{}, .c, &exts, &.{}, 1);
+    defer linux.deinit();
+    const want = [_]PReg{ PReg.gpr(0), PReg.gpr(1), PReg.fp(0), PReg.gpr(2), PReg.gpr(3), PReg.fp(1), PReg.fp(2), PReg.gpr(4) };
+    for (want, linux.params) |w, loc| try std.testing.expectEqual(w, loc.reg);
 }

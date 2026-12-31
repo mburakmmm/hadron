@@ -86,6 +86,7 @@ pub fn writeType(pool: *const types.TypePool, ty_id: ids.TypeId, w: *std.Io.Writ
                 try writeType(pool, p, w);
                 try writeAbiExt(pool.extAt(f.param_exts, i), w);
             }
+            if (f.variadic) try w.writeAll(if (params.len > 0) ", ..." else "...");
             try w.writeAll(")->");
             const results = pool.listSlice(f.results);
             if (results.len == 0) {
@@ -136,6 +137,16 @@ fn writeLiteral(mod: *const module_mod.Module, lit: module_mod.Literal, w: *std.
         },
         .null_ptr => try w.writeAll("null"),
     }
+}
+
+/// `T: ` before an argument that the callee has no parameter for.
+fn writeVarargType(mod: *const module_mod.Module, inst_ty: ids.TypeId, arg: usize, n_args: usize, w: *std.Io.Writer) !void {
+    const tys = mod.types.varargTypes(inst_ty);
+    if (arg + tys.len < n_args) return;
+    const k = arg + tys.len - n_args;
+    try writeType(&mod.types, tys[k], w);
+    try writeAbiExt(mod.types.varargExt(inst_ty, k), w);
+    try w.writeByte(':');
 }
 
 fn writeOperand(mod: *const module_mod.Module, func: *const module_mod.Function, op: module_mod.Operand, w: *std.Io.Writer) !void {
@@ -327,6 +338,7 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
             try writeType(&mod.types, func.values.items[p_val.toIndex().?].ty, w);
             try writeAbiExt(func.paramExt(p_idx), w);
         }
+        if (func.variadic) try w.writeAll(if (func.params.items.len > 0) ", ..." else "...");
         try w.writeAll(") -> ");
         if (func.result_types.items.len == 0) {
             try w.writeAll("void");
@@ -484,6 +496,7 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                         try w.writeByte('(');
                         for (ops, 0..) |arg, i| {
                             if (i > 0) try w.writeAll(", ");
+                            try writeVarargType(mod, inst.ty, i, ops.len, w);
                             try writeOperand(mod, func, arg, w);
                         }
                         try w.writeByte(')');
@@ -494,6 +507,7 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                         try w.writeByte('(');
                         for (ops[1..], 0..) |arg, i| {
                             if (i > 0) try w.writeAll(", ");
+                            try writeVarargType(mod, inst.ty, i, ops.len - 1, w);
                             try writeOperand(mod, func, arg, w);
                         }
                         try w.writeByte(')');

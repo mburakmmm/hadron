@@ -168,6 +168,8 @@ pub const Function = struct {
     name: ids.SymbolId,
     cc: types.CallingConv,
     is_declaration: bool,
+    /// `...` after the parameters (declarations with the C convention only).
+    variadic: bool = false,
     attrs: SymbolAttrs = .{},
     /// Set by `opt/nan_version.zig` where switching the hardware to canonical NaNs pays. A hint for
     /// the selector; not part of the text or of any result.
@@ -300,7 +302,7 @@ pub const Function = struct {
 
     /// Frees everything but the name and the attributes. For a function about to be removed.
     pub fn dropBody(self: *Function, allocator: std.mem.Allocator) void {
-        const left: Function = .{ .name = self.name, .cc = self.cc, .is_declaration = self.is_declaration, .attrs = self.attrs, .span = self.span };
+        const left: Function = .{ .name = self.name, .cc = self.cc, .is_declaration = self.is_declaration, .variadic = self.variadic, .attrs = self.attrs, .span = self.span };
         self.deinit(allocator);
         self.* = left;
     }
@@ -923,6 +925,13 @@ pub const Module = struct {
         self.types.deinit();
         self.arena.deinit();
         self.ctx.releaseChild();
+    }
+
+    /// What `sym` names outside of this module, if anything.
+    pub fn externKind(self: *const Module, sym: ids.SymbolId) ?enum { func, global } {
+        for (self.functions.items) |*f| if (ids.SymbolId.eql(f.name, sym)) return if (f.is_declaration) .func else null;
+        for (self.globals.items) |*g| if (ids.SymbolId.eql(g.name, sym)) return if (g.is_extern) .global else null;
+        return null;
     }
 
     pub fn internSymbol(self: *Module, text: []const u8) arena_mod.StringInterner.InternError!ids.SymbolId {

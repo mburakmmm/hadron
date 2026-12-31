@@ -365,8 +365,14 @@ const Parser = struct {
             defer params.deinit(self.ctx.allocator);
             var param_exts: std.ArrayList(types.AbiExt) = .empty;
             defer param_exts.deinit(self.ctx.allocator);
+            var variadic = false;
             if (self.peek().kind != .r_paren) {
                 while (true) {
+                    if (self.peek().kind == .ellipsis) {
+                        _ = self.advance();
+                        variadic = true;
+                        break;
+                    }
                     const p = try self.parseType(false);
                     const p_ext = try self.parseOptionalAbiExt();
                     try params.append(self.ctx.allocator, p);
@@ -389,7 +395,8 @@ const Parser = struct {
             const cc_tok = try self.expect(.ident, "calling convention");
             const cc = try self.parseCallingConv(cc_tok);
             _ = try self.expect(.r_angle, "'>'");
-            return try self.mod.types.internFnPtrExt(params.items, param_exts.items, results.items, result_exts.items, cc);
+            if (variadic and cc != .c) return self.fail("HIR-E005", error.SyntaxError, cc_tok.span, "'...' needs the calling convention c", .{});
+            return try self.mod.types.internFnPtrExt(params.items, param_exts.items, results.items, result_exts.items, cc, variadic);
         }
 
         return self.fail("HIR-E005", error.SyntaxError, head_tok.span, "unknown type '{s}'", .{name});
@@ -828,10 +835,14 @@ const Parser = struct {
         var param_exts: std.ArrayList(types.AbiExt) = .empty;
         defer param_exts.deinit(self.ctx.allocator);
 
+        var variadic = false;
         if (self.peek().kind != .r_paren) {
             while (true) {
                 if (self.peek().kind == .ellipsis) {
-                    return self.fail("HIR-E004", error.UnsupportedCapability, self.peek().span, "variadic C functions are an unimplemented extension", .{});
+                    if (!is_extern) return self.fail("HIR-E004", error.UnsupportedCapability, self.peek().span, "a variadic function can only be declared: reading its arguments is an unimplemented extension", .{});
+                    _ = self.advance();
+                    variadic = true;
+                    break;
                 }
                 const p_name = try self.expect(.local_id, "%param_name");
                 for (param_names.items) |prev| {
@@ -871,6 +882,7 @@ const Parser = struct {
             is_extern,
         );
         const func = self.mod.getFunction(func_id).?;
+        func.variadic = variadic;
         func.attrs = attrs;
         func.span = decl_span;
 
@@ -901,7 +913,7 @@ const Parser = struct {
 
     /// Collects the block labels of the function body that starts at `cur` (just after its `{`):
     /// identifiers at brace depth 1 followed by `:`, or by a balanced `(...)` and `:`, which
-    /// distinguishes `block(params):` from an edge or a call.
+    /// distinguishes `block(params):` from an edge or a call. `T:value` in an argument list is none.
     fn scanBlockHeaders(self: *Parser) ParseError!void {
         self.headers.clearRetainingCapacity();
         self.open_parens.clearRetainingCapacity();
@@ -915,17 +927,19 @@ const Parser = struct {
         var brace_depth: u32 = 1;
         var waiting: usize = 0; // candidates whose `)` has not been seen
         var tok = lex.next();
+        var in_list = false; // after `(` or `,`: the type of a variadic argument, not a label
         // Past the closing brace only an unbalanced `name(` keeps the scan going.
         while (tok.kind != .eof and (brace_depth > 0 or waiting > 0)) {
             const next = lex.next();
             switch (tok.kind) {
                 .l_brace => brace_depth += @intFromBool(brace_depth > 0),
                 .r_brace => brace_depth -= @intFromBool(brace_depth > 0),
-                .ident => if (brace_depth == 1 and (next.kind == .colon or next.kind == .l_paren)) {
+                .ident => if (brace_depth == 1 and !in_list and (next.kind == .colon or next.kind == .l_paren)) {
                     try self.headers.append(self.ctx.allocator, .{ .name = tok.lexeme, .span = tok.span, .confirmed = next.kind == .colon });
                     if (next.kind == .l_paren) {
                         try self.open_parens.append(self.ctx.allocator, @intCast(self.headers.items.len - 1));
                         waiting += 1;
+                        in_list = true;
                         tok = lex.next(); // the `(` belongs to the candidate just pushed
                         continue;
                     }
@@ -937,6 +951,7 @@ const Parser = struct {
                 },
                 else => {},
             }
+            in_list = tok.kind == .l_paren or tok.kind == .comma;
             tok = next;
         }
         var kept: usize = 0;
@@ -1049,6 +1064,24 @@ const Parser = struct {
                 .edge_arg => func.edge_arg_pool.items[ref.pool_index] = .{ .value = val_id },
             }
         }
+    }
+
+    /// `T:` before an argument that a variadic callee has no parameter for.
+    fn parseVarargType(self: *Parser, tys: *std.ArrayList(ids.TypeId)) ParseError!void {
+        const tok = self.peek();
+        const typed = switch (tok.kind) {
+            .global_id => true,
+            .ident => for ([_][]const u8{ "true", "false", "null", "inf", "nan", "bits" }) |w| {
+                if (std.mem.eql(u8, tok.lexeme, w)) break false;
+            } else true,
+            else => false,
+        };
+        if (!typed) {
+            if (tys.items.len > 0) return self.fail("HIR-E005", error.SyntaxError, tok.span, "an argument after a typed one needs its type too", .{});
+            return;
+        }
+        try tys.append(self.ctx.allocator, try self.parseType(false));
+        _ = try self.expect(.colon, "':'");
     }
 
     fn parseOperand(
@@ -1173,6 +1206,8 @@ const Parser = struct {
             }
         }
 
+        var varargs: std.ArrayList(ids.TypeId) = .empty;
+        defer varargs.deinit(self.ctx.allocator);
         const meta = opcodes.info(split_op.op);
         if (meta.is_terminator and result_names_raw.items.len != 0) {
             return self.fail("HIR-E005", error.SyntaxError, op_tok.span, "terminator '{s}' cannot produce SSA results", .{meta.mnemonic});
@@ -1315,6 +1350,7 @@ const Parser = struct {
                 try self.enterNesting(lp.span);
                 if (self.peek().kind != .r_paren) {
                     while (true) {
+                        try self.parseVarargType(&varargs);
                         const arg = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, operands.items.len);
                         try operands.append(self.ctx.allocator, arg);
                         if (self.peek().kind == .comma) {
@@ -1332,6 +1368,7 @@ const Parser = struct {
                 try self.enterNesting(lp.span);
                 if (self.peek().kind != .r_paren) {
                     while (true) {
+                        try self.parseVarargType(&varargs);
                         const arg = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, operands.items.len);
                         try operands.append(self.ctx.allocator, arg);
                         if (self.peek().kind == .comma) {
@@ -1455,6 +1492,7 @@ const Parser = struct {
             try res_types.append(self.ctx.allocator, r_ty);
         }
 
+        if (varargs.items.len > 0) explicit_ty = try self.mod.types.internVarargs(varargs.items, &.{});
         const inst_id = try func.appendRichInst(
             self.ctx.allocator,
             blk_id,

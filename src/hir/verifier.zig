@@ -359,6 +359,37 @@ const Verifier = struct {
         }
     }
 
+    /// The arguments of a call beyond the fixed ones; false when the call cannot be read further.
+    fn verifyVarargs(self: *Verifier, func: *const module_mod.Function, inst_ty: ids.TypeId, variadic: bool, args: []const module_mod.Operand, n_fixed: usize, span: ?diag.SourceSpan) error{OutOfMemory}!bool {
+        const pool = &self.mod.types;
+        const tys = pool.varargTypes(inst_ty);
+        if (tys.len == 0) return true;
+        if (!variadic) {
+            try self.report("HIR-E021", span, "typed arguments need a callee with '...'", .{});
+            return false;
+        }
+        if (args.len != n_fixed + tys.len) {
+            try self.report("HIR-E021", span, "variadic call passes {d} arguments before the typed ones, expected {d}", .{ args.len -| tys.len, n_fixed });
+            return false;
+        }
+        for (args[n_fixed..], tys, 0..) |arg, ty, k| {
+            // What `opt/aggregates.zig` leaves are parts of an argument, not arguments.
+            if (!pool.varargExt(inst_ty, k).isPlacement()) switch (pool.get(ty).?) {
+                .bool, .i8, .i16, .f16, .bf16, .f32 => try self.report("HIR-E021", span, "variadic argument {d} needs the default argument promotions of C first (i32 or f64)", .{n_fixed + k + 1}),
+                else => {},
+            };
+            switch (arg) {
+                .value => |v| if (!ids.TypeId.eql(func.values.items[v.toIndex().?].ty, ty)) {
+                    try self.report("HIR-E021", span, "variadic argument type mismatch", .{});
+                },
+                .literal => |lit| if (!self.literalFitsType(lit, ty)) {
+                    try self.report("HIR-E022", span, "variadic literal argument does not fit its type", .{});
+                },
+            }
+        }
+        return true;
+    }
+
     fn funcPointerType(self: *Verifier, func: *const module_mod.Function) types.TypeError!ids.TypeId {
         var param_tys: std.ArrayList(ids.TypeId) = .empty;
         defer param_tys.deinit(self.alloc());
@@ -372,6 +403,7 @@ const Verifier = struct {
             func.result_types.items,
             func.result_exts.items,
             func.cc,
+            func.variadic,
         );
     }
 
@@ -435,6 +467,9 @@ const Verifier = struct {
         self.cur_func_name = self.symName(func.name);
         defer self.cur_func_name = null;
 
+        if (func.variadic and (func.cc != .c or !func.is_declaration)) {
+            try self.report("HIR-E021", func.span, "'...' needs a declaration with cc(c)", .{});
+        }
         const req_c_ext = func.cc == .c and (func.is_declaration or func.attrs.is_export);
         for (func.params.items, 0..) |p_val, p_i| {
             const p_idx = p_val.toIndex() orelse {
@@ -1746,11 +1781,13 @@ const Verifier = struct {
                     return;
                 };
                 const callee = &self.mod.functions.items[f_idx];
-                if (ops.len != callee.params.items.len) {
-                    try self.report("HIR-E021", span, "call to '@{s}' passes {d} arguments, expected {d}", .{ self.symName(extra.symbol), ops.len, callee.params.items.len });
+                if (!try self.verifyVarargs(func, inst.ty, callee.variadic, ops, callee.params.items.len, span)) return;
+                const fixed = ops[0 .. ops.len - self.mod.types.varargTypes(inst.ty).len];
+                if (fixed.len != callee.params.items.len) {
+                    try self.report("HIR-E021", span, "call to '@{s}' passes {d} arguments, expected {d}", .{ self.symName(extra.symbol), fixed.len, callee.params.items.len });
                     return;
                 }
-                for (ops, callee.params.items) |arg, p_val| {
+                for (fixed, callee.params.items) |arg, p_val| {
                     const expected_ty = callee.values.items[p_val.toIndex().?].ty;
                     switch (arg) {
                         .value => |v| {
@@ -1787,7 +1824,8 @@ const Verifier = struct {
                 }
                 const param_tys = self.mod.types.listSlice(fn_ty.fnptr.params);
                 const result_tys = self.mod.types.listSlice(fn_ty.fnptr.results);
-                const args = ops[1..];
+                if (!try self.verifyVarargs(func, inst.ty, fn_ty.fnptr.variadic, ops[1..], param_tys.len, span)) return;
+                const args = ops[1 .. ops.len - self.mod.types.varargTypes(inst.ty).len];
                 if (args.len != param_tys.len) {
                     try self.report("HIR-E021", span, "call.indirect passes {d} arguments, expected {d}", .{ args.len, param_tys.len });
                     return;
@@ -3054,4 +3092,68 @@ test "P6.R4 verifyChanged: checks the listed functions and only those" {
     _ = mod.bumpRevision();
     try std.testing.expectError(error.VerificationFailed, verifyChanged(&mod, &diags, .{}, &.{ false, true }));
     try std.testing.expect(!mod.isVerified());
+}
+
+test "M06/R01 variadic declarations, pointers and calls: round trip and refusals" {
+    const printer = @import("printer.zig");
+    const head = "hir 0.1\nmodule @t\n\nextern func @p(%f: ptr, ...) -> i32 [cc(c)]\nextern func @q(...) -> void [cc(c)]\n\n";
+    const good = head ++
+        \\func @f(%s: ptr, %x: f64, %c: fnptr<(ptr, ...)->i32, c>) -> i32 {
+        \\entry:
+        \\    %a = call @p(%s)
+        \\    %b = call @p(%s, i32:-1, f64:%x, struct<i8, f32>:%v, ptr:null)
+        \\    call @q(i64:%w)
+        \\    %g = addr @p
+        \\    %d = call.indirect %g(%s, i32:%b)
+        \\    %e = call.indirect %c(%s, f64:1.5, i128:7)
+        \\    ret %e
+        \\}
+        \\
+    ;
+    // Operands that are defined, for the text above.
+    const src = try std.mem.replaceOwned(u8, std.testing.allocator, good, "entry:\n", "entry:\n    %v = load.struct<i8, f32> %s\n    %w = ptrtoint.i64 %s\n");
+    defer std.testing.allocator.free(src);
+    var ctx = context.Context.init(std.testing.allocator, .{});
+    defer ctx.deinit() catch {};
+    {
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+        errdefer for (diags.items.items) |d| std.debug.print("{s}\n", .{d.message});
+        var mod = try parser.parse(&ctx, src, &diags);
+        defer mod.deinit();
+        try verify(&mod, &diags, .{});
+        var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+        defer out.deinit();
+        try printer.printModule(&mod, &out.writer);
+        try std.testing.expectEqualStrings(src, out.written());
+    }
+    const bad = [_][]const u8{
+        "    %r = call @p(%s, f32:1.5)\n", // C promotes it to double
+        "    %r = call @p(%s, i8:1)\n",
+        "    %r = call @p(%s, i32:%x)\n",
+        "    %r = call @p(i32:1)\n", // the fixed one is missing
+        "    %r = call @p(%s, 1)\n", // no type
+        "    call @g(i32:1)\n", // not variadic
+        "    %h = addr @p\n    call @k(%h)\n", // `...` is part of the pointer type
+    };
+    for (bad) |line| {
+        const text = try std.fmt.allocPrint(std.testing.allocator, head ++ "extern func @g(%a: i32) -> void [cc(c)]\nextern func @k(%a: fnptr<(ptr)->i32, c>) -> void [cc(c)]\nfunc @f(%s: ptr, %x: f64) -> void {{\nentry:\n{s}    ret\n}}\n", .{line});
+        defer std.testing.allocator.free(text);
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+        var mod = try parser.parse(&ctx, text, &diags);
+        defer mod.deinit();
+        try std.testing.expectError(error.VerificationFailed, verify(&mod, &diags, .{}));
+    }
+    for ([_][]const u8{ "func @f(%a: ptr, ...) -> void [cc(c)] {\nentry:\n    ret\n}\n", "type @T = fnptr<(ptr, ...)->i32, hir>\n", "extern func @f(..., %a: ptr) -> void [cc(c)]\n" }) |decl| {
+        const text = try std.mem.concat(std.testing.allocator, u8, &.{ "hir 0.1\nmodule @t\n", decl });
+        defer std.testing.allocator.free(text);
+        var diags = diag.DiagnosticBag.init(std.testing.allocator, 8);
+        defer diags.deinit();
+        if (parser.parse(&ctx, text, &diags)) |m| {
+            var mod = m;
+            mod.deinit();
+            return error.TestUnexpectedResult;
+        } else |_| {}
+    }
 }

@@ -3540,11 +3540,13 @@ pub fn selectFunctionWith(
                     var call_res_exts: std.ArrayList(types.AbiExt) = .empty;
                     defer call_res_exts.deinit(allocator);
                     var call_cc: types.CallingConv = .internal;
+                    var variadic = false;
 
                     if (is_indirect) {
                         const fn_ty_id = func.values.items[ops[0].value.toIndex().?].ty;
                         const fn_ty = mod.types.get(fn_ty_id).?.fnptr;
                         call_cc = fn_ty.cc;
+                        variadic = fn_ty.variadic;
                         const p_slice = mod.types.listSlice(fn_ty.params);
                         try call_param_tys.appendSlice(allocator, p_slice);
                         for (0..p_slice.len) |i| try call_param_exts.append(allocator, mod.types.extAt(fn_ty.param_exts, i));
@@ -3561,6 +3563,7 @@ pub fn selectFunctionWith(
                         }
                         const callee = callee_opt.?;
                         call_cc = callee.cc;
+                        variadic = callee.variadic;
                         for (callee.params.items, 0..) |pv, i| {
                             try call_param_tys.append(allocator, callee.values.items[pv.toIndex().?].ty);
                             try call_param_exts.append(allocator, callee.paramExt(i));
@@ -3571,7 +3574,9 @@ pub fn selectFunctionWith(
                         }
                     }
 
-                    var csig = abi.classifySignature(allocator, target, &mod.types, call_param_tys.items, call_res_tys.items, call_cc, call_param_exts.items, call_res_exts.items) catch {
+                    const fixed = call_param_tys.items.len;
+                    if (variadic) try mod.types.appendVarargs(allocator, inst.ty, &call_param_tys, &call_param_exts);
+                    var csig = abi.classifyCall(allocator, target, &mod.types, call_param_tys.items, call_res_tys.items, call_cc, call_param_exts.items, call_res_exts.items, if (variadic) fixed else null) catch {
                         return error.UnsupportedAbiSignature;
                     };
                     defer csig.deinit();

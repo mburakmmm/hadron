@@ -338,8 +338,21 @@ pub const feat_bmi1: u64 = 2;
 pub const feat_popcnt: u64 = 4;
 
 /// `MInst.target_opcode` values on `.call` instructions.
+/// The low byte is the kind; above it lies the number of vector registers (`al`, variadic callees).
 /// The `_ymm` kinds have 256-bit arguments: no `vzeroupper` before the call.
-pub const CallKind = enum(u16) { plain, varargs, memcpy, memmove, memset, plain_ymm, varargs_ymm };
+pub const CallKind = enum(u8) {
+    plain,
+    varargs,
+    memcpy,
+    memmove,
+    memset,
+    plain_ymm,
+    varargs_ymm,
+
+    pub fn of(target_opcode: u16) CallKind {
+        return @fromBackingInt(@truncate(target_opcode));
+    }
+};
 /// `MInst.target_opcode` of a `.ret` whose result is in a `ymm`: no `vzeroupper` either.
 pub const ret_ymm: u16 = 1;
 
@@ -1185,6 +1198,7 @@ fn selectCall(
     ctx: *Ctx,
     blk: mir.MBlockId,
     is_indirect: bool,
+    inst_ty: ids.TypeId,
     ops: []const module_mod.Operand,
     results: []const ids.ValueId,
     extra: module_mod.InstExtra,
@@ -1202,9 +1216,11 @@ fn selectCall(
     var r_exts: std.ArrayList(types.AbiExt) = .empty;
     defer r_exts.deinit(allocator);
     var cc: types.CallingConv = .internal;
+    var variadic = false;
     if (is_indirect) {
         const fn_ty = mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?.fnptr;
         cc = fn_ty.cc;
+        variadic = fn_ty.variadic;
         const p_slice = mod.types.listSlice(fn_ty.params);
         try p_tys.appendSlice(allocator, p_slice);
         for (0..p_slice.len) |i| try p_exts.append(allocator, mod.types.extAt(fn_ty.param_exts, i));
@@ -1215,6 +1231,7 @@ fn selectCall(
             if (ids.SymbolId.eql(f.name, extra.symbol)) break f;
         } else return error.MirUnsupported;
         cc = callee.cc;
+        variadic = callee.variadic;
         for (callee.params.items, 0..) |pv, i| {
             try p_tys.append(allocator, callee.values.items[pv.toIndex().?].ty);
             try p_exts.append(allocator, callee.paramExt(i));
@@ -1222,7 +1239,9 @@ fn selectCall(
         try r_tys.appendSlice(allocator, callee.result_types.items);
         try r_exts.appendSlice(allocator, callee.result_exts.items);
     }
-    var csig = abi.classifySignature(allocator, ctx.target, &mod.types, p_tys.items, r_tys.items, cc, p_exts.items, r_exts.items) catch |err| switch (err) {
+    const fixed = p_tys.items.len;
+    if (variadic) try mod.types.appendVarargs(allocator, inst_ty, &p_tys, &p_exts);
+    var csig = abi.classifyCall(allocator, ctx.target, &mod.types, p_tys.items, r_tys.items, cc, p_exts.items, r_exts.items, if (variadic) fixed else null) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.UnsupportedAbiSignature,
     };
@@ -1239,7 +1258,7 @@ fn selectCall(
     const arg_ops = if (is_indirect) ops[1..] else ops;
     var ymm_args = false;
     for (r_tys.items) |t| if (!ctx.ymm and abi.isVec256(ctx.target, &mod.types, t)) return error.UnsupportedAbiSignature;
-    for (arg_ops, p_tys.items, p_exts.items, csig.params) |ao, p_ty, p_ext, loc| {
+    for (arg_ops, p_tys.items, p_exts.items, csig.params, 0..) |ao, p_ty, p_ext, loc, k| {
         const wide = abi.isVec256(ctx.target, &mod.types, p_ty);
         if (wide and !ctx.ymm) return error.UnsupportedAbiSignature;
         ymm_args = ymm_args or wide;
@@ -1260,7 +1279,15 @@ fn selectCall(
         }
         switch (loc) {
             .gpr => |g| try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = vr } }, .role = .use, .constraint = .{ .fixed = gprPreg(g).preg } }),
-            .xmm => |x| try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = vr } }, .role = .use, .constraint = .{ .fixed = fpPreg(x).preg } }),
+            .xmm => |x| {
+                try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = vr } }, .role = .use, .constraint = .{ .fixed = fpPreg(x).preg } });
+                if (csig.variadic and ctx.target.abi == .win64) {
+                    const int_rc: mir.RegClass = if (rc == .fp64) .gpr64 else .gpr32;
+                    const twin = try mf.newVReg(int_rc);
+                    _ = try mf.appendInst(blk, targetInst(.fp_to_int_bits), &.{ def(twin, int_rc), use(vr, rc), imm(@intFromBool(rc == .fp64)) });
+                    try mops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = twin } }, .role = .use, .constraint = .{ .fixed = gprPreg(abi.win64_gpr_arg_regs[k]).preg } });
+                }
+            },
             .stack => |st| {
                 var mi = targetInst(.store_out_stack);
                 mi.has_side_effects = true;
@@ -1294,7 +1321,7 @@ fn selectCall(
     const kind: CallKind = if (csig.needs_varargs_al) (if (ymm_args) .varargs_ymm else .varargs) else if (ymm_args) .plain_ymm else .plain;
     _ = try mf.appendInst(blk, .{
         .op = .call,
-        .target_opcode = @backingInt(kind),
+        .target_opcode = @as(u16, @backingInt(kind)) | @as(u16, csig.vector_args) << 8,
         .clobber_gpr_mask = ri.caller_saved_gpr,
         .clobber_fp_mask = ri.caller_saved_fp,
         .clobbers_flags = true,
@@ -2275,7 +2302,7 @@ pub fn selectFunctionWith(
                     var u: [3]mir.MOperand = undefined;
                     for (&u, ops[0..3]) |*x, o| x.* = use(try ctx.operand(blk, o, 64), .gpr64);
                     _ = try mf.appendInst(blk, mi, &.{ ecDef(val_to_vreg[results[0].toIndex().?], .gpr64), u[0], u[1], u[2] });
-                } else try selectCall(&ctx, blk, hop == .call_indirect, ops, results, extra),
+                } else try selectCall(&ctx, blk, hop == .call_indirect, inst.ty, ops, results, extra),
                 .switch_term => {
                     const cases = extra.switch_data.cases.slice(module_mod.SwitchCase, func.switch_cases.items);
                     const bits = try ctx.valBits(ops[0].value);

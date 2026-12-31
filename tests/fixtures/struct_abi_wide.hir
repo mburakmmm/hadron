@@ -671,6 +671,196 @@ g:
     ret
 }
 
+extern func @v0(%a0: @S5, %a1: @S6, %a2: isize, %a3: vec<4, f32>, %a4: i16 [zeroext], %a5: i8 [signext], %a6: @S8, ...) -> void [cc(c)]
+func @gv0(%how: bool) -> void [cc(c), export] {
+entry:
+    %i = addr @in_buf
+    %o = addr @out_buf
+    %i0 = ptradd %i, 0
+    %a0 = load.@S5 %i0
+    %i1 = ptradd %i, 1024
+    %a1 = load.@S6 %i1
+    %i2 = ptradd %i, 2048
+    %a2 = load.isize %i2
+    %i3 = ptradd %i, 3072
+    %a3 = load.vec<4, f32> %i3 [align(16)]
+    %i4 = ptradd %i, 4096
+    %a4 = load.i16 %i4
+    %i5 = ptradd %i, 5120
+    %a5 = load.i8 %i5
+    %i6 = ptradd %i, 6144
+    %a6 = load.@S8 %i6
+    %i7 = ptradd %i, 7168
+    %a7 = load.vec<2, i64> %i7 [align(16)]
+    %i8 = ptradd %i, 8192
+    %a8 = load.@S5 %i8
+    %i9 = ptradd %i, 9216
+    %a9 = load.isize %i9
+    %i10 = ptradd %i, 10240
+    %a10 = load.vec<2, i64> %i10 [align(16)]
+    %i11 = ptradd %i, 11264
+    %a11 = load.ptr %i11
+    %op = ptradd %o, 15360
+    %fp = addr @v0
+    branch %how, d, e
+d:
+    call @v0(%a0, %a1, %a2, %a3, %a4, %a5, %a6, vec<2, i64>:%a7, @S5:%a8, isize:%a9, vec<2, i64>:%a10, ptr:%a11)
+    ret
+e:
+    call.indirect %fp(%a0, %a1, %a2, %a3, %a4, %a5, %a6, vec<2, i64>:%a7, @S5:%a8, isize:%a9, vec<2, i64>:%a10, ptr:%a11)
+    ret
+}
+
+extern func @v1(%a0: i128, ...) -> @S6 [cc(c)]
+func @gv1(%how: bool) -> void [cc(c), export] {
+entry:
+    %i = addr @in_buf
+    %o = addr @out_buf
+    %i0 = ptradd %i, 0
+    %a0 = load.i128 %i0 [align(16)]
+    %i1 = ptradd %i, 1024
+    %a1 = load.i64 %i1
+    %i2 = ptradd %i, 2048
+    %a2 = load.ptr %i2
+    %i3 = ptradd %i, 3072
+    %a3 = load.vec<16, i8> %i3 [align(16)]
+    %i4 = ptradd %i, 4096
+    %a4 = load.@S1 %i4
+    %i5 = ptradd %i, 5120
+    %a5 = load.@S8 %i5
+    %op = ptradd %o, 15360
+    %fp = addr @v1
+    branch %how, d, e
+d:
+    %rd = call @v1(%a0, i64:%a1, ptr:%a2, vec<16, i8>:%a3, @S1:%a4, @S8:%a5)
+    store %op, %rd
+    ret
+e:
+    %re = call.indirect %fp(%a0, i64:%a1, ptr:%a2, vec<16, i8>:%a3, @S1:%a4, @S8:%a5)
+    store %op, %re
+    ret
+}
+
+extern func @v2(%a0: vec<4, f32>, %a1: @S6, %a2: i64, ...) -> @S4 [cc(c)]
+func @gv2(%how: bool) -> void [cc(c), export] {
+entry:
+    %i = addr @in_buf
+    %o = addr @out_buf
+    %i0 = ptradd %i, 0
+    %a0 = load.vec<4, f32> %i0 [align(16)]
+    %i1 = ptradd %i, 1024
+    %a1 = load.@S6 %i1
+    %i2 = ptradd %i, 2048
+    %a2 = load.i64 %i2
+    %i3 = ptradd %i, 3072
+    %a3 = load.f64 %i3
+    %i4 = ptradd %i, 4096
+    %a4 = load.f64 %i4
+    %i5 = ptradd %i, 5120
+    %a5 = load.isize %i5
+    %op = ptradd %o, 15360
+    %fp = addr @v2
+    branch %how, d, e
+d:
+    %rd = call @v2(%a0, %a1, %a2, f64:%a3, f64:%a4, isize:%a5)
+    store %op, %rd
+    ret
+e:
+    %re = call.indirect %fp(%a0, %a1, %a2, f64:%a3, f64:%a4, isize:%a5)
+    store %op, %re
+    ret
+}
+
+extern func @v3(%a0: @S0, %a1: @S7, %a2: @S0, ...) -> f64 [cc(c)]
+func @gv3(%how: bool) -> void [cc(c), export] {
+entry:
+    %i = addr @in_buf
+    %o = addr @out_buf
+    %i0 = ptradd %i, 0
+    %a0 = load.@S0 %i0
+    %i1 = ptradd %i, 1024
+    %a1 = load.@S7 %i1
+    %i2 = ptradd %i, 2048
+    %a2 = load.@S0 %i2
+    %i3 = ptradd %i, 3072
+    %a3 = load.isize %i3
+    %i4 = ptradd %i, 4096
+    %a4 = load.@S8 %i4
+    %op = ptradd %o, 15360
+    %fp = addr @v3
+    branch %how, d, e
+d:
+    %rd = call @v3(%a0, %a1, %a2, isize:%a3, @S8:%a4)
+    store %op, %rd
+    ret
+e:
+    %re = call.indirect %fp(%a0, %a1, %a2, isize:%a3, @S8:%a4)
+    store %op, %re
+    ret
+}
+
+extern func @v4(%a0: @S4, %a1: bool, %a2: @S7, ...) -> vec<2, i64> [cc(c)]
+func @gv4(%how: bool) -> void [cc(c), export] {
+entry:
+    %i = addr @in_buf
+    %o = addr @out_buf
+    %i0 = ptradd %i, 0
+    %a0 = load.@S4 %i0
+    %i1 = ptradd %i, 1024
+    %a1 = load.bool %i1
+    %i2 = ptradd %i, 2048
+    %a2 = load.@S7 %i2
+    %op = ptradd %o, 15360
+    %fp = addr @v4
+    branch %how, d, e
+d:
+    %rd = call @v4(%a0, %a1, %a2)
+    store %op, %rd [align(16)]
+    ret
+e:
+    %re = call.indirect %fp(%a0, %a1, %a2)
+    store %op, %re [align(16)]
+    ret
+}
+
+extern func @v5(%a0: @S2, %a1: vec<2, f64>, %a2: bool, %a3: i8 [signext], %a4: f32, %a5: vec<16, i8>, %a6: @S0, %a7: @S7, %a8: f64, %a9: vec<4, f32>, ...) -> @S6 [cc(c)]
+func @gv5(%how: bool) -> void [cc(c), export] {
+entry:
+    %i = addr @in_buf
+    %o = addr @out_buf
+    %i0 = ptradd %i, 0
+    %a0 = load.@S2 %i0
+    %i1 = ptradd %i, 1024
+    %a1 = load.vec<2, f64> %i1 [align(16)]
+    %i2 = ptradd %i, 2048
+    %a2 = load.bool %i2
+    %i3 = ptradd %i, 3072
+    %a3 = load.i8 %i3
+    %i4 = ptradd %i, 4096
+    %a4 = load.f32 %i4
+    %i5 = ptradd %i, 5120
+    %a5 = load.vec<16, i8> %i5 [align(16)]
+    %i6 = ptradd %i, 6144
+    %a6 = load.@S0 %i6
+    %i7 = ptradd %i, 7168
+    %a7 = load.@S7 %i7
+    %i8 = ptradd %i, 8192
+    %a8 = load.f64 %i8
+    %i9 = ptradd %i, 9216
+    %a9 = load.vec<4, f32> %i9 [align(16)]
+    %op = ptradd %o, 15360
+    %fp = addr @v5
+    branch %how, d, e
+d:
+    %rd = call @v5(%a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %a8, %a9)
+    store %op, %rd
+    ret
+e:
+    %re = call.indirect %fp(%a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %a8, %a9)
+    store %op, %re
+    ret
+}
+
 func @loop0(%p: @S0, %q: @S0, %n: i64, %c: bool, %to: ptr) -> void [cc(c), export] {
 entry:
     %z = const.i64 0

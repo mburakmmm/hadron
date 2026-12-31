@@ -84,6 +84,9 @@ pub const CallSignature = struct {
     results: []ArgLocation,
     stack_bytes: u32,
     needs_varargs_al: bool,
+    /// Variadic callee. SysV: `al` holds `vector_args`; Win64: floats go into the integer register too.
+    variadic: bool = false,
+    vector_args: u8 = 0,
 
     pub fn deinit(self: *CallSignature) void {
         self.allocator.free(self.params);
@@ -141,9 +144,24 @@ pub fn classifySignature(
     param_tys: []const ids.TypeId,
     result_tys: []const ids.TypeId,
     cc: types.CallingConv,
+    param_exts: []const types.AbiExt,
+    result_exts: []const types.AbiExt,
+) AbiError!CallSignature {
+    return classifyCall(allocator, target, pool, param_tys, result_tys, cc, param_exts, result_exts, null);
+}
+
+/// `fixed`: how many of the arguments a variadic callee has parameters for.
+pub fn classifyCall(
+    allocator: std.mem.Allocator,
+    target: target_mod.Target,
+    pool: *const types.TypePool,
+    param_tys: []const ids.TypeId,
+    result_tys: []const ids.TypeId,
+    cc: types.CallingConv,
     /// Marks of `opt/aggregates.zig`; may be shorter than the lists.
     param_exts: []const types.AbiExt,
     result_exts: []const types.AbiExt,
+    fixed: ?usize,
 ) AbiError!CallSignature {
     if (target.arch != .x86_64 or (target.abi != .sysv and target.abi != .win64)) {
         return error.UnsupportedAbiTarget;
@@ -183,6 +201,8 @@ pub fn classifySignature(
         const vec256 = !is_win64 and isVec256(target, pool, ty_id);
         if (!isGpScalar(data) and !isFpScalar(data) and !vec128 and !vec256) return error.UnsupportedAbiSignature;
 
+        // GCC and LLVM disagree on these.
+        if (vec256 and fixed != null) return error.UnsupportedAbiSignature;
         if (is_win64) {
             if (i < 4) {
                 params[i] = if (isGpScalar(data))
@@ -250,6 +270,8 @@ pub fn classifySignature(
         .results = results,
         .stack_bytes = alignUpU32(stack_off, 16),
         .needs_varargs_al = (cc == .c and target.abi == .sysv),
+        .variadic = fixed != null,
+        .vector_args = if (fixed != null) @intCast(nsrn) else 0,
     };
 }
 
@@ -309,4 +331,22 @@ test "Win64 positional argument classification (mixed int/fp, 32-byte shadow spa
     try std.testing.expectEqual(@as(u32, 48), sig.stack_bytes);
     try std.testing.expect(!sig.needs_varargs_al);
     try std.testing.expectEqual(Gpr.rax, sig.results[0].gpr);
+}
+
+test "M06/R01 variadic calls count their vector registers and refuse 256-bit vectors" {
+    const TP = types.TypePool;
+    var pool = try TP.init(std.testing.allocator, .{});
+    defer pool.deinit();
+    const tys = [_]ids.TypeId{ TP.ptr_host_id, TP.f64_id, TP.i32_id, TP.f64_id };
+    for ([_]target_mod.Target{ .x86_64_linux, .x86_64_windows }) |t| {
+        var sig = try classifyCall(std.testing.allocator, t, &pool, &tys, &.{}, .c, &.{}, &.{}, 1);
+        defer sig.deinit();
+        try std.testing.expect(sig.variadic);
+        if (t.abi == .sysv) try std.testing.expectEqual(@as(u8, 2), sig.vector_args);
+        var plain = try classifySignature(std.testing.allocator, t, &pool, &tys, &.{}, .c, &.{}, &.{});
+        defer plain.deinit();
+        try std.testing.expect(!plain.variadic and plain.vector_args == 0);
+    }
+    const wide = [_]ids.TypeId{ TP.ptr_host_id, try pool.internVec(8, TP.f32_id) };
+    try std.testing.expectError(error.UnsupportedAbiSignature, classifyCall(std.testing.allocator, .x86_64_linux, &pool, &wide, &.{}, .c, &.{}, &.{}, 1));
 }

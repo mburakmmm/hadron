@@ -335,15 +335,17 @@ pub const X64Buffer = struct {
         return self.emitI32(0);
     }
 
-    pub fn leaRipRel(self: *X64Buffer, dst: abi.Gpr, symbol_name: []const u8) !void {
+    /// `lea dst, [rip + symbol]`, or with `got` a load of the address from the GOT: an ELF function
+    /// from a shared library has no address that a position-independent executable can compute.
+    pub fn leaRipRel(self: *X64Buffer, dst: abi.Gpr, symbol_name: []const u8, got: bool) !void {
         const d = @backingInt(dst);
         try self.emitRex(true, d, 0, 0, false);
-        try self.emitByte(0x8d);
+        try self.emitByte(if (got) 0x8b else 0x8d);
         try self.emitByte((@as(u8, @as(u3, @truncate(d))) << 3) | 0b101); // mod=00, rm=5 ([rip+disp32])
         const disp_off = try self.emitI32(0);
         try self.sym_fixups.append(self.allocator, .{
             .offset = disp_off,
-            .kind = .x86_64_pc32,
+            .kind = if (got) .x86_64_gotpcrel else .x86_64_pc32,
             .symbol_name = symbol_name,
             .addend = -4,
         });
@@ -1726,7 +1728,7 @@ test "x86-64 binary instruction-byte goldens verified against clang/objdump" {
     try xb.loadGpr(.b8, .rdx, .r12, 0); // 41 0f b6 14 24
     try xb.storeGpr(.b8, .rsp, 0, .rax); // 88 04 24
     try xb.leaDisp(.rdi, .rbp, -32); // 48 8d 7d e0
-    try xb.leaRipRel(.rax, "sym"); // 48 8d 05 00 00 00 00
+    try xb.leaRipRel(.rax, "sym", false); // 48 8d 05 00 00 00 00
     try xb.shlCl(.w64, .rax); // 48 d3 e0
     try xb.lzcnt(.w64, .rax, .rsi); // f3 48 0f bd c6
     try xb.popcnt(.w64, .rax, .rsi); // f3 48 0f b8 c6

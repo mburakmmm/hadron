@@ -107,6 +107,8 @@ pub const TypeData = union(enum) {
         param_exts: ids.IndexSpan = .empty,
         result_exts: ids.IndexSpan = .empty,
         cc: CallingConv,
+        /// `...` after the parameters. A call lists the types of its further arguments in `Inst.ty`.
+        variadic: bool = false,
     },
 };
 
@@ -134,6 +136,7 @@ const LookupKey = union(enum) {
         param_exts: []const AbiExt = &.{},
         result_exts: []const AbiExt = &.{},
         cc: CallingConv,
+        variadic: bool = false,
     },
 };
 
@@ -176,7 +179,7 @@ fn hashTypeKey(key: LookupKey) u64 {
             }
         },
         .fnptr => |f| {
-            hasher.update(&.{@backingInt(f.cc)});
+            hasher.update(&.{ @backingInt(f.cc), @intFromBool(f.variadic) });
             const params_len: u32 = @intCast(f.params.len);
             const results_len: u32 = @intCast(f.results.len);
             hasher.update(std.mem.asBytes(&params_len));
@@ -231,6 +234,7 @@ fn typeDataToLookupKey(data: TypeData, type_lists: []const ids.TypeId, ext_lists
                 .param_exts = f.param_exts.slice(AbiExt, ext_lists),
                 .result_exts = f.result_exts.slice(AbiExt, ext_lists),
                 .cc = f.cc,
+                .variadic = f.variadic,
             },
         },
         else => null,
@@ -254,7 +258,7 @@ fn lookupKeyEql(a: LookupKey, b: LookupKey) bool {
             return true;
         },
         .fnptr => |f| {
-            if (f.cc != b.fnptr.cc) return false;
+            if (f.cc != b.fnptr.cc or f.variadic != b.fnptr.variadic) return false;
             if (f.params.len != b.fnptr.params.len or f.results.len != b.fnptr.results.len) return false;
             for (f.params, b.fnptr.params) |pa, pb| {
                 if (!ids.TypeId.eql(pa, pb)) return false;
@@ -492,6 +496,7 @@ pub const TypePool = struct {
                         .param_exts = pe_span,
                         .result_exts = re_span,
                         .cc = f.cc,
+                        .variadic = f.variadic,
                     },
                 };
             },
@@ -552,7 +557,7 @@ pub const TypePool = struct {
         results: []const ids.TypeId,
         cc: CallingConv,
     ) TypeError!ids.TypeId {
-        return self.internFnPtrExt(params, &.{}, results, &.{}, cc);
+        return self.internFnPtrExt(params, &.{}, results, &.{}, cc, false);
     }
 
     pub fn internFnPtrExt(
@@ -562,6 +567,7 @@ pub const TypePool = struct {
         results: []const ids.TypeId,
         result_exts: []const AbiExt,
         cc: CallingConv,
+        variadic: bool,
     ) TypeError!ids.TypeId {
         if (params.len > self.limits.max_aggregate_fields or results.len > self.limits.max_aggregate_fields) {
             return error.ResourceLimitExceeded;
@@ -582,8 +588,32 @@ pub const TypePool = struct {
                 .param_exts = normalizeExtSlice(param_exts),
                 .result_exts = normalizeExtSlice(result_exts),
                 .cc = cc,
+                .variadic = variadic,
             },
         });
+    }
+
+    /// The type of a variadic call instruction: the types of the arguments after the fixed ones.
+    pub fn internVarargs(self: *TypePool, tys: []const ids.TypeId, exts: []const AbiExt) TypeError!ids.TypeId {
+        return self.internFnPtrExt(tys, exts, &.{}, &.{}, .c, false);
+    }
+
+    /// The types `internVarargs` was given; none for a call without further arguments.
+    pub fn varargTypes(self: *const TypePool, inst_ty: ids.TypeId) []const ids.TypeId {
+        const d = self.get(inst_ty) orelse return &.{};
+        return if (d == .fnptr) self.listSlice(d.fnptr.params) else &.{};
+    }
+
+    pub fn varargExt(self: *const TypePool, inst_ty: ids.TypeId, k: usize) AbiExt {
+        return self.extAt(self.get(inst_ty).?.fnptr.param_exts, k);
+    }
+
+    /// Adds the further arguments of a variadic call to its fixed ones.
+    pub fn appendVarargs(self: *const TypePool, allocator: std.mem.Allocator, inst_ty: ids.TypeId, tys: *std.ArrayList(ids.TypeId), exts: *std.ArrayList(AbiExt)) error{OutOfMemory}!void {
+        for (self.varargTypes(inst_ty), 0..) |t, k| {
+            try tys.append(allocator, t);
+            try exts.append(allocator, self.varargExt(inst_ty, k));
+        }
     }
 };
 
@@ -639,9 +669,9 @@ test "type pool structural deduplication and validation" {
 
     // fnptr ABI ext canonicalization: all-.none equals unannotated, signext/zeroext are distinct.
     const f_plain = try pool.internFnPtr(&.{TypePool.i8_id}, &.{TypePool.i16_id}, .c);
-    const f_none = try pool.internFnPtrExt(&.{TypePool.i8_id}, &.{.none}, &.{TypePool.i16_id}, &.{.none}, .c);
-    const f_sext = try pool.internFnPtrExt(&.{TypePool.i8_id}, &.{.signext}, &.{TypePool.i16_id}, &.{.signext}, .c);
-    const f_zext = try pool.internFnPtrExt(&.{TypePool.i8_id}, &.{.zeroext}, &.{TypePool.i16_id}, &.{.zeroext}, .c);
+    const f_none = try pool.internFnPtrExt(&.{TypePool.i8_id}, &.{.none}, &.{TypePool.i16_id}, &.{.none}, .c, false);
+    const f_sext = try pool.internFnPtrExt(&.{TypePool.i8_id}, &.{.signext}, &.{TypePool.i16_id}, &.{.signext}, .c, false);
+    const f_zext = try pool.internFnPtrExt(&.{TypePool.i8_id}, &.{.zeroext}, &.{TypePool.i16_id}, &.{.zeroext}, .c, false);
     try std.testing.expect(ids.TypeId.eql(f_plain, f_none));
     try std.testing.expect(!ids.TypeId.eql(f_plain, f_sext));
     try std.testing.expect(!ids.TypeId.eql(f_sext, f_zext));

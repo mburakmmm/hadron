@@ -1618,6 +1618,13 @@ fn emitTargetOp(
             const dst = ops[0].kind.reg.preg;
             const sym_name = mod.symbols.resolve(ops[1].kind.symbol).?;
             const off_p = try cb.emit(try encoder.adrp(dst, 0));
+            if (mod.externKind(ops[1].kind.symbol) != null) {
+                // It may live in a dynamic library: its address is in the GOT.
+                try fixups.append(cb.allocator, .{ .offset = off_p, .kind = .aarch64_got_load_page21, .symbol_name = sym_name });
+                const off_l = try cb.emit(try encoder.ldrUOff(.x64, dst, dst, 0));
+                try fixups.append(cb.allocator, .{ .offset = off_l, .kind = .aarch64_got_load_pageoff12, .symbol_name = sym_name });
+                return;
+            }
             try fixups.append(cb.allocator, .{ .offset = off_p, .kind = .aarch64_page21, .symbol_name = sym_name });
             const off_o = try cb.emit(try encoder.addPageOff(dst, dst, 0));
             try fixups.append(cb.allocator, .{ .offset = off_o, .kind = .aarch64_pageoff12, .symbol_name = sym_name });

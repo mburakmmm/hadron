@@ -89,9 +89,9 @@ pub fn narrowImm(cmp: []const mir.MOperand, bytes: u32) ?i8 {
 }
 
 fn takes(inst: mir.MInst, ops: []const mir.MOperand, l: Load) bool {
+    if (inst.op != .cmp_branch and inst.op != .target_op) return false;
     const op: isel.X86Op = @fromBackingInt(@intCast(inst.target_opcode));
     if (inst.op == .cmp_branch) return compareTakes(op, ops[2..], l);
-    if (inst.op != .target_op) return false;
     switch (op) {
         .cmp_set, .cmp_set_imm, .fcmp_set => return compareTakes(op, ops[1..], l),
         .alu => {

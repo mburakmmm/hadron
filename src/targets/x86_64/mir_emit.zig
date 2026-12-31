@@ -534,6 +534,7 @@ const ColdToInt = struct {
 
 const EmitCtx = struct {
     mod: *const module_mod.Module,
+    elf: bool = false,
     slot_off: []const i32,
     allocator: std.mem.Allocator,
     cold: std.ArrayList(ColdCanon) = .empty,
@@ -1444,7 +1445,7 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
         .lea_frame => try xb.leaDisp(try gpr(ops[0]), .rbp, ec.slot_off[ops[1].kind.frame_slot]),
         .lea_sym => {
             const name = ec.mod.symbols.resolve(ops[1].kind.symbol) orelse return error.UnsupportedInstruction;
-            try xb.leaRipRel(try gpr(ops[0]), name);
+            try xb.leaRipRel(try gpr(ops[0]), name, ec.elf and ec.mod.externKind(ops[1].kind.symbol) == .func);
         },
         .load_in_stack => {
             const off = std.math.cast(i32, 16 + immOf(ops[1])) orelse return error.LayoutOverflow;
@@ -2705,6 +2706,12 @@ fn emitPrologue(xb: *encoder.X64Buffer, fr: Frame, win: bool) !void {
 }
 
 /// Restores the caller's registers and stack pointer.
+/// `al` = number of vector registers with arguments.
+fn setVectorCount(xb: *encoder.X64Buffer, target_opcode: u16) !void {
+    const n = target_opcode >> 8;
+    if (n == 0) try xb.xorGpr(.w32, .rax, .rax) else try xb.movImm32(.rax, n);
+}
+
 fn emitEpilogue(xb: *encoder.X64Buffer, fr: Frame, uses_ymm: bool) !void {
     if (uses_ymm) try xb.vzeroupper();
     for (fr.saved_xmms[0..fr.n_saved_xmms], 0..) |x, k| {
@@ -2802,7 +2809,7 @@ pub fn emitFunction(
     defer allocator.free(block_offsets);
     @memset(block_offsets, 0);
 
-    var ectx: EmitCtx = .{ .mod = mod, .slot_off = slot_off, .allocator = allocator };
+    var ectx: EmitCtx = .{ .mod = mod, .elf = target.object_format == .elf, .slot_off = slot_off, .allocator = allocator };
     defer ectx.cold.deinit(allocator);
     defer ectx.cold_minmax.deinit(allocator);
     defer ectx.cold_to_int.deinit(allocator);
@@ -2940,18 +2947,18 @@ pub fn emitFunction(
                 .call => if (inst.is_terminator) {
                     // P6.R3 sibling call: arguments and an indirect callee are in caller-saved registers.
                     if (framed) try emitEpilogue(&xb, fr, uses_ymm);
-                    if (inst.target_opcode == @backingInt(isel.CallKind.varargs)) try xb.xorGpr(.w32, .rax, .rax);
+                    if (isel.CallKind.of(inst.target_opcode) == .varargs) try setVectorCount(&xb, inst.target_opcode);
                     switch (ops[0].kind) {
                         .symbol => |sym| try xb.jmpSymbol(mod.symbols.resolve(sym) orelse return error.UnsupportedInstruction),
                         .reg => try xb.jmpReg(try gpr(ops[0])),
                         else => return error.UnsupportedInstruction,
                     }
                 } else {
-                    const kind: isel.CallKind = @fromBackingInt(@intCast(inst.target_opcode));
+                    const kind = isel.CallKind.of(inst.target_opcode);
                     // Callees may run legacy SSE code: leave the upper ymm state clean (no ymm value
                     // is live across a call; the allocator treats vec256 as fully call-clobbered).
                     if (uses_ymm and kind != .plain_ymm and kind != .varargs_ymm) try xb.vzeroupper();
-                    if (kind == .varargs or kind == .varargs_ymm) try xb.xorGpr(.w32, .rax, .rax); // al = vector register count
+                    if (kind == .varargs or kind == .varargs_ymm) try setVectorCount(&xb, inst.target_opcode);
                     switch (kind) {
                         .memcpy => try xb.callRel32("memcpy"),
                         .memmove => try xb.callRel32("memmove"),
