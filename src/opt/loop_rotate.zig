@@ -113,17 +113,17 @@ pub fn replaceIn(func: *module_mod.Function, iid: ids.InstId, old: ids.ValueId, 
 }
 
 /// Every operand list of an instruction: its operands, then the arguments of its edges.
-const OperandIter = struct {
+pub const OperandIter = struct {
     const List = union(enum) { values: []ids.ValueId, operands: []Operand };
     func: *const module_mod.Function,
     iid: ids.InstId,
     step: usize = 0,
 
-    fn init(func: *const module_mod.Function, iid: ids.InstId) OperandIter {
+    pub fn init(func: *const module_mod.Function, iid: ids.InstId) OperandIter {
         return .{ .func = func, .iid = iid };
     }
 
-    fn next(self: *OperandIter) ?List {
+    pub fn next(self: *OperandIter) ?List {
         const f = self.func;
         const step = self.step;
         self.step += 1;

@@ -1,0 +1,155 @@
+hir 0.1
+module @stack_slots
+
+type @Acc = struct<i64, f64, i32, i8>
+extern func @ss_touch(%p: ptr) -> void [cc(c)]
+
+func @ss_loop(%a: ptr, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %i = stackalloc.i64 1
+    %sum = stackalloc.i64 1
+    %best = stackalloc.i64 1
+    %zero = const.i64 0
+    store %i, %zero
+    store %sum, %zero
+    store %best, %zero
+    jump head
+head:
+    %i0 = load.i64 %i
+    %more = icmp.slt %i0, %n
+    branch %more, body, done
+body:
+    %tmp = stackalloc.i64 1
+    %at = trunc.isize %i0
+    %p = ptrindex.i64 %a, %at
+    %x = load.i64 %p
+    store %tmp, %x
+    %neg = icmp.slt %x, 0
+    branch %neg, flip, add
+flip:
+    %y = load.i64 %tmp
+    %m = sub 0, %y
+    store %tmp, %m
+    jump add
+add:
+    %v = load.i64 %tmp
+    %s0 = load.i64 %sum
+    %s1 = add %s0, %v
+    store %sum, %s1
+    %b0 = load.i64 %best
+    %gt = icmp.sgt %v, %b0
+    branch %gt, take, next
+take:
+    store %best, %v
+    jump next
+next:
+    %i1 = load.i64 %i
+    %i2 = add %i1, 1
+    store %i, %i2
+    jump head
+done:
+    %s = load.i64 %sum
+    %b = load.i64 %best
+    %w = mul %b, 1000003
+    %r = xor %s, %w
+    ret %r
+}
+
+func @ss_split(%n: i64, %q: ptr, %r: ptr) -> void {
+entry:
+    %d = sdiv %n, 7
+    %m = mul %d, 7
+    %e = sub %n, %m
+    store %q, %d
+    store %r, %e
+    ret
+}
+
+func @ss_fields(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %acc = stackalloc.struct<i64, f64, i32, i8> 2
+    %two = ptrindex.struct<i64, f64, i32, i8> %acc, 1
+    %q = fieldaddr.struct<i64, f64, i32, i8> %acc, 0
+    %f = fieldaddr.struct<i64, f64, i32, i8> %acc, 1
+    %k = fieldaddr.struct<i64, f64, i32, i8> %two, 2
+    %c = fieldaddr.struct<i64, f64, i32, i8> %two, 3
+    %r = stackalloc.i64 1
+    call @ss_split(%n, %q, %r)
+    %q0 = load.i64 %q
+    %r0 = load.i64 %r
+    %fx = sitofp.f64 %r0
+    store %f, %fx
+    %kx = trunc.i32 %q0
+    store %k, %kx
+    %cx = trunc.i8 %n
+    store %c, %cx
+    %f1 = load.f64 %f
+    %f2 = fmul %f1, 2.5
+    %f3 = fptosi.i64 %f2
+    %k1 = load.i32 %k
+    %k2 = sext.i64 %k1
+    %c1 = load.i8 %c
+    %c2 = sext.i64 %c1
+    %a1 = add %f3, %k2
+    %a2 = mul %a1, 31
+    %a3 = add %a2, %c2
+    ret %a3
+}
+
+func @ss_escape(%n: i64) -> i64 [cc(c), export] {
+entry:
+    %pair = stackalloc.i64 2
+    %hi = ptradd %pair, 8
+    %own = stackalloc.i64 1
+    store %pair, %n
+    store %hi, %n
+    store %own, %n
+    call @ss_touch(%pair)
+    %a = load.i64 %pair
+    %b = load.i64 %hi
+    %c = load.i64 %own
+    %half = ptradd %pair, 4
+    %h = load.i32 %half
+    %h1 = zext.i64 %h
+    %ab = mul %a, 3
+    %x = add %ab, %b
+    %y = xor %x, %c
+    %z = add %y, %h1
+    ret %z
+}
+
+func @ss_switch(%k: i32, %n: i64) -> i64 [cc(c), export] {
+entry:
+    %v = stackalloc.i64 1
+    %w = stackalloc.vec<4, i32> 1
+    %set = stackalloc.bool 1
+    %no = const.bool false
+    %yes = const.bool true
+    store %set, %no
+    store %v, %n
+    switch %k, out, [0: zero, 1: out, 2: vecs]
+zero:
+    %z = const.i64 5
+    store %v, %z
+    jump out
+vecs:
+    %t = trunc.i32 %n
+    %s = splat.vec<4, i32> %t
+    store %w, %s
+    store %set, %yes
+    jump out
+out:
+    %has = load.bool %set
+    %v0 = load.i64 %v
+    branch %has, use, end
+use:
+    %w0 = load.vec<4, i32> %w
+    %w1 = reduce.add %w0
+    %w2 = sext.i64 %w1
+    %u = add %w2, %v0
+    store %v, %u
+    jump end
+end:
+    %r = load.i64 %v
+    ret %r
+}

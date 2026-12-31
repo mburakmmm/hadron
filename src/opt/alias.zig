@@ -107,7 +107,7 @@ pub const StackAllocInfo = struct {
     merged: bool = false,
 };
 
-fn resolveStaticIntOperand(
+pub fn resolveStaticIntOperand(
     mod: *const module_mod.Module,
     func: *const module_mod.Function,
     op: module_mod.Operand,

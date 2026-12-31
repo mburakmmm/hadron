@@ -13,6 +13,7 @@ const dce_mod = @import("dce.zig");
 const gvn_mod = @import("gvn.zig");
 const known_bits_mod = @import("known_bits.zig");
 const mem_opt_mod = @import("mem_opt.zig");
+const promote_mod = @import("promote.zig");
 const mem_expand_mod = @import("mem_expand.zig");
 const inliner_mod = @import("inliner.zig");
 const recursion_mod = @import("recursion.zig");
@@ -74,6 +75,8 @@ pub fn runO1(
     var insts_before = insts_storage;
     for (insts_before, mod.functions.items) |*n, *f| n.* = f.insts.items.len;
 
+    // First: a function without allocations can become a loop, and be inlined.
+    if (opts.only == null and try promote_mod.run(allocator, mod, target, &total, remarks)) stats.any_changed = true;
     if (opts.tail_recursion) |cfg| {
         if (try recursion_mod.run(allocator, mod, cfg, &total, remarks)) stats.any_changed = true;
     }
@@ -114,6 +117,11 @@ pub fn runO1(
                 _ = try fold_mod.runPeepholes(allocator, mod, fid, target, &own, remarks);
             }
             if (try mem_expand_mod.run(allocator, mod, fid, opts.mem_limits, &own, remarks)) round_changed = true;
+            // What inlining brought: results by address, and copies that were written out.
+            if (try promote_mod.runFunc(allocator, mod, func, target, &own) > 0) {
+                round_changed = true;
+                am.invalidateFunc(fid, .{});
+            }
             if (try mem_opt_mod.run(allocator, &am, mod, fid, target, &own, remarks)) round_changed = true;
             if (try loops_mod.runIndVarSimplify(allocator, &am, mod, fid, target, &own, remarks)) round_changed = true;
             if (try loops_mod.runLicm(allocator, &am, mod, fid, &own, remarks)) round_changed = true;

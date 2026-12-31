@@ -117,6 +117,7 @@ pub const opt = struct {
     pub const alias = @import("opt/alias.zig");
     pub const memory_ssa = @import("opt/memory_ssa.zig");
     pub const mem_opt = @import("opt/mem_opt.zig");
+    pub const promote = @import("opt/promote.zig");
     pub const mem_expand = @import("opt/mem_expand.zig");
     pub const call_graph = @import("opt/call_graph.zig");
     pub const inliner = @import("opt/inliner.zig");

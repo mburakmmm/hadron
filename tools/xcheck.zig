@@ -76,6 +76,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "thread_local")) return "thread_local_driver.c";
     if (std.mem.eql(u8, fixture, "gc_roots")) return "gc_roots_driver.c";
     if (std.mem.eql(u8, fixture, "tail_call")) return "tail_call_driver.c";
+    if (std.mem.eql(u8, fixture, "stack_slots")) return "stack_slots_driver.c";
     if (std.mem.eql(u8, fixture, "struct_abi_wide")) return "struct_abi_wide_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_int")) return "mixed_int_driver.c";
     if (std.mem.eql(u8, fixture, "wide_carry")) return "wide_carry_driver.c";
@@ -306,6 +307,11 @@ pub fn main(init: std.process.Init) !void {
     defer allocator.free(gcr_whole);
     if (gcr_whole.len == gcr_driver.len) return error.DriverIncludeMissing;
     try out.writeFile(io, .{ .sub_path = "gc_roots_driver.c", .data = gcr_whole });
+    const ssl_src = try cwd.readFileAlloc(io, "tests/fixtures/stack_slots.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(ssl_src);
+    const ssl_driver = try cwd.readFileAlloc(io, "tests/fixtures/stack_slots_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(ssl_driver);
+    try out.writeFile(io, .{ .sub_path = "stack_slots_driver.c", .data = ssl_driver });
     const tca_src = try cwd.readFileAlloc(io, "tests/fixtures/tail_call.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(tca_src);
     const tca_driver = try cwd.readFileAlloc(io, "tests/fixtures/tail_call_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -606,6 +612,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "thread_local", .src = tls_src },
                     // M06/R02 `roots` under a moving collector, reference counts (gen/gcroots.py of the dev kit).
                     .{ .name = "gc_roots", .src = gcr_src },
+                    // M06/N01 variables in stack slots (gen/slots.py of the dev kit).
+                    .{ .name = "stack_slots", .src = ssl_src },
                     // P6.R11 integer loops with values of different widths, interleaved channels.
                     .{ .name = "mixed_int", .src = mi_src },
                     // P6.R11 double-width values, stored values read back by the next trip, stack arrays.

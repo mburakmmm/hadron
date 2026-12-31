@@ -122,12 +122,14 @@ Function/module pass interfaces declare required and preserved analyses, mutatio
 
 Alias analysis returns `NoAlias`, `MayAlias`, `MustAlias` only with a sound extent and lifetime proof. Track allocation/symbol identities, offsets, ranges, escape and provenance; numeric type is not a noalias proof. No unproved TBAA or inferred source-language ownership. Trusted contracts require explicit HIR policy. Memory SSA: represent live-on-entry, memory uses/defs and merge nodes (internal analysis, never public HIR syntax); use dominance and alias-aware clobber queries. MemorySSA is not a separate executor. Initial local forwarding/DSE may use bounded local analysis; later full analysis is validated on loops/joins/calls/atomics. Track possible trap and nontermination separately from read/write; pure is not automatically removable.
 
+**Stack slots (`opt/promote.zig`, O1 and up, Os and Oz).** Front ends may keep every variable in a `stackalloc` and need no SSA construction of their own. The pass runs first, before tail recursion and inlining, and again on what inlining brought (results by address). A slot is a byte range of one allocation that is only read and written, always as the same scalar, pointer or fixed-vector type; fields and elements at constant places are slots of their own. The whole allocation stays in memory when its address goes to a call, to memory that itself stays, to a block parameter, through an integer (`ptrtoint`) or a non-constant index, or when an access is volatile or atomic. Slots that overlap or change their type stay as well. Block parameters are placed on iterated dominance frontiers and only where the value is still read; a read before any write is outside defined behavior and gives zero. O0 keeps slots in memory.
+
 ### 5.2 Optimization levels and pipeline
 
 | Level | Policy |
 |---|---|
 | O0 | Required verification, legalization, codegen and ABI correctness only; cheap non-observable housekeeping |
-| O1 | Bounded fast scalar simplification, SCCP, CFG simplify, local CSE/GVN, DCE, lightweight forwarding, loop vectorization (P6.R12) and backend combines |
+| O1 | Stack slots to SSA values, bounded fast scalar simplification, SCCP, CFG simplify, local CSE/GVN, DCE, lightweight forwarding, loop vectorization (P6.R12) and backend combines |
 | O2 (production target) | O1 + costed inlining, range/alias analysis, memory optimization, LICM, induction and loop simplification, SLP/loop vectorization and improved allocation |
 | O3 | O2 + higher budgets for inlining, unrolling, specialization, vectorization and optional module-wide analyses |
 | Os / Oz | Size-oriented cost model, restrict duplication/inlining/unrolling; Oz may accept more compile work to reduce bytes |
