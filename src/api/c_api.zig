@@ -161,7 +161,7 @@ fn runtimeToCVal(rv: value_mod.RuntimeValue) ?CValue {
         .isize_val => |v| .{ .kind = 6, .reserved = 0, .bits = v },
         .f32_bits => |v| .{ .kind = 7, .reserved = 0, .bits = v },
         .f64_bits => |v| .{ .kind = 8, .reserved = 0, .bits = v },
-        .i128_val, .f16_bits, .bf16_bits, .ptr_val, .fnptr_val, .vec_val => null,
+        .i128_val, .f16_bits, .bf16_bits, .ptr_val, .fnptr_val, .vec_val, .agg_val => null,
     };
 }
 
@@ -1020,6 +1020,7 @@ export fn hc_emit_object(
                 const st: Status = switch (err) {
                     error.OutOfMemory => .out_of_memory,
                     error.ResourceLimitExceeded, error.IdOverflow => .resource_limit,
+                    error.UnsupportedAbiSignature => .unsupported,
                     else => .internal_error,
                 };
                 emitSingleDiag(diag_out, max_diags, "OPT-E001", @errorName(err));

@@ -1196,6 +1196,8 @@ fn selectCall(
     defer p_exts.deinit(allocator);
     var r_tys: std.ArrayList(ids.TypeId) = .empty;
     defer r_tys.deinit(allocator);
+    var r_exts: std.ArrayList(types.AbiExt) = .empty;
+    defer r_exts.deinit(allocator);
     var cc: types.CallingConv = .internal;
     if (is_indirect) {
         const fn_ty = mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?.fnptr;
@@ -1204,6 +1206,7 @@ fn selectCall(
         try p_tys.appendSlice(allocator, p_slice);
         for (0..p_slice.len) |i| try p_exts.append(allocator, mod.types.extAt(fn_ty.param_exts, i));
         try r_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.results));
+        for (0..r_tys.items.len) |i| try r_exts.append(allocator, mod.types.extAt(fn_ty.result_exts, i));
     } else {
         const callee = for (mod.functions.items) |*f| {
             if (ids.SymbolId.eql(f.name, extra.symbol)) break f;
@@ -1214,8 +1217,9 @@ fn selectCall(
             try p_exts.append(allocator, callee.paramExt(i));
         }
         try r_tys.appendSlice(allocator, callee.result_types.items);
+        try r_exts.appendSlice(allocator, callee.result_exts.items);
     }
-    var csig = abi.classifySignature(allocator, ctx.target, &mod.types, p_tys.items, r_tys.items, cc) catch |err| switch (err) {
+    var csig = abi.classifySignature(allocator, ctx.target, &mod.types, p_tys.items, r_tys.items, cc, p_exts.items, r_exts.items) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.UnsupportedAbiSignature,
     };
@@ -1239,7 +1243,7 @@ fn selectCall(
                 const kind: ExtKind = switch (p_ext) {
                     .signext => if (p_bits == 8) .sx8_32 else .sx16_32,
                     .zeroext => if (p_bits == 8) .zx8 else .zx16,
-                    .none => unreachable,
+                    else => unreachable,
                 };
                 const ext_vr = try mf.newVReg(.gpr32);
                 _ = try mf.appendInst(blk, targetInst(.ext), &.{ def(ext_vr, .gpr32), use(vr, .gpr32), imm(@backingInt(kind)) });
@@ -1428,7 +1432,7 @@ pub fn selectFunctionWith(
     var p_tys: std.ArrayList(ids.TypeId) = .empty;
     defer p_tys.deinit(allocator);
     for (func.params.items) |pv| try p_tys.append(allocator, func.values.items[pv.toIndex().?].ty);
-    var sig = abi.classifySignature(allocator, target, &mod.types, p_tys.items, func.result_types.items, func.cc) catch |err| switch (err) {
+    var sig = abi.classifySignature(allocator, target, &mod.types, p_tys.items, func.result_types.items, func.cc, func.param_exts.items, func.result_exts.items) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.UnsupportedAbiSignature,
     };

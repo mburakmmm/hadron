@@ -714,12 +714,18 @@ pub fn compileFunction(
                 defer p_tys.deinit(allocator);
                 var r_tys: std.ArrayList(ids.TypeId) = .empty;
                 defer r_tys.deinit(allocator);
+                var p_exts: std.ArrayList(types.AbiExt) = .empty;
+                defer p_exts.deinit(allocator);
+                var r_exts: std.ArrayList(types.AbiExt) = .empty;
+                defer r_exts.deinit(allocator);
                 var cc: types.CallingConv = .internal;
                 if (hop == .call_indirect) {
                     const fn_ty = mod.types.get(func.values.items[ops[0].value.toIndex().?].ty).?.fnptr;
                     cc = fn_ty.cc;
                     try p_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.params));
                     try r_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.results));
+                    for (0..p_tys.items.len) |i| try p_exts.append(allocator, mod.types.extAt(fn_ty.param_exts, i));
+                    for (0..r_tys.items.len) |i| try r_exts.append(allocator, mod.types.extAt(fn_ty.result_exts, i));
                 } else {
                     const extra = func.instExtra(iid).?;
                     for (mod.functions.items) |*f| {
@@ -727,11 +733,13 @@ pub fn compileFunction(
                             cc = f.cc;
                             for (f.params.items) |pv| try p_tys.append(allocator, f.values.items[pv.toIndex().?].ty);
                             try r_tys.appendSlice(allocator, f.result_types.items);
+                            try p_exts.appendSlice(allocator, f.param_exts.items);
+                            try r_exts.appendSlice(allocator, f.result_exts.items);
                             break;
                         }
                     }
                 }
-                var csig = abi.classifySignature(allocator, target, &mod.types, p_tys.items, r_tys.items, cc) catch return error.UnsupportedAbiSignature;
+                var csig = abi.classifySignature(allocator, target, &mod.types, p_tys.items, r_tys.items, cc, p_exts.items, r_exts.items) catch return error.UnsupportedAbiSignature;
                 defer csig.deinit();
                 max_out_stack = @max(max_out_stack, csig.stack_bytes);
             } else if ((hop == .memcpy or hop == .memmove or hop == .memset) and target.abi == .win64) {
@@ -796,7 +804,7 @@ pub fn compileFunction(
     var fn_p_tys: std.ArrayList(ids.TypeId) = .empty;
     defer fn_p_tys.deinit(allocator);
     for (func.params.items) |pv| try fn_p_tys.append(allocator, func.values.items[pv.toIndex().?].ty);
-    var fn_sig = abi.classifySignature(allocator, target, &mod.types, fn_p_tys.items, func.result_types.items, func.cc) catch return error.UnsupportedAbiSignature;
+    var fn_sig = abi.classifySignature(allocator, target, &mod.types, fn_p_tys.items, func.result_types.items, func.cc, func.param_exts.items, func.result_exts.items) catch return error.UnsupportedAbiSignature;
     defer fn_sig.deinit();
 
     for (func.params.items, fn_p_tys.items, fn_sig.params) |pv, p_ty, loc| {
@@ -1924,6 +1932,8 @@ pub fn compileFunction(
                     defer p_exts.deinit(allocator);
                     var r_tys: std.ArrayList(ids.TypeId) = .empty;
                     defer r_tys.deinit(allocator);
+                    var r_exts: std.ArrayList(types.AbiExt) = .empty;
+                    defer r_exts.deinit(allocator);
                     var cc: types.CallingConv = .internal;
                     var sym_name: []const u8 = "";
 
@@ -1934,6 +1944,7 @@ pub fn compileFunction(
                         try p_tys.appendSlice(allocator, p_slice);
                         for (0..p_slice.len) |i| try p_exts.append(allocator, mod.types.extAt(fn_ty.param_exts, i));
                         try r_tys.appendSlice(allocator, mod.types.listSlice(fn_ty.results));
+                        for (0..r_tys.items.len) |i| try r_exts.append(allocator, mod.types.extAt(fn_ty.result_exts, i));
                     } else {
                         sym_name = mod.symbols.resolve(extra.symbol).?;
                         for (mod.functions.items) |*f| {
@@ -1944,12 +1955,13 @@ pub fn compileFunction(
                                     try p_exts.append(allocator, f.paramExt(i));
                                 }
                                 try r_tys.appendSlice(allocator, f.result_types.items);
+                                try r_exts.appendSlice(allocator, f.result_exts.items);
                                 break;
                             }
                         }
                     }
 
-                    var csig = abi.classifySignature(allocator, target, &mod.types, p_tys.items, r_tys.items, cc) catch return error.UnsupportedAbiSignature;
+                    var csig = abi.classifySignature(allocator, target, &mod.types, p_tys.items, r_tys.items, cc, p_exts.items, r_exts.items) catch return error.UnsupportedAbiSignature;
                     defer csig.deinit();
 
                     const arg_ops = if (is_indirect) ops[1..] else ops;
@@ -1975,7 +1987,7 @@ pub fn compileFunction(
                                 switch (p_ext) {
                                     .signext => if (bits == 8) try xb.movsx8(.w32, .r10, .r10) else try xb.movsx16(.w32, .r10, .r10),
                                     .zeroext => if (bits == 8) try xb.movzx8(.r10, .r10) else try xb.movzx16(.r10, .r10),
-                                    .none => {},
+                                    else => {},
                                 }
                             }
                             try xb.storeGpr(.b64, .rsp, sp_off, .r10);
@@ -1992,7 +2004,7 @@ pub fn compileFunction(
                                     switch (p_ext) {
                                         .signext => if (bits == 8) try xb.movsx8(.w32, gpr, gpr) else try xb.movsx16(.w32, gpr, gpr),
                                         .zeroext => if (bits == 8) try xb.movzx8(gpr, gpr) else try xb.movzx16(gpr, gpr),
-                                        .none => {},
+                                        else => {},
                                     }
                                 }
                             },

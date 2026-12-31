@@ -847,6 +847,82 @@ fn encodeAnyToBytes(
     }
 }
 
+const Moved = union(enum) { ok: RuntimeValue, violation: MemoryViolation, unsupported: []const u8 };
+
+/// Type and byte offset of field or element `i`.
+fn memberOf(ec: *const ExecContext, ty_id: ids.TypeId, i: usize) ?struct { ty: ids.TypeId, off: i64 } {
+    const pool = &ec.mod.types;
+    switch (pool.get(ty_id).?) {
+        .struct_type => |s| {
+            const off = layout_mod.fieldOffset(ec.target, pool, ty_id, @intCast(i)) catch return null;
+            return .{ .ty = pool.listSlice(s.fields)[i], .off = std.math.cast(i64, off) orelse return null };
+        },
+        .array => |a| {
+            const l = layout_mod.layoutOf(ec.target, pool, a.elem) catch return null;
+            const stride = std.mem.alignForward(u64, l.size, l.@"align");
+            return .{ .ty = a.elem, .off = std.math.cast(i64, stride * i) orelse return null };
+        },
+        else => unreachable,
+    }
+}
+
+fn isAggregate(ec: *const ExecContext, ty_id: ids.TypeId) bool {
+    const d = ec.mod.types.get(ty_id) orelse return false;
+    return d == .struct_type or d == .array;
+}
+
+/// HIR §3.1: aggregate loads are fieldwise and never look at padding.
+fn loadMember(ec: *ExecContext, ty_id: ids.TypeId, p: memory_mod.PointerVal) error{OutOfMemory}!Moved {
+    if (isAggregate(ec, ty_id)) {
+        const n: u64 = switch (ec.mod.types.get(ty_id).?) {
+            .struct_type => |s| s.fields.len,
+            .array => |a| a.len,
+            else => unreachable,
+        };
+        if (n > ec.mod.ctx.limits.max_aggregate_fields) return .{ .unsupported = "aggregate value has too many fields" };
+        const fields = try ec.allocVecLanes(@intCast(n));
+        for (fields, 0..) |*f, i| {
+            const m = memberOf(ec, ty_id, i) orelse return .{ .unsupported = "aggregate has no static layout" };
+            switch (try loadMember(ec, m.ty, ec.mem.ptrAdd(p, m.off))) {
+                .ok => |v| f.* = v,
+                else => |e| return e,
+            }
+        }
+        return .{ .ok = .{ .agg_val = .{ .ty = ty_id, .fields = fields } } };
+    }
+    const tl = layout_mod.layoutOf(ec.target, &ec.mod.types, ty_id) catch return .{ .unsupported = "field has no static layout" };
+    var buf: [64]u8 = undefined;
+    if (tl.size > buf.len) return .{ .unsupported = "field is too large" };
+    const bytes = buf[0..@intCast(tl.size)];
+    return switch (ec.mem.readBytes(p, bytes, 1)) {
+        .violation => |mv| .{ .violation = mv },
+        .ok => |tag| switch (try decodeAnyFromBytes(ec, ty_id, bytes, tag)) {
+            .ok => |v| .{ .ok = v },
+            .violation => |mv| .{ .violation = mv },
+            .unsupported => |msg| .{ .unsupported = msg },
+        },
+    };
+}
+
+/// Null when stored; `ok` never comes back.
+fn storeMember(ec: *ExecContext, val: RuntimeValue, p: memory_mod.PointerVal) error{OutOfMemory}!?Moved {
+    if (val == .agg_val) {
+        for (val.agg_val.fields, 0..) |f, i| {
+            const m = memberOf(ec, val.agg_val.ty, i) orelse return .{ .unsupported = "aggregate has no static layout" };
+            if (try storeMember(ec, f, ec.mem.ptrAdd(p, m.off))) |e| return e;
+        }
+        return null;
+    }
+    var buf: [64]u8 = undefined;
+    if (val == .vec_val and val.vec_val.lanes.len > 4) return .{ .unsupported = "field is too large" };
+    var tag: ?memory_mod.StoredPtrTag = null;
+    const len = encodeAnyToBytes(val, ec.target, &buf, &tag) catch return .{ .unsupported = "field type unsupported" };
+    return switch (try ec.mem.writeBytes(p, buf[0..len], 1, tag)) {
+        .ok => null,
+        .violation => |mv| .{ .violation = mv },
+    };
+}
+
 fn decodeAnyFromBytes(
     ec: *ExecContext,
     ty_id: ids.TypeId,
@@ -1484,6 +1560,14 @@ fn executeInst(
         .load => {
             const p = slots[ops[0].value.toIndex().?].?.ptr_val;
             const ty_data = ec.mod.types.get(inst.ty).?;
+            if (isAggregate(ec, inst.ty)) {
+                switch (try loadMember(ec, inst.ty, p)) {
+                    .ok => |v| slots[results[0].toIndex().?] = v,
+                    .violation => |mv| return .{ .memory_violation = mv },
+                    .unsupported => |msg| return .{ .unsupported = msg },
+                }
+                return .next;
+            }
             const tl = layout_mod.layoutOf(ec.target, &ec.mod.types, inst.ty) catch {
                 return .{ .unsupported = "load type has no static layout" };
             };
@@ -1540,6 +1624,14 @@ fn executeInst(
         .store => {
             const p = slots[ops[0].value.toIndex().?].?.ptr_val;
             const val = slots[ops[1].value.toIndex().?].?;
+            if (val == .agg_val) {
+                if (try storeMember(ec, val, p)) |e| switch (e) {
+                    .ok => unreachable,
+                    .violation => |mv| return .{ .memory_violation = mv },
+                    .unsupported => |msg| return .{ .unsupported = msg },
+                };
+                return .next;
+            }
             const access_align: u32 = if (extra == .mem_attrs and extra.mem_attrs.align_bytes != null)
                 extra.mem_attrs.align_bytes.?
             else

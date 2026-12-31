@@ -130,12 +130,17 @@ pub fn classifySignature(
     param_tys: []const ids.TypeId,
     result_tys: []const ids.TypeId,
     cc: types.CallingConv,
+    /// Marks of `opt/aggregates.zig`; may be shorter than the lists.
+    param_exts: []const types.AbiExt,
+    result_exts: []const types.AbiExt,
 ) AbiError!CallSignature {
     if (target.arch != .x86_64 or (target.abi != .sysv and target.abi != .win64)) {
         return error.UnsupportedAbiTarget;
     }
     if (cc == .gpu_kernel) return error.UnsupportedAbiSignature;
-    if (cc == .c and result_tys.len > 1) return error.UnsupportedAbiSignature;
+    if (cc == .c and result_tys.len > 1) for (0..result_tys.len) |i| {
+        if (!types.extAtSlice(result_exts, i).isPlacement()) return error.UnsupportedAbiSignature;
+    };
 
     const params = try allocator.alloc(ArgLocation, param_tys.len);
     errdefer allocator.free(params);
@@ -148,8 +153,20 @@ pub fn classifySignature(
     // Win64 reserves 32-byte home/shadow space before stack arguments at [rsp + 32].
     var stack_off: u32 = if (is_win64) 32 else 0;
 
+    // SysV: a struct gets registers for all its eightbytes or for none.
+    var spilled = false;
     for (param_tys, 0..) |ty_id, i| {
         const data = pool.get(ty_id) orelse return error.UnsupportedAbiSignature;
+        const ext = types.extAtSlice(param_exts, i);
+        if (ext == .part) {
+            var gp: usize = 0;
+            var fp: usize = 0;
+            var k = i;
+            while (k < param_tys.len and (k == i or types.extAtSlice(param_exts, k) == .part_next)) : (k += 1) {
+                if (isFpScalar(pool.get(param_tys[k]) orelse return error.UnsupportedAbiSignature)) fp += 1 else gp += 1;
+            }
+            spilled = ngrn + gp > sysv_gpr_arg_regs.len or nsrn + fp > sysv_xmm_arg_regs.len;
+        } else if (ext != .part_next) spilled = ext == .on_stack;
         const vec128 = !is_win64 and isVec128(target, pool, ty_id);
         if (!isGpScalar(data) and !isFpScalar(data) and !vec128) return error.UnsupportedAbiSignature;
 
@@ -166,7 +183,7 @@ pub fn classifySignature(
                 stack_off += 8;
             }
         } else if (isGpScalar(data)) {
-            if (ngrn < sysv_gpr_arg_regs.len) {
+            if (!spilled and ngrn < sysv_gpr_arg_regs.len) {
                 params[i] = .{ .gpr = sysv_gpr_arg_regs[ngrn] };
                 ngrn += 1;
             } else {
@@ -176,7 +193,7 @@ pub fn classifySignature(
                 stack_off += 8;
             }
         } else {
-            if (nsrn < sysv_xmm_arg_regs.len) {
+            if (!spilled and nsrn < sysv_xmm_arg_regs.len) {
                 params[i] = .{ .xmm = sysv_xmm_arg_regs[nsrn] };
                 nsrn += 1;
             } else {
@@ -228,7 +245,7 @@ test "SysV AMD64 argument classification (8 int + 10 fp) and cc(c) multi-result 
     for (0..8) |i| p_tys[i] = types.TypePool.i64_id;
     for (8..18) |i| p_tys[i] = types.TypePool.f64_id;
 
-    var sig = try classifySignature(std.testing.allocator, target_mod.Target.x86_64_linux, &pool, &p_tys, &.{types.TypePool.i64_id}, .c);
+    var sig = try classifySignature(std.testing.allocator, target_mod.Target.x86_64_linux, &pool, &p_tys, &.{types.TypePool.i64_id}, .c, &.{}, &.{});
     defer sig.deinit();
 
     try std.testing.expectEqual(Gpr.rdi, sig.params[0].gpr);
@@ -244,9 +261,9 @@ test "SysV AMD64 argument classification (8 int + 10 fp) and cc(c) multi-result 
 
     try std.testing.expectError(
         error.UnsupportedAbiSignature,
-        classifySignature(std.testing.allocator, target_mod.Target.x86_64_linux, &pool, &.{}, &.{ types.TypePool.i64_id, types.TypePool.bool_id }, .c),
+        classifySignature(std.testing.allocator, target_mod.Target.x86_64_linux, &pool, &.{}, &.{ types.TypePool.i64_id, types.TypePool.bool_id }, .c, &.{}, &.{}),
     );
-    var sig_hir = try classifySignature(std.testing.allocator, target_mod.Target.x86_64_linux, &pool, &.{}, &.{ types.TypePool.i64_id, types.TypePool.bool_id }, .internal);
+    var sig_hir = try classifySignature(std.testing.allocator, target_mod.Target.x86_64_linux, &pool, &.{}, &.{ types.TypePool.i64_id, types.TypePool.bool_id }, .internal, &.{}, &.{});
     defer sig_hir.deinit();
     try std.testing.expectEqual(Gpr.rax, sig_hir.results[0].gpr);
     try std.testing.expectEqual(Gpr.rdx, sig_hir.results[1].gpr);
@@ -264,7 +281,7 @@ test "Win64 positional argument classification (mixed int/fp, 32-byte shadow spa
         types.TypePool.i64_id,
         types.TypePool.f64_id,
     };
-    var sig = try classifySignature(std.testing.allocator, target_mod.Target.x86_64_windows, &pool, &p_tys, &.{types.TypePool.i64_id}, .c);
+    var sig = try classifySignature(std.testing.allocator, target_mod.Target.x86_64_windows, &pool, &p_tys, &.{types.TypePool.i64_id}, .c, &.{}, &.{});
     defer sig.deinit();
 
     try std.testing.expectEqual(Gpr.rcx, sig.params[0].gpr);

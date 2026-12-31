@@ -124,6 +124,7 @@ pub const opt = struct {
     pub const loops = @import("opt/loops.zig");
     pub const egraph = @import("opt/egraph.zig");
     pub const expand = @import("opt/expand.zig");
+    pub const aggregates = @import("opt/aggregates.zig");
     pub const rewrite_validator = @import("opt/rewrite_validator.zig");
     pub const pipeline = @import("opt/pipeline.zig");
     pub const o1 = @import("opt/o1.zig");

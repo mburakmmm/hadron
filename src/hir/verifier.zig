@@ -131,6 +131,10 @@ const Verifier = struct {
         return elem_ty;
     }
 
+    fn isAggregate(td: types.TypeData) bool {
+        return td == .struct_type or td == .array;
+    }
+
     fn isDataPtr(ty_data: types.TypeData) bool {
         return ty_data == .ptr;
     }
@@ -317,6 +321,7 @@ const Verifier = struct {
         required: bool,
     ) error{OutOfMemory}!void {
         const td = self.mod.types.get(ty_id) orelse .void;
+        if (ext.isPlacement()) return;
         if (ext != .none) {
             if (!isNarrowIntForAbiExt(td)) {
                 try self.report("HIR-E021", span, "{s} attribute '{s}' is only allowed on i8 and i16", .{ what, @tagName(ext) });
@@ -1636,6 +1641,10 @@ const Verifier = struct {
                     try self.report("HIR-E021", span, "volatile vector load is not core", .{});
                     return;
                 }
+                if (isAggregate(self.mod.types.get(inst.ty) orelse .void) and extra == .mem_attrs and extra.mem_attrs.is_volatile) {
+                    try self.report("HIR-E021", span, "volatile aggregate load is not core", .{});
+                    return;
+                }
                 setResultType(func, inst_id, 0, inst.ty);
             },
 
@@ -1651,6 +1660,9 @@ const Verifier = struct {
                 const val_ty = func.values.items[ops[1].value.toIndex().?].ty;
                 if ((self.mod.types.get(val_ty) orelse .void) == .vec and extra == .mem_attrs and extra.mem_attrs.is_volatile) {
                     try self.report("HIR-E021", span, "volatile vector store is not core", .{});
+                }
+                if (isAggregate(self.mod.types.get(val_ty) orelse .void) and extra == .mem_attrs and extra.mem_attrs.is_volatile) {
+                    try self.report("HIR-E021", span, "volatile aggregate store is not core", .{});
                 }
                 // An optimizer pass left its own form behind (`opt/cond_store.zig`).
                 if (extra == .mem_attrs and extra.mem_attrs.kept != .none) {

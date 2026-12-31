@@ -396,6 +396,14 @@ fn writeRuntimeValueJson(w: *std.Io.Writer, rv: hadron.interp.value.RuntimeValue
             }
             try w.writeAll("]}");
         },
+        .agg_val => |av| {
+            try w.writeAll("{\"type\":\"aggregate\",\"fields\":[");
+            for (av.fields, 0..) |field, i| {
+                if (i > 0) try w.writeByte(',');
+                try writeRuntimeValueJson(w, field);
+            }
+            try w.writeAll("]}");
+        },
     }
 }
 
@@ -421,6 +429,14 @@ fn writeRuntimeValueText(w: *std.Io.Writer, rv: hadron.interp.value.RuntimeValue
                 try writeRuntimeValueText(w, lane);
             }
             try w.writeByte(']');
+        },
+        .agg_val => |av| {
+            try w.writeAll("{");
+            for (av.fields, 0..) |field, i| {
+                if (i > 0) try w.writeAll(", ");
+                try writeRuntimeValueText(w, field);
+            }
+            try w.writeByte('}');
         },
     }
 }
@@ -846,7 +862,20 @@ fn handleBuild(
     source = &.{};
 
     {
-        _ = hadron.opt.pipeline.runWithFeatures(allocator, &mod, tgt, tgt_feats, level, null) catch {
+        _ = hadron.opt.pipeline.runWithFeatures(allocator, &mod, tgt, tgt_feats, level, null) catch |err| {
+            if (err == error.UnsupportedAbiSignature) {
+                const name = hadron.opt.aggregates.unsupported(allocator, &mod, tgt) orelse "a function pointer";
+                if (parsed.json) {
+                    try stdout.writeAll("{\"ok\":false,\"stage\":\"abi\",\"error\":\"UnsupportedAbiSignature\",\"function\":");
+                    try writeJsonString(stdout, name);
+                    try stdout.writeAll("}\n");
+                    try stdout.flush();
+                } else {
+                    try stderr.print("hadron: the C signature of '{s}' has a by-value type without a mapping for {s} ({s})\n", .{ name, tgt.canonical_triple, hadron.opt.aggregates.limits_text });
+                    try stderr.flush();
+                }
+                return EXIT_UNSUPPORTED;
+            }
             if (parsed.json) {
                 try stdout.writeAll("{\"ok\":false,\"stage\":\"optimize\",\"error\":\"OptFailed\"}\n");
                 try stdout.flush();

@@ -22,6 +22,7 @@ const layout_mod = @import("../target/layout.zig");
 const wide_mask = @import("../target/wide_mask.zig");
 const addr_fold = @import("../target/addr_fold.zig");
 const cfg_mod = @import("cfg.zig");
+const aggregates = @import("aggregates.zig");
 const Builder = @import("vec_analysis.zig").Builder;
 const scalar_mod = @import("expand_scalar.zig");
 const pair_fold = @import("../target/pair_fold.zig");
@@ -30,7 +31,7 @@ const Operand = module_mod.Operand;
 const Op = opcodes.Opcode;
 const TP = types.TypePool;
 const ValueId = ids.ValueId;
-pub const Error = module_mod.ModuleError || std.mem.Allocator.Error;
+pub const Error = aggregates.Error;
 
 /// Shape of a vector type. `bits` is 0 for masks (`vec<N, bool>`), which have no lane width.
 const Shape = struct {
@@ -144,7 +145,7 @@ const Split = struct {
 /// Runs on every function of a verified module; returns whether anything changed. The module is left
 /// unverified in that case.
 pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, target: target_mod.Target, features: features_mod.TargetFeatures) Error!bool {
-    var changed = false;
+    var changed = try aggregates.run(allocator, mod, target);
     var helpers: scalar_mod.Helpers = .{};
     for (0..mod.functions.items.len) |k| {
         const func = &mod.functions.items[k];
@@ -166,6 +167,7 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, target: target
 
 /// Whether `run` may change the module (callers that hold it read-only copy it first).
 pub fn isNeeded(mod: *const module_mod.Module, target: target_mod.Target, features: features_mod.TargetFeatures) bool {
+    if (aggregates.isNeeded(mod)) return true;
     for (mod.functions.items) |*f| if (needs(mod, f, target, features) != null) return true;
     return false;
 }

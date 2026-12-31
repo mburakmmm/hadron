@@ -54,7 +54,7 @@ pub fn runtimeValueToLiteral(rv: RuntimeValue, ty_id: ids.TypeId) ?module_mod.Li
         .f32_bits => |b| .{ .float_bits = .{ .ty = ty_id, .bits = b } },
         .f64_bits => |b| .{ .float_bits = .{ .ty = ty_id, .bits = b } },
         .ptr_val => |p| if (p.eqlBits(.null_ptr)) .null_ptr else null,
-        .fnptr_val, .vec_val => null,
+        .fnptr_val, .vec_val, .agg_val => null,
     };
 }
 

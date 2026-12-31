@@ -1445,7 +1445,7 @@ pub fn selectFunctionWith(
         param_tys.appendAssumeCapacity(func.values.items[p_val.toIndex().?].ty);
     }
 
-    var fn_sig = abi.classifySignature(allocator, target, &mod.types, param_tys.items, func.result_types.items, func.cc) catch |err| switch (err) {
+    var fn_sig = abi.classifySignature(allocator, target, &mod.types, param_tys.items, func.result_types.items, func.cc, func.param_exts.items, func.result_exts.items) catch |err| switch (err) {
         error.UnsupportedAbiTarget => return error.UnsupportedTarget,
         error.UnsupportedAbiSignature => return error.UnsupportedAbiSignature,
         error.LayoutOverflow => return error.LayoutOverflow,
@@ -3571,7 +3571,7 @@ pub fn selectFunctionWith(
                         }
                     }
 
-                    var csig = abi.classifySignature(allocator, target, &mod.types, call_param_tys.items, call_res_tys.items, call_cc) catch {
+                    var csig = abi.classifySignature(allocator, target, &mod.types, call_param_tys.items, call_res_tys.items, call_cc, call_param_exts.items, call_res_exts.items) catch {
                         return error.UnsupportedAbiSignature;
                     };
                     defer csig.deinit();
@@ -3605,7 +3605,7 @@ pub fn selectFunctionWith(
                                     const ext_op: AArch64Op = switch (p_ext) {
                                         .signext => if (p_bits == 8) .sxtb32 else .sxth32,
                                         .zeroext => if (p_bits == 8) .uxtb32 else .uxth32,
-                                        .none => unreachable,
+                                        else => unreachable,
                                     };
                                     const ext_vr = try mfunc.newVReg(.gpr32);
                                     _ = try mfunc.appendInst(cur_mblk, targetInst(ext_op, false), &.{
@@ -3748,7 +3748,7 @@ pub fn selectFunctionWith(
                                 const ext_op: AArch64Op = switch (r_ext) {
                                     .signext => if (r_bits == 8) .sxtb32 else .sxth32,
                                     .zeroext => if (r_bits == 8) .uxtb32 else .uxth32,
-                                    .none => unreachable,
+                                    else => unreachable,
                                 };
                                 const ext_vr = try mfunc.newVReg(.gpr32);
                                 _ = try mfunc.appendInst(cur_mblk, targetInst(ext_op, false), &.{

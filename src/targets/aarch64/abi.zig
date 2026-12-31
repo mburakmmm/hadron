@@ -171,10 +171,15 @@ pub fn classifySignature(
     param_tys: []const ids.TypeId,
     result_tys: []const ids.TypeId,
     cc: types.CallingConv,
+    /// Marks of `opt/aggregates.zig`; may be shorter than the lists.
+    param_exts: []const types.AbiExt,
+    result_exts: []const types.AbiExt,
 ) AbiError!CallSignature {
     if (target.arch != .aarch64) return error.UnsupportedAbiTarget;
     if (cc == .gpu_kernel) return error.UnsupportedAbiSignature;
-    if (cc == .c and result_tys.len > 1) return error.UnsupportedAbiSignature;
+    if (cc == .c and result_tys.len > 1) for (0..result_tys.len) |i| {
+        if (!types.extAtSlice(result_exts, i).isPlacement()) return error.UnsupportedAbiSignature;
+    };
 
     const params = try allocator.alloc(ArgLocation, param_tys.len);
     errdefer allocator.free(params);
@@ -187,6 +192,23 @@ pub fn classifySignature(
 
     for (param_tys, 0..) |ty_id, i| {
         const data = pool.get(ty_id) orelse return error.UnsupportedAbiSignature;
+        const ext = types.extAtSlice(param_exts, i);
+        if (ext == .result_ptr) {
+            params[i] = .{ .reg = PReg.gpr(8) };
+            continue;
+        }
+        if (ext == .part) {
+            // A struct gets registers for all its pieces; otherwise it closes the bank for the rest.
+            var n: u8 = 1;
+            while (i + n < param_tys.len and types.extAtSlice(param_exts, i + n) == .part_next) n += 1;
+            const bank = if (isFpScalar(data)) &nsrn else &ngrn;
+            if (bank.* + n > 8) {
+                bank.* = 8;
+                if (target.abi != .apple_arm64) nsaa = alignUpU32(nsaa, 8);
+            }
+        }
+        // The floats of a struct lie next to each other, unlike separate ones on AAPCS64 Linux.
+        const packed_float = (ext == .part or ext == .part_next) and isFpScalar(data);
         if (isGpScalar(data)) {
             if (ngrn < 8) {
                 params[i] = .{ .reg = PReg.gpr(ngrn) };
@@ -205,8 +227,9 @@ pub fn classifySignature(
                 nsrn += 1;
             } else {
                 const tl = layout_mod.layoutOf(target, pool, ty_id) catch return error.UnsupportedAbiSignature;
-                const slot_size: u32 = if (isVec128(target, pool, ty_id)) 16 else if (target.abi == .apple_arm64) @intCast(tl.size) else 8;
-                const slot_align: u32 = if (isVec128(target, pool, ty_id)) 16 else if (target.abi == .apple_arm64) tl.@"align" else 8;
+                const natural = target.abi == .apple_arm64 or packed_float;
+                const slot_size: u32 = if (isVec128(target, pool, ty_id)) 16 else if (natural) @intCast(tl.size) else 8;
+                const slot_align: u32 = if (isVec128(target, pool, ty_id)) 16 else if (natural) tl.@"align" else 8;
                 nsaa = alignUpU32(nsaa, slot_align);
                 params[i] = .{ .stack = .{ .offset = nsaa, .size = slot_size, .@"align" = slot_align } };
                 nsaa += slot_size;
@@ -258,7 +281,7 @@ test "apple arm64 reserved x18, symbol decoration, and stack arg packing" {
 
     // 10 i32 params: x0..x7 in registers, 9th & 10th pack at offsets 0 and 4 on Apple ARM64 vs 0 and 8 on AAPCS64.
     const params: [10]ids.TypeId = @splat(types.TypePool.i32_id);
-    var sig_apple = try classifySignature(std.testing.allocator, target_mod.Target.aarch64_macos, &pool, &params, &.{types.TypePool.i32_id}, .c);
+    var sig_apple = try classifySignature(std.testing.allocator, target_mod.Target.aarch64_macos, &pool, &params, &.{types.TypePool.i32_id}, .c, &.{}, &.{});
     defer sig_apple.deinit();
     try std.testing.expect(PReg.eql(PReg.gpr(0), sig_apple.params[0].reg));
     try std.testing.expect(PReg.eql(PReg.gpr(7), sig_apple.params[7].reg));
@@ -266,7 +289,7 @@ test "apple arm64 reserved x18, symbol decoration, and stack arg packing" {
     try std.testing.expectEqual(@as(u32, 4), sig_apple.params[9].stack.offset);
     try std.testing.expectEqual(@as(u32, 16), sig_apple.stack_bytes);
 
-    var sig_linux = try classifySignature(std.testing.allocator, target_mod.Target.aarch64_linux, &pool, &params, &.{types.TypePool.i32_id}, .c);
+    var sig_linux = try classifySignature(std.testing.allocator, target_mod.Target.aarch64_linux, &pool, &params, &.{types.TypePool.i32_id}, .c, &.{}, &.{});
     defer sig_linux.deinit();
     try std.testing.expectEqual(@as(u32, 0), sig_linux.params[8].stack.offset);
     try std.testing.expectEqual(@as(u32, 8), sig_linux.params[9].stack.offset);
@@ -274,9 +297,9 @@ test "apple arm64 reserved x18, symbol decoration, and stack arg packing" {
     // Multi-result rejected for cc(c), accepted for cc(hir).
     try std.testing.expectError(
         error.UnsupportedAbiSignature,
-        classifySignature(std.testing.allocator, target_mod.Target.aarch64_macos, &pool, &.{}, &.{ types.TypePool.i32_id, types.TypePool.bool_id }, .c),
+        classifySignature(std.testing.allocator, target_mod.Target.aarch64_macos, &pool, &.{}, &.{ types.TypePool.i32_id, types.TypePool.bool_id }, .c, &.{}, &.{}),
     );
-    var sig_hir = try classifySignature(std.testing.allocator, target_mod.Target.aarch64_macos, &pool, &.{}, &.{ types.TypePool.i32_id, types.TypePool.f64_id }, .internal);
+    var sig_hir = try classifySignature(std.testing.allocator, target_mod.Target.aarch64_macos, &pool, &.{}, &.{ types.TypePool.i32_id, types.TypePool.f64_id }, .internal, &.{}, &.{});
     defer sig_hir.deinit();
     try std.testing.expect(PReg.eql(PReg.gpr(0), sig_hir.results[0].reg));
     try std.testing.expect(PReg.eql(PReg.fp(0), sig_hir.results[1].reg));

@@ -17,6 +17,12 @@ pub const VecVal = struct {
     lanes: []const RuntimeValue,
 };
 
+/// Struct or array value: fields or elements in order, without padding.
+pub const AggVal = struct {
+    ty: ids.TypeId,
+    fields: []const RuntimeValue,
+};
+
 /// Signless scalar, pointer, and fixed-vector runtime value holding exact bit representations.
 pub const RuntimeValue = union(enum) {
     bool_val: bool,
@@ -33,6 +39,7 @@ pub const RuntimeValue = union(enum) {
     ptr_val: memory.PointerVal,
     fnptr_val: memory.FnPtrVal,
     vec_val: VecVal,
+    agg_val: AggVal,
 
     pub fn eqlBits(a: RuntimeValue, b: RuntimeValue) bool {
         const Tag = std.meta.Tag(RuntimeValue);
@@ -59,6 +66,9 @@ pub const RuntimeValue = union(enum) {
                 }
                 break :blk true;
             },
+            .agg_val => |va| ids.TypeId.eql(va.ty, b.agg_val.ty) and for (va.fields, b.agg_val.fields) |fa, fb| {
+                if (!RuntimeValue.eqlBits(fa, fb)) break false;
+            } else true,
         };
     }
 
@@ -78,6 +88,7 @@ pub const RuntimeValue = union(enum) {
             .f64_bits => ty_data == .f64,
             .ptr_val => ty_data == .ptr,
             .fnptr_val => ty_data == .fnptr,
+            .agg_val => |av| ids.TypeId.eql(av.ty, ty_id),
             .vec_val => |vv| blk: {
                 if (ty_data != .vec) break :blk false;
                 const v = ty_data.vec;
@@ -242,7 +253,7 @@ pub fn encodeScalarBytes(
             out_tag.* = .{ .len = @intCast(pbytes), .kind = .{ .fn_ptr = fp } };
             return pbytes;
         },
-        .vec_val => return error.UnsupportedType,
+        .vec_val, .agg_val => return error.UnsupportedType,
     }
 }
 

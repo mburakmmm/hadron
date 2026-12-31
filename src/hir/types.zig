@@ -27,6 +27,18 @@ pub const AbiExt = enum(u8) {
     none = 0,
     signext = 1,
     zeroext = 2,
+    /// The rest is not part of the text: `opt/aggregates.zig` marks the pieces of a struct passed by
+    /// value. `part` starts a struct whose pieces (`part_next`) get registers together or none.
+    part = 3,
+    part_next = 4,
+    /// Always in the stack area of the arguments.
+    on_stack = 5,
+    /// Address for a result that is returned in memory.
+    result_ptr = 6,
+
+    pub fn isPlacement(e: AbiExt) bool {
+        return @backingInt(e) >= @backingInt(AbiExt.part);
+    }
 };
 
 pub fn hasNonDefaultExt(exts: []const AbiExt) bool {
