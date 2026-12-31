@@ -18,6 +18,7 @@ const layout_mod = @import("../../target/layout.zig");
 const fp_canon = @import("../../target/fp_canon.zig");
 const div_facts_mod = @import("../../opt/div_facts.zig");
 const addr_fold = @import("../../target/addr_fold.zig");
+const vec_const = @import("../../target/vec_const.zig");
 const wide_int = @import("../../target/wide_int.zig");
 const mir_emit = @import("mir_emit.zig");
 const wide_mask = @import("../../target/wide_mask.zig");
@@ -51,6 +52,12 @@ pub const X86Op = enum(u16) {
     alu,
     /// [early_clobber_def dst, use a, use count, imm ShiftKind, imm bits]; clobbers rcx.
     shift,
+    /// P6.U1, BMI2: [def dst, use a, use count, imm ShiftKind (no rotate), imm bits (32|64)].
+    shiftx,
+    /// P6.U1: a constant vector (`vec_const.Packed`). [def dst, early_clobber_def gpr, imm bytes of the
+    /// lanes, imm lane size | signed << 8 | pmovx << 9 | ymm << 10, early_clobber_def tmp];
+    /// with 1 << 11 every 64 bits of the vector are the first immediate
+    vconst,
     /// [def dst(gpr32), use a, use b, imm Cond, imm bits, imm signed]
     cmp_set,
     /// [def dst, use cond(gpr32), use t, use f, imm bits]
@@ -241,6 +248,15 @@ pub const X86Op = enum(u16) {
     yshuffle,
     /// P6.R5, 256-bit masks (`target/wide_mask.zig`): [def dst(vec256), use a, use b, imm is64, imm predicate]
     yfcmp,
+    /// P6.U1: [def dst, use a, imm `ROUNDPS` mode, imm is64, imm ymm]: every lane to a whole number
+    vround,
+    /// P6.U1: [def dst, use a, imm ymm]: `cvttps2dq`, `f32` lanes to `i32`; 0x80000000 when out of range
+    vcvtt,
+    /// P6.U1: [def dst(gpr32), use mask(vec256), imm ones, imm not]: whether the bits of the register are
+    /// all ones (`ones`) or all zero, or with `not` whether they are not
+    ymask_reduce,
+    /// P6.U1: [early_clobber_def dst, use a, use b, imm predicate]: `cmpps`
+    vcmpps,
     /// [def dst(vec256), use mask, use t, use f]
     yblend,
     /// P6.Z2: [use mask, use value, use base, imm is64]: writes the 256-bit lanes the mask selects
@@ -918,6 +934,8 @@ const Ctx = struct {
     half_view: bool = false,
     /// AVX2 targets hold 256-bit vectors in one ymm (`vec256`) register instead of two xmm halves.
     ymm: bool = false,
+    /// `Options.speed`.
+    speed: bool = false,
     /// Absorbed addresses (`addr_fold.computeFolds`) and index additions (`offsetFolds`).
     fold_addr: []const bool = &.{},
     fold_idx: []const bool = &.{},
@@ -1399,6 +1417,7 @@ pub fn selectFunctionWith(
         .val_to_vreg = val_to_vreg,
         .val_hi = val_hi,
         .ymm = features.avx2,
+        .speed = options.speed,
     };
     defer ctx.slots.deinit(allocator);
     defer ctx.clear.deinit(allocator);
@@ -1488,6 +1507,8 @@ pub fn selectFunctionWith(
     defer allocator.free(fold_idx);
     ctx.fold_addr = fold_addr;
     ctx.fold_idx = fold_idx;
+    var vec_consts: vec_const.Plan = if (options.speed) try vec_const.plan(allocator, mod, func, features.sse4_1) else .{};
+    defer vec_consts.deinit(allocator);
     var narrow: StoredTruncs = .{ .vregs = val_to_vreg };
     try addr_fold.storeTruncs(allocator, &mod.types, func, &narrow);
     canon_queue.consts = canon_consts;
@@ -1538,6 +1559,11 @@ pub fn selectFunctionWith(
             const extra = func.instExtra(iid) orelse .none;
             if (pairs.skip.contains(@intCast(iid.toIndex().?))) continue;
             if (hop == .add and fold_idx[results[0].toIndex().?]) continue;
+            if (results.len == 1 and vec_const.Plan.has(&vec_consts.dead, results[0])) continue;
+            if (results.len == 1 and vec_const.Plan.has(&vec_consts.made, results[0])) {
+                try selectVecConst(&mf, blk, features, vec_const.valueOf(mod, func, results[0]).?, val_to_vreg[results[0].toIndex().?], val_hi[results[0].toIndex().?]);
+                continue;
+            }
             if (canon_queue.mustFlushBefore(func, iid, hop)) try canon_queue.flush(func, &mf, blk, val_to_vreg, val_hi);
             const fold = pairs.roots.get(@intCast(iid.toIndex().?));
             if (results.len == 1 and pairs.needsCanon(fold, nan_plan, results[0])) {
@@ -1721,6 +1747,13 @@ pub fn selectFunctionWith(
                     }
                     const a = try ctx.operand(blk, ops[0], bits);
                     const c = if (in_range) val_to_vreg[fold.?.a.toIndex().?] else try ctx.operand(blk, ops[1], bits);
+                    if (options.speed and features.bmi2 and !rot and bits >= 32) {
+                        var mi = targetInst(.shiftx);
+                        mi.clobbers_flags = !in_range;
+                        mi.has_side_effects = !in_range; // out-of-range shift traps
+                        _ = try mf.appendInst(blk, mi, &.{ def(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), use(c, rc), imm(@backingInt(kind)), imm(bits) });
+                        continue;
+                    }
                     var mi = targetInst(.shift);
                     mi.clobber_gpr_mask = @as(u32, 1) << @backingInt(abi.Gpr.rcx);
                     mi.clobbers_flags = true;
@@ -1833,12 +1866,7 @@ pub fn selectFunctionWith(
                     const rc = mf.vregs.items[val_to_vreg[results[0].toIndex().?].toIndex().?];
                     // Exact integral rounding needs SSE4.1 ROUNDSS/SD; baseline falls back (and is rejected there).
                     if (!isFpClass(rc) or !features.sse4_1) return error.MirUnsupported;
-                    const mode: u64 = switch (hop) {
-                        .froundeven => 0x8,
-                        .ffloor => 0x9,
-                        .fceil => 0xa,
-                        else => 0xb,
-                    };
+                    const mode = roundMode(hop);
                     const a = try ctx.fpOperand(blk, ops[0], rc == .fp64);
                     _ = try mf.appendInst(blk, targetInst(.fround), &.{ def(val_to_vreg[results[0].toIndex().?], rc), use(a, rc), imm(mode), imm(@intFromBool(rc == .fp64)) });
                 },
@@ -2730,6 +2758,13 @@ fn selectVectorOrGap(
                 .fneg => .fneg,
                 else => .fabs,
             };
+            if (ctx.speed and kind != .not) {
+                const m = try signMask(mf, blk, .vec128, vi.eb);
+                const neg = kind == .fneg;
+                const d = if (neg) def(dst, .vec128) else ecDef(dst, .vec128);
+                _ = try mf.appendInst(blk, targetInst(.vbin), &.{ d, use(m, .vec128), use(try ctx.vreg(ops[0]), .vec128), imm(1), imm(0), imm(if (neg) 0xef else 0xdf), imm(@intFromBool(neg)) });
+                return true;
+            }
             _ = try mf.appendInst(blk, targetInst(.vmask), &.{ ecDef(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), imm(@backingInt(kind)), imm(@intFromBool(vi.eb == 8)) });
         },
         .fsqrt => {
@@ -2768,6 +2803,17 @@ fn selectVectorOrGap(
             if (!vi.fp or vi.eb != 4 or si.fp or si.mask or si.eb != 4) return error.MirUnsupported;
             _ = try mf.appendInst(blk, targetInst(.vcvtdq2ps), &.{ def(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128) });
         },
+        .fptosi_saturating => {
+            const vi = op_vi orelse return error.MirUnsupported;
+            const ri = res_vi orelse return error.MirUnsupported;
+            if (!vi.fp or vi.eb != 4 or ri.fp or ri.mask or ri.eb != 4) return error.MirUnsupported;
+            try selectClampToInt(mf, blk, dst, try ctx.vreg(ops[0]), .vec128);
+        },
+        .ffloor, .fceil, .ftrunc, .froundeven => {
+            const vi = res_vi orelse return error.MirUnsupported;
+            if (!vi.fp or !features.sse4_1) return error.MirUnsupported;
+            _ = try mf.appendInst(blk, targetInst(.vround), &.{ def(dst, .vec128), use(try ctx.vreg(ops[0]), .vec128), imm(roundMode(hop)), imm(@intFromBool(vi.eb == 8)), imm(0) });
+        },
         .icmp_eq, .icmp_ne, .icmp_slt, .icmp_sle, .icmp_sgt, .icmp_sge, .icmp_ult, .icmp_ule, .icmp_ugt, .icmp_uge => {
             const vi = op_vi orelse return error.MirUnsupported;
             if (vi.fp or vi.mask) return error.MirUnsupported;
@@ -2801,6 +2847,15 @@ fn selectVectorOrGap(
         .reduce_any, .reduce_all => {
             const vi = op_vi orelse return error.MirUnsupported;
             if (!vi.mask) return error.MirUnsupported;
+            if (ctx.ymm and wide_mask.is(pool, ctx.func, ops[0].value)) {
+                const w = ctx.wide_masks.get(ops[0].value) orelse return error.MirUnsupported;
+                const any = hop == .reduce_any;
+                var mi = targetInst(.ymask_reduce);
+                mi.clobbers_flags = true;
+                // Some lane of an inverted mask is set unless the register is all ones.
+                _ = try mf.appendInst(blk, mi, &.{ def(dst, .gpr32), use(try ctx.vreg(ops[0]), .vec256), imm(@intFromBool(any == w.inverted)), imm(@intFromBool(any)) });
+                return true;
+            }
             var mi = targetInst(.vmask_reduce);
             mi.clobbers_flags = true;
             _ = try mf.appendInst(blk, mi, &.{ def(dst, .gpr32), use(try ctx.vreg(ops[0]), .vec128), imm(@intFromBool(hop == .reduce_any)) });
@@ -3455,6 +3510,65 @@ fn selectMasked64(ctx: *Ctx, blk: mir.MBlockId, kind: BitKind, dst: mir.VReg, a:
     }
 }
 
+/// Rounding mode of `ROUNDSS` and its relatives, without the inexact exception.
+fn roundMode(hop: opcodes.Opcode) u64 {
+    return switch (hop) {
+        .froundeven => 0x8,
+        .ffloor => 0x9,
+        .fceil => 0xa,
+        else => 0xb,
+    };
+}
+
+/// P6.U1: `f32` lanes to `i32`, clamped, NaN to zero. The machine's 0x80000000 for every lane it cannot
+/// convert is right below the range; the lanes above it turn into the largest integer.
+fn selectClampToInt(mf: *mir.MFunction, blk: mir.MBlockId, dst: mir.VReg, src: mir.VReg, rc: mir.RegClass) SelectError!void {
+    const y = rc == .vec256;
+    const limit = try mf.newVReg(rc);
+    const flags = @as(u64, @intFromBool(y)) << 10 | 1 << 11;
+    _ = try mf.appendInst(blk, targetInst(.vconst), &.{ def(limit, rc), ecDef(try mf.newVReg(.gpr64), .gpr64), imm(0x4f00_0000_4f00_0000), imm(flags), ecDef(try mf.newVReg(.vec128), .vec128) });
+    const raw = try mf.newVReg(rc);
+    const above = try mf.newVReg(rc);
+    const known = try mf.newVReg(rc);
+    const flipped = try mf.newVReg(rc);
+    _ = try mf.appendInst(blk, targetInst(.vcvtt), &.{ def(raw, rc), use(src, rc), imm(@intFromBool(y)) });
+    if (y) {
+        _ = try mf.appendInst(blk, targetInst(.yfcmp), &.{ def(above, rc), use(limit, rc), use(src, rc), imm(0), imm(2) });
+        _ = try mf.appendInst(blk, targetInst(.yfcmp), &.{ def(known, rc), use(src, rc), use(src, rc), imm(0), imm(7) });
+        _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(flipped, rc), use(raw, rc), use(above, rc), imm(@backingInt(YBinKind.pxor)) });
+        _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, rc), use(flipped, rc), use(known, rc), imm(@backingInt(YBinKind.pand)) });
+        return;
+    }
+    // CMPPS LE and ORD: `vfcmp` with the operands as they are.
+    _ = try mf.appendInst(blk, targetInst(.vcmpps), &.{ ecDef(above, rc), use(limit, rc), use(src, rc), imm(2) });
+    _ = try mf.appendInst(blk, targetInst(.vcmpps), &.{ ecDef(known, rc), use(src, rc), use(src, rc), imm(7) });
+    _ = try mf.appendInst(blk, targetInst(.vbin), &.{ def(flipped, rc), use(raw, rc), use(above, rc), imm(1), imm(0), imm(0xef), imm(1) });
+    _ = try mf.appendInst(blk, targetInst(.vbin), &.{ def(dst, rc), use(flipped, rc), use(known, rc), imm(1), imm(0), imm(0xdb), imm(1) });
+}
+
+/// P6.U1: the sign bit of every lane, as a constant that can leave a loop.
+fn signMask(mf: *mir.MFunction, blk: mir.MBlockId, rc: mir.RegClass, eb: u8) SelectError!mir.VReg {
+    const m = try mf.newVReg(rc);
+    const bits: u64 = if (eb == 8) 1 << 63 else 0x8000_0000_8000_0000;
+    const flags = @as(u64, @intFromBool(rc == .vec256)) << 10 | 1 << 11;
+    _ = try mf.appendInst(blk, targetInst(.vconst), &.{ def(m, rc), ecDef(try mf.newVReg(.gpr64), .gpr64), imm(bits), imm(flags), ecDef(try mf.newVReg(.vec128), .vec128) });
+    return m;
+}
+
+/// P6.U1: a vector of known lanes, in one register or two halves.
+fn selectVecConst(mf: *mir.MFunction, blk: mir.MBlockId, features: features_mod.X86_64Features, bytes: vec_const.Bytes, lo: mir.VReg, hi: mir.VReg) SelectError!void {
+    const p = vec_const.pack(bytes.b[0..bytes.len], features.sse4_1) orelse return error.MirUnsupported;
+    const flags = p.eb | @as(u64, @intFromBool(p.signed)) << 8 | @as(u64, @intFromBool(features.sse4_1)) << 9;
+    const halves: usize = if (hi.isValid()) 2 else 1;
+    const bits: u7 = @intCast(8 * @as(usize, p.n) / halves);
+    for (([2]mir.VReg{ lo, hi })[0..halves], 0..) |dst, h| {
+        const rc = mf.vregs.items[dst.toIndex().?];
+        const lanes = if (bits == 64) p.lanes else p.lanes >> @intCast(h * bits) & (@as(u64, 1) << @intCast(bits)) - 1;
+        const ymm = @as(u64, @intFromBool(rc == .vec256)) << 10;
+        _ = try mf.appendInst(blk, targetInst(.vconst), &.{ def(dst, rc), ecDef(try mf.newVReg(.gpr64), .gpr64), imm(lanes), imm(flags | ymm), ecDef(try mf.newVReg(.vec128), .vec128) });
+    }
+}
+
 /// i128 `shl` / `lshr` / `ashr` from 64-bit halves. HIR: the amount is an unsigned i128 and an
 /// amount >= 128 traps (`invalid_shift`). A literal amount below 128 expands statically; otherwise
 /// one guard checks the range and the result is selected branch-free from in-range 64-bit shifts.
@@ -3888,6 +4002,11 @@ fn selectYmm(
                 if (!vi.fp) break :native;
                 const P = encoder.X64Buffer.PackedShift;
                 const neg = hop == .fneg;
+                if (ctx.speed) {
+                    const m = try signMask(mf, blk, .vec256, vi.eb);
+                    _ = try mf.appendInst(blk, targetInst(.ybin), &.{ def(dst, .vec256), use(m, .vec256), use(yv(ctx, ops[0]), .vec256), imm(@backingInt(if (neg) YBinKind.pxor else .pandn)) });
+                    return true;
+                }
                 const sh: P = if (vi.eb == 8) .sllq else .slld;
                 const ones = try mf.newVReg(.vec256);
                 const mask = try mf.newVReg(.vec256);
@@ -3900,6 +4019,20 @@ fn selectYmm(
                 if (!res_y or !all_values) break :native;
                 const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
                 _ = try mf.appendInst(blk, targetInst(.ysqrt), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), imm(@intFromBool(vi.eb == 8)) });
+                return true;
+            },
+            .ffloor, .fceil, .ftrunc, .froundeven => {
+                if (!res_y or !all_values) break :native;
+                const vi = vecInfoHalf(pool, ctx.valTy(results[0])).?;
+                _ = try mf.appendInst(blk, targetInst(.vround), &.{ def(dst, .vec256), use(yv(ctx, ops[0]), .vec256), imm(roundMode(hop)), imm(@intFromBool(vi.eb == 8)), imm(1) });
+                return true;
+            },
+            .fptosi_saturating => {
+                if (!res_y or !all_values or !features.avx2) break :native;
+                const vi = vecInfoHalf(pool, ctx.valTy(ops[0].value)) orelse break :native;
+                const ri = vecInfoHalf(pool, ctx.valTy(results[0])).?;
+                if (!vi.fp or vi.eb != 4 or ri.eb != 4) break :native;
+                try selectClampToInt(mf, blk, dst, yv(ctx, ops[0]), .vec256);
                 return true;
             },
             .fpext, .fptrunc => {

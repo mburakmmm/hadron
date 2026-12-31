@@ -659,6 +659,13 @@ pub const X64Buffer = struct {
     pub fn sarCl(self: *X64Buffer, w: Width, dst: abi.Gpr) !void {
         try self.emitShiftCl(w, 7, dst);
     }
+    pub const ShiftX = enum(u2) { shl = 1, sar = 2, shr = 3 };
+    /// BMI2 `shlx`/`sarx`/`shrx dst, src, count`: the count modulo the width, flags untouched.
+    pub fn shiftX(self: *X64Buffer, op: ShiftX, w: Width, dst: abi.Gpr, src: abi.Gpr, count: abi.Gpr) !void {
+        try self.emitVex(w == .w64, false, @backingInt(op), 2, @backingInt(dst), @backingInt(count), @backingInt(src));
+        try self.emitByte(0xf7);
+        try self.emitModRmReg(@backingInt(dst), @backingInt(src));
+    }
     pub fn rolCl(self: *X64Buffer, w: Width, dst: abi.Gpr) !void {
         try self.emitShiftCl(w, 0, dst);
     }
@@ -1273,6 +1280,11 @@ pub const X64Buffer = struct {
         try self.emitSseRegRm(null, null, 0x50, @backingInt(dst), @backingInt(src));
     }
 
+    pub fn vpmovmskb256(self: *X64Buffer, dst: abi.Gpr, src: abi.Xmm) !void {
+        try self.emitVex(false, true, 1, 1, @backingInt(dst), 0, @backingInt(src));
+        try self.emitByte(0xd7);
+        try self.emitModRmReg(@backingInt(dst), @backingInt(src));
+    }
     pub fn vmovmskps256(self: *X64Buffer, dst: abi.Gpr, src: abi.Xmm) !void {
         try self.emitVex(false, true, 0, 1, @backingInt(dst), 0, @backingInt(src));
         try self.emitByte(0x50);
@@ -1347,6 +1359,20 @@ pub const X64Buffer = struct {
         try self.emitSsePacked(0x66, 0x3a, if (fw == .f64) 0x0b else 0x0a, dst, src);
         try self.emitByte(imm8);
     }
+    /// `roundps`/`roundpd`: every lane to a whole number.
+    pub fn roundPacked(self: *X64Buffer, fw: FpWidth, ymm: bool, dst: abi.Xmm, src: abi.Xmm, imm8: u8) !void {
+        const opc: u8 = if (fw == .f64) 0x09 else 0x08;
+        if (ymm) try self.emitVexReg3(false, true, 1, 3, opc, dst, .xmm0, src) else try self.emitSsePacked(0x66, 0x3a, opc, dst, src);
+        try self.emitByte(imm8);
+    }
+    /// `f32` lanes to `i32` toward zero; 0x80000000 for NaN and out of range.
+    pub fn cvttps2dq(self: *X64Buffer, ymm: bool, dst: abi.Xmm, src: abi.Xmm) !void {
+        if (ymm) try self.emitVexReg3(false, true, 2, 1, 0x5b, dst, .xmm0, src) else try self.emitSsePacked(0xf3, null, 0x5b, dst, src);
+    }
+    pub fn cmpPackedPs(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm, pred: u8) !void {
+        try self.emitSsePacked(null, null, 0xc2, dst, src);
+        try self.emitByte(pred);
+    }
     /// dst = ~dst & src
     pub fn pandn(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {
         try self.emitSsePacked(0x66, null, 0xdf, dst, src);
@@ -1419,6 +1445,25 @@ pub const X64Buffer = struct {
     pub fn shufpd(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm, imm8: u8) !void {
         try self.emitSsePacked(0x66, null, 0xc6, dst, src);
         try self.emitByte(imm8);
+    }
+    /// `punpckl(bw|wd|dq) dst, src` for lanes of 1, 2 or 4 bytes.
+    pub fn punpckl(self: *X64Buffer, eb: u8, dst: abi.Xmm, src: abi.Xmm) !void {
+        try self.emitSsePacked(0x66, null, switch (eb) {
+            1 => 0x60,
+            2 => 0x61,
+            4 => 0x62,
+            else => return error.UnsupportedInstruction,
+        }, dst, src);
+    }
+    /// SSE4.1 `pmovzxb*`/`pmovsxb*`: the low bytes of `src` extended to lanes of 2, 4 or 8 bytes.
+    pub fn pmovxb(self: *X64Buffer, signed: bool, eb: u8, dst: abi.Xmm, src: abi.Xmm) !void {
+        const op: u8 = switch (eb) {
+            2 => 0x30,
+            4 => 0x31,
+            8 => 0x32,
+            else => return error.UnsupportedInstruction,
+        };
+        try self.emitSsePacked(0x66, 0x38, if (signed) op - 0x10 else op, dst, src);
     }
     pub fn punpcklqdq(self: *X64Buffer, dst: abi.Xmm, src: abi.Xmm) !void {
         try self.emitSsePacked(0x66, null, 0x6c, dst, src);
@@ -2447,4 +2492,45 @@ test "P6.Z2 masked 256-bit stores" {
     try xb.vpmaskmovStore256(false, .rdi, .xmm1, .xmm0);
     try xb.vpmaskmovStore256(true, .r13, .xmm1, .xmm9);
     try std.testing.expectEqualSlices(u8, &.{ 0xc4, 0xe2, 0x75, 0x8e, 0x07, 0xc4, 0x42, 0xf5, 0x8e, 0x4d, 0x00 }, xb.bytes.items);
+}
+
+test "P6.U1 shifts by a register, whole-vector rounding and byte extension match clang" {
+    var xb = X64Buffer.init(std.testing.allocator);
+    defer xb.deinit();
+    try xb.shiftX(.shl, .w64, .r11, .r10, .r9);
+    try xb.shiftX(.sar, .w32, .r8, .rdx, .rcx);
+    try xb.shiftX(.shr, .w64, .r15, .rbx, .rax);
+    try xb.roundPacked(.f64, true, .xmm3, .xmm9, 11);
+    try xb.roundPacked(.f32, true, .xmm12, .xmm2, 9);
+    try xb.roundPacked(.f64, false, .xmm3, .xmm9, 10);
+    try xb.roundPacked(.f32, false, .xmm11, .xmm1, 8);
+    try xb.cvttps2dq(true, .xmm3, .xmm9);
+    try xb.cvttps2dq(false, .xmm3, .xmm9);
+    try xb.cmpPackedPs(.xmm3, .xmm9, 2);
+    try xb.vpmovmskb256(.r10, .xmm9);
+    try xb.punpckl(1, .xmm3, .xmm9);
+    try xb.punpckl(2, .xmm12, .xmm1);
+    try xb.punpckl(4, .xmm2, .xmm1);
+    try xb.pmovxb(false, 8, .xmm3, .xmm9);
+    try xb.pmovxb(true, 4, .xmm12, .xmm1);
+    try xb.pmovxb(false, 2, .xmm2, .xmm1);
+    try std.testing.expectEqualSlices(u8, &.{
+        0xc4, 0x42, 0xb1, 0xf7, 0xda, // shlxq %r9, %r10, %r11
+        0xc4, 0x62, 0x72, 0xf7, 0xc2, // sarxl %ecx, %edx, %r8d
+        0xc4, 0x62, 0xfb, 0xf7, 0xfb, // shrxq %rax, %rbx, %r15
+        0xc4, 0xc3, 0x7d, 0x09, 0xd9, 0x0b, // vroundpd $0xb, %ymm9, %ymm3
+        0xc4, 0x63, 0x7d, 0x08, 0xe2, 0x09, // vroundps $0x9, %ymm2, %ymm12
+        0x66, 0x41, 0x0f, 0x3a, 0x09, 0xd9, 0x0a, // roundpd $0xa, %xmm9, %xmm3
+        0x66, 0x44, 0x0f, 0x3a, 0x08, 0xd9, 0x08, // roundps $0x8, %xmm1, %xmm11
+        0xc4, 0xc1, 0x7e, 0x5b, 0xd9, // vcvttps2dq %ymm9, %ymm3
+        0xf3, 0x41, 0x0f, 0x5b, 0xd9, // cvttps2dq %xmm9, %xmm3
+        0x41, 0x0f, 0xc2, 0xd9, 0x02, // cmpleps %xmm9, %xmm3
+        0xc4, 0x41, 0x7d, 0xd7, 0xd1, // vpmovmskb %ymm9, %r10d
+        0x66, 0x41, 0x0f, 0x60, 0xd9, // punpcklbw %xmm9, %xmm3
+        0x66, 0x44, 0x0f, 0x61, 0xe1, // punpcklwd %xmm1, %xmm12
+        0x66, 0x0f, 0x62, 0xd1, // punpckldq %xmm1, %xmm2
+        0x66, 0x41, 0x0f, 0x38, 0x32, 0xd9, // pmovzxbq %xmm9, %xmm3
+        0x66, 0x44, 0x0f, 0x38, 0x21, 0xe1, // pmovsxbd %xmm1, %xmm12
+        0x66, 0x0f, 0x38, 0x30, 0xd1, // pmovzxbw %xmm1, %xmm2
+    }, xb.bytes.items);
 }

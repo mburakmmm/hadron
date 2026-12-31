@@ -159,7 +159,7 @@ const X64SchedPolicy = struct {
                 .{ .latency = cpu.fp_alu_lat },
             .fma => .{ .latency = cpu.fp_fma_lat },
             .yfma => .{ .latency = cpu.fp_fma_lat },
-            .vfwide, .vfnarrow, .yfcvt, .yfcmp, .ysplat, .yperm => .{ .latency = cpu.vec_fp_lat },
+            .vfwide, .vfnarrow, .yfcvt, .vround, .vcvtt, .vcmpps, .yfcmp, .ysplat, .yperm => .{ .latency = cpu.vec_fp_lat },
             .vsqrt, .ysqrt => .{ .latency = cpu.fp_div_lat },
             .vmul8, .vmul32, .vmul64, .vsat => .{ .latency = cpu.vec_mul_lat },
             .ybin => if (ops.len > 3 and ops[3].kind == .imm_u64) switch (@as(x64_isel.YBinKind, @fromBackingInt(@intCast(ops[3].kind.imm_u64)))) {
@@ -168,7 +168,7 @@ const X64SchedPolicy = struct {
                 .addps, .subps, .addpd, .subpd => .{ .latency = cpu.vec_fp_lat },
                 else => .{ .latency = cpu.vec_alu_lat },
             } else .{ .latency = cpu.vec_alu_lat },
-            .vbin, .yblend, .vzero, .vneg, .vshift_imm, .yshift_imm, .vshift_var, .vmask, .vicmp, .vfcmp, .vselect, .vsat_imm, .vsplat, .vextract, .vinsert, .yshuffle, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16 => .{ .latency = cpu.vec_alu_lat },
+            .vbin, .yblend, .vzero, .vneg, .vshift_imm, .yshift_imm, .vshift_var, .vmask, .vicmp, .vfcmp, .vselect, .vsat_imm, .vsplat, .vextract, .vinsert, .yshuffle, .ysplit, .yjoin, .vlanecopy, .vcanon_const, .vones16, .vconst => .{ .latency = cpu.vec_alu_lat },
             .mul_wide, .mul_high => .{ .latency = cpu.int_mul_lat },
             .load_in_stack, .store_out_stack, .guard, .divrem, .divrem_both, .div_step, .ovf, .sat, .sat_imm, .mfence, .xchg_store, .rmw_simple, .rmw_cas, .cmpxchg, .vextract_dyn, .vinsert_dyn, .vshuffle => .{ .barrier = true },
             .add_carry => .{ .latency = cpu.int_alu_lat, .reads_flags = true },
@@ -684,7 +684,7 @@ fn selectA64(
         if (opts.opt_level >= 2) _ = try aarch64_combines.foldAddresses(allocator, &mf);
         if (opts.opt_level >= 2) _ = try aarch64_combines.foldDoubles(allocator, &mf);
         if (opts.opt_level >= 2) _ = try aarch64_combines.foldCounts(allocator, &mf, true);
-        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{ @backingInt(selector.AArch64Op.add_imm64), @backingInt(selector.AArch64Op.sub_imm64) }, null);
+        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{ @backingInt(selector.AArch64Op.add_imm64), @backingInt(selector.AArch64Op.sub_imm64) }, &.{});
         m_comb.end(.mir_combine);
     }
     {
@@ -773,7 +773,7 @@ fn compileX86Mir(
         _ = try copy_prop.run(allocator, &mf);
         _ = try x64_vec_combines.run(allocator, &mf, features);
         _ = try mir_dce.removeDeadConstDefs(allocator, &mf, &.{ @backingInt(x64_isel.X86Op.vsplat), @backingInt(x64_isel.X86Op.ysplat) });
-        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{}, if (opts.opt_level <= 3) @backingInt(x64_isel.X86Op.fconst) else null);
+        if (opts.opt_level >= 2) _ = try const_hoist.run(allocator, target.arch, &mf, &.{}, if (opts.opt_level <= 3) &.{ @backingInt(x64_isel.X86Op.fconst), @backingInt(x64_isel.X86Op.vconst) } else &.{});
         m_comb.end(.mir_combine);
     }
     {

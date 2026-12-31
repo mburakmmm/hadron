@@ -789,9 +789,28 @@ fn vectorConversion(ctx: *const Ctx, iid: ids.InstId, op: opcodes.Opcode, from: 
     const dst = va.elemInfo(&ctx.mod.types, ctx.target, ctx.func.insts.items[iid.toIndex().?].ty) orelse return false;
     if (src.bits != dst.bits or src.bits < 32) return false;
     return switch (op) {
-        .sitofp => ctx.target.arch == .aarch64 or src.bits == 32,
+        // P6.U1: before AVX-512 x86-64 has none for 64 bits. A number that came from a float is that
+        // float without its fraction, and turns back into it.
+        .sitofp => ctx.target.arch == .aarch64 or src.bits == 32 or fractionless(ctx, from),
+        .fptosi => ctx.target.arch == .aarch64 or src.bits == 32 or ctx.vec_bits == 256,
         else => ctx.target.arch == .aarch64,
     };
+}
+
+/// Whether `v` is an `fptosi` that `vectorConversion` accepts, in the block that uses it.
+fn fractionless(ctx: *const Ctx, v: ids.ValueId) bool {
+    const d = va.defInst(ctx.func, v) orelse return false;
+    if (va.opcodeOf(ctx.func, d) != .fptosi) return false;
+    var os: [4]Operand = undefined;
+    const ops = va.instOps(ctx.func, d, &os) orelse return false;
+    return ops[0] == .value and vectorConversion(ctx, d, .fptosi, ops[0].value);
+}
+
+/// The largest magnitude a trip of vectors converts (`Plan.checks`). Below 2^51 the sum of a whole
+/// number and 2^52 + 2^51 holds the integer in its low bits.
+fn conversionLimit(ctx: *const Ctx, bits: u16) f64 {
+    if (bits == 32) return 0x1p31;
+    return if (ctx.target.arch == .x86_64) 0x1p51 else 0x1p63;
 }
 
 fn isConversion(op: opcodes.Opcode) bool {
@@ -2360,7 +2379,11 @@ fn emitBodyCopies(
     // P6.R2: with the stores last, the NaN tests of all copies' stored values can share compares.
     const sink = plan.checks > 0 or (n_copies > 1 and plan.sink_stores and ctx.target.arch == .x86_64 and storesArithFp(func, b));
     // The largest magnitude of all lanes that convert to an integer; a NaN stays one.
+    // On x86-64 it is a `bool`: whether every lane is small enough.
     var largest: ?ids.ValueId = null;
+    // P6.U1: what the `fptosi` results of this copy were before they became integers.
+    var truncs: std.AutoHashMapUnmanaged(u32, ids.ValueId) = .empty;
+    defer truncs.deinit(allocator);
     var sunk: std.ArrayList(struct { addr: ids.ValueId, val: ids.ValueId, ma: module_mod.MemAttrs }) = .empty;
     defer sunk.deinit(allocator);
 
@@ -2545,7 +2568,32 @@ fn emitBodyCopies(
                         const src = vmap.get(@intCast(ops[0].value.toIndex().?)) orelse try invariantVector(ctx, vpre, inv_cache, ops[0], from, src_vt);
                         if (op == .fptosi) {
                             const size = try vb.value(.fabs, types.TypePool.void_id, &.{.{ .value = src }}, src_vt, .none);
-                            largest = if (largest) |l| try vb.binop(.fmax, .{ .value = l }, .{ .value = size }, src_vt) else size;
+                            if (ctx.target.arch == .x86_64) {
+                                const mt = try mod.types.internVec(vf, types.TypePool.bool_id);
+                                const limit = try vpre.splat(src_vt, try vpre.constant(from, .{ .float_f64 = conversionLimit(ctx, plan.elem_bits) }));
+                                const lanes = try vb.binop(.fcmp_olt, .{ .value = size }, .{ .value = limit }, mt);
+                                const fits = try vb.value(.reduce_all, types.TypePool.void_id, &.{.{ .value = lanes }}, types.TypePool.bool_id, .none);
+                                largest = if (largest) |l| try vb.binop(.bit_and, .{ .value = l }, .{ .value = fits }, types.TypePool.bool_id) else fits;
+                            } else largest = if (largest) |l| try vb.binop(.fmax, .{ .value = l }, .{ .value = size }, src_vt) else size;
+                        }
+                        if (ctx.target.arch == .x86_64 and plan.elem_bits == 64) {
+                            const f64_ty = types.TypePool.f64_id;
+                            if (op == .sitofp) {
+                                // Adding zero turns the -0 of a small negative number into the integer's 0.
+                                const zero = try vpre.splat(vt, try vpre.constant(f64_ty, .{ .float_f64 = 0 }));
+                                const t = truncs.get(@intCast(ops[0].value.toIndex().?)).?;
+                                try vmap.put(allocator, @intCast(res.toIndex().?), try vb.binop(.fadd, .{ .value = t }, .{ .value = zero }, vt));
+                                continue;
+                            }
+                            const magic: f64 = 0x1.8p52;
+                            const add = try vpre.splat(src_vt, try vpre.constant(f64_ty, .{ .float_f64 = magic }));
+                            const sub = try vpre.splat(vt, try vpre.constant(va.valueType(func, res), .{ .int = @as(i64, @bitCast(magic)) }));
+                            const t = try vb.value(.ftrunc, types.TypePool.void_id, &.{.{ .value = src }}, src_vt, .none);
+                            try truncs.put(allocator, @intCast(res.toIndex().?), t);
+                            const sum = try vb.binop(.fadd, .{ .value = t }, .{ .value = add }, src_vt);
+                            const raw = try vb.value(.bitcast, vt, &.{.{ .value = sum }}, vt, .none);
+                            try vmap.put(allocator, @intCast(res.toIndex().?), try vb.binop(.sub, .{ .value = raw }, .{ .value = sub }, vt));
+                            continue;
                         }
                         try vmap.put(allocator, @intCast(res.toIndex().?), try vb.value(if (op == .fptosi) .fptosi_saturating else op, vt, &.{.{ .value = src }}, vt, .none));
                         continue;
@@ -2625,8 +2673,15 @@ fn emitBodyCopies(
 fn emitConversionCheck(ctx: *Ctx, vpre: *va.Builder, vb: *va.Builder, largest: ids.ValueId, bits: u16, bail: ids.BlockId) Error!void {
     const T = types.TypePool;
     const ty = if (bits == 64) T.f64_id else T.f32_id;
+    if (ctx.target.arch == .x86_64) {
+        // `largest` says whether every lane is small enough.
+        const next = try ctx.func.createBlock(ctx.allocator, ctx.mod.ctx.limits);
+        try vb.branch(largest, next, &.{}, bail, &.{});
+        vb.block = next;
+        return;
+    }
     const top = try vb.value(.reduce_fmax, T.void_id, &.{.{ .value = largest }}, ty, .none);
-    const limit = try vpre.constant(ty, .{ .float_f64 = if (bits == 64) 0x1p63 else 0x1p31 });
+    const limit = try vpre.constant(ty, .{ .float_f64 = conversionLimit(ctx, bits) });
     const fits = try vb.binop(.fcmp_olt, .{ .value = top }, .{ .value = limit }, T.bool_id);
     const rest = try ctx.func.createBlock(ctx.allocator, ctx.mod.ctx.limits);
     try vb.branch(fits, rest, &.{}, bail, &.{});
@@ -3832,12 +3887,15 @@ test "P6.V3 conversions: tested before the stores, only where whole vectors conv
         \\    ret %s
         \\}
     ;
-    const Case = struct { conv: []const u8, target: target_mod.Target, on: bool = true, whole: bool };
+    const Case = struct { conv: []const u8, target: target_mod.Target, on: bool = true, avx2: bool = false, whole: bool };
     for ([_]Case{
         .{ .conv = "fptosi", .target = .aarch64_macos, .whole = true },
         .{ .conv = "fptosi.saturating", .target = .aarch64_macos, .whole = true },
         .{ .conv = "fptosi", .target = .aarch64_macos, .on = false, .whole = false },
+        // P6.U1: 64 bits need AVX2 (`round`).
         .{ .conv = "fptosi", .target = .x86_64_linux, .whole = false },
+        .{ .conv = "fptosi", .target = .x86_64_linux, .avx2 = true, .whole = true },
+        .{ .conv = "fptosi.saturating", .target = .x86_64_linux, .avx2 = true, .whole = false },
         // Its lanes have no test yet.
         .{ .conv = "fptoui", .target = .aarch64_macos, .whole = false },
     }) |c| {
@@ -3855,11 +3913,14 @@ test "P6.V3 conversions: tested before the stores, only where whole vectors conv
         defer mod.deinit();
         try @import("../hir/verifier.zig").verify(&mod, &diags, .{});
         var budget = budget_mod.WorkBudget.forOptLevel(3);
-        const cm = cost_mod.VectorCostModel.init(c.target, .baselineFor(c.target));
+        const feats: @import("../target/features.zig").TargetFeatures = if (c.avx2) .{ .x86_64 = .{ .sse2 = true, .sse4_1 = true, .avx = true, .avx2 = true } } else .baselineFor(c.target);
+        const cm = cost_mod.VectorCostModel.init(c.target, feats);
         _ = try run(testing.allocator, &mod, @fromBackingInt(0), c.target, cm, .{ .conversions = c.on, .interleave = 2 }, &budget, null);
         var whole = false;
         for (mod.functions.items[0].insts.items) |inst| {
-            if (inst.alive and isConversion(opcodes.fromId(inst.opcode).?)) whole = whole or mod.types.get(inst.ty).? == .vec;
+            const op = opcodes.fromId(inst.opcode).?;
+            // `ftrunc` only comes from the vector form of 64 bits.
+            if (inst.alive) whole = whole or op == .ftrunc or (isConversion(op) and mod.types.get(inst.ty).? == .vec);
         }
         try testing.expectEqual(c.whole, whole);
         try @import("../hir/verifier.zig").verify(&mod, &diags, .{});

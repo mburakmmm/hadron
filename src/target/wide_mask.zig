@@ -1,6 +1,6 @@
 //! P6.R5: lane masks of 256-bit compares on AVX2 targets. A `vec<N, bool>` type says nothing about the
 //! width of its lanes; a mask whose definition compares two 256-bit vectors is held in one `ymm`
-//! register with the lanes of that compare. Only `vselect` of 256-bit values reads such a mask; the
+//! register with the lanes of that compare. Only `vselect` of 256-bit values, `reduce.any` and `reduce.all` read such a mask; the
 //! legalizer (`opt/expand.zig`) splits functions that do anything else with one.
 const ids = @import("../core/ids.zig");
 const types = @import("../hir/types.zig");

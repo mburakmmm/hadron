@@ -54,6 +54,7 @@ pub const X86_64Features = struct {
     sse4_1: bool = false,
     popcnt: bool = false,
     bmi1: bool = false,
+    bmi2: bool = false,
     lzcnt: bool = false,
     avx: bool = false,
     avx2: bool = false,
@@ -146,6 +147,7 @@ pub fn parseCpuAndFeatures(
                     out.x86_64.sse4_1 = true;
                     out.x86_64.popcnt = true;
                     out.x86_64.bmi1 = true;
+                    out.x86_64.bmi2 = true;
                     out.x86_64.lzcnt = true;
                     out.x86_64.avx = true;
                     out.x86_64.avx2 = true;
@@ -200,6 +202,8 @@ pub fn parseCpuAndFeatures(
                         out.x86_64.popcnt = enable;
                     } else if (std.mem.eql(u8, name, "bmi1")) {
                         out.x86_64.bmi1 = enable;
+                    } else if (std.mem.eql(u8, name, "bmi2")) {
+                        out.x86_64.bmi2 = enable;
                     } else if (std.mem.eql(u8, name, "lzcnt")) {
                         out.x86_64.lzcnt = enable;
                     } else if (std.mem.eql(u8, name, "avx")) {
@@ -294,11 +298,12 @@ pub fn hostSupportsFeatures(target: target_mod.Target, features: TargetFeatures)
             }
             if (xf.fma and (leaf1.ecx & (@as(u32, 1) << 12)) == 0) return false;
 
-            if (xf.bmi1 or xf.avx2) {
+            if (xf.bmi1 or xf.bmi2 or xf.avx2) {
                 const max_basic = x86Cpuid(0, 0).eax;
                 if (max_basic < 7) return false;
                 const leaf7 = x86Cpuid(7, 0);
                 if (xf.bmi1 and (leaf7.ebx & (@as(u32, 1) << 3)) == 0) return false;
+                if (xf.bmi2 and (leaf7.ebx & (@as(u32, 1) << 8)) == 0) return false;
                 if (xf.avx2 and (leaf7.ebx & (@as(u32, 1) << 5)) == 0) return false;
             }
             if (xf.lzcnt) {
@@ -709,7 +714,7 @@ test "CPU and ISA feature validation rejects cross-arch, invalid, and unsupporte
     try std.testing.expectError(error.InvalidFeature, parseCpuAndFeatures(mac, null, "+sse2"));
 
     const v3 = try parseCpuAndFeatures(x64, "x86-64-v3", null);
-    try std.testing.expect(v3.x86_64.sse4_1 and v3.x86_64.avx and v3.x86_64.avx2 and v3.x86_64.fma and v3.x86_64.bmi1 and v3.x86_64.lzcnt);
+    try std.testing.expect(v3.x86_64.sse4_1 and v3.x86_64.avx and v3.x86_64.avx2 and v3.x86_64.fma and v3.x86_64.bmi1 and v3.x86_64.bmi2 and v3.x86_64.lzcnt);
 
     const avx_only = try parseCpuAndFeatures(x64, null, "+avx2,+fma,-avx");
     try std.testing.expect(!avx_only.x86_64.avx and !avx_only.x86_64.avx2 and !avx_only.x86_64.fma);
@@ -756,7 +761,7 @@ test "canonical feature list round-trips through parseCpuAndFeatures" {
     try std.testing.expectEqualStrings("+sse2", try writeCanonical(TargetFeatures.baselineFor(x64), &buf));
     const v3 = try parseCpuAndFeatures(x64, "x86-64-v3", null);
     const v3_str = try writeCanonical(v3, &buf);
-    try std.testing.expectEqualStrings("+sse2,+sse4.1,+popcnt,+bmi1,+lzcnt,+avx,+avx2,+fma", v3_str);
+    try std.testing.expectEqualStrings("+sse2,+sse4.1,+popcnt,+bmi1,+bmi2,+lzcnt,+avx,+avx2,+fma", v3_str);
     const again = try parseCpuAndFeatures(x64, null, v3_str);
     try std.testing.expectEqualDeep(v3, again);
     try std.testing.expectEqualStrings("+fp,+neon,+lse,+dotprod", try writeCanonical(TargetFeatures.baselineFor(target_mod.Target.aarch64_macos), &buf));

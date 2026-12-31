@@ -44,12 +44,12 @@ static int32_t ja[N], jb[N];
 
 static void values(void) {
     uint64_t r = 88172645463325252u;
-    static const double edge[] = {-0x1p63, 0x1.fffffffffffffp62, -0.0, 0.99, -0.99, 0x1p52, 1e18, -1e18};
+    static const double edge[] = {-0x1p63, 0x1.fffffffffffffp62, -0.0, 0.99, -0.99, 0x1p52, 1e18, -1e18, 0x1p51, -0x1p51, 0x1.fffffffffffffp50, -0x1.fffffffffffffp50};
     static const float edge32[] = {-0x1p30f, 0x1.fffffep29f, -0.0f, 0.99f, -0.99f, 1e9f, -1e9f, 3.5f};
     for (int round = 0; round < 40; round++) {
         for (int i = 0; i < N; i++) {
             r ^= r << 13; r ^= r >> 7; r ^= r << 17;
-            a[i] = round > 5 && r % 9 == 0 ? edge[(r >> 8) % 8] : (double)(int64_t)r * 0x1p-40;
+            a[i] = round > 5 && r % 9 == 0 ? edge[(r >> 8) % 12] : (double)(int64_t)r * 0x1p-40;
             p[i] = round > 5 && r % 9 == 0 ? edge32[(r >> 8) % 8] : (float)(int32_t)r * 0x1p-12f;
             ia[i] = (int64_t)(round % 2 ? r : r >> 50);
             ja[i] = (int32_t)(r >> (round % 3 * 8 + 20));

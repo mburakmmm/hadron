@@ -900,6 +900,44 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             }
             try canon(xb, bits, dst);
         },
+        .shiftx => {
+            const cnt = try gpr(ops[2]);
+            const kind: isel.ShiftKind = @fromBackingInt(@intCast(@as(u8, @intCast(immOf(ops[3])))));
+            const w = width(immOf(ops[4]));
+            if (kind == .shl or kind == .lshr or kind == .ashr) {
+                try xb.cmpImm32(w, cnt, @intCast(immOf(ops[4])));
+                const ok = try xb.jccRel32LocalPlaceholder(.b);
+                try xb.ud2();
+                xb.patchRel32At(ok, xb.currentOffset());
+            }
+            try xb.shiftX(switch (kind) {
+                .shl, .shl_inrange => .shl,
+                .lshr, .lshr_inrange => .shr,
+                .ashr, .ashr_inrange => .sar,
+                else => return error.UnsupportedInstruction,
+            }, w, try gpr(ops[0]), try gpr(ops[1]), cnt);
+        },
+        .vconst => {
+            const dst = try xmm(ops[0]);
+            const g = try gpr(ops[1]);
+            const lanes = immOf(ops[2]);
+            const eb: u8 = @truncate(immOf(ops[3]));
+            const tmp = try xmm(ops[4]);
+            if (lanes == 0) return xb.pxor(dst, dst);
+            try xb.movImm64Flags(g, lanes);
+            try xb.movGprToXmm(if (lanes >> 32 != 0) .w64 else .w32, dst, g);
+            if (immOf(ops[3]) >> 11 != 0) {
+                return if (immOf(ops[3]) >> 10 & 1 != 0) xb.vpbroadcastq256(dst, dst) else xb.punpcklqdq(dst, dst);
+            }
+            if (immOf(ops[3]) >> 9 & 1 != 0) {
+                xb.l256 = immOf(ops[3]) >> 10 != 0;
+                defer xb.l256 = false;
+                return xb.pmovxb(immOf(ops[3]) >> 8 & 1 != 0, eb, dst, dst);
+            }
+            try xb.pxor(tmp, tmp);
+            var from: u8 = 1;
+            while (from < eb) : (from *= 2) try xb.punpckl(from, dst, tmp);
+        },
         .cmp_set => {
             const dst = try gpr(ops[0]);
             const a = try gpr(ops[1]);
@@ -2277,6 +2315,24 @@ fn emitTargetOp(xb: *encoder.X64Buffer, op: isel.X86Op, ops: []const mir.MOperan
             try xb.sse66(null, 0x5a, dst, try xmm(ops[1])); // cvtpd2ps
             try xb.sse66(null, 0x5a, t, try xmm(ops[2]));
             try xb.punpcklqdq(dst, t);
+        },
+        .vround => {
+            const mode: u8 = @intCast(immOf(ops[2]));
+            const fw: encoder.FpWidth = if (immOf(ops[3]) != 0) .f64 else .f32;
+            try xb.roundPacked(fw, immOf(ops[4]) != 0, try xmm(ops[0]), try xmm(ops[1]), mode);
+        },
+        .ymask_reduce => {
+            const dst = try gpr(ops[0]);
+            try xb.vpmovmskb256(dst, try xmm(ops[1]));
+            if (immOf(ops[2]) != 0) try xb.cmpImm32(.w32, dst, -1) else try xb.testGpr(.w32, dst, dst);
+            try xb.setcc(if (immOf(ops[3]) != 0) .ne else .e, dst);
+            try xb.movzx8(dst, dst);
+        },
+        .vcvtt => try xb.cvttps2dq(immOf(ops[2]) != 0, try xmm(ops[0]), try xmm(ops[1])),
+        .vcmpps => {
+            const dst = try xmm(ops[0]);
+            try xb.copyForOp(dst, try xmm(ops[1]));
+            try xb.cmpPackedPs(dst, try xmm(ops[2]), @intCast(immOf(ops[3])));
         },
         .yfcvt => try xb.vcvtPacked256(immOf(ops[2]) != 0, try xmm(ops[0]), try xmm(ops[1])),
         .ysqrt => if (immOf(ops[2]) != 0) try xb.vsqrtpd256(try xmm(ops[0]), try xmm(ops[1])) else try xb.vsqrtps256(try xmm(ops[0]), try xmm(ops[1])),

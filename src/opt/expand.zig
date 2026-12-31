@@ -76,6 +76,8 @@ const Native = struct {
     x86: bool,
     fma: bool,
     avx2: bool,
+    /// Whole vectors round to whole numbers (`roundps`).
+    round: bool = false,
     caps: scalar_mod.Caps,
     /// 256-bit values stay whole in this function (x86-64: one `ymm` or two `xmm`).
     wide: bool = true,
@@ -83,7 +85,7 @@ const Native = struct {
     fn init(target: target_mod.Target, features: features_mod.TargetFeatures) Native {
         return switch (features) {
             .aarch64 => .{ .x86 = false, .fma = true, .avx2 = false, .caps = .init(features), .wide = false },
-            .x86_64 => |f| .{ .x86 = target.arch == .x86_64, .fma = f.fma, .avx2 = f.avx2, .caps = .init(features) },
+            .x86_64 => |f| .{ .x86 = target.arch == .x86_64, .fma = f.fma, .avx2 = f.avx2, .round = f.sse4_1, .caps = .init(features) },
         };
     }
 
@@ -101,6 +103,7 @@ const Native = struct {
             .add_saturating_s, .add_saturating_u, .sub_saturating_s, .sub_saturating_u => !s.isFp(),
             .fadd, .fsub, .fmul, .fdiv, .fmin, .fmax, .fcopysign, .fsqrt, .fneg, .fabs => s.isFp(),
             .fma => s.isFp() and n.fma,
+            .ffloor, .fceil, .ftrunc, .froundeven => s.isFp() and n.round and (narrow or n.avx2),
             else => narrow and (isCompare(op)),
         };
     }
@@ -110,7 +113,10 @@ const Native = struct {
         return switch (op) {
             .sitofp => (from.data == .i32 and to.data == .f32 and (from.lanes == 4 or n.avx2)) or (!n.x86 and from.data == .i64 and to.data == .f64),
             .uitofp => !n.x86 and ((from.data == .i32 and to.data == .f32) or (from.data == .i64 and to.data == .f64)),
-            .fptosi_saturating, .fptoui_saturating => !n.x86 and ((from.data == .f32 and to.data == .i32) or (from.data == .f64 and to.data == .i64)),
+            .fptosi_saturating, .fptoui_saturating => if (n.x86)
+                op == .fptosi_saturating and from.data == .f32 and to.data == .i32 and (from.lanes == 4 or n.avx2)
+            else
+                (from.data == .f32 and to.data == .i32) or (from.data == .f64 and to.data == .i64),
             .fpext => n.avx2 and from.data == .f32 and to.data == .f64 and from.lanes == 4,
             .fptrunc => n.avx2 and from.data == .f64 and to.data == .f32 and from.lanes == 4,
             else => false,
@@ -254,7 +260,10 @@ fn instNative(mod: *const module_mod.Module, func: *const module_mod.Function, n
     var masks = false;
     // 256-bit compares keep their mask in one `ymm`, which only a 256-bit `vselect` reads.
     const ymm = n.avx2 and n.wide;
-    if (ymm and readsWideMask(pool, func, iid)) return op == .vselect and rs.?.plain() and rs.?.total() == 256;
+    if (ymm and readsWideMask(pool, func, iid)) return if (op == .reduce_any or op == .reduce_all)
+        n.holds(shapeOf(pool, valueTy(func, ops[0].value)).?)
+    else
+        op == .vselect and rs.?.plain() and rs.?.total() == 256;
     if (ymm and isCompare(op) and results.len == 1 and wide_mask.is(pool, func, results[0])) return true;
     for (ops) |o| if (o == .value) if (shapeOf(pool, valueTy(func, o.value))) |s| {
         if (!n.holds(s)) return false;
