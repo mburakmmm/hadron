@@ -1,7 +1,7 @@
 const std = @import("std");
 
 /// Semantic version of the Hadron compiler package.
-pub const compiler_version: [:0]const u8 = "0.1.0-dev";
+pub const compiler_version: [:0]const u8 = "0.6.0-dev.1";
 
 /// Textual HIR format version supported by this build.
 pub const hir_format_version: [:0]const u8 = "0.1";

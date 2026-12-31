@@ -1535,7 +1535,7 @@ test "cli typed argument parsing and output formatting" {
     var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
     defer out.deinit();
     try writeVersion(&out.writer);
-    try std.testing.expect(std.mem.indexOf(u8, out.written(), "hadron 0.1.0-dev") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.written(), "hadron 0.6.0-dev.1") != null);
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "engines: interpreter") != null);
 }
 
