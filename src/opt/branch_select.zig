@@ -241,6 +241,8 @@ fn joinNext(mod: *module_mod.Module, st: *State, x: ids.BlockId, ranges_only: bo
         if (joined == null and (cost > st.opts.max_chain_cost or tests > st.opts.max_chain_tests)) continue;
         if (joined == null and !(st.arch == .aarch64 and simpleTest(st, a.value) and simpleTest(st, b.value))) continue;
 
+        func.workFor(ifc.lastLive(func, x).?);
+        defer func.work_loc = 0;
         ifc.killTerm(func, x);
         ifc.killTerm(func, y);
         try ifc.rehome(gpa, func, x, y);
@@ -345,6 +347,8 @@ fn toMaskFor(mod: *module_mod.Module, st: *State, x: ids.BlockId, lp: u32, term:
     var bits: u64 = 0;
     for (sets[0..n]) |r| bits |= (@as(u64, std.math.maxInt(u64)) >> @intCast(63 - r.len)) << @intCast(r.lo - min);
 
+    func.workFor(ifc.lastLive(func, x).?);
+    defer func.work_loc = 0;
     ifc.killTerm(func, x);
     for (links[1..n]) |y| {
         ifc.killTerm(func, y);
@@ -436,6 +440,8 @@ fn toSwitch(mod: *module_mod.Module, st: *State, x: ids.BlockId) module_mod.Modu
         rest = t.no;
     }
     if (n < st.opts.min_switch_cases) return false;
+    func.workFor(ifc.lastLive(func, x).?);
+    defer func.work_loc = 0;
     ifc.killTerm(func, x);
     for (links[1..n]) |y| {
         ifc.killTerm(func, y);
@@ -950,6 +956,8 @@ fn apply(allocator: std.mem.Allocator, mod: *module_mod.Module, st: *State, x: i
     defer allocator.free(a);
     const b = try allocator.dupe(Operand, b_);
     defer allocator.free(b);
+    func.workFor(ifc.lastLive(func, x).?);
+    defer func.work_loc = 0;
     ifc.killTerm(func, x);
     for ([_]?ids.BlockId{ p.t, p.f }) |arm| {
         const y = arm orelse continue;

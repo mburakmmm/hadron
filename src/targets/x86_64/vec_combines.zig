@@ -143,6 +143,7 @@ pub fn run(allocator: std.mem.Allocator, mf: *mir.MFunction, features: features_
                 if (defines(mf, mid, x) or defines(mf, mid, y)) clobbered = true;
             }
             if (clobbered) continue;
+            mf.madeFor(blk.insts.items[pos]);
             const vb_iid = try mf.createInst(
                 .{ .op = .target_op, .target_opcode = @backingInt(isel.X86Op.vbin) },
                 &.{

@@ -98,6 +98,10 @@ pub fn run(xb: *encoder.X64Buffer, block_offsets: []u32, tables: []TableEntry) !
         u.prologue_at = @intCast(u.prologue_at + shift[countBefore(items, u.prologue_at)]);
         for (u.rows.items) |*r| r.at = @intCast(r.at + shift[countBefore(items, r.at)]);
     }
+    if (xb.lines) |l| {
+        l.body = @intCast(l.body + shift[countBefore(items, l.body)]);
+        for (l.rows.items) |*r| r.at = @intCast(r.at + shift[countBefore(items, r.at)]);
+    }
     for (tables) |*t| {
         t.at = @intCast(t.at + shift[countBefore(items, t.at)]);
         t.table = @intCast(t.table + shift[countBefore(items, t.table)]);

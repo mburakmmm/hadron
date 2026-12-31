@@ -438,6 +438,8 @@ fn castOnEdges(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *mod
                         const v = try asValue(allocator, mod, func, b, old, types.TypePool.bool_id);
                         const one = try asValue(allocator, mod, func, b, .{ .literal = .{ .int = 1 } }, ty);
                         const zero = try asValue(allocator, mod, func, b, .{ .literal = .{ .int = 0 } }, ty);
+                        func.workFor(term);
+                        defer func.work_loc = 0;
                         const s = try func.appendRichInst(allocator, b, opcodes.info(.select).id, ty, &.{ .{ .value = v }, .{ .value = one }, .{ .value = zero } }, &.{ty}, &.{}, .none, func.span, false, &mod.types, mod.ctx.limits);
                         // In front of the terminator.
                         const list = func.blocks.items[b.toIndex().?].insts.items;
@@ -621,6 +623,8 @@ fn keepStores(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *modu
         var ma = va.memAlign(func, iid);
         ma.kept = if (side) .second else .first;
         func.insts.items[iid.toIndex().?].alive = false;
+        func.workFor(iid);
+        defer func.work_loc = 0;
         var b: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = arm, .cursor = k + 1 };
         const ty = va.valueType(func, ops[1].value);
         const s = try b.value(.select, ty, &.{ .{ .value = cond }, ops[1], ops[1] }, ty, .none);
@@ -765,6 +769,8 @@ pub fn convertLoop(
                 const yb = sim.blocks[s.y];
                 const term = lastLive(func, xb).?;
                 const args = edgeArgs(func, term, null);
+                func.workFor(lastLive(func, xb).?);
+                defer func.work_loc = 0;
                 killTerm(func, xb);
                 try bindParams(allocator, mod, func, xb, yb, null, args, args);
                 try rehome(allocator, func, xb, yb);
@@ -780,6 +786,8 @@ pub fn convertLoop(
                 const f_args = if (h.f_arm) |f| edgeArgs(func, lastLive(func, sim.blocks[f]).?, null) else edgeArgs(func, term, false);
                 const t_edge = edgeArgs(func, term, true);
                 const f_edge = edgeArgs(func, term, false);
+                func.workFor(lastLive(func, xb).?);
+                defer func.work_loc = 0;
                 killTerm(func, xb);
                 if (h.t_arm) |t| {
                     killTerm(func, sim.blocks[t]);

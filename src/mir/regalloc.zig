@@ -1553,6 +1553,7 @@ pub fn allocateWithRegs(
         defer allocator.free(orig_ids);
 
         new_insts.clearRetainingCapacity();
+        if (orig_ids.len > 0) mfunc.madeFor(orig_ids[0]);
 
         if (sp_ptr) |sp| {
             for (sp.entry_moves[b_idx].items) |mv| {
@@ -1563,6 +1564,7 @@ pub fn allocateWithRegs(
         }
 
         for (orig_ids, 0..) |inst_id, inst_i| {
+            mfunc.madeFor(inst_id);
             const pos = blk_start[b_idx] + 2 * @as(u32, @intCast(inst_i));
             if (sp_ptr) |sp| {
                 if (inst_i + 1 == orig_ids.len) {

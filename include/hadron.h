@@ -232,6 +232,15 @@ hc_status_t hc_func_append_ret(
     const uint32_t *values,
     uint64_t value_count);
 
+/* ABI 0.5 (append-only). Source locations, `file` and `loc` in the text: they have no influence on code
+ * and give debuggers their lines. File numbers start at 1 and are free otherwise; lines go up to
+ * 16777215, columns up to 65535 (0: unknown). Line 0 takes a location back. */
+hc_status_t hc_module_add_file(hc_module_t *mod, uint32_t number, const uint8_t *name, uint64_t name_len);
+/* Where the function starts. */
+hc_status_t hc_func_set_loc(hc_module_t *mod, uint32_t func_id, uint32_t file, uint32_t line, uint32_t column);
+/* The location of every instruction appended to the function from now on. */
+hc_status_t hc_func_set_next_loc(hc_module_t *mod, uint32_t func_id, uint32_t file, uint32_t line, uint32_t column);
+
 hc_status_t hc_module_verify(hc_module_t *mod, hc_diagnostics_t **diag);
 hc_status_t hc_module_print(const hc_module_t *mod, hc_buffer_t **out);
 hc_status_t hc_emit_object(
@@ -247,6 +256,8 @@ hc_status_t hc_emit_object(
 #define HC_EMIT_PIC (1u << 0)
 /* ABI 0.4. Leave out the tables from which debuggers, profilers and crash reports read the callers of a function. */
 #define HC_EMIT_NO_UNWIND_TABLES (1u << 1)
+/* ABI 0.5. Leave out the source lines for debuggers, which functions with a location get. */
+#define HC_EMIT_NO_LINE_TABLES (1u << 2)
 
 typedef struct {
     uint32_t struct_size;

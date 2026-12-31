@@ -317,6 +317,8 @@ pub fn mapOperand(map: *const std.AutoHashMapUnmanaged(u32, Operand), op: Operan
 fn transform(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mod.Function, c: Candidate) Error!?ids.BlockId {
     const limits = mod.ctx.limits;
     const h = c.header;
+    func.workFor(terminator(func, h).?);
+    defer func.work_loc = 0;
     const uh = try func.createBlock(allocator, limits);
 
     var params: std.ArrayList(ids.ValueId) = .empty;
@@ -449,6 +451,7 @@ fn copies(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_m
         const n_body = func.blocks.items[b.toIndex().?].insts.items.len - 1;
         for (0..n_body) |k| {
             const iid = func.blocks.items[b.toIndex().?].insts.items[k];
+            func.workFor(iid);
             const inst = func.insts.items[iid.toIndex().?];
             ops_buf.clearRetainingCapacity();
             if (iid == iv_step and !c.full) {
@@ -472,7 +475,7 @@ fn copies(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_m
                 res_tys.items,
                 &.{},
                 func.instExtra(iid) orelse .none,
-                func.inst_spans.items[iid.toIndex().?],
+                func.spanOf(iid),
                 false,
                 &mod.types,
                 limits,
@@ -492,6 +495,7 @@ fn copies(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_m
     }
     for (c.collect[0..c.n_collect], 0..) |k, i| cur.items[k] = own[i][0];
     for (own[0..c.n_collect]) |o| try cur.appendSlice(allocator, o[1..c.factor]);
+    func.workFor(terminator(func, b).?);
     var bb: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = ub };
     try bb.jump(to, cur.items);
 }
@@ -800,6 +804,9 @@ fn transformBlocks(allocator: std.mem.Allocator, mod: *module_mod.Module, func: 
     var from = entry; // still without a terminator
     // GVN lets the body read the test of the header, which has one value there.
     const going = func.instResults(func.blocks.items[h].insts.items[0]).?[0];
+    const head_term = terminator(func, c.header).?;
+    func.workFor(head_term);
+    defer func.work_loc = 0;
     var b0: va.Builder = .{ .allocator = gpa, .mod = mod, .func = func, .block = entry };
     const yes: Operand = .{ .value = try b0.constant(types.TypePool.bool_id, .{ .boolean = then_in }) };
 
@@ -819,6 +826,7 @@ fn transformBlocks(allocator: std.mem.Allocator, mod: *module_mod.Module, func: 
             if (ids.BlockId.eql(b, first_body)) break nb;
         } else unreachable;
         var bf: va.Builder = .{ .allocator = gpa, .mod = mod, .func = func, .block = from };
+        func.workFor(head_term);
         try bf.jump(start, &.{});
         for (c.blocks, new) |b, nb| {
             var k: usize = 0;
@@ -826,6 +834,7 @@ fn transformBlocks(allocator: std.mem.Allocator, mod: *module_mod.Module, func: 
                 const iid = func.blocks.items[b.toIndex().?].insts.items[k];
                 const inst = func.insts.items[iid.toIndex().?];
                 if (!inst.alive) continue;
+                func.workFor(iid);
                 if (ids.BlockId.eql(b, c.body) and iid == terminator(func, b).?) {
                     // The next trip starts with these values; literals get their type first.
                     const n_args = jumpArgs(func, iid, c.header).?.len;
@@ -862,12 +871,13 @@ fn transformBlocks(allocator: std.mem.Allocator, mod: *module_mod.Module, func: 
                     },
                     else => |e| e,
                 };
-                const made = try func.appendRichInst(gpa, nb, inst.opcode, inst.ty, ops.items, tys.items, &.{}, extra, func.inst_spans.items[iid.toIndex().?], false, &mod.types, limits);
+                const made = try func.appendRichInst(gpa, nb, inst.opcode, inst.ty, ops.items, tys.items, &.{}, extra, func.spanOf(iid), false, &mod.types, limits);
                 for (func.instResults(iid) orelse &.{}, func.instResults(made) orelse &.{}) |o, v| try map.put(allocator, @intCast(o.toIndex().?), .{ .value = v });
             }
         }
     }
     var bl: va.Builder = .{ .allocator = gpa, .mod = mod, .func = func, .block = from };
+    func.workFor(head_term);
     try bl.jump(c.header, cur.items);
     const old = func.instExtra(c.pre_term).?.jump;
     func.inst_extras.items[c.pre_term.toIndex().?] = .{ .jump = .{ .target = entry, .args = old.args } };

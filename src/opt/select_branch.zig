@@ -121,7 +121,7 @@ pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_
             args[slot] = arm;
             e.* = .{ .target = edge.target, .args = try func.appendEdgeArgs(mod.ctx.allocator, args) };
         }
-        const span = func.inst_spans.items[term.toIndex().?];
+        const span = func.spanOf(term);
         func.insts.items[term.toIndex().?].alive = false;
         _ = func.blocks.items[bid.toIndex().?].insts.pop();
         const ty = func.insts.items[term.toIndex().?].ty;

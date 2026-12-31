@@ -1,5 +1,6 @@
 const std = @import("std");
 const unwind = @import("unwind.zig");
+const line_tables = @import("lines.zig");
 const builtin = @import("builtin");
 const ids = @import("../core/ids.zig");
 const types = @import("../hir/types.zig");
@@ -202,6 +203,8 @@ pub const AotOptions = struct {
     pic: bool = false,
     /// Tables from which debuggers and profilers read the callers of a function (`codegen/unwind.zig`).
     unwind_tables: bool = true,
+    /// Source lines for debuggers (`codegen/lines.zig`), for functions with `loc`.
+    line_tables: bool = true,
     /// Optional x86-64 backend counters, accumulated across calls (not owned).
     x86_stats: ?*X86MirStats = null,
     /// Optional compile-phase profile (M05P/P1.1), accumulated across calls (not owned).
@@ -316,6 +319,37 @@ const UnwindSections = struct {
             try pending.append(gpa, .{ .section_kind = kind, .offset = at + 4 * i, .kind = .image_rel32, .symbol_name = sym, .addend = addend });
     }
 };
+
+/// Puts the line tables into sections of their own.
+fn addLineTables(img: *image.EncodedImage, sym_map: *std.StringHashMap(u32), text: u32, unit: *line_tables.Unit) !void {
+    try unit.finish(img.sections.items[text].bytes.items.len);
+    if (!unit.started) return;
+    const is_elf = img.target.object_format == .elf;
+    var secs: std.enums.EnumArray(line_tables.Section, ?u32) = .initFill(null);
+    inline for (.{ .line, .info, .abbrev, .codeview }, .{ image.SectionKind.debug_line, .debug_info, .debug_abbrev, .codeview }, .{ "__debug_line", "__debug_info", "__debug_abbrev", ".debug$S" }) |s, kind, name| {
+        const from = &@field(unit, @tagName(s));
+        if (from.items.len > 0) {
+            const i = try img.addSection(kind, name, if (kind == .codeview) 4 else 1);
+            try img.sections.items[i].bytes.appendSlice(img.allocator, from.items);
+            secs.set(s, i);
+        }
+    }
+    var starts: std.enums.EnumArray(line_tables.Section, ?u32) = .initFill(null);
+    for (unit.refs.items) |r| {
+        // The debug sections of a Mach-O object stay in it, each the only one of its kind.
+        if (r.symbol == null and !is_elf) continue;
+        const target = if (r.symbol) |name| sym_map.get(name).? else starts.get(r.to) orelse blk: {
+            const i = try img.addSymbol(.{ .name = if (r.to == .line) ".debug_line" else ".debug_abbrev", .binding = .local, .section_index = secs.get(r.to).? });
+            starts.set(r.to, i);
+            break :blk i;
+        };
+        try img.addFixup(.{ .section_index = secs.get(r.section).?, .offset = r.offset, .target_symbol = target, .kind = switch (r.kind) {
+            .address => .abs64,
+            .section_offset => if (r.symbol == null) .section_off32 else .x86_64_secrel32,
+            .section_index => .section_index16,
+        } });
+    }
+}
 
 fn ensureSection(
     img: *image.EncodedImage,
@@ -536,6 +570,8 @@ pub fn compileModuleToImageWithOptions(
     var tvars_sec: ?u32 = null;
     var uw: UnwindSections = .{};
     defer uw.ranges.deinit(allocator);
+    var unit: line_tables.Unit = .{ .allocator = allocator, .mod = mod, .format = if (target.object_format == .coff) .codeview else .dwarf };
+    defer unit.deinit();
     var tlv_names: std.heap.ArenaAllocator = .init(allocator);
     defer tlv_names.deinit();
 
@@ -666,6 +702,7 @@ pub fn compileModuleToImageWithOptions(
                 emitted.fixups,
             );
             if (opts.unwind_tables) try uw.add(&img, &pending, &sym_map, name, &emitted.unwind, @intCast(emitted.code.len));
+            if (opts.line_tables) if (emitted.lines) |*t| try unit.add(name, func, t, @intCast(emitted.code.len));
         } else {
             var emitted = try compileX86Function(allocator, target, features.x86_64, mod, func, opts, opts.x86_stats);
             defer emitted.deinit();
@@ -687,6 +724,7 @@ pub fn compileModuleToImageWithOptions(
                 emitted.fixups,
             );
             if (opts.unwind_tables) if (emitted.unwind) |*t| try uw.add(&img, &pending, &sym_map, name, t, @intCast(emitted.code.len));
+            if (opts.line_tables) if (emitted.lines) |*t| try unit.add(name, func, t, @intCast(emitted.code.len));
         }
     }
 
@@ -704,7 +742,7 @@ pub fn compileModuleToImageWithOptions(
             .compact_unwind => uw.compact.?,
             .pdata => uw.pdata.?,
             .xdata => uw.xdata.?,
-            .bss, .tbss => unreachable,
+            .bss, .tbss, .debug_line, .debug_info, .debug_abbrev, .codeview => unreachable,
         };
         const target_sym = sym_map.get(pf.symbol_name) orelse blk: {
             const sym_idx = try img.addSymbol(.{
@@ -722,6 +760,8 @@ pub fn compileModuleToImageWithOptions(
             .addend = pf.addend,
         });
     }
+
+    if (unit.started) try addLineTables(&img, &sym_map, text_sec.?, &unit);
 
     try img.validate();
     return img;
@@ -5157,4 +5197,122 @@ test "M06/R02c a check in front of a delayed prologue and one behind it trap in 
     try std.testing.expectEqual(@as(usize, 2), n);
     try std.testing.expect(states[0].eql(out.unwind.initial) and states[1].eql(out.unwind.framed));
     try std.testing.expect(!out.unwind.framed.eql(out.unwind.initial));
+}
+
+/// The rows of a line program as `address line:column file` with relative addresses, one per line.
+fn testLines(alloc: std.mem.Allocator, b: []const u8) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    const len = std.mem.readInt(u32, b[0..4], .little);
+    try std.testing.expectEqual(b.len, len + 4);
+    var at: usize = 10 + std.mem.readInt(u32, b[6..10], .little);
+    const Uleb = struct {
+        fn read(bytes: []const u8, pos: *usize, signed: bool) i64 {
+            var x: u64 = 0;
+            var shift: u6 = 0;
+            while (true) {
+                const c = bytes[pos.*];
+                pos.* += 1;
+                x |= @as(u64, c & 0x7f) << shift;
+                shift += 7;
+                if (c < 0x80) return if (signed and c & 0x40 != 0) @bitCast(x | @as(u64, std.math.maxInt(u64)) << shift) else @bitCast(x);
+            }
+        }
+    }.read;
+    var addr: i64 = 0;
+    var line: i64 = 1;
+    var col: i64 = 0;
+    var file: i64 = 1;
+    while (at < b.len) {
+        const op = b[at];
+        at += 1;
+        switch (op) {
+            0 => {
+                if (b[at + 1] == 1) {
+                    try out.writer.print("end {d}\n", .{addr});
+                    addr = 0;
+                    line = 1;
+                    col = 0;
+                    file = 1;
+                }
+                at += 1 + b[at];
+            },
+            2 => addr += Uleb(b, &at, false),
+            3 => line += Uleb(b, &at, true),
+            4 => file = Uleb(b, &at, false),
+            5 => col = Uleb(b, &at, false),
+            10 => try out.writer.writeAll("body "),
+            13...255 => {
+                addr += (op - 13) / 14;
+                line += @as(i64, (op - 13) % 14) - 5;
+                try out.writer.print("{d} {d}:{d} {d}\n", .{ addr, line, col, file });
+            },
+            else => return error.UnknownOpcode,
+        }
+    }
+    return out.written();
+}
+
+test "M06/R02 line tables: rows, no influence on code, none when not asked for" {
+    const context = @import("../core/context.zig");
+    const diag = @import("../core/diag.zig");
+    const parser = @import("../hir/parser.zig");
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 8);
+    defer diags.deinit();
+    const with =
+        \\hir 0.1
+        \\module @t
+        \\file 1 "a.x"
+        \\file 4 "b.x"
+        \\func @f(%a: i64, %b: i64) -> i64 [cc(c), export, loc(1, 10, 1)] {
+        \\entry:
+        \\    %q = mul %a, %b [loc(11, 9)]
+        \\    %r = xor %q, %a [loc(4, 300, 2)]
+        \\    ret %r [loc(12, 5)]
+        \\}
+        \\func @g(%a: i64) -> i64 [cc(c), export] {
+        \\entry:
+        \\    %q = add %a, 1
+        \\    ret %q
+        \\}
+    ;
+    const without = "hir 0.1\nmodule @t\nfunc @f(%a: i64, %b: i64) -> i64 [cc(c), export] {\nentry:\n    %q = mul %a, %b\n    %r = xor %q, %a\n    ret %r\n}\nfunc @g(%a: i64) -> i64 [cc(c), export] {\nentry:\n    %q = add %a, 1\n    ret %q\n}\n";
+    var m = try parser.parse(&ctx, with, &diags);
+    defer m.deinit();
+    var plain = try parser.parse(&ctx, without, &diags);
+    defer plain.deinit();
+    for ([_]*module_mod.Module{ &m, &plain }) |x| try @import("../hir/verifier.zig").verify(x, &diags, .{});
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux, .x86_64_linux, .x86_64_windows }) |t| {
+        errdefer std.debug.print("{t} {t}\n", .{ t.arch, t.abi });
+        var a = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = 0 });
+        defer a.deinit();
+        var b = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &plain, .{ .opt_level = 0 });
+        defer b.deinit();
+        var c = try compileModuleToImageWithOptions(alloc, t, .baselineFor(t), &m, .{ .opt_level = 0, .line_tables = false });
+        defer c.deinit();
+        for ([_]*image.EncodedImage{ &b, &c }) |o| {
+            for (o.sections.items) |s| try std.testing.expect(!s.kind.isDebug());
+            try std.testing.expectEqualSlices(u8, a.sections.items[0].bytes.items, o.sections.items[0].bytes.items);
+        }
+        var seen: u32 = 0;
+        for (a.sections.items) |s| switch (s.kind) {
+            .debug_line => {
+                seen += 1;
+                const text = try testLines(alloc, s.bytes.items);
+                const want = if (t.arch == .aarch64) "body 0 11:9 1\n4 300:2 2\n8 12:5 1\nend 12\n" else "body 0 11:9 1\n4 300:2 2\n10 12:5 1\nend 11\n";
+                try std.testing.expectEqualStrings(want, text);
+            },
+            .codeview => {
+                seen += 1;
+                try std.testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, s.bytes.items[0..4], .little));
+                try std.testing.expect(std.mem.find(u8, s.bytes.items, "a.x\x00b.x\x00") != null);
+            },
+            else => {},
+        };
+        try std.testing.expectEqual(@as(u32, 1), seen);
+    }
 }

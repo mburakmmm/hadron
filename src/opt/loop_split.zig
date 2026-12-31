@@ -278,13 +278,15 @@ fn split(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_mo
                 },
                 else => |e| e,
             };
-            const made = try func.appendRichInst(gpa, nb, inst.opcode, inst.ty, ops.items, tys.items, &.{}, extra, func.inst_spans.items[iid.toIndex().?], false, &mod.types, limits);
+            const made = try func.appendRichInst(gpa, nb, inst.opcode, inst.ty, ops.items, tys.items, &.{}, extra, func.spanOf(iid), false, &mod.types, limits);
             for (func.instResults(iid) orelse &.{}, func.instResults(made) orelse &.{}) |o, v| try map.put(allocator, @intCast(o.toIndex().?), .{ .value = v });
         }
     }
     {
         ops.clearRetainingCapacity();
         for (func.blocks.items[nh.toIndex().?].params.items) |v| try ops.append(allocator, .{ .value = v });
+        func.workFor(unroll.terminator(func, h).?);
+        defer func.work_loc = 0;
         var br: va.Builder = .{ .allocator = gpa, .mod = mod, .func = func, .block = rest };
         if (p.next) |x| ops.items[p.iv_idx] = .{ .value = try br.constant(p.iv_ty, .{ .int = x }) };
         try br.jump(h, ops.items);

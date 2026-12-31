@@ -1,5 +1,6 @@
 const std = @import("std");
 const unwind = @import("../../codegen/unwind.zig");
+const lines = @import("../../codegen/lines.zig");
 const image = @import("../../object/image.zig");
 const abi = @import("abi.zig");
 
@@ -97,6 +98,7 @@ pub const X64Buffer = struct {
     track_local: bool = false,
     /// Records how the frame changes.
     unwind: ?*unwind.Table = null,
+    lines: ?*lines.Table = null,
 
     pub fn init(allocator: std.mem.Allocator) X64Buffer {
         return .{ .allocator = allocator };
@@ -112,6 +114,7 @@ pub const X64Buffer = struct {
     /// Out-of-line code reached from `from` follows: the frame is as it is there.
     pub fn coldFrame(self: *X64Buffer, from: u32) !void {
         if (self.unwind) |t| try t.set(self.currentOffset(), t.stateAt(from));
+        if (self.lines) |l| try l.set(self.currentOffset(), l.locAt(from));
     }
 
     pub fn currentOffset(self: *const X64Buffer) u32 {

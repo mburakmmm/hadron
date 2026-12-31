@@ -1076,6 +1076,7 @@ pub fn emitCopies(
         const first: u32 = @as(u32, @intCast(u)) * plan.vf;
         body: for (0..n_body) |k| {
             const iid = func.blocks.items[plan.body.toIndex().?].insts.items[k];
+            func.workFor(iid);
             const ii: u32 = @intCast(iid.toIndex().?);
             if (!func.insts.items[ii].alive or ids.InstId.eql(iid, plan.iv.inc_inst) or plan.index_off.contains(ii)) continue;
             const op = va.opcodeOf(func, iid).?;

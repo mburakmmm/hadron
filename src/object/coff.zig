@@ -59,7 +59,8 @@ fn coffSectionName(kind: image.SectionKind) []const u8 {
         .tdata => ".tls$",
         .pdata => ".pdata",
         .xdata => ".xdata",
-        .tbss, .tvars, .eh_frame, .compact_unwind => unreachable, // zeros are in `.tls$` too
+        .codeview => ".debug$S",
+        .tbss, .tvars, .eh_frame, .compact_unwind, .debug_line, .debug_info, .debug_abbrev => unreachable, // zeros are in `.tls$` too
     };
 }
 
@@ -76,7 +77,8 @@ fn coffSectionCharacteristics(sec: image.Section) CoffError!u32 {
     return align_flag | switch (sec.kind) {
         .text => IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ,
         .rodata, .pdata, .xdata => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ,
-        .tbss, .tvars, .eh_frame, .compact_unwind => return error.InvalidImage,
+        .codeview => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | 0x0200_0000, // IMAGE_SCN_MEM_DISCARDABLE
+        .tbss, .tvars, .eh_frame, .compact_unwind, .debug_line, .debug_info, .debug_abbrev => return error.InvalidImage,
         .data, .tdata => IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
         .bss => IMAGE_SCN_CNT_UNINITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE,
     };
@@ -87,6 +89,7 @@ fn mapRelocType(kind: image.FixupKind) CoffError!u16 {
         .abs64 => IMAGE_REL_AMD64_ADDR64,
         .x86_64_pc32, .x86_64_plt32 => IMAGE_REL_AMD64_REL32,
         .image_rel32 => 0x0003, // IMAGE_REL_AMD64_ADDR32NB
+        .section_index16 => 0x000a, // IMAGE_REL_AMD64_SECTION
         .x86_64_secrel32 => 0x000b, // IMAGE_REL_AMD64_SECREL
         else => error.UnsupportedRelocation,
     };
@@ -233,7 +236,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
                         const sum = std.math.add(i64, old, fix.addend) catch return error.AddendOutOfRange;
                         std.mem.writeInt(u32, bw.bytes.items[pos..][0..4], std.math.cast(u32, sum) orelse return error.AddendOutOfRange, .little);
                     },
-                    .x86_64_secrel32 => if (fix.addend != 0) return error.AddendOutOfRange,
+                    .x86_64_secrel32, .section_index16 => if (fix.addend != 0) return error.AddendOutOfRange,
                     else => return error.UnsupportedRelocation,
                 }
             }

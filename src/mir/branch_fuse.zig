@@ -57,6 +57,7 @@ pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction, policy: anytype)
         buf.clearRetainingCapacity();
         try buf.appendSlice(allocator, tops[1..3]);
         try buf.appendSlice(allocator, dops[1..]);
+        mfunc.madeFor(blk.insts.items[len - 1]);
         const new_id = try mfunc.createInst(.{
             .op = .cmp_branch,
             .target_opcode = def.target_opcode,
@@ -132,6 +133,7 @@ fn fuseSelects(allocator: std.mem.Allocator, mfunc: *mir.MFunction, policy: anyt
             var ni = sel;
             ni.target_opcode = fused_op;
             ni.clobbers_flags = true;
+            mfunc.madeFor(blk.insts.items[i]);
             const new_id = try mfunc.createInst(ni, buf.items);
             blk.insts.items[i] = new_id;
             uses[cond.toIndex().?] -= 1;

@@ -8,6 +8,7 @@
 //!   rsp is 16-byte aligned after the prologue.
 const std = @import("std");
 const unwind = @import("../../codegen/unwind.zig");
+const lines = @import("../../codegen/lines.zig");
 const module_mod = @import("../../hir/module.zig");
 const target_mod = @import("../../target/target.zig");
 const carry_link = @import("../../mir/carry_link.zig");
@@ -2867,12 +2868,19 @@ pub fn emitFunction(
     describe(fr, win, &table);
     table.body_pushes = !win;
     xb.unwind = &table;
+    var places: ?lines.Table = if (mf.has_locs) .{ .allocator = allocator } else null;
+    errdefer if (places) |*l| l.deinit();
+    if (places) |*l| {
+        xb.lines = l;
+        try l.set(0, mf.func_loc);
+    }
 
     // Touching the guard pages takes r10 and r11, which may hold values in front of a delayed prologue.
     const probes = win and fr.sub_bytes >= 4096;
     const early = if (probes) null else try shrink_wrap.check(allocator, mf, ri.callee_gpr, ri.callee_fp, &.{ @intCast(@backingInt(isel.X86Op.load_in_stack)), @intCast(@backingInt(isel.X86Op.store_in_stack)) });
     defer if (early) |e| allocator.free(e);
     if (early == null) try emitPrologue(&xb, fr, win);
+    if (places) |*l| l.body = xb.currentOffset();
 
     const block_offsets = try allocator.alloc(u32, mf.blocks.items.len);
     defer allocator.free(block_offsets);
@@ -2910,6 +2918,7 @@ pub fn emitFunction(
         for (mf.blocks.items[b_idx].insts.items, 0..) |iid, at| {
             const inst = mf.insts.items[iid.toIndex().?];
             const ops = mf.instOperands(iid);
+            if (places) |*l| try l.inst(xb.currentOffset(), mf.locOf(iid), at == 0);
             // The instruction behind a folded load must have used its address.
             if (xb.mem_src != null and !after_folded) return error.UnsupportedInstruction;
             after_folded = inst.folded;
@@ -3072,7 +3081,7 @@ pub fn emitFunction(
     errdefer allocator.free(code);
     const fixups = try allocator.dupe(encoder.SymFixup, xb.sym_fixups.items);
     xb.deinit();
-    return .{ .allocator = allocator, .code = code, .fixups = fixups, .unwind = table };
+    return .{ .allocator = allocator, .code = code, .fixups = fixups, .unwind = table, .lines = places };
 }
 
 test "P6.R16d shared NaN test: one compare of the tested values, the others only in the cold part" {

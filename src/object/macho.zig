@@ -120,7 +120,10 @@ fn sectionMapping(sec: *const image.Section) struct { segname: []const u8, sectn
         // Coalesced, no table of contents, no static symbols, live as long as what it describes.
         .eh_frame => .{ .segname = "__TEXT", .sectname = "__eh_frame", .flags = 0x6800_000b },
         .compact_unwind => .{ .segname = "__LD", .sectname = "__compact_unwind", .flags = 0x0200_0000 }, // S_ATTR_DEBUG
-        .pdata, .xdata => unreachable, // COFF only
+        .pdata, .xdata, .codeview => unreachable, // COFF only
+        .debug_line => .{ .segname = "__DWARF", .sectname = "__debug_line", .flags = 0x0200_0000 },
+        .debug_info => .{ .segname = "__DWARF", .sectname = "__debug_info", .flags = 0x0200_0000 },
+        .debug_abbrev => .{ .segname = "__DWARF", .sectname = "__debug_abbrev", .flags = 0x0200_0000 },
         .tvars => .{ .segname = "__DATA", .sectname = "__thread_vars", .flags = 0x13 }, // S_THREAD_LOCAL_VARIABLES
     };
 }
@@ -317,12 +320,16 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
 
         switch (fix.kind) {
             .abs64 => {
+                // Debuggers read these objects without relocating them: debug sections hold the
+                // address inside the object, and the relocation names a section (from 1 on).
+                const debug = img.sections.items[fix.section_index].kind.isDebug();
+                const sect = if (debug) img.symbols.items[fix.target_symbol].section_index orelse return error.InvalidSymbol else 0;
                 try sec_relocs[ms].append(allocator, .{
                     .addr = fix_addr,
-                    .symbolnum = symnum24,
+                    .symbolnum = if (debug) @intCast(orig_to_macho_sec[sect] + 1) else symnum24,
                     .pcrel = 0,
                     .length = 3,
-                    .extern_bit = 1,
+                    .extern_bit = @intFromBool(!debug),
                     .reloc_type = ARM64_RELOC_UNSIGNED,
                 });
             },
@@ -485,7 +492,10 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     }
     for (sorted_fixups) |fix| {
         if (fix.kind != .abs64 and fix.kind != .pcrel64) continue;
-        const value = if (fix.kind == .abs64) fix.addend else fix.addend - @as(i64, @intCast(fix.offset));
+        const sym = img.symbols.items[fix.target_symbol];
+        const value = if (fix.kind == .abs64 and img.sections.items[fix.section_index].kind.isDebug())
+            fix.addend + @as(i64, @intCast(sec_infos[orig_to_macho_sec[sym.section_index.?]].addr + sym.offset))
+        else if (fix.kind == .abs64) fix.addend else fix.addend - @as(i64, @intCast(fix.offset));
         const payload = bw.bytes.items[sec_infos[orig_to_macho_sec[fix.section_index]].file_off..][0..img.sections.items[fix.section_index].bytes.items.len];
         std.mem.writeInt(u64, payload[@intCast(fix.offset)..][0..8], @bitCast(value), .little);
     }

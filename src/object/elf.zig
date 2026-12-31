@@ -117,7 +117,10 @@ fn elfSectionName(kind: image.SectionKind) []const u8 {
         .tdata => ".tdata",
         .tbss => ".tbss",
         .eh_frame => ".eh_frame",
-        .tvars, .compact_unwind, .pdata, .xdata => unreachable, // other formats
+        .debug_line => ".debug_line",
+        .debug_info => ".debug_info",
+        .debug_abbrev => ".debug_abbrev",
+        .tvars, .compact_unwind, .pdata, .xdata, .codeview => unreachable, // other formats
     };
 }
 
@@ -126,6 +129,7 @@ fn mapRelocType(arch: target_mod.Arch, kind: image.FixupKind) ElfError!u32 {
         .aarch64 => switch (kind) {
             .abs64 => R_AARCH64_ABS64,
             .pcrel32 => 261, // R_AARCH64_PREL32
+            .section_off32 => 258, // R_AARCH64_ABS32
             .aarch64_branch26 => R_AARCH64_CALL26,
             .aarch64_page21 => R_AARCH64_ADR_PREL_PG_HI21,
             .aarch64_pageoff12 => R_AARCH64_ADD_ABS_LO12_NC,
@@ -144,6 +148,7 @@ fn mapRelocType(arch: target_mod.Arch, kind: image.FixupKind) ElfError!u32 {
         .x86_64 => switch (kind) {
             .abs64 => R_X86_64_64,
             .x86_64_pc32, .pcrel32 => R_X86_64_PC32,
+            .section_off32 => 10, // R_X86_64_32
             .x86_64_plt32 => R_X86_64_PLT32,
             .x86_64_gotpcrel => R_X86_64_REX_GOTPCRELX,
             .x86_64_tlsgd => 19, // R_X86_64_TLSGD
@@ -196,7 +201,8 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
             .rodata, .eh_frame => SHF_ALLOC,
             .data, .bss => SHF_ALLOC | SHF_WRITE,
             .tdata, .tbss => SHF_ALLOC | SHF_WRITE | SHF_TLS,
-            .tvars, .compact_unwind, .pdata, .xdata => return error.InvalidImage,
+            .debug_line, .debug_info, .debug_abbrev => 0,
+            .tvars, .compact_unwind, .pdata, .xdata, .codeview => return error.InvalidImage,
         };
         try sections.append(allocator, .{
             .sh_name = name_off,
@@ -230,7 +236,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
     defer allocator.free(section_syms);
     @memset(section_syms, 0);
     for (img.fixups.items) |fix| {
-        if (fix.kind != .pcrel32) continue;
+        if (fix.kind != .pcrel32 and fix.kind != .section_off32) continue;
         const sec = img.symbols.items[fix.target_symbol].section_index orelse return error.InvalidSymbol;
         if (section_syms[sec] != 0) continue;
         section_syms[sec] = @intCast(elf_syms.items.len);
@@ -327,7 +333,7 @@ pub fn writeObject(allocator: std.mem.Allocator, img: *const image.EncodedImage)
             if (code[@intCast(fix.offset + 3)] & 0x80 == 0) rtype = R_AARCH64_JUMP26;
         }
         const target = img.symbols.items[fix.target_symbol];
-        const to_section = fix.kind == .pcrel32;
+        const to_section = fix.kind == .pcrel32 or fix.kind == .section_off32;
         const sym_idx = if (to_section) section_syms[target.section_index.?] else orig_to_elf_sym[fix.target_symbol];
         const r_info: u64 = (@as(u64, sym_idx) << 32) | rtype;
         try rela_lists[fix.section_index].append(allocator, .{

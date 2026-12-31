@@ -67,7 +67,8 @@ The authoritative machine-readable opcode schema defines instruction-specific op
 module      = "hir" version "module" global-id [ requires ] [ target ] { declaration } ;
 requires    = "requires" "[" feature { "," feature } "]" ;
 target      = "target" string ;
-declaration = type-decl | global-decl | extern-decl | function | kernel ;
+declaration = file-decl | type-decl | global-decl | extern-decl | function | kernel ;
+file-decl   = "file" number string ;
 type-decl   = "type" global-id "=" type ;
 global-decl = "global" global-id ":" type [ attributes ] "=" initializer ;
 extern-decl = "extern" "func" global-id ( signature | variadic ) [ attributes ]
@@ -90,6 +91,8 @@ terminator  = "jump" edge | "branch" operand "," edge "," edge
             | tailcall | invoke ;
 attributes  = "[" attribute { "," attribute } "]" ;
 ```
+
+**Source locations.** `file N "name"` declares a source file under a number of 1 or more, unique in the module; the name has 1 to 4096 bytes and no control characters, with `\\` and `\"` as the only escapes. The function attribute `loc(file, line, column)` says where a function starts. Every instruction and terminator takes `loc(line, column)`, in the file of its function, or `loc(file, line, column)`, last among its attributes: `%q = udiv %a, %b [loc(11, 9)]`. Lines are 1 to 16777215, columns 0 (unknown) to 65535. An undeclared file, or the short form in a function without `loc`, is an error; the declaration may follow the use. Locations are not semantic: they never change results, diagnosed errors or one byte of machine code. A transformation keeps the location of the instruction whose work it does; what stands for instructions from several places has none. An unknown location is never replaced by a guess.
 
 `tailcall` and `invoke` are extensions defined in §9. `switch` cases have syntax `literal: edge`, separated by commas; duplicates after bit-pattern normalization are errors. `schema-operands` is a placeholder for concrete per-opcode grammar, not a token in source. Canonical printing has four-space instruction indent, no trailing commas and one instruction per line. Normalize type spellings, literal spellings and attribute ordering; preserve block order and names unless explicitly normalizing. Stable printing must never depend on hash-table iteration order.
 
@@ -363,7 +366,7 @@ Unwinding, exceptions, GC and custom stack manipulation are explicit extensions.
 - `invoke` is a terminating call with normal and exceptional successors. Normal edge receives call results; exceptional edge receives runtime exception state. Exact edge syntax, exception-state type, cleanup/resume semantics and supported personality ABI must be added before enabling it; reserved in grammar until then. Do not compile it as an ordinary call. No implicit stack cleanup of source-language objects; frontends emit cleanup control flow.
 - Safepoints identify potential GC/runtime suspension points. Stack maps must describe the actual live roots and their machine locations at that point. A root is an explicit frontend-supplied reference, not every pointer automatically. Stack maps, root declarations, derived pointer relocation and safepoint result syntax are reserved until the moving-GC contract is finalized. A moving collector must not leave pre-safepoint addresses usable after relocation unless pinned. A non-moving collector may be integrated via runtime calls, but no unsupported stack-map promise is made.
 - ARC and manual management are explicit runtime calls or equivalent frontend-emitted operations. Optimizer must preserve destructor ordering and observable lifetime/effects. No general retain/release cancellation without a verified runtime-specific effect/lifetime contract. Ownership checking and source-language borrow checking remain frontend responsibilities.
-- Coroutine stack switching, patchpoints, deoptimization, custom calling conventions, debug metadata, external runtime symbols and inline assembly are planned capabilities. Inline assembly requires explicit input/output types, register/flags clobbers, memory effects, control-flow and target constraints before enablement. Never accept an unknown instruction as an opaque pure call. Debug/source metadata does not affect execution semantics.
+- Coroutine stack switching, patchpoints, deoptimization, custom calling conventions, debug metadata beyond source locations (§2), external runtime symbols and inline assembly are planned capabilities. Inline assembly requires explicit input/output types, register/flags clobbers, memory effects, control-flow and target constraints before enablement. Never accept an unknown instruction as an opaque pure call. Debug/source metadata does not affect execution semantics.
 
 ## 10. GPU execution domain (versioned extension)
 

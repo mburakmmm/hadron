@@ -38,6 +38,7 @@ const ParsedArgs = struct {
     opt_explicit: bool = false,
     pic: bool = false,
     unwind_tables: bool = true,
+    line_tables: bool = true,
     engine: []const u8 = "interpreter",
     target_triple: ?[]const u8 = null,
     cpu: ?[]const u8 = null,
@@ -152,6 +153,8 @@ fn parseCliArgs(allocator: std.mem.Allocator, argv: []const []const u8) !ParsedA
             res.pic = true;
         } else if (std.mem.eql(u8, a, "--no-unwind-tables")) {
             res.unwind_tables = false;
+        } else if (std.mem.eql(u8, a, "--no-line-tables")) {
+            res.line_tables = false;
         } else if (std.mem.eql(u8, a, "-O0")) {
             res.opt_level = 0;
             res.opt_explicit = true;
@@ -315,6 +318,7 @@ fn writeHelp(writer: *std.Io.Writer) !void {
         \\      -O0, -O1, -O2, -O3, -Os, -Oz               Optimization level (O1 vectorizes loops; O2/O3 loops+SLP; Os/Oz SLP only)
         \\      --pic                                      Code for a shared library (needed on Linux only)
         \\      --no-unwind-tables                         Leave out the tables that debuggers and profilers read callers from
+        \\      --no-line-tables                           Leave out the source lines that `loc` in the HIR gives to debuggers
         \\      --linker=<path>                            Explicit platform linker executable
         \\      --sysroot=<path>                           Explicit SDK/sysroot for linking
         \\      --link-input=<path>                        Additional object/archive/C input for link
@@ -916,7 +920,7 @@ fn handleBuild(
         tgt,
         tgt_feats,
         &mod,
-        .{ .opt_level = @backingInt(level), .pic = parsed.pic, .unwind_tables = parsed.unwind_tables },
+        .{ .opt_level = @backingInt(level), .pic = parsed.pic, .unwind_tables = parsed.unwind_tables, .line_tables = parsed.line_tables },
     ) catch |err| {
         if (err == error.UnsupportedTailCall) return refuseTail(stdout, stderr, parsed.json, tgt, &mod, hadron.codegen.aot.refusedTailCall(allocator, tgt, tgt_feats, &mod));
         const exit_code: u8 = switch (err) {

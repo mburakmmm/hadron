@@ -56,6 +56,14 @@ fn mergeOne(allocator: std.mem.Allocator, mf: *mir.MFunction) error{ OutOfMemory
         if (gain > best.gain) best = .{ .gain = gain, .keep = keep, .cut = cut, .len = same };
     };
     if (best.gain == 0) return false;
+    if (mf.has_locs) {
+        // What came from two places has none.
+        const a = mf.blocks.items[best.keep.block].insts.items;
+        const b = mf.blocks.items[best.cut.block].insts.items;
+        for (a[a.len - best.len - 1 ..], b[b.len - best.len - 1 ..]) |x, y| {
+            if (mf.locOf(x) != mf.locOf(y)) mf.locs.items[x.toIndex().?] = 0;
+        }
+    }
 
     // The end of `keep` becomes a block of its own behind it unless it is all of it.
     var shared: mir.MBlockId = mf.block_order.items[best.keep.pos];
@@ -81,6 +89,7 @@ fn mergeOne(allocator: std.mem.Allocator, mf: *mir.MFunction) error{ OutOfMemory
 }
 
 fn jumpTo(mf: *mir.MFunction, b: u32, target: mir.MBlockId) !void {
+    mf.cur_loc = 0;
     _ = try mf.appendInst(@fromBackingInt(@intCast(b)), .{ .op = .jump, .is_terminator = true }, &.{
         .{ .kind = .{ .block = target }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
     });

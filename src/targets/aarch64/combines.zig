@@ -179,6 +179,7 @@ pub fn run(allocator: std.mem.Allocator, mfunc: *mir.MFunction, with_or: bool) e
                     (if (is_64) .msub64 else .msub32)
                 else
                     (if (is_64) .madd64 else .madd32);
+                mfunc.madeFor(blk.insts.items[pos]);
                 const fused_iid = try mfunc.createInst(
                     .{ .op = .target_op, .target_opcode = @backingInt(fused_op) },
                     &.{
@@ -483,9 +484,11 @@ pub fn foldCounts(allocator: std.mem.Allocator, mfunc: *mir.MFunction, constants
                 const k = try mfunc.newVReg(class);
                 const value: mir.MOperand = .{ .kind = .{ .imm_i64 = @intCast(ops[2].kind.imm_u64) }, .role = .use, .constraint = .{ .any_in_class = class } };
                 const kdef: mir.MOperand = .{ .kind = .{ .reg = .{ .vreg = k } }, .role = .def, .constraint = .{ .any_in_class = class } };
+                mfunc.madeFor(insts.items[pos]);
                 const make = try mfunc.createInst(.{ .op = .const_int }, &.{ kdef, value });
                 var kuse = kdef;
                 kuse.role = .use;
+                mfunc.madeFor(insts.items[pos]);
                 insts.items[pos] = try mfunc.createInst(targetInst(if (wide) .add64 else .add32), &.{ ops[0], kuse, ops[1] });
                 try insts.insert(mfunc.allocator, pos, make);
                 pos += 1;
@@ -509,6 +512,7 @@ pub fn foldCounts(allocator: std.mem.Allocator, mfunc: *mir.MFunction, constants
                 @memcpy(out[4..][0 .. cmp.len - 1], cmp[1..]);
                 var sel = targetInst(if (wide) .csel_cmp64 else .csel_cmp32);
                 sel.clobbers_flags = true;
+                mfunc.madeFor(insts.items[pos]);
                 insts.items[pos] = try mfunc.createInst(sel, out[0 .. cmp.len + 3]);
                 if (found.copy) |k| {
                     _ = insts.orderedRemove(k);
@@ -708,6 +712,7 @@ pub fn foldSelectArms(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error
                 ops[len].kind = .{ .imm_u64 = @as(u8, @bitCast(how)) };
                 len += 1;
             }
+            mfunc.madeFor(insts.items[pos]);
             insts.items[pos] = try mfunc.createInst(inst, ops[0..len]);
         }
     }
@@ -823,6 +828,7 @@ pub fn foldChains(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ Id
                 const l = &b.links[0];
                 const raw: i64 = @intCast(b.ops[1].kind.imm_u64 << (if (b.shift12) 12 else 0));
                 const v = try mfunc.newVReg(.gpr64);
+                mfunc.madeFor(insts.items[pos]);
                 made = try mfunc.createInst(.{ .op = .const_int }, &.{
                     .{ .kind = .{ .reg = .{ .vreg = v } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
                     .{ .kind = .{ .imm_i64 = if (l.negated) -raw else raw }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
@@ -847,6 +853,7 @@ pub fn foldChains(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{ Id
             var ni = mfunc.insts.items[iid.toIndex().?];
             ni.target_opcode = @backingInt(Op.cmp_chain);
             ni.clobbers_flags = true;
+            mfunc.madeFor(insts.items[pos]);
             insts.items[pos] = try mfunc.createInst(ni, ops[0 .. len + 2]);
             const lo = @min(at[0], at[1]);
             const hi = @max(at[0], at[1]);
@@ -953,6 +960,7 @@ pub fn foldAddresses(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{
                     if (w == .invalid or (mfunc.insts.items[w.toIndex().?].op != .copy and targetOp(mfunc, w) != .uxtw64)) continue;
                     const src = mfunc.instOperands(w)[1];
                     if (defs[(onlyVReg(src, .use) orelse continue).toIndex().?] != 1) continue;
+                    mfunc.madeFor(insts.items[pos]);
                     const id = try mfunc.createInst(targetInst(.uxtw_lsl64), &.{ ops[0], src, ops[3] });
                     insts.items[pos] = id;
                     if (removeInst(mfunc, w, bid)) pos -= 1;
@@ -983,6 +991,7 @@ pub fn foldAddresses(allocator: std.mem.Allocator, mfunc: *mir.MFunction) error{
                     const bytes = add[2].kind.imm_u64 << scale;
                     if (add[3].kind.imm_u64 != 0 or bytes > 0xfff) continue;
                     const sum = try mfunc.newVReg(.gpr64);
+                    mfunc.madeFor(insts.items[pos]);
                     const id = try mfunc.createInst(targetInst(by), &.{
                         .{ .kind = .{ .reg = .{ .vreg = sum } }, .role = .def, .constraint = .{ .any_in_class = .gpr64 } },
                         .{ .kind = .{ .reg = .{ .vreg = base } }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } },
@@ -1197,6 +1206,7 @@ fn cseSameBlockDiv(mfunc: *mir.MFunction) error{ IdOverflow, OutOfMemory }!u32 {
                 }
                 if (match_dst) |prev_dst| {
                     // Earlier checked divide already executed with identical operands, so traps already fired.
+                    mfunc.madeFor(iid);
                     const copy_iid = try mfunc.createInst(
                         .{ .op = .copy },
                         &.{
@@ -1317,6 +1327,7 @@ fn fuseAddImmChain(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: [
             }
             if (clobbered) continue;
 
+            mfunc.madeFor(blk.insts.items[pos]);
             const new_iid = try mfunc.createInst(
                 .{ .op = .target_op, .target_opcode = opc },
                 &.{
@@ -1418,6 +1429,7 @@ fn fuseAluShift(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []co
 
                 const rc: mir.RegClass = if (spec.is64) .gpr64 else .gpr32;
                 const new_aop: selector.AArch64Op = if (spec.is64) .alu_shift64 else .alu_shift32;
+                mfunc.madeFor(blk.insts.items[pos]);
                 const new_iid = try mfunc.createInst(
                     .{ .op = .target_op, .target_opcode = @backingInt(new_aop) },
                     &.{
@@ -1523,6 +1535,7 @@ fn fuseVecMinMax(mfunc: *mir.MFunction, def_counts: []const u32, use_counts: []u
             }
             if (clobbered) continue;
             const kind: selector.VecMinMax = if (n.unsigned) (if (is_max) .umax else .umin) else (if (is_max) .smax else .smin);
+            mfunc.madeFor(blk.insts.items[pos]);
             const mm_iid = try mfunc.createInst(
                 .{ .op = .target_op, .target_opcode = @backingInt(selector.AArch64Op.vminmax) },
                 &.{

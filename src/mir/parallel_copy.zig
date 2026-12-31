@@ -244,6 +244,7 @@ pub fn lowerBlockParams(
                 }
             }
 
+            mfunc.madeFor(mfunc.blocks.items[b_idx].insts.items[mfunc.blocks.items[b_idx].insts.items.len - 1]);
             const gpr_seq = try resolveWithTemps(mfunc, gpr_moves.items);
             defer mfunc.allocator.free(gpr_seq);
             const fp_seq = try resolveWithTemps(mfunc, fp_moves.items);

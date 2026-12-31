@@ -158,7 +158,7 @@ pub fn alignSlots(mod: *module_mod.Module, target: target_mod.Target) Error!bool
         const size = std.math.add(u64, std.math.mul(u64, tl.size, n) catch return error.ResourceLimitExceeded, al - frame_align) catch return error.ResourceLimitExceeded;
         const list = &f.blocks.items[inst.block.toIndex().?].insts;
         const at = std.mem.findScalar(ids.InstId, list.items, iid) orelse continue;
-        var b: Builder = .{ .allocator = gpa, .mod = mod, .func = f, .block = inst.block, .cursor = at, .span = f.inst_spans.items[i] };
+        var b: Builder = .{ .allocator = gpa, .mod = mod, .func = f, .block = inst.block, .cursor = at, .span = f.spanAt(i) };
         const raw = try b.value(.stackalloc, TP.i8_id, &.{.{ .literal = .{ .int = size } }}, TP.ptr_host_id, .{ .mem_attrs = .{ .align_bytes = frame_align } });
         const addr = try b.value(.ptrtoint, TP.isize_id, &.{.{ .value = raw }}, TP.isize_id, .none);
         const neg = try b.value(.neg, TP.void_id, &.{.{ .value = addr }}, TP.isize_id, .none);
@@ -871,7 +871,7 @@ const Body = struct {
         const i = iid.toIndex().?;
         const rec = s.func.insts.items[i];
         const op = opcodes.fromId(rec.opcode).?;
-        s.b.span = s.func.inst_spans.items[i];
+        s.b.span = s.func.spanAt(i);
         if (!rec.uses_rich_operands) return s.keep(iid);
         const ops = try s.c.arena.dupe(Operand, s.func.instRichOperands(iid).?);
         const results = try s.c.arena.dupe(ValueId, s.func.instResults(iid).?);

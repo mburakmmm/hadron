@@ -58,6 +58,11 @@ const Parser = struct {
     depth: u32 = 0,
     cur_func_name: ?[]const u8 = null,
     cur_block_name: ?[]const u8 = null,
+    /// `loc` of the instruction at hand, and the file of the function's own.
+    inst_loc: u32 = 0,
+    func_file: ?u32 = null,
+    /// First file a `loc` named before its declaration; the end of the module decides.
+    unknown_file: ?struct { number: u32, span: diag.SourceSpan } = null,
 
     fn init(ctx: *context.Context, mod: *module_mod.Module, diags: *diag.DiagnosticBag, source: []const u8) Parser {
         var self: Parser = .{
@@ -467,7 +472,7 @@ const Parser = struct {
         }
     }
 
-    fn parseSymbolAttrs(self: *Parser, allow_global: bool, allow_func: bool) ParseError!module_mod.SymbolAttrs {
+    fn parseSymbolAttrs(self: *Parser, allow_global: bool, allow_func: bool, loc: ?*u32) ParseError!module_mod.SymbolAttrs {
         var attrs: module_mod.SymbolAttrs = .{};
         if (self.peek().kind != .l_bracket) return attrs;
 
@@ -498,6 +503,8 @@ const Parser = struct {
                     }
                     attrs.align_bytes = align_val;
                     _ = try self.expect(.r_paren, "')'");
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "loc") and loc != null) {
+                    try self.parseLoc(attr_tok, loc.?, null);
                 } else if (std.mem.eql(u8, attr_tok.lexeme, "may_unwind")) {
                     return self.fail("HIR-E004", error.UnsupportedCapability, attr_tok.span, "attribute '{s}' requires an unimplemented extension", .{attr_tok.lexeme});
                 } else {
@@ -511,6 +518,53 @@ const Parser = struct {
         }
         _ = try self.expect(.r_bracket, "']'");
         return attrs;
+    }
+
+    /// The `(...)` of `loc(line, column)` in file `file`, or of `loc(file, line, column)`.
+    fn parseLoc(self: *Parser, tok: lexer_mod.Token, out: *u32, file: ?u32) ParseError!void {
+        if (out.* != 0) return self.fail("HIR-E009", error.SyntaxError, tok.span, "only one 'loc' is allowed", .{});
+        _ = try self.expect(.l_paren, "'('");
+        var n: [3]u32 = undefined;
+        n[0] = try self.parseU32Literal(try self.expect(.int_lit, "file or line number"));
+        _ = try self.expect(.comma, "','");
+        n[1] = try self.parseU32Literal(try self.expect(.int_lit, "line or column number"));
+        if (self.peek().kind == .comma) {
+            _ = self.advance();
+            n[2] = try self.parseU32Literal(try self.expect(.int_lit, "column number"));
+        } else {
+            const own = file orelse return self.fail("HIR-E009", error.SyntaxError, tok.span, "'loc' without a file number needs a function with 'loc(file, line, column)'", .{});
+            n[2] = n[1];
+            n[1] = n[0];
+            n[0] = own;
+        }
+        _ = try self.expect(.r_paren, "')'");
+        if (n[1] == 0 or n[1] > module_mod.Loc.max_line or n[2] > module_mod.Loc.max_col)
+            return self.fail("HIR-E009", error.SyntaxError, tok.span, "'loc' needs a line from 1 to {d} and a column up to {d}", .{ module_mod.Loc.max_line, module_mod.Loc.max_col });
+        if (self.unknown_file == null and !self.mod.hasFile(n[0])) self.unknown_file = .{ .number = n[0], .span = tok.span };
+        out.* = try self.mod.internLoc(.{ .file = n[0], .line = n[1], .col = n[2] });
+    }
+
+    /// `file N "name"`, with `\\` and `\"` in the name for a backslash and a quote.
+    fn parseFile(self: *Parser) ParseError!void {
+        const num_tok = try self.expect(.int_lit, "file number");
+        const number = try self.parseU32Literal(num_tok);
+        const str = try self.expect(.string_lit, "file name");
+        if (number == 0) return self.fail("HIR-E009", error.SyntaxError, num_tok.span, "file numbers start at 1", .{});
+        if (self.mod.hasFile(number)) return self.fail("HIR-E007", error.DuplicateSymbol, num_tok.span, "duplicate file {d}", .{number});
+        const name = try self.ctx.allocator.alloc(u8, str.lexeme.len);
+        defer self.ctx.allocator.free(name);
+        var len: usize = 0;
+        var i: usize = 0;
+        while (i < str.lexeme.len) : (i += 1) {
+            if (str.lexeme[i] == '\\') {
+                i += 1;
+                if (str.lexeme[i] != '\\' and str.lexeme[i] != '"') return self.fail("HIR-E005", error.SyntaxError, str.span, "unknown escape in a file name", .{});
+            }
+            name[len] = str.lexeme[i];
+            len += 1;
+        }
+        if (!module_mod.Module.validFileName(name[0..len])) return self.fail("HIR-E009", error.SyntaxError, str.span, "a file name has 1 to 4096 bytes and no control characters", .{});
+        try self.mod.addFile(number, name[0..len]);
     }
 
     fn parseMemAttrs(self: *Parser, allow_volatile: bool) ParseError!module_mod.MemAttrs {
@@ -535,6 +589,8 @@ const Parser = struct {
                     _ = try self.expect(.r_paren, "')'");
                 } else if (std.mem.eql(u8, attr_tok.lexeme, "volatile") and allow_volatile) {
                     attrs.is_volatile = true;
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "loc")) {
+                    try self.parseLoc(attr_tok, &self.inst_loc, self.func_file);
                 } else {
                     return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "unknown memory attribute '{s}'", .{attr_tok.lexeme});
                 }
@@ -609,6 +665,8 @@ const Parser = struct {
                     }
                     attrs.align_bytes = align_val;
                     _ = try self.expect(.r_paren, "')'");
+                } else if (std.mem.eql(u8, attr_tok.lexeme, "loc")) {
+                    try self.parseLoc(attr_tok, &self.inst_loc, self.func_file);
                 } else {
                     return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "unknown or invalid atomic attribute '{s}'", .{attr_tok.lexeme});
                 }
@@ -760,13 +818,18 @@ const Parser = struct {
             return;
         }
 
+        if (std.mem.eql(u8, kw.lexeme, "file")) {
+            _ = self.advance();
+            return self.parseFile();
+        }
+
         if (std.mem.eql(u8, kw.lexeme, "global")) {
             _ = self.advance();
             const name_tok = try self.expect(.global_id, "@global_name");
             try self.checkModuleSymbolFree(name_tok.lexeme, name_tok.span);
             _ = try self.expect(.colon, "':'");
             const ty = try self.parseType(false);
-            const attrs = try self.parseSymbolAttrs(true, false);
+            const attrs = try self.parseSymbolAttrs(true, false, null);
             _ = try self.expect(.equal, "'='");
             const init_val = try self.parseGlobalInit();
             const sym = try self.mod.internSymbol(name_tok.lexeme);
@@ -789,7 +852,7 @@ const Parser = struct {
                 try self.checkModuleSymbolFree(name_tok.lexeme, name_tok.span);
                 _ = try self.expect(.colon, "':'");
                 const ty = try self.parseType(false);
-                const attrs = try self.parseSymbolAttrs(true, false);
+                const attrs = try self.parseSymbolAttrs(true, false, null);
                 const sym = try self.mod.internSymbol(name_tok.lexeme);
                 _ = try self.mod.addGlobal(.{
                     .name = sym,
@@ -873,7 +936,8 @@ const Parser = struct {
         defer result_exts.deinit(self.ctx.allocator);
         try self.parseResultTypes(&result_types, &result_exts);
 
-        const attrs = try self.parseSymbolAttrs(false, true);
+        var loc: u32 = 0;
+        const attrs = try self.parseSymbolAttrs(false, true, if (is_extern) null else &loc);
         const cc: types.CallingConv = attrs.cc orelse .internal;
 
         const func_id = try self.mod.createFunction(
@@ -887,6 +951,8 @@ const Parser = struct {
         func.variadic = variadic;
         func.attrs = attrs;
         func.span = decl_span;
+        func.loc = loc;
+        self.func_file = if (self.mod.getLoc(loc)) |l| l.file else null;
 
         for (param_names.items, 0..) |p_name, idx| {
             const sym = try self.mod.internSymbol(p_name);
@@ -1155,7 +1221,8 @@ const Parser = struct {
         value_map: *std.StringHashMapUnmanaged(ids.ValueId),
         pending_refs: *std.ArrayList(PendingValueRef),
     ) ParseError!bool {
-        const start_span = self.peek().span;
+        var start_span = self.peek().span;
+        self.inst_loc = 0;
 
         var result_names_raw: std.ArrayList(lexer_mod.Token) = .empty;
         defer result_names_raw.deinit(self.ctx.allocator);
@@ -1430,7 +1497,7 @@ const Parser = struct {
                 extra = .{ .switch_data = .{ .default_edge = default_edge, .cases = cases_span } };
             },
             .ret => {
-                if (self.peek().kind != .r_brace and !self.atBlockHeader() and self.peek().kind != .eof) {
+                if (self.peek().kind != .r_brace and self.peek().kind != .l_bracket and !self.atBlockHeader() and self.peek().kind != .eof) {
                     // Parse return operands if on an operand start (ident/local_id/literal).
                     while (true) {
                         const rv = try self.parseOperand(value_map, pending_refs, .rich_operand, base_op_idx, operands.items.len);
@@ -1473,6 +1540,19 @@ const Parser = struct {
                 extra = .{ .atomic_attrs = try self.parseAtomicAttrs(false, false) };
             },
         }
+
+        switch (meta.syntax) {
+            // Their own attribute lists take `loc` too.
+            .stackalloc, .load, .store, .vload_masked, .vstore_masked, .gather, .scatter, .atomic_load, .atomic_store, .atomic_rmw, .atomic_cmpxchg, .fence => {},
+            else => if (self.peek().kind == .l_bracket) {
+                _ = self.advance();
+                const attr_tok = try self.expect(.ident, "'loc'");
+                if (!std.mem.eql(u8, attr_tok.lexeme, "loc")) return self.fail("HIR-E009", error.SyntaxError, attr_tok.span, "unknown attribute '{s}'", .{attr_tok.lexeme});
+                try self.parseLoc(attr_tok, &self.inst_loc, self.func_file);
+                _ = try self.expect(.r_bracket, "']'");
+            },
+        }
+        start_span.loc = self.inst_loc;
 
         // Placeholder result types (resolved in F04 verifier; parser sets explicit_ty when present, else i64/bool/ptr placeholder?
         // Wait: preserve explicit_ty if present, and for bool-producing compares/class ops record bool_id, else void/i64?
@@ -1536,6 +1616,11 @@ const Parser = struct {
         try self.parseHeader();
         while (self.peek().kind != .eof) {
             try self.parseDecl();
+        }
+        if (self.unknown_file) |u| {
+            // Declared behind its first use, or never; then all others are looked at too.
+            for (self.mod.locs.items) |l| if (!self.mod.hasFile(l.file))
+                return self.fail("HIR-E008", error.UndefinedSymbol, if (l.file == u.number) u.span else null, "undeclared file {d}", .{l.file});
         }
         try module_mod.trimList(&self.mod.functions, self.ctx.allocator);
     }

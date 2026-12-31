@@ -592,6 +592,43 @@ export fn hc_func_get_block_param(
     return statusCode(.ok);
 }
 
+/// Declares a source file for `hc_func_set_loc` and `hc_func_set_next_loc`. Numbers start at 1.
+export fn hc_module_add_file(mod: ?*ModuleHandle, number: u32, name: ?[*]const u8, name_len: u64) callconv(.c) i32 {
+    const mh = mod orelse return statusCode(.invalid_argument);
+    if (mh.magic != MAGIC_MODULE) return statusCode(.stale_handle);
+    const text = sliceFromC(name, name_len) orelse return statusCode(.invalid_argument);
+    if (number == 0 or mh.mod.hasFile(number) or !module_mod.Module.validFileName(text)) return statusCode(.invalid_argument);
+    mh.mod.addFile(number, text) catch |err| return mapModuleError(err);
+    return statusCode(.ok);
+}
+
+fn setLoc(mod: ?*ModuleHandle, func_id: u32, file: u32, line: u32, column: u32, next: bool) i32 {
+    const mh = mod orelse return statusCode(.invalid_argument);
+    if (mh.magic != MAGIC_MODULE) return statusCode(.stale_handle);
+    const func = mh.mod.getFunction(@fromBackingInt(@intCast(func_id))) orelse return statusCode(.invalid_argument);
+    var id: u32 = 0;
+    if (line != 0) {
+        const Loc = module_mod.Loc;
+        if (func.is_declaration or !mh.mod.hasFile(file) or line > Loc.max_line or column > Loc.max_col) return statusCode(.invalid_argument);
+        id = mh.mod.internLoc(.{ .file = file, .line = line, .col = column }) catch |err| return mapModuleError(err);
+    }
+    if (next) func.next_loc = id else {
+        func.loc = id;
+        _ = mh.mod.bumpRevision();
+    }
+    return statusCode(.ok);
+}
+
+/// Where the function starts in the program text. Line 0: unknown.
+export fn hc_func_set_loc(mod: ?*ModuleHandle, func_id: u32, file: u32, line: u32, column: u32) callconv(.c) i32 {
+    return setLoc(mod, func_id, file, line, column, false);
+}
+
+/// The place of all instructions appended to the function from now on. Line 0: unknown.
+export fn hc_func_set_next_loc(mod: ?*ModuleHandle, func_id: u32, file: u32, line: u32, column: u32) callconv(.c) i32 {
+    return setLoc(mod, func_id, file, line, column, true);
+}
+
 export fn hc_func_append_const_i64(
     mod: ?*ModuleHandle,
     func_id: u32,
@@ -613,7 +650,7 @@ export fn hc_func_append_const_i64(
         &.{types_mod.TypePool.i64_id},
         &.{},
         .none,
-        .{},
+        .{ .loc = func.next_loc },
         false,
         &mh.mod.types,
         mh.mod.ctx.limits,
@@ -658,7 +695,7 @@ export fn hc_func_append_binop(
         &.{placeholder_res_ty},
         &.{},
         .none,
-        .{},
+        .{ .loc = func.next_loc },
         false,
         &mh.mod.types,
         mh.mod.ctx.limits,
@@ -700,7 +737,7 @@ export fn hc_func_append_ret(
         &.{},
         &.{},
         .none,
-        .{},
+        .{ .loc = func.next_loc },
         false,
         &mh.mod.types,
         mh.mod.ctx.limits,
@@ -970,6 +1007,7 @@ fn emitSingleDiag(diag_out: ?*?*DiagnosticsHandle, max_diags: u32, code: []const
 const HC_EMIT_OPTIONS_VERSION: u32 = 1;
 const HC_EMIT_PIC: u32 = 1 << 0;
 const HC_EMIT_NO_UNWIND_TABLES: u32 = 1 << 1;
+const HC_EMIT_NO_LINE_TABLES: u32 = 1 << 2;
 
 const CEmitOptions = extern struct {
     struct_size: u32,
@@ -999,7 +1037,7 @@ export fn hc_emit_object_with_options(
     if (out) |o| o.* = null;
     const o = opts orelse return statusCode(.invalid_argument);
     if (o.struct_size < @sizeOf(CEmitOptions)) return statusCode(.invalid_argument);
-    if (o.version != HC_EMIT_OPTIONS_VERSION or o.flags & ~(HC_EMIT_PIC | HC_EMIT_NO_UNWIND_TABLES) != 0) return statusCode(.unsupported);
+    if (o.version != HC_EMIT_OPTIONS_VERSION or o.flags & ~(HC_EMIT_PIC | HC_EMIT_NO_UNWIND_TABLES | HC_EMIT_NO_LINE_TABLES) != 0) return statusCode(.unsupported);
     return emitObject(mod, target, o.opt_level, o.flags, out, diag_out);
 }
 
@@ -1063,9 +1101,9 @@ fn emitObject(
                 emitSingleDiag(diag_out, max_diags, "OPT-E001", @errorName(err));
                 return statusCode(st);
             };
-            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level), .pic = flags & HC_EMIT_PIC != 0, .unwind_tables = flags & HC_EMIT_NO_UNWIND_TABLES == 0 });
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &opt_mod, .{ .opt_level = @backingInt(level), .pic = flags & HC_EMIT_PIC != 0, .unwind_tables = flags & HC_EMIT_NO_UNWIND_TABLES == 0, .line_tables = flags & HC_EMIT_NO_LINE_TABLES == 0 });
         } else {
-            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &mh.mod, .{ .opt_level = 0, .pic = flags & HC_EMIT_PIC != 0, .unwind_tables = flags & HC_EMIT_NO_UNWIND_TABLES == 0 });
+            break :blk_emit aot_mod.compileModuleToObjectWithOptions(scratch, th.target, tf, &mh.mod, .{ .opt_level = 0, .pic = flags & HC_EMIT_PIC != 0, .unwind_tables = flags & HC_EMIT_NO_UNWIND_TABLES == 0, .line_tables = flags & HC_EMIT_NO_LINE_TABLES == 0 });
         }
     } catch |err| {
         const st: Status = switch (err) {

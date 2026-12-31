@@ -122,7 +122,7 @@ fn writeLiteral(mod: *const module_mod.Module, lit: module_mod.Literal, w: *std.
                 try w.writeAll("-inf");
             } else {
                 // Ensure decimal point or exponent is always present for canonical float literals.
-                var buf: [64]u8 = undefined;
+                var buf: [400]u8 = undefined; // up to 309 digits in front of the point, 324 zeros and 17 digits behind it
                 const s = try std.fmt.bufPrint(&buf, "{d}", .{f});
                 try w.writeAll(s);
                 if (std.mem.indexOfAny(u8, s, ".eE") == null) {
@@ -169,41 +169,33 @@ fn writeEdge(mod: *const module_mod.Module, func: *const module_mod.Function, ed
     }
 }
 
-fn writeSymbolAttrs(attrs: module_mod.SymbolAttrs, is_global: bool, w: *std.Io.Writer) !void {
-    var count: usize = 0;
-    const has_cc = !is_global and attrs.cc != null and attrs.cc.? != .internal;
-    const has_align = is_global and attrs.align_bytes != null;
-    const has_readonly = is_global and attrs.is_readonly;
-    const has_tls = is_global and attrs.is_tls;
-    const has_export = attrs.is_export;
+/// `, ` or ` [` in front of the next attribute; `endAttrs` closes the list.
+fn nextAttr(open: *bool, w: *std.Io.Writer) !void {
+    try w.writeAll(if (open.*) ", " else " [");
+    open.* = true;
+}
 
-    if (!has_cc and !has_align and !has_readonly and !has_tls and !has_export) return;
+fn writeLoc(mod: *const module_mod.Module, id: u32, func_loc: u32, open: *bool, w: *std.Io.Writer) !void {
+    const l = mod.getLoc(id) orelse return;
+    try nextAttr(open, w);
+    if (func_loc != 0 and mod.getLoc(func_loc).?.file == l.file) {
+        try w.print("loc({d}, {d})", .{ l.line, l.col });
+    } else try w.print("loc({d}, {d}, {d})", .{ l.file, l.line, l.col });
+}
 
-    try w.writeAll(" [");
-    if (has_cc) {
+fn writeSymbolAttrs(open: *bool, attrs: module_mod.SymbolAttrs, is_global: bool, w: *std.Io.Writer) !void {
+    if (!is_global and attrs.cc != null and attrs.cc.? != .internal) {
+        try nextAttr(open, w);
         try w.print("cc({s})", .{@tagName(attrs.cc.?)});
-        count += 1;
     }
-    if (has_align) {
-        if (count > 0) try w.writeAll(", ");
+    if (is_global and attrs.align_bytes != null) {
+        try nextAttr(open, w);
         try w.print("align({d})", .{attrs.align_bytes.?});
-        count += 1;
     }
-    if (has_readonly) {
-        if (count > 0) try w.writeAll(", ");
-        try w.writeAll("readonly");
-        count += 1;
-    }
-    if (has_tls) {
-        if (count > 0) try w.writeAll(", ");
-        try w.writeAll("tls");
-        count += 1;
-    }
-    if (has_export) {
-        if (count > 0) try w.writeAll(", ");
-        try w.writeAll("export");
-    }
-    try w.writeByte(']');
+    for ([_]bool{ is_global and attrs.is_readonly, is_global and attrs.is_tls, attrs.is_export }, [_][]const u8{ "readonly", "tls", "export" }) |has, name| if (has) {
+        try nextAttr(open, w);
+        try w.writeAll(name);
+    };
 }
 
 fn writeAbiExt(ext: types.AbiExt, w: *std.Io.Writer) !void {
@@ -216,23 +208,19 @@ fn writeAbiExt(ext: types.AbiExt, w: *std.Io.Writer) !void {
     }
 }
 
-fn writeMemAttrs(attrs: module_mod.MemAttrs, w: *std.Io.Writer) !void {
-    if (!attrs.is_volatile and attrs.align_bytes == null) return;
-    try w.writeAll(" [");
-    var count: usize = 0;
+fn writeMemAttrs(open: *bool, attrs: module_mod.MemAttrs, w: *std.Io.Writer) !void {
     if (attrs.is_volatile) {
+        try nextAttr(open, w);
         try w.writeAll("volatile");
-        count += 1;
     }
     if (attrs.align_bytes) |al| {
-        if (count > 0) try w.writeAll(", ");
+        try nextAttr(open, w);
         try w.print("align({d})", .{al});
     }
-    try w.writeByte(']');
 }
 
-fn writeAtomicAttrs(attrs: module_mod.AtomicAttrs, is_cmpxchg: bool, w: *std.Io.Writer) !void {
-    try w.writeAll(" [");
+fn writeAtomicAttrs(open: *bool, attrs: module_mod.AtomicAttrs, is_cmpxchg: bool, w: *std.Io.Writer) !void {
+    try nextAttr(open, w);
     if (is_cmpxchg) {
         try w.print("success({s}), failure({s})", .{
             @tagName(attrs.order),
@@ -247,7 +235,6 @@ fn writeAtomicAttrs(attrs: module_mod.AtomicAttrs, is_cmpxchg: bool, w: *std.Io.
     if (attrs.align_bytes) |al| {
         try w.print(", align({d})", .{al});
     }
-    try w.writeByte(']');
 }
 
 fn writeGlobalInit(mod: *const module_mod.Module, gi: module_mod.GlobalInit, w: *std.Io.Writer) anyerror!void {
@@ -299,8 +286,17 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
         try w.print("target \"{s}\"\n", .{triple});
     }
 
-    if (mod.type_aliases.items.len > 0 or mod.globals.items.len > 0 or mod.functions.items.len > 0) {
+    if (mod.files.items.len > 0 or mod.type_aliases.items.len > 0 or mod.globals.items.len > 0 or mod.functions.items.len > 0) {
         try w.writeByte('\n');
+    }
+
+    for (mod.files.items) |f| {
+        try w.print("file {d} \"", .{f.number});
+        for (f.name) |c| {
+            if (c == '"' or c == '\\') try w.writeByte('\\');
+            try w.writeByte(c);
+        }
+        try w.writeAll("\"\n");
     }
 
     for (mod.type_aliases.items) |alias| {
@@ -320,7 +316,9 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
         try writeSymbol(mod, g.name, w);
         try w.writeAll(": ");
         try writeType(&mod.types, g.ty, w);
-        try writeSymbolAttrs(g.attrs, true, w);
+        var open = false;
+        try writeSymbolAttrs(&open, g.attrs, true, w);
+        if (open) try w.writeByte(']');
         if (g.init) |gi| {
             try w.writeAll(" = ");
             try writeGlobalInit(mod, gi, w);
@@ -362,7 +360,10 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
         }
         var attrs = func.attrs;
         if (attrs.cc == null and func.cc != .internal) attrs.cc = func.cc;
-        try writeSymbolAttrs(attrs, false, w);
+        var fopen = false;
+        try writeSymbolAttrs(&fopen, attrs, false, w);
+        try writeLoc(mod, func.loc, 0, &fopen, w);
+        if (fopen) try w.writeByte(']');
 
         if (func.is_declaration) {
             try w.writeByte('\n');
@@ -414,6 +415,7 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
 
                 const extra = func.instExtra(inst_id) orelse .none;
                 const ops = func.instRichOperands(inst_id) orelse &.{};
+                var open = false;
 
                 switch (meta.syntax) {
                     .const_lit, .unop => {
@@ -447,7 +449,7 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                     .stackalloc => {
                         try w.writeByte(' ');
                         try writeOperand(mod, func, ops[0], w);
-                        try writeMemAttrs(extra.mem_attrs, w);
+                        try writeMemAttrs(&open, extra.mem_attrs, w);
                     },
                     .fieldaddr => {
                         try w.writeByte(' ');
@@ -457,14 +459,14 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                     .load => {
                         try w.writeByte(' ');
                         try writeOperand(mod, func, ops[0], w);
-                        try writeMemAttrs(extra.mem_attrs, w);
+                        try writeMemAttrs(&open, extra.mem_attrs, w);
                     },
                     .store => {
                         try w.writeByte(' ');
                         try writeOperand(mod, func, ops[0], w);
                         try w.writeAll(", ");
                         try writeOperand(mod, func, ops[1], w);
-                        try writeMemAttrs(extra.mem_attrs, w);
+                        try writeMemAttrs(&open, extra.mem_attrs, w);
                     },
                     .shuffle => {
                         try w.writeByte(' ');
@@ -486,7 +488,7 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                         try writeOperand(mod, func, ops[1], w);
                         try w.writeAll(", ");
                         try writeOperand(mod, func, ops[2], w);
-                        try writeMemAttrs(extra.mem_attrs, w);
+                        try writeMemAttrs(&open, extra.mem_attrs, w);
                     },
                     .gather, .scatter => {
                         try w.writeByte(' ');
@@ -497,7 +499,7 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                         try writeOperand(mod, func, ops[2], w);
                         try w.writeAll(", ");
                         try writeOperand(mod, func, ops[3], w);
-                        try writeMemAttrs(extra.mem_attrs, w);
+                        try writeMemAttrs(&open, extra.mem_attrs, w);
                     },
                     .call => {
                         try w.writeAll(" @");
@@ -564,14 +566,14 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                     .atomic_load => {
                         try w.writeByte(' ');
                         try writeOperand(mod, func, ops[0], w);
-                        try writeAtomicAttrs(extra.atomic_attrs, false, w);
+                        try writeAtomicAttrs(&open, extra.atomic_attrs, false, w);
                     },
                     .atomic_store, .atomic_rmw => {
                         try w.writeByte(' ');
                         try writeOperand(mod, func, ops[0], w);
                         try w.writeAll(", ");
                         try writeOperand(mod, func, ops[1], w);
-                        try writeAtomicAttrs(extra.atomic_attrs, false, w);
+                        try writeAtomicAttrs(&open, extra.atomic_attrs, false, w);
                     },
                     .atomic_cmpxchg => {
                         try w.writeByte(' ');
@@ -580,12 +582,14 @@ pub fn printModule(mod: *const module_mod.Module, w: *std.Io.Writer) !void {
                         try writeOperand(mod, func, ops[1], w);
                         try w.writeAll(", ");
                         try writeOperand(mod, func, ops[2], w);
-                        try writeAtomicAttrs(extra.atomic_attrs, true, w);
+                        try writeAtomicAttrs(&open, extra.atomic_attrs, true, w);
                     },
                     .fence => {
-                        try writeAtomicAttrs(extra.atomic_attrs, false, w);
+                        try writeAtomicAttrs(&open, extra.atomic_attrs, false, w);
                     },
                 }
+                try writeLoc(mod, func.spanAt(inst_idx).loc, func.loc, &open, w);
+                if (open) try w.writeByte(']');
                 try w.writeByte('\n');
                 if (tail) break; // its `ret` is part of it
             }
@@ -994,4 +998,77 @@ test "parser and printer round-trip narrow integer signext/zeroext ABI attribute
     defer w2.deinit();
     try printModule(&mod2, &w2.writer);
     try std.testing.expectEqualStrings(w1.written(), w2.written());
+}
+
+test "M06/R02 source locations: text, short form, bad input" {
+    const alloc = std.testing.allocator;
+    const src =
+        \\hir 0.1
+        \\module @t
+        \\file 1 "a \"b\" c\\d.x"
+        \\file 9 "other.x"
+        \\func @f(%a: ptr, %b: i64) -> i64 [cc(c), loc(1, 10, 1)] {
+        \\entry:
+        \\    %q = udiv %b, 3 [loc(11, 9)]
+        \\    store %a, %q [align(8), loc(9, 12, 3)]
+        \\    %l = load.i64 %a [loc(16777215, 65535)]
+        \\    %n = add %l, 1
+        \\    ret %n [loc(13, 0)]
+        \\}
+    ;
+    var ctx = context.Context.init(alloc, .{});
+    defer ctx.deinit() catch unreachable;
+    var diags = diag.DiagnosticBag.init(alloc, 16);
+    defer diags.deinit();
+    var mod = try parser.parse(&ctx, src, &diags);
+    defer mod.deinit();
+    const f = &mod.functions.items[0];
+    try std.testing.expectEqualStrings("a \"b\" c\\d.x", mod.files.items[0].name);
+    const want = [_]?module_mod.Loc{ .{ .file = 1, .line = 11, .col = 9 }, .{ .file = 9, .line = 12, .col = 3 }, .{ .file = 1, .line = 16777215, .col = 65535 }, null, .{ .file = 1, .line = 13, .col = 0 } };
+    try std.testing.expectEqual(want.len, f.inst_spans.items.len);
+    for (want, 0..) |w, i| try std.testing.expectEqual(w, mod.getLoc(f.spanAt(i).loc));
+    try std.testing.expectEqual(@as(?module_mod.Loc, .{ .file = 1, .line = 10, .col = 1 }), mod.getLoc(f.loc));
+
+    var w1: std.Io.Writer.Allocating = .init(alloc);
+    defer w1.deinit();
+    try printModule(&mod, &w1.writer);
+    var mod2 = try parser.parse(&ctx, w1.written(), &diags);
+    defer mod2.deinit();
+    var w2: std.Io.Writer.Allocating = .init(alloc);
+    defer w2.deinit();
+    try printModule(&mod2, &w2.writer);
+    try std.testing.expectEqualStrings(w1.written(), w2.written());
+    try std.testing.expectEqualSlices(module_mod.Loc, mod.locs.items, mod2.locs.items);
+
+    // Declaration of files, attributes of the function, of the instruction.
+    for ([_][3][]const u8{
+        .{ "file 1 \"a\"\nfile 1 \"b\"", "", "" },
+        .{ "file 0 \"a\"", "", "" },
+        .{ "file 1 \"\"", "", "" },
+        .{ "file 1 \"a\\n\"", "", "" },
+        .{ "", " [loc(1, 1, 1)]", "" },
+        .{ "file 1 \"a\"", " [loc(2, 1, 1)]", "" },
+        .{ "file 1 \"a\"", " [loc(1, 1)]", "" },
+        .{ "file 1 \"a\"", " [loc(1, 0, 1)]", "" },
+        .{ "file 1 \"a\"", " [loc(1, 1, 1), loc(1, 1, 1)]", "" },
+        .{ "file 1 \"a\"", "", " [loc(1, 1)]" }, // the function has no file
+        .{ "file 1 \"a\"", " [loc(1, 1, 1)]", " [loc(16777216, 1)]" },
+        .{ "file 1 \"a\"", " [loc(1, 1, 1)]", " [loc(1, 65536)]" },
+        .{ "file 1 \"a\"", " [loc(1, 1, 1)]", " [loc(3, 1, 1)]" },
+        .{ "file 1 \"a\"", " [loc(1, 1, 1)]", " [loc(1)]" },
+        .{ "file 1 \"a\"", " [loc(1, 1, 1)]", " [align(8)]" },
+        .{ "file 1 \"a\"", " [loc(1, 1, 1)]", " [loc(-1, 1)]" },
+    }) |c| {
+        errdefer std.debug.print("{s}|{s}|{s}\n", .{ c[0], c[1], c[2] });
+        const text = try std.fmt.allocPrint(alloc, "hir 0.1\nmodule @t\n{s}\nfunc @f() -> void{s} {{\nentry:\n    ret{s}\n}}\n", .{ c[0], c[1], c[2] });
+        defer alloc.free(text);
+        var bag = diag.DiagnosticBag.init(alloc, 16);
+        defer bag.deinit();
+        if (parser.parse(&ctx, text, &bag)) |m| {
+            var m2 = m;
+            m2.deinit();
+            return error.Accepted;
+        } else |_| {}
+        try std.testing.expect(bag.items.items.len > 0);
+    }
 }

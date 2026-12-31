@@ -1399,6 +1399,9 @@ pub fn selectFunctionWith(
     var div_facts = try div_facts_mod.compute(allocator, mod, func, target);
     defer div_facts.deinit(allocator);
     var mf = mir.MFunction.init(allocator, func.name);
+    mf.has_locs = mod.locs.items.len > 0;
+    mf.cur_loc = func.loc;
+    mf.func_loc = func.loc;
     errdefer mf.deinit();
     // P6.S1: growing the largest list by copies held it twice.
     try mf.operand_pool.ensureTotalCapacity(allocator, func.insts.items.len * 6);
@@ -1620,6 +1623,7 @@ pub fn selectFunctionWith(
         for (hblk.insts.items) |iid| {
             const inst = func.insts.items[iid.toIndex().?];
             if (!inst.alive) continue;
+            mf.cur_loc = func.spanOf(iid).loc;
             const hop = opcodes.fromId(inst.opcode).?;
             const results = func.instResults(iid) orelse &.{};
             const extra = func.instExtra(iid) orelse .none;
@@ -2521,6 +2525,7 @@ pub fn selectFunctionWith(
         }
     }
     annotateTwoAddress(&mf);
+    mf.cur_loc = 0;
     return mf;
 }
 

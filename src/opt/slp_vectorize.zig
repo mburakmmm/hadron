@@ -291,16 +291,28 @@ fn emitTree(
             const ptr = va.instOps(b.func, n.insts[0], &os).?[0];
             var ma = va.memAlign(b.func, n.insts[0]);
             ma.is_volatile = false;
+            ib.span.loc = commonLoc(b.func, n.insts[0], n.insts[0..b.vf]);
             break :blk try ib.value(.load, vec_ty, &.{ptr}, vec_ty, .{ .mem_attrs = ma });
         },
         .op => blk: {
             const l = try emitTree(b, ib, vec_ty, n.children[0], out);
             const r = try emitTree(b, ib, vec_ty, n.children[1], out);
+            ib.span.loc = commonLoc(b.func, n.insts[0], n.insts[0..b.vf]);
             break :blk try ib.binop(n.lane_op.opcode(), .{ .value = l }, .{ .value = r }, vec_ty);
         },
     };
     out[node_idx] = v;
     return v;
+}
+
+/// The location of the lanes, 0 when they are from several places.
+fn commonLoc(func: *const module_mod.Function, first: ids.InstId, more: anytype) u32 {
+    const loc = func.spanOf(first).loc;
+    for (more) |m| {
+        const iid = if (@TypeOf(m) == ids.InstId) m else m.inst;
+        if (func.spanOf(iid).loc != loc) return 0;
+    }
+    return loc;
 }
 
 fn lessCandidate(_: void, a: Candidate, b: Candidate) bool {
@@ -430,7 +442,7 @@ pub fn run(
 
                     // Rewrite: vector tree + one vector store before the last group store.
                     const vec_ty = try mod.types.internVec(vf, c0.elem.ty);
-                    var ib: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = bid, .cursor = insert_pos };
+                    var ib: va.Builder = .{ .allocator = allocator, .mod = mod, .func = func, .block = bid, .cursor = insert_pos, .at_cursor = false };
                     const vals = try allocator.alloc(ids.ValueId, tb.nodes.items.len);
                     defer allocator.free(vals);
                     const vroot = try emitTree(&tb, &ib, vec_ty, root_node.?, vals);
@@ -440,6 +452,7 @@ pub fn run(
                     }
                     var ma = va.memAlign(func, lowest.inst);
                     ma.is_volatile = false;
+                    ib.span.loc = commonLoc(func, g[0].inst, g);
                     _ = try ib.emit(.store, types.TypePool.void_id, &.{ .{ .value = lowest.ptr }, .{ .value = vroot } }, null, .{ .mem_attrs = ma });
                     for (g) |c| va.eraseInst(func, c.inst);
 

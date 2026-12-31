@@ -307,7 +307,7 @@ pub fn run(allocator: std.mem.Allocator, am: *analysis_mod.AnalysisManager, mod:
             if (divisionOf(mod, func, iid, target)) |v| {
                 const known = if (v.x.toIndex().? < first_new) facts.get(v.x) else null;
                 const range = if (known) |f| f.range else known_bits.IntRange.full(v.bits);
-                r.span = func.inst_spans.items[iid.toIndex().?];
+                r.span = func.spanOf(iid);
                 if (try replace(&r, v, if (range.width == v.bits) range else .full(v.bits), cfg)) |q| {
                     with[func.instResults(iid).?[0].toIndex().?] = q;
                     func.insts.items[iid.toIndex().?].alive = false;
@@ -319,7 +319,7 @@ pub fn run(allocator: std.mem.Allocator, am: *analysis_mod.AnalysisManager, mod:
             // replacement of `x % d` would no longer show it.
             if (shiftOf(mod, func, iid, target)) |s| if (s.amount.toIndex().? < first_new) if (facts.get(s.amount)) |f| {
                 if (f.range.width == s.bits and f.range.umax < s.bits) {
-                    r.span = func.inst_spans.items[iid.toIndex().?];
+                    r.span = func.spanOf(iid);
                     const amount = try r.imm(.bit_and, s.amount, s.bits - 1, s.ty);
                     with[func.instResults(iid).?[0].toIndex().?] = try r.emit(s.op, &.{ s.x, .{ .value = amount } }, s.ty);
                     func.insts.items[iid.toIndex().?].alive = false;
@@ -339,7 +339,7 @@ pub fn run(allocator: std.mem.Allocator, am: *analysis_mod.AnalysisManager, mod:
                     };
                 }
                 if (cannotOverflow(t, ranges[0], ranges[1])) {
-                    r.span = func.inst_spans.items[iid.toIndex().?];
+                    r.span = func.spanOf(iid);
                     with[func.instResults(iid).?[0].toIndex().?] = try r.emit(t.op, &t.ops, t.ty);
                     func.insts.items[iid.toIndex().?].alive = false;
                     changed = true;

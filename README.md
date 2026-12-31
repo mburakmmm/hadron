@@ -93,6 +93,7 @@ zig build test --summary all
 ./zig-out/bin/hadron build --emit=obj --target=x86_64-pc-windows-msvc -o sum.win64.obj sum.hir
 ./zig-out/bin/hadron build --pic --target=x86_64-unknown-linux-gnu -o sum.pic.o sum.hir   # for a Linux shared library
 ./zig-out/bin/hadron build --no-unwind-tables -o sum.small.o sum.hir                      # without tables for debuggers
+./zig-out/bin/hadron build --no-line-tables -o sum.nolines.o sum.hir                      # without the source lines from `loc`
 ./zig-out/bin/hadron archive -o libsum.a sum.linux.o
 ./zig-out/bin/hadron link -o app start.o libsum.a   # static x86-64 Linux executable; start.o defines _start
 ```

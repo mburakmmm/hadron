@@ -315,7 +315,7 @@ fn makeLoop(allocator: std.mem.Allocator, mod: *module_mod.Module, fi: usize, si
     for (sites.items) |s| {
         args.clearRetainingCapacity();
         for (0..n_params) |k| if (varies[k]) try args.append(allocator, operandAt(func, s.call, k));
-        const span = func.inst_spans.items[s.call.toIndex().?];
+        const span = func.spanOf(s.call);
         // The entry block's instructions moved to the header.
         const bid = if (ids.BlockId.eql(s.block, entry)) header else s.block;
         const insts = &func.blocks.items[bid.toIndex().?].insts;
@@ -338,7 +338,7 @@ fn makeLoop(allocator: std.mem.Allocator, mod: *module_mod.Module, fi: usize, si
         } else continue;
         const old = blk.insts.items[ret];
         const v = operandAt(func, old, 0);
-        const span = func.inst_spans.items[old.toIndex().?];
+        const span = func.spanOf(old);
         func.insts.items[old.toIndex().?].alive = false;
         blk.insts.shrinkRetainingCapacity(ret);
         const bid: ids.BlockId = @fromBackingInt(@intCast(bi));

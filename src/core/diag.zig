@@ -6,6 +6,9 @@ pub const SourceSpan = struct {
     end: u32 = 0,
     line: u32 = 1,
     col: u32 = 1,
+    /// M06/R02d: `Module.locs` entry + 1 of the program text that an instruction came from (`loc`);
+    /// 0 = unknown. It travels with the span through the passes.
+    loc: u32 = 0,
 };
 
 pub const Severity = enum {

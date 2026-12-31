@@ -98,6 +98,18 @@ pub const SectionKind = enum {
     compact_unwind,
     pdata,
     xdata,
+    /// Line tables: DWARF, and CodeView on COFF.
+    debug_line,
+    debug_info,
+    debug_abbrev,
+    codeview,
+
+    pub fn isDebug(self: SectionKind) bool {
+        return switch (self) {
+            .debug_line, .debug_info, .debug_abbrev, .codeview => true,
+            else => false,
+        };
+    }
 
     pub fn isZeroFill(self: SectionKind) bool {
         return self == .bss or self == .tbss;
@@ -130,6 +142,10 @@ pub const FixupKind = enum {
     pcrel64,
     /// COFF: address from the start of the image.
     image_rel32,
+    /// ELF: 32-bit offset from the start of the target's section.
+    section_off32,
+    /// COFF: 16-bit number of the target's section.
+    section_index16,
     // Thread-local variables.
     x86_64_tlsgd,
     x86_64_gottpoff,
@@ -149,6 +165,7 @@ pub const FixupKind = enum {
     pub fn width(self: FixupKind) u32 {
         return switch (self) {
             .abs64, .pcrel64 => 8,
+            .section_index16 => 2,
             else => 4,
         };
     }

@@ -304,6 +304,8 @@ pub const Builder = struct {
     /// Insert position in `block.insts`; `null` appends at the end.
     cursor: ?usize = null,
     span: diag.SourceSpan = .{},
+    /// Without a location of its own an instruction takes that of the one at `cursor`.
+    at_cursor: bool = true,
 
     fn place(self: *Builder, iid: ids.InstId) void {
         const pos = self.cursor orelse return;
@@ -324,6 +326,12 @@ pub const Builder = struct {
         result_ty: ?ids.TypeId,
         extra: module_mod.InstExtra,
     ) module_mod.ModuleError!?ids.ValueId {
+        var span = self.span;
+        if (span.loc == 0 and self.func.work_loc == 0 and self.at_cursor and self.mod.locs.items.len > 0) if (self.cursor) |c| {
+            // For the instruction it goes in front of.
+            const list = self.func.blocks.items[self.block.toIndex().?].insts.items;
+            if (c < list.len) span.loc = self.func.spanOf(list[c]).loc;
+        };
         const iid = try self.func.appendRichInst(
             self.allocator,
             self.block,
@@ -333,7 +341,7 @@ pub const Builder = struct {
             if (result_ty) |rt| &.{rt} else &.{},
             &.{},
             extra,
-            self.span,
+            span,
             false,
             &self.mod.types,
             self.mod.ctx.limits,

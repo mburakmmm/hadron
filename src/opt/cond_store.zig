@@ -43,6 +43,8 @@ pub fn run(mod: *module_mod.Module, func: *module_mod.Function) module_mod.Modul
 fn apart(mod: *module_mod.Module, func: *module_mod.Function, bid: ids.BlockId, pos: usize, iid: ids.InstId, ma: module_mod.MemAttrs) module_mod.ModuleError!void {
     const gpa = mod.ctx.allocator;
     const limits = mod.ctx.limits;
+    func.workFor(iid);
+    defer func.work_loc = 0;
     var ss: [4]Operand = undefined;
     const st: [2]Operand = va.instOps(func, iid, &ss).?[0..2].*;
     const sel = va.defInst(func, st[1].value).?;

@@ -8,6 +8,7 @@ const image = @import("../../object/image.zig");
 const abi = @import("abi.zig");
 const encoder = @import("encoder.zig");
 const unwind = @import("../../codegen/unwind.zig");
+const lines = @import("../../codegen/lines.zig");
 const div_facts = @import("../../opt/div_facts.zig");
 const frame = @import("frame.zig");
 const selector = @import("selector.zig");
@@ -25,6 +26,7 @@ pub const EmittedFunction = struct {
     code: []u8,
     fixups: []SymFixup,
     unwind: unwind.Table,
+    lines: ?lines.Table = null,
     /// Start of the function in bytes that the code was laid out for.
     align_bytes: u32 = 4,
 
@@ -32,6 +34,7 @@ pub const EmittedFunction = struct {
         self.allocator.free(self.code);
         self.allocator.free(self.fixups);
         self.unwind.deinit();
+        if (self.lines) |*l| l.deinit();
     }
 };
 
@@ -2796,10 +2799,14 @@ fn emitWith(
     errdefer table.deinit();
     frame.describe(layout, &table);
     cb.unwind = &table;
+    var places: ?lines.Table = if (mfunc.has_locs) .{ .allocator = allocator } else null;
+    errdefer if (places) |*l| l.deinit();
 
     const early = try shrink_wrap.check(allocator, mfunc, ~abi.caller_saved_gpr_mask | 1 << 30, ~abi.caller_saved_fp_mask, &.{ @intCast(@backingInt(selector.AArch64Op.load_in_stack)), @intCast(@backingInt(selector.AArch64Op.store_in_stack)) });
     defer if (early) |e| allocator.free(e);
+    if (places) |*l| try l.set(0, mfunc.func_loc);
     if (early == null) try frame.emitPrologue(&cb, layout);
+    if (places) |*l| l.body = cb.currentOffset();
 
     // P6.R9: the `adr` of the last `switch_target`, and the jump table entries to fill in.
     var table_adr: u32 = 0;
@@ -2846,6 +2853,7 @@ fn emitWith(
             const inst_id = insts[inst_idx];
             const inst = mfunc.insts.items[inst_id.toIndex().?];
             const ops = mfunc.instOperands(inst_id);
+            if (places) |*l| try l.inst(cb.currentOffset(), mfunc.locOf(inst_id), inst_idx == 0);
 
             while (known.seen < inst_idx) : (known.seen += 1) {
                 const id = insts[known.seen];
@@ -3102,14 +3110,21 @@ fn emitWith(
         while (left.len > 0) {
             const state = table.stateAt(left[0].offset);
             const at = cb.currentOffset();
+            // All checks of the function trap here: the line is known if it is the same for all.
+            var loc: ?u32 = null;
             var others: usize = 0;
             for (left) |fix| if (table.stateAt(fix.offset).eql(state)) {
                 try cb.patchBranch(fix, at);
+                if (places) |*l| {
+                    const from = l.locAt(fix.offset);
+                    loc = if (loc == null or loc.? == from) from else 0;
+                }
             } else {
                 left[others] = fix;
                 others += 1;
             };
             try table.set(at, state);
+            if (places) |*l| try l.set(at, loc.?);
             _ = try cb.emit(encoder.brk(1));
             left = left[0..others];
         }
@@ -3128,6 +3143,7 @@ fn emitWith(
         .code = code,
         .fixups = fixups_owned,
         .unwind = table,
+        .lines = places,
         .align_bytes = align_bytes,
     };
 }

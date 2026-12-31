@@ -82,6 +82,7 @@ fn cloneReturn(allocator: std.mem.Allocator, mf: *mir.MFunction, src: mir.MBlock
             if ((o.role == .def or o.role == .early_clobber_def) and !map.contains(v)) try map.put(allocator, v, try mf.newVReg(mf.vregs.items[v.toIndex().?]));
             if (map.get(v)) |n| o.kind.reg = .{ .vreg = n };
         }
+        mf.madeFor(iid);
         _ = try mf.appendInst(dst, mf.insts.items[iid.toIndex().?], ops.items);
     }
     return dst;
@@ -170,6 +171,7 @@ pub fn split(allocator: std.mem.Allocator, mf: *mir.MFunction) error{ OutOfMemor
     const on = 1 - exits[n - 1].?;
     var body: std.ArrayList(mir.MInstId) = .empty;
     defer body.deinit(allocator);
+    mf.cur_loc = 0;
     for (moved.items) |v| {
         const def = early_def[v.toIndex().?];
         const class = mf.vregs.items[v.toIndex().?];

@@ -160,6 +160,12 @@ pub const MFunction = struct {
     blocks: std.ArrayList(MBlock) = .empty,
     block_order: std.ArrayList(MBlockId) = .empty,
     insts: std.ArrayList(MInst) = .empty,
+    /// M06/R02d: `SourceSpan.loc` of every instruction, kept with `has_locs` only. New ones get `cur_loc`.
+    locs: std.ArrayList(u32) = .empty,
+    has_locs: bool = false,
+    cur_loc: u32 = 0,
+    /// Of the function itself.
+    func_loc: u32 = 0,
     operand_pool: std.ArrayList(MOperand) = .empty,
     edge_arg_pool: std.ArrayList(VReg) = .empty,
     frame_slots: std.ArrayList(FrameSlot) = .empty,
@@ -196,6 +202,7 @@ pub const MFunction = struct {
         self.blocks.deinit(self.allocator);
         self.block_order.deinit(self.allocator);
         self.insts.deinit(self.allocator);
+        self.locs.deinit(self.allocator);
         self.operand_pool.deinit(self.allocator);
         self.edge_arg_pool.deinit(self.allocator);
         self.frame_slots.deinit(self.allocator);
@@ -235,11 +242,21 @@ pub const MFunction = struct {
         return idx;
     }
 
+    pub fn locOf(self: *const MFunction, id: MInstId) u32 {
+        return if (self.has_locs) self.locs.items[id.toIndex().?] else 0;
+    }
+
+    /// Instructions made from now on do the work of `id`.
+    pub fn madeFor(self: *MFunction, id: MInstId) void {
+        self.cur_loc = self.locOf(id);
+    }
+
     pub fn createInst(self: *MFunction, inst: MInst, operands: []const MOperand) !MInstId {
         const id = try MInstId.fromIndex(self.insts.items.len);
         const start: u32 = @intCast(self.operand_pool.items.len);
         try self.operand_pool.ensureUnusedCapacity(self.allocator, operands.len);
         try self.insts.ensureUnusedCapacity(self.allocator, 1);
+        if (self.has_locs) try self.locs.append(self.allocator, self.cur_loc);
         self.operand_pool.appendSliceAssumeCapacity(operands);
         var copy_inst = inst;
         copy_inst.operands = .{ .start = start, .len = @intCast(operands.len) };

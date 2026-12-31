@@ -364,7 +364,7 @@ fn rotate(st: *State, lp: loops_mod.NaturalLoop, in_loop: []const bool, opts: Op
                 .then_edge = try makeEdge(st, br.then_edge, then_live, &map),
                 .else_edge = try makeEdge(st, br.else_edge, else_live, &map),
             } };
-            const new = try func.appendRichInst(allocator, l, inst.opcode, inst.ty, ops.items, tys.items, &.{}, extra, func.inst_spans.items[iid.toIndex().?], false, &st.mod.types, limits);
+            const new = try func.appendRichInst(allocator, l, inst.opcode, inst.ty, ops.items, tys.items, &.{}, extra, func.spanOf(iid), false, &st.mod.types, limits);
             for (func.instResults(iid) orelse &.{}, func.instResults(new) orelse &.{}) |a, b| try map.put(allocator, @intCast(a.toIndex().?), .{ .value = b });
             try st.created.append(allocator, .{ .inst = new, .block = l });
         }
@@ -372,7 +372,7 @@ fn rotate(st: *State, lp: loops_mod.NaturalLoop, in_loop: []const bool, opts: Op
     if (no_guard) {
         map.clearRetainingCapacity();
         const edge = try makeEdge(st, if (then_in) br.then_edge else br.else_edge, live_body.items, &map);
-        const span = func.inst_spans.items[term.toIndex().?];
+        const span = func.spanOf(term);
         const list = &func.blocks.items[h.toIndex().?].insts;
         // The test is dead now, and so is what only it used.
         var k = copied.items.len;

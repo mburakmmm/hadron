@@ -24,7 +24,7 @@ static int check_status_name(hc_status_t code, const char *expected) {
 int main(void) {
     /* 1. ABI version & status names */
     const uint32_t abi = hc_get_abi_version();
-    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 4);
+    CHECK(HC_ABI_VERSION_MAJOR(abi) == 0 && HC_ABI_VERSION_MINOR(abi) == 5);
     if (check_status_name(HC_STATUS_OK, "ok") != 0) return 1;
     if (check_status_name(HC_STATUS_INVALID_ARGUMENT, "invalid_argument") != 0) return 1;
     if (check_status_name(HC_STATUS_VERIFICATION_FAILED, "verification_failed") != 0) return 1;
@@ -206,9 +206,40 @@ int main(void) {
     CHECK(hc_func_add_block(mod, fid, NULL, 0u, &bid) == HC_STATUS_OK);
     CHECK(hc_func_get_param(mod, fid, 0u, &p0) == HC_STATUS_OK);
     CHECK(hc_func_append_const_i64(mod, fid, bid, 7, &c7) == HC_STATUS_OK);
+    {
+        /* ABI 0.5: source locations. */
+        const uint8_t *file = (const uint8_t *)"prog.x";
+        CHECK(hc_func_set_next_loc(mod, fid, 3u, 12u, 5u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_module_add_file(mod, 0u, file, 6u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_module_add_file(mod, 3u, file, 0u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_module_add_file(NULL, 3u, file, 6u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_module_add_file(mod, 3u, file, 6u) == HC_STATUS_OK);
+        CHECK(hc_module_add_file(mod, 3u, file, 6u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_func_set_loc(mod, 99u, 3u, 11u, 1u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_func_set_loc(mod, fid, 3u, 1u << 24, 1u) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_func_set_loc(mod, fid, 3u, 11u, 1u << 16) == HC_STATUS_INVALID_ARGUMENT);
+        CHECK(hc_func_set_loc(mod, fid, 3u, 11u, 1u) == HC_STATUS_OK);
+        CHECK(hc_func_set_next_loc(mod, fid, 3u, 12u, 5u) == HC_STATUS_OK);
+    }
     CHECK(hc_func_append_binop(mod, fid, bid, (const uint8_t *)"add", 3u, p0, c7, &sum_v) == HC_STATUS_OK);
+    CHECK(hc_func_set_next_loc(mod, fid, 0u, 0u, 0u) == HC_STATUS_OK);
     CHECK(hc_func_append_ret(mod, fid, bid, &sum_v, 1u) == HC_STATUS_OK);
     CHECK(hc_module_verify(mod, &diag) == HC_STATUS_OK);
+    {
+        hc_buffer_t *text = NULL;
+        const uint8_t *bytes = NULL;
+        uint64_t n = 0;
+        CHECK(hc_module_print(mod, &text) == HC_STATUS_OK);
+        CHECK(hc_buffer_view(text, &bytes, &n) == HC_STATUS_OK);
+        const char *want[] = {"file 3 \"prog.x\"", "loc(3, 11, 1)", " [loc(12, 5)]\n    ret %"};
+        for (int w = 0; w < 3; w++) {
+            const uint64_t len = strlen(want[w]);
+            int found = 0;
+            for (uint64_t i = 0; i + len <= n; i++) found |= memcmp(bytes + i, want[w], len) == 0;
+            CHECK(found);
+        }
+        hc_buffer_destroy(text);
+    }
     CHECK(diag == NULL);
 
     hc_value_t b_arg = {HC_VAL_I64, 0, 35u};
@@ -266,6 +297,11 @@ int main(void) {
         CHECK(hc_buffer_view(pic_buf, &bytes, &bare) == HC_STATUS_OK);
         hc_buffer_destroy(pic_buf);
         CHECK(bare < full);
+        eo.flags = HC_EMIT_NO_UNWIND_TABLES | HC_EMIT_NO_LINE_TABLES;
+        CHECK(hc_emit_object_with_options(mod, linux_x64, &eo, &pic_buf, NULL) == HC_STATUS_OK);
+        CHECK(hc_buffer_view(pic_buf, &bytes, &full) == HC_STATUS_OK);
+        hc_buffer_destroy(pic_buf);
+        CHECK(full < bare);
         eo.flags = 1u << 31;
         CHECK(hc_emit_object_with_options(mod, linux_x64, &eo, &pic_buf, NULL) == HC_STATUS_UNSUPPORTED);
         CHECK(pic_buf == NULL);

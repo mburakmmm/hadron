@@ -282,7 +282,7 @@ pub fn insertPreheader(
     const args = if (then_hit) br.then_edge.args else br.else_edge.args;
 
     const ph = try func.createBlock(allocator, mod.ctx.limits);
-    const jump_iid = try func.appendRichInst(allocator, ph, opcodes.info(.jump).id, types.TypePool.void_id, &.{}, &.{}, &.{}, .{ .jump = .{ .target = lp.header, .args = args } }, func.inst_spans.items[term.toIndex().?], false, &mod.types, mod.ctx.limits);
+    const jump_iid = try func.appendRichInst(allocator, ph, opcodes.info(.jump).id, types.TypePool.void_id, &.{}, &.{}, &.{}, .{ .jump = .{ .target = lp.header, .args = args } }, func.spanOf(term), false, &mod.types, mod.ctx.limits);
     _ = jump_iid;
     var nb = br;
     if (then_hit) nb.then_edge = .{ .target = ph } else nb.else_edge = .{ .target = ph };

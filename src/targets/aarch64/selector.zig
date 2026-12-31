@@ -1398,6 +1398,9 @@ pub fn selectFunctionWith(
     var div_facts = try div_facts_mod.compute(allocator, mod, func, target);
     defer div_facts.deinit(allocator);
     var mfunc = mir.MFunction.init(allocator, func.name);
+    mfunc.has_locs = mod.locs.items.len > 0;
+    mfunc.cur_loc = func.loc;
+    mfunc.func_loc = func.loc;
     errdefer mfunc.deinit();
     // P6.S1: growing the largest list by copies held it twice.
     try mfunc.operand_pool.ensureTotalCapacity(allocator, func.insts.items.len * 6);
@@ -1675,6 +1678,7 @@ pub fn selectFunctionWith(
                 try raws.append(allocator, .{ .value = pc.value, .raw = pc.raw, .dst = pc.dst });
                 pending_canon = null;
             }
+            mfunc.cur_loc = func.spanOf(inst_id).loc;
             if (raws.items.len > 0) {
                 for (raws.items) |r| val_to_vreg[r.value] = r.dst;
                 for (raws.items) |r| {
@@ -4261,6 +4265,7 @@ pub fn selectFunctionWith(
     }
 
     mir.verifyMir(&mfunc, .{}) catch return error.MirVerifyFailed;
+    mfunc.cur_loc = 0;
     return mfunc;
 }
 

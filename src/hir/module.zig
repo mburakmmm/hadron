@@ -167,6 +167,22 @@ pub const Global = struct {
     span: diag.SourceSpan = .{},
 };
 
+/// `file N "name"`: a source file that `loc` refers to by its number.
+/// `diag.SourceSpan` without the location, which few modules have.
+pub const TextSpan = struct { start: u32 = 0, end: u32 = 0, line: u32 = 1, col: u32 = 1 };
+
+pub const SourceFile = struct { number: u32, name: []const u8 };
+
+/// `loc(file, line, column)`: where the front end found an instruction or a function. Column 0 is unknown.
+pub const Loc = struct {
+    file: u32,
+    line: u32,
+    col: u32,
+
+    pub const max_line = 0xff_ffff;
+    pub const max_col = 0xffff;
+};
+
 /// Function-scoped IR storage supporting dense IDs and non-monotonic edits.
 pub const Function = struct {
     name: ids.SymbolId,
@@ -179,6 +195,12 @@ pub const Function = struct {
     /// the selector; not part of the text or of any result.
     default_nan: bool = false,
     span: diag.SourceSpan = .{},
+    /// Where the function starts in the program text, as `SourceSpan.loc`.
+    loc: u32 = 0,
+    /// For the instructions that the C API appends next.
+    next_loc: u32 = 0,
+    /// While a pass rewrites: the location of new instructions that come without one (`workFor`).
+    work_loc: u32 = 0,
     params: std.ArrayList(ids.ValueId) = .empty,
     param_exts: std.ArrayList(types.AbiExt) = .empty,
     result_types: std.ArrayList(ids.TypeId) = .empty,
@@ -187,7 +209,10 @@ pub const Function = struct {
     block_order: std.ArrayList(ids.BlockId) = .empty,
     block_names: std.ArrayList(ids.SymbolId) = .empty,
     insts: std.ArrayList(Inst) = .empty,
-    inst_spans: std.ArrayList(diag.SourceSpan) = .empty,
+    /// Read with `spanOf`.
+    inst_spans: std.ArrayList(TextSpan) = .empty,
+    /// Their `SourceSpan.loc`, up to the last instruction that has one.
+    inst_locs: std.ArrayList(u32) = .empty,
     inst_extras: std.ArrayList(InstExtra) = .empty,
     values: std.ArrayList(Value) = .empty,
     value_names: std.ArrayList(ids.SymbolId) = .empty,
@@ -293,6 +318,7 @@ pub const Function = struct {
         self.block_names.deinit(allocator);
         self.insts.deinit(allocator);
         self.inst_spans.deinit(allocator);
+        self.inst_locs.deinit(allocator);
         self.inst_extras.deinit(allocator);
         self.values.deinit(allocator);
         self.value_names.deinit(allocator);
@@ -442,6 +468,7 @@ pub const Function = struct {
             self.insts.items[to].results.start = start;
             self.inst_extras.items[to] = self.inst_extras.items[i];
             self.inst_spans.items[to] = self.inst_spans.items[i];
+            if (i < self.inst_locs.items.len) self.inst_locs.items[to] = self.inst_locs.items[i];
         };
         self.result_pool.deinit(allocator);
         self.result_pool = results;
@@ -454,6 +481,7 @@ pub const Function = struct {
         self.insts.shrinkRetainingCapacity(live);
         self.inst_extras.shrinkRetainingCapacity(live);
         self.inst_spans.shrinkRetainingCapacity(live);
+        self.inst_locs.shrinkRetainingCapacity(@min(live, self.inst_locs.items.len));
         self.values.shrinkRetainingCapacity(n_values);
         self.value_names.shrinkRetainingCapacity(n_values);
         for (self.operand_pool.items) |*v| v.* = @fromBackingInt(value_map[v.toIndex().?]);
@@ -718,6 +746,20 @@ pub const Function = struct {
         return inst_id;
     }
 
+    pub fn spanOf(self: *const Function, iid: ids.InstId) diag.SourceSpan {
+        return self.spanAt(iid.toIndex().?);
+    }
+
+    pub fn spanAt(self: *const Function, i: usize) diag.SourceSpan {
+        const s = self.inst_spans.items[i];
+        return .{ .start = s.start, .end = s.end, .line = s.line, .col = s.col, .loc = if (i < self.inst_locs.items.len) self.inst_locs.items[i] else 0 };
+    }
+
+    /// Instructions made from now on do the work of `iid`. Goes with `defer func.work_loc = 0`.
+    pub fn workFor(self: *Function, iid: ids.InstId) void {
+        self.work_loc = self.spanOf(iid).loc;
+    }
+
     pub fn appendRichInst(
         self: *Function,
         allocator: std.mem.Allocator,
@@ -771,6 +813,8 @@ pub const Function = struct {
         if (self.result_pool.items.len + result_types.len > std.math.maxInt(u32)) return error.IdOverflow;
 
         try self.insts.ensureUnusedCapacity(allocator, 1);
+        const loc = if (span.loc != 0) span.loc else self.work_loc;
+        if (loc != 0) try self.inst_locs.ensureTotalCapacity(allocator, self.insts.items.len + 1);
         try self.inst_spans.ensureUnusedCapacity(allocator, 1);
         try self.inst_extras.ensureUnusedCapacity(allocator, 1);
         try self.blocks.items[block_idx].insts.ensureUnusedCapacity(allocator, 1);
@@ -803,7 +847,11 @@ pub const Function = struct {
             .uses_rich_operands = true,
             .alive = true,
         });
-        self.inst_spans.appendAssumeCapacity(span);
+        self.inst_spans.appendAssumeCapacity(.{ .start = span.start, .end = span.end, .line = span.line, .col = span.col });
+        if (loc != 0) {
+            self.inst_locs.appendNTimesAssumeCapacity(0, self.insts.items.len - 1 - self.inst_locs.items.len);
+            self.inst_locs.appendAssumeCapacity(loc);
+        }
         self.inst_extras.appendAssumeCapacity(extra);
         self.blocks.items[block_idx].insts.appendAssumeCapacity(inst_id);
         return inst_id;
@@ -865,7 +913,8 @@ pub const FunctionBuffers = struct {
         block_order: std.ArrayList(ids.BlockId) = .empty,
         block_names: std.ArrayList(ids.SymbolId) = .empty,
         insts: std.ArrayList(Inst) = .empty,
-        inst_spans: std.ArrayList(diag.SourceSpan) = .empty,
+        inst_spans: std.ArrayList(TextSpan) = .empty,
+        inst_locs: std.ArrayList(u32) = .empty,
         inst_extras: std.ArrayList(InstExtra) = .empty,
         values: std.ArrayList(Value) = .empty,
         value_names: std.ArrayList(ids.SymbolId) = .empty,
@@ -951,6 +1000,9 @@ pub const Module = struct {
     globals: std.ArrayList(Global) = .empty,
     global_init_pool: std.ArrayList(GlobalInit) = .empty,
     functions: std.ArrayList(Function) = .empty,
+    files: std.ArrayList(SourceFile) = .empty,
+    locs: std.ArrayList(Loc) = .empty,
+    loc_ids: std.AutoHashMapUnmanaged(Loc, u32) = .empty,
     /// The 128/64-bit division step added by `opt/expand_scalar.zig`, or invalid. A function of that
     /// name written by the user is not noted here.
     div_step: ids.SymbolId = .invalid,
@@ -979,6 +1031,9 @@ pub const Module = struct {
             func.deinit(self.ctx.allocator);
         }
         self.functions.deinit(self.ctx.allocator);
+        self.files.deinit(self.ctx.allocator);
+        self.locs.deinit(self.ctx.allocator);
+        self.loc_ids.deinit(self.ctx.allocator);
         self.type_aliases.deinit(self.ctx.allocator);
         self.globals.deinit(self.ctx.allocator);
         self.global_init_pool.deinit(self.ctx.allocator);
@@ -1042,6 +1097,38 @@ pub const Module = struct {
         _ = self.bumpRevision();
     }
 
+    /// Adds a source file. Its number is free and not 0, its name not empty and without control characters.
+    pub fn addFile(self: *Module, number: u32, name: []const u8) !void {
+        try limits_mod.ResourceLimits.checkCount(self.files.items.len, self.ctx.limits.max_symbols);
+        try self.files.append(self.ctx.allocator, .{ .number = number, .name = try self.arena.allocator().dupe(u8, name) });
+        _ = self.bumpRevision();
+    }
+
+    pub fn hasFile(self: *const Module, number: u32) bool {
+        return for (self.files.items) |f| {
+            if (f.number == number) break true;
+        } else false;
+    }
+
+    pub fn validFileName(name: []const u8) bool {
+        for (name) |c| if (c < 0x20 or c == 0x7f) return false;
+        return name.len > 0 and name.len <= 4096;
+    }
+
+    /// The id of `loc` for `SourceSpan.loc`. Equal places have equal ids.
+    pub fn internLoc(self: *Module, loc: Loc) !u32 {
+        if (self.loc_ids.get(loc)) |id| return id;
+        const id = std.math.cast(u32, self.locs.items.len + 1) orelse return error.IdOverflow;
+        try self.locs.append(self.ctx.allocator, loc);
+        errdefer _ = self.locs.pop();
+        try self.loc_ids.put(self.ctx.allocator, loc, id);
+        return id;
+    }
+
+    pub fn getLoc(self: *const Module, id: u32) ?Loc {
+        return if (id == 0) null else self.locs.items[id - 1];
+    }
+
     pub fn addTypeAlias(self: *Module, name_text: []const u8, ty: ids.TypeId, span: diag.SourceSpan) !void {
         const sym = try self.internSymbol(name_text);
         try self.type_aliases.append(self.ctx.allocator, .{
@@ -1086,7 +1173,9 @@ pub const Module = struct {
         try limits_mod.ResourceLimits.checkCount(self.functions.items.len, self.ctx.limits.max_functions);
         const func_id = try ids.FuncId.fromIndex(self.functions.items.len);
 
-        try self.functions.ensureUnusedCapacity(self.ctx.allocator, 1);
+        // Functions are large: by a quarter at a time, not by half.
+        const n = self.functions.items.len;
+        if (n == self.functions.capacity) try self.functions.ensureTotalCapacityPrecise(self.ctx.allocator, n + n / 4 + 4);
 
         const sym_res = try self.symbols.intern(
             self.ctx.allocator,

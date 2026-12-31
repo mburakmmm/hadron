@@ -569,7 +569,7 @@ const Rewriter = struct {
         const i = iid.toIndex().?;
         const rec = r.func.insts.items[i];
         const op = opcodes.fromId(rec.opcode).?;
-        r.b.span = r.func.inst_spans.items[i];
+        r.b.span = r.func.spanAt(i);
         if (rec.uses_rich_operands == false or instNative(r.mod, r.func, r.n, iid)) return r.keep(iid);
         switch (op) {
             .jump, .branch, .switch_term, .ret, .call, .call_indirect => return r.keep(iid),

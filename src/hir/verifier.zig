@@ -591,10 +591,10 @@ const Verifier = struct {
                 }
                 const inst = func.insts.items[i_idx];
                 if (!inst.alive) continue;
-                try self.verifyTypeAbiExts(inst.ty, if (i_idx < func.inst_spans.items.len) func.inst_spans.items[i_idx] else func.span);
+                try self.verifyTypeAbiExts(inst.ty, if (i_idx < func.inst_spans.items.len) func.spanAt(i_idx) else func.span);
 
                 const op = opcodes.fromId(inst.opcode) orelse {
-                    const sp = if (i_idx < func.inst_spans.items.len) func.inst_spans.items[i_idx] else func.span;
+                    const sp = if (i_idx < func.inst_spans.items.len) func.spanAt(i_idx) else func.span;
                     try self.report("HIR-E006", sp, "unknown opcode id {d}", .{inst.opcode});
                     cfg_valid = false;
                     continue;
@@ -604,7 +604,7 @@ const Verifier = struct {
                     const prev_idx = last_alive_inst.?.toIndex().?;
                     if (opcodes.fromId(func.insts.items[prev_idx].opcode)) |prev_op| {
                         if (opcodes.info(prev_op).is_terminator) {
-                            const sp = if (i_idx < func.inst_spans.items.len) func.inst_spans.items[i_idx] else func.span;
+                            const sp = if (i_idx < func.inst_spans.items.len) func.spanAt(i_idx) else func.span;
                             try self.report("HIR-E013", sp, "instruction '{s}' appears after block terminator", .{meta.mnemonic});
                             cfg_valid = false;
                         }
@@ -624,7 +624,7 @@ const Verifier = struct {
                     continue;
                 };
                 const term_meta = opcodes.info(term_op);
-                const term_span = if (term_idx < func.inst_spans.items.len) func.inst_spans.items[term_idx] else func.span;
+                const term_span = if (term_idx < func.inst_spans.items.len) func.spanAt(term_idx) else func.span;
                 if (!term_meta.is_terminator) {
                     try self.report("HIR-E013", term_span, "block '{s}' does not end with a terminator", .{self.blockName(func, blk_id)});
                     cfg_valid = false;
@@ -790,7 +790,7 @@ const Verifier = struct {
                 const inst = func.insts.items[i_idx];
                 if (!inst.alive) continue;
 
-                const sp = if (i_idx < func.inst_spans.items.len) func.inst_spans.items[i_idx] else func.span;
+                const sp = if (i_idx < func.inst_spans.items.len) func.spanAt(i_idx) else func.span;
                 try self.verifyAndTypeInstruction(func, inst_id, b_idx, inst_pos[i_idx], inst_block, inst_pos, rpo_index, idom, sp);
             }
         }

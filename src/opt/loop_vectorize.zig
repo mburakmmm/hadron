@@ -1007,6 +1007,8 @@ fn countUp(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_
     const isz = T.isize_id;
     const d = downHeader(func, lp).?;
     const pre = lp.preheader.?;
+    func.workFor(d.term);
+    defer func.work_loc = 0;
     const pre_term = terminator(func, pre).?;
     const latch_term = terminator(func, lp.latches[0]).?;
     const zero: Operand = .{ .literal = .{ .int = 0 } };
@@ -2349,6 +2351,8 @@ fn emitBodyCopies(
     /// Where a trip goes on that would convert a value out of range, before it stores (`Plan.checks`).
     bail: ids.BlockId,
 ) Error!void {
+    const control = ctx.func.work_loc;
+    defer ctx.func.work_loc = control;
     if (plan.int != null) return int_mod.emitCopies(ctx, plan, vpre, vb, inv_cache, cur_vi, cur_vaccs, n_copies, acc_next);
     if (plan.mixed) return emitMixedCopies(ctx, plan, vpre, vb, inv_cache, cur_vi, n_copies);
     const allocator = ctx.allocator;
@@ -2399,6 +2403,7 @@ fn emitBodyCopies(
         var k: usize = 0;
         while (k < n_body) : (k += 1) {
             const iid = func.blocks.items[b.toIndex().?].insts.items[k];
+            func.workFor(iid);
             const ii: u32 = @intCast(iid.toIndex().?);
             if (!func.insts.items[ii].alive) continue;
             if (ids.InstId.eql(iid, plan.iv.inc_inst) or plan.index_off.contains(ii)) continue;
@@ -2729,6 +2734,7 @@ fn emitMixedCopies(ctx: *Ctx, plan: *const Plan, vpre: *va.Builder, vb: *va.Buil
     for (0..n_copies) |u| {
         for (0..n_body) |k| {
             const iid = func.blocks.items[plan.body.toIndex().?].insts.items[k];
+            func.workFor(iid);
             const ii: u32 = @intCast(iid.toIndex().?);
             if (!func.insts.items[ii].alive or ids.InstId.eql(iid, plan.iv.inc_inst) or plan.index_off.contains(ii)) continue;
             const op = va.opcodeOf(func, iid).?;
@@ -2964,6 +2970,11 @@ fn emit(ctx: *Ctx, plan: *const Plan) Error!ids.BlockId {
     const vf = plan.vf;
     const ic = plan.ic;
     const iv_ty = plan.iv.ty;
+
+    // The control of the new loops belongs to the test of the old one.
+    const head = func.blocks.items[h.toIndex().?].insts.items;
+    func.workFor(head[head.len - 1]);
+    defer func.work_loc = 0;
 
     // P6.Y3: too few iterations for one vector go straight to the scalar loop. They would otherwise
     // set up the constants and accumulators, and fold those behind the loop, for nothing.
