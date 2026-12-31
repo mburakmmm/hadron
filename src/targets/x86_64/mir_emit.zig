@@ -2933,7 +2933,8 @@ pub fn emitFunction(
                     }
                 },
                 .ret => {
-                    if (framed) try emitEpilogue(&xb, fr, uses_ymm);
+                    const clean = uses_ymm and inst.target_opcode != isel.ret_ymm;
+                    if (framed) try emitEpilogue(&xb, fr, clean);
                     try xb.ret();
                 },
                 .call => if (inst.is_terminator) {
@@ -2949,13 +2950,13 @@ pub fn emitFunction(
                     const kind: isel.CallKind = @fromBackingInt(@intCast(inst.target_opcode));
                     // Callees may run legacy SSE code: leave the upper ymm state clean (no ymm value
                     // is live across a call; the allocator treats vec256 as fully call-clobbered).
-                    if (uses_ymm) try xb.vzeroupper();
-                    if (kind == .varargs) try xb.xorGpr(.w32, .rax, .rax); // al = vector register count
+                    if (uses_ymm and kind != .plain_ymm and kind != .varargs_ymm) try xb.vzeroupper();
+                    if (kind == .varargs or kind == .varargs_ymm) try xb.xorGpr(.w32, .rax, .rax); // al = vector register count
                     switch (kind) {
                         .memcpy => try xb.callRel32("memcpy"),
                         .memmove => try xb.callRel32("memmove"),
                         .memset => try xb.callRel32("memset"),
-                        .plain, .varargs => switch (ops[0].kind) {
+                        .plain, .varargs, .plain_ymm, .varargs_ymm => switch (ops[0].kind) {
                             .symbol => |sym| try xb.callRel32(mod.symbols.resolve(sym) orelse return error.UnsupportedInstruction),
                             .reg => try xb.callReg(try gpr(ops[0])),
                             else => return error.UnsupportedInstruction,

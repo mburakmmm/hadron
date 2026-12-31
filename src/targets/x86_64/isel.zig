@@ -338,7 +338,10 @@ pub const feat_bmi1: u64 = 2;
 pub const feat_popcnt: u64 = 4;
 
 /// `MInst.target_opcode` values on `.call` instructions.
-pub const CallKind = enum(u16) { plain, varargs, memcpy, memmove, memset };
+/// The `_ymm` kinds have 256-bit arguments: no `vzeroupper` before the call.
+pub const CallKind = enum(u16) { plain, varargs, memcpy, memmove, memset, plain_ymm, varargs_ymm };
+/// `MInst.target_opcode` of a `.ret` whose result is in a `ymm`: no `vzeroupper` either.
+pub const ret_ymm: u16 = 1;
 
 /// Byte size of an integer memory access (`encoder.MemSize` numbering: b8, b16, b32, b64).
 pub fn memSizeForBits(bits: u8) u64 {
@@ -1234,8 +1237,13 @@ fn selectCall(
         try mops.append(allocator, .{ .kind = .{ .symbol = extra.symbol }, .role = .use, .constraint = .{ .any_in_class = .gpr64 } });
     }
     const arg_ops = if (is_indirect) ops[1..] else ops;
+    var ymm_args = false;
+    for (r_tys.items) |t| if (!ctx.ymm and abi.isVec256(ctx.target, &mod.types, t)) return error.UnsupportedAbiSignature;
     for (arg_ops, p_tys.items, p_exts.items, csig.params) |ao, p_ty, p_ext, loc| {
-        const rc = classForType(&mod.types, p_ty, ctx.target) orelse return error.MirUnsupported;
+        const wide = abi.isVec256(ctx.target, &mod.types, p_ty);
+        if (wide and !ctx.ymm) return error.UnsupportedAbiSignature;
+        ymm_args = ymm_args or wide;
+        const rc = if (wide) .vec256 else classForType(&mod.types, p_ty, ctx.target) orelse return error.MirUnsupported;
         var vr = try ctx.anyOperand(blk, ao, p_ty);
         if (ctx.target.abi == .sysv and cc == .c and !isXmmClass(rc) and p_ext != .none) {
             const p_bits = intBits(&mod.types, p_ty, ctx.target);
@@ -1283,7 +1291,7 @@ fn selectCall(
     mf.has_calls = true;
     mf.outgoing_arg_bytes = @max(mf.outgoing_arg_bytes, csig.stack_bytes);
     if (ctx.target.abi == .win64) mf.outgoing_arg_bytes = @max(mf.outgoing_arg_bytes, 32); // home space
-    const kind: CallKind = if (csig.needs_varargs_al) .varargs else .plain;
+    const kind: CallKind = if (csig.needs_varargs_al) (if (ymm_args) .varargs_ymm else .varargs) else if (ymm_args) .plain_ymm else .plain;
     _ = try mf.appendInst(blk, .{
         .op = .call,
         .target_opcode = @backingInt(kind),
@@ -1291,7 +1299,7 @@ fn selectCall(
         .clobber_fp_mask = ri.caller_saved_fp,
         .clobbers_flags = true,
         .is_call = true,
-        .may_tail = mayTail(csig.params),
+        .may_tail = !ymm_args and mayTail(csig.params),
         .has_side_effects = true,
     }, mops.items);
     for (fixups[0..n_fix]) |fx| {
@@ -1438,11 +1446,15 @@ pub fn selectFunctionWith(
     };
     defer sig.deinit();
 
+    if (!features.avx2) for ([_][]const ids.TypeId{ p_tys.items, func.result_types.items }) |tys| for (tys) |t| {
+        if (abi.isVec256(target, &mod.types, t)) return error.UnsupportedAbiSignature;
+    };
+
     const entry = mf.block_order.items[0];
     for (func.params.items, sig.params) |pv, loc| {
         const dst = val_to_vreg[pv.toIndex().?];
         const rc = mf.vregs.items[dst.toIndex().?];
-        if (isXmmClass(rc)) {
+        if (isXmmClass(rc) or rc == .vec256) {
             switch (loc) {
                 .xmm => |x| _ = try mf.appendInst(entry, .{ .op = .copy }, &.{
                     def(dst, rc),
@@ -2415,7 +2427,10 @@ pub fn selectFunctionWith(
                         };
                         try rops.append(allocator, .{ .kind = .{ .reg = .{ .vreg = vr } }, .role = .use, .constraint = .{ .fixed = preg } });
                     }
-                    _ = try mf.appendInst(blk, .{ .op = .ret, .is_terminator = true }, rops.items);
+                    const wide = for (func.result_types.items) |t| {
+                        if (abi.isVec256(target, &mod.types, t)) break true;
+                    } else false;
+                    _ = try mf.appendInst(blk, .{ .op = .ret, .is_terminator = true, .target_opcode = if (wide) ret_ymm else 0 }, rops.items);
                 },
                 .trap => {
                     _ = try mf.appendInst(blk, .{ .op = .trap, .is_terminator = true, .has_side_effects = true }, &.{});
@@ -3021,6 +3036,8 @@ fn selectWide(
         if (k != .none) kind = k;
     };
     if (kind == .none) return false;
+    // Calls and returns place values by the signature, not by an operation on them.
+    if (kind == .vec256 and ctx.ymm and (hop == .call or hop == .call_indirect or hop == .ret)) return false;
     if (kind == .vec256 and ctx.ymm) return selectYmm(ctx, blk, features, hop, inst_ty, ops, results, extra);
     switch (hop) {
         .call, .call_indirect, .ret => return error.MirUnsupported, // no ABI form (classification rejects them)

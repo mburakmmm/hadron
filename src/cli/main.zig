@@ -864,7 +864,7 @@ fn handleBuild(
     {
         _ = hadron.opt.pipeline.runWithFeatures(allocator, &mod, tgt, tgt_feats, level, null) catch |err| {
             if (err == error.UnsupportedAbiSignature) {
-                const name = hadron.opt.aggregates.unsupported(allocator, &mod, tgt) orelse "a function pointer";
+                const name = hadron.opt.aggregates.unsupported(allocator, &mod, tgt, tgt_feats) orelse "a function pointer";
                 if (parsed.json) {
                     try stdout.writeAll("{\"ok\":false,\"stage\":\"abi\",\"error\":\"UnsupportedAbiSignature\",\"function\":");
                     try writeJsonString(stdout, name);

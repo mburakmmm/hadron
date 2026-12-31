@@ -648,6 +648,14 @@ pub fn compileFunction(
     if (func.is_declaration) return error.FunctionIsDeclaration;
     if (!features.sse2) return error.UnsupportedTarget;
 
+    // 256-bit values at a call: only the MIR backend.
+    for (func.values.items) |v| if (abi.isVec256(target, &mod.types, v.ty) and switch (v.def) {
+        .func_param => true,
+        .inst_result => |d| func.insts.items[d.inst.toIndex().?].alive and opcodes.fromId(func.insts.items[d.inst.toIndex().?].opcode).? == .call,
+        .block_param => false,
+    }) return error.UnsupportedAbiSignature;
+    for (func.result_types.items) |t| if (abi.isVec256(target, &mod.types, t)) return error.UnsupportedAbiSignature;
+
     // 1. Validate all value types and assign aligned home slots under [rbp - off].
     const slot_off = try allocator.alloc(i32, func.values.items.len);
     defer allocator.free(slot_off);
@@ -1971,6 +1979,7 @@ pub fn compileFunction(
                         if (loc != .stack) continue;
                         const data = mod.types.get(p_ty).?;
                         const sp_off: i32 = @intCast(loc.stack.offset);
+                        if (abi.isVec256(target, &mod.types, p_ty)) return error.UnsupportedAbiSignature;
                         if (data == .vec) {
                             try loadXmmOperand(&xb, mod, slot_off, ao, p_ty, call_scratch_xmm);
                             try xb.movdquStore(.rsp, sp_off, call_scratch_xmm);
@@ -2008,7 +2017,10 @@ pub fn compileFunction(
                                     }
                                 }
                             },
-                            .xmm => |xmm| try loadXmmOperand(&xb, mod, slot_off, ao, p_ty, xmm),
+                            .xmm => |xmm| {
+                                if (abi.isVec256(target, &mod.types, p_ty)) return error.UnsupportedAbiSignature;
+                                try loadXmmOperand(&xb, mod, slot_off, ao, p_ty, xmm);
+                            },
                             .stack => {},
                         }
                         _ = data;

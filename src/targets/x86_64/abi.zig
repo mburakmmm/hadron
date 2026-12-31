@@ -117,6 +117,17 @@ pub fn isVec128(target: target_mod.Target, pool: *const types.TypePool, ty_id: i
     return tl.size == 16;
 }
 
+/// 256-bit vectors, which only cross calls in `ymm` registers (AVX2).
+pub fn isVec256(target: target_mod.Target, pool: *const types.TypePool, ty_id: ids.TypeId) bool {
+    const data = pool.get(ty_id) orelse return false;
+    if (data != .vec) return false;
+    switch (pool.get(data.vec.elem) orelse return false) {
+        .i8, .i16, .i32, .i64, .f32, .f64 => {},
+        else => return false,
+    }
+    return (layout_mod.layoutOf(target, pool, ty_id) catch return false).size == 32;
+}
+
 fn alignUpU32(val: u32, alignment: u32) u32 {
     const a = @max(@as(u32, 1), alignment);
     return (val + (a - 1)) & ~(a - 1);
@@ -158,17 +169,19 @@ pub fn classifySignature(
     for (param_tys, 0..) |ty_id, i| {
         const data = pool.get(ty_id) orelse return error.UnsupportedAbiSignature;
         const ext = types.extAtSlice(param_exts, i);
-        if (ext == .part) {
+        if (ext == .part or ext == .part16) {
             var gp: usize = 0;
             var fp: usize = 0;
             var k = i;
             while (k < param_tys.len and (k == i or types.extAtSlice(param_exts, k) == .part_next)) : (k += 1) {
-                if (isFpScalar(pool.get(param_tys[k]) orelse return error.UnsupportedAbiSignature)) fp += 1 else gp += 1;
+                if (isGpScalar(pool.get(param_tys[k]) orelse return error.UnsupportedAbiSignature)) gp += 1 else fp += 1;
             }
             spilled = ngrn + gp > sysv_gpr_arg_regs.len or nsrn + fp > sysv_xmm_arg_regs.len;
-        } else if (ext != .part_next) spilled = ext == .on_stack;
+        } else if (ext != .part_next) spilled = ext == .on_stack or ext == .on_stack16;
+        if (spilled and (ext == .part16 or ext == .on_stack16)) stack_off = alignUpU32(stack_off, 16);
         const vec128 = !is_win64 and isVec128(target, pool, ty_id);
-        if (!isGpScalar(data) and !isFpScalar(data) and !vec128) return error.UnsupportedAbiSignature;
+        const vec256 = !is_win64 and isVec256(target, pool, ty_id);
+        if (!isGpScalar(data) and !isFpScalar(data) and !vec128 and !vec256) return error.UnsupportedAbiSignature;
 
         if (is_win64) {
             if (i < 4) {
@@ -197,9 +210,12 @@ pub fn classifySignature(
                 params[i] = .{ .xmm = sysv_xmm_arg_regs[nsrn] };
                 nsrn += 1;
             } else {
+                // The callee may expect a multiple of 32, which no frame here promises.
+                if (vec256) return error.UnsupportedAbiSignature;
                 const tl = layout_mod.layoutOf(target, pool, ty_id) catch return error.UnsupportedAbiSignature;
                 const slot_size: u32 = if (vec128) 16 else 8;
-                const slot_align: u32 = if (vec128) 16 else 8;
+                // In a struct the alignment is that of the struct, which its first piece has.
+                const slot_align: u32 = if (vec128 and !ext.isPlacement()) 16 else 8;
                 stack_off = alignUpU32(stack_off, slot_align);
                 params[i] = .{ .stack = .{ .offset = stack_off, .size = @intCast(tl.size), .@"align" = slot_align } };
                 stack_off += slot_size;
@@ -214,12 +230,12 @@ pub fn classifySignature(
 
     for (result_tys, 0..) |ty_id, i| {
         const data = pool.get(ty_id) orelse return error.UnsupportedAbiSignature;
-        const vec128 = !is_win64 and isVec128(target, pool, ty_id);
+        const vector = isVec128(target, pool, ty_id) or isVec256(target, pool, ty_id);
         if (isGpScalar(data)) {
             if (ret_gp >= gp_ret_regs.len) return error.UnsupportedAbiSignature;
             results[i] = .{ .gpr = gp_ret_regs[ret_gp] };
             ret_gp += 1;
-        } else if (isFpScalar(data) or vec128) {
+        } else if (isFpScalar(data) or vector) {
             if (ret_fp >= fp_ret_regs.len) return error.UnsupportedAbiSignature;
             results[i] = .{ .xmm = fp_ret_regs[ret_fp] };
             ret_fp += 1;

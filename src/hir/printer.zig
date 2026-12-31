@@ -195,7 +195,7 @@ fn writeAbiExt(ext: types.AbiExt, w: *std.Io.Writer) !void {
         .signext => try w.writeAll(" [signext]"),
         .zeroext => try w.writeAll(" [zeroext]"),
         // Not readable back: lowered signatures only exist between the passes.
-        .part, .part_next, .on_stack, .result_ptr => try w.print(" [abi.{s}]", .{@tagName(ext)}),
+        .part, .part_next, .on_stack, .result_ptr, .part16, .on_stack16 => try w.print(" [abi.{s}]", .{@tagName(ext)}),
     }
 }
 

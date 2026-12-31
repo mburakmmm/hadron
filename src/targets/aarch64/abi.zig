@@ -197,11 +197,18 @@ pub fn classifySignature(
             params[i] = .{ .reg = PReg.gpr(8) };
             continue;
         }
-        if (ext == .part) {
+        if (ext == .part16 and isGpScalar(data)) {
+            // An even register (Apple: any) and its neighbour, or the stack at a multiple of 16.
+            if (target.abi != .apple_arm64) ngrn = (ngrn + 1) & ~@as(u8, 1);
+            if (ngrn + 2 > 8) {
+                ngrn = 8;
+                nsaa = alignUpU32(nsaa, 16);
+            }
+        } else if (ext == .part or ext == .part16) {
             // A struct gets registers for all its pieces; otherwise it closes the bank for the rest.
             var n: u8 = 1;
             while (i + n < param_tys.len and types.extAtSlice(param_exts, i + n) == .part_next) n += 1;
-            const bank = if (isFpScalar(data)) &nsrn else &ngrn;
+            const bank = if (isGpScalar(data)) &ngrn else &nsrn;
             if (bank.* + n > 8) {
                 bank.* = 8;
                 if (target.abi != .apple_arm64) nsaa = alignUpU32(nsaa, 8);
@@ -229,7 +236,9 @@ pub fn classifySignature(
                 const tl = layout_mod.layoutOf(target, pool, ty_id) catch return error.UnsupportedAbiSignature;
                 const natural = target.abi == .apple_arm64 or packed_float;
                 const slot_size: u32 = if (isVec128(target, pool, ty_id)) 16 else if (natural) @intCast(tl.size) else 8;
-                const slot_align: u32 = if (isVec128(target, pool, ty_id)) 16 else if (natural) tl.@"align" else 8;
+                // Linux: a vector in a packed struct has the alignment of the struct.
+                const loose = target.abi != .apple_arm64 and (ext == .part or ext == .part_next);
+                const slot_align: u32 = if (isVec128(target, pool, ty_id)) (if (loose) 8 else 16) else if (natural) tl.@"align" else 8;
                 nsaa = alignUpU32(nsaa, slot_align);
                 params[i] = .{ .stack = .{ .offset = nsaa, .size = slot_size, .@"align" = slot_align } };
                 nsaa += slot_size;

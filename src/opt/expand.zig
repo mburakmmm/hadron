@@ -9,8 +9,7 @@
 //!
 //! The pass runs first in the pipeline: later passes simplify what it wrote, and nothing the
 //! vectorizers form afterwards is touched. A module without such operations is not changed.
-//! Vector parameters, results and call arguments keep their types: splitting them is an ABI matter
-//! (R01), and code generation reports them.
+//! `aggregates.zig` runs before it and settles what crosses a call; such vectors keep their types.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
 const module_mod = @import("../hir/module.zig");
@@ -145,7 +144,8 @@ const Split = struct {
 /// Runs on every function of a verified module; returns whether anything changed. The module is left
 /// unverified in that case.
 pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, target: target_mod.Target, features: features_mod.TargetFeatures) Error!bool {
-    var changed = try aggregates.run(allocator, mod, target);
+    var changed = try aggregates.run(allocator, mod, target, features);
+    changed = try aggregates.alignSlots(mod, target) or changed;
     var helpers: scalar_mod.Helpers = .{};
     for (0..mod.functions.items.len) |k| {
         const func = &mod.functions.items[k];
@@ -202,8 +202,11 @@ fn needs(mod: *const module_mod.Module, func: *const module_mod.Function, target
         } else false;
         if (split_here) break false;
     } else true;
-    for (func.params.items) |p| if (shapeOf(pool, valueTy(func, p))) |s| if (!n.holds(s)) return null;
-    for (func.result_types.items) |r| if (shapeOf(pool, r)) |s| if (!n.holds(s)) return null;
+    // What crosses a call stays whole even when the function splits its 256-bit values.
+    var abi = n;
+    abi.wide = n.avx2;
+    for (func.params.items) |p| if (shapeOf(pool, valueTy(func, p))) |s| if (!abi.holds(s)) return null;
+    for (func.result_types.items) |r| if (shapeOf(pool, r)) |s| if (!abi.holds(s)) return null;
     for (func.insts.items, 0..) |inst, k| {
         if (!inst.alive) continue;
         switch (opcodes.fromId(inst.opcode) orelse return null) {
@@ -211,8 +214,8 @@ fn needs(mod: *const module_mod.Module, func: *const module_mod.Function, target
             else => continue,
         }
         const iid: ids.InstId = @fromBackingInt(@intCast(k));
-        for (func.instRichOperands(iid) orelse &.{}) |o| if (o == .value) if (shapeOf(pool, valueTy(func, o.value))) |s| if (!n.holds(s)) return null;
-        for (func.instResults(iid) orelse &.{}) |r| if (shapeOf(pool, valueTy(func, r))) |s| if (!n.holds(s)) return null;
+        for (func.instRichOperands(iid) orelse &.{}) |o| if (o == .value) if (shapeOf(pool, valueTy(func, o.value))) |s| if (!abi.holds(s)) return null;
+        for (func.instResults(iid) orelse &.{}) |r| if (shapeOf(pool, valueTy(func, r))) |s| if (!abi.holds(s)) return null;
     }
     return n;
 }
@@ -1078,7 +1081,12 @@ fn rewrite(allocator: std.mem.Allocator, mod: *module_mod.Module, func: *module_
     // Rewritten values have no definition left: give them a type that every target holds.
     for (split, func.values.items[0..split.len]) |x, *v| {
         const s = shapeOf(&mod.types, v.ty) orelse continue;
-        if (x != null and !n.holds(s)) v.ty = TP.i8_id;
+        const defined = switch (v.def) {
+            .func_param => true,
+            .inst_result => |d| func.insts.items[d.inst.toIndex().?].alive,
+            .block_param => false,
+        };
+        if (x != null and !defined and !n.holds(s)) v.ty = TP.i8_id;
     }
     var w: usize = 0;
     for (func.block_order.items) |bid| if (func.blocks.items[bid.toIndex().?].alive) {

@@ -35,6 +35,10 @@ pub const AbiExt = enum(u8) {
     on_stack = 5,
     /// Address for a result that is returned in memory.
     result_ptr = 6,
+    /// `part` and `on_stack` for a value aligned to 16 bytes: an even AArch64 register, a stack slot
+    /// at a multiple of 16.
+    part16 = 7,
+    on_stack16 = 8,
 
     pub fn isPlacement(e: AbiExt) bool {
         return @backingInt(e) >= @backingInt(AbiExt.part);

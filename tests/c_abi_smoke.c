@@ -280,10 +280,10 @@ int main(void) {
         CHECK(hc_target_get_capabilities(x64, &caps) == HC_STATUS_OK);
         CHECK((caps & HC_CAP_SIMD128) != 0u && (caps & HC_CAP_SIMD256) == 0u);
 
-        /* No calling convention passes a 512-bit vector: rejected with a diagnostic. */
+        /* No C calling convention here passes a 512-bit vector: rejected with a diagnostic. */
         const char *wide_hir =
             "hir 0.1\nmodule @w\nrequires [simd]\n"
-            "func @w(%x: vec<8, f64>) -> f64 {\nentry:\n    %r = extractlane %x, 0\n    ret %r\n}\n";
+            "func @w(%x: vec<8, f64>) -> f64 [cc(c)] {\nentry:\n    %r = extractlane %x, 0\n    ret %r\n}\n";
         hc_module_t *wmod = NULL;
         CHECK(hc_module_parse(ctx, (const uint8_t *)wide_hir, strlen(wide_hir), &wmod, &diag) == HC_STATUS_OK);
         CHECK(hc_module_verify(wmod, &diag) == HC_STATUS_OK);
@@ -291,6 +291,18 @@ int main(void) {
         CHECK(obj_buf == NULL && diag != NULL);
         hc_diagnostics_destroy(diag);
         diag = NULL;
+        CHECK(hc_module_destroy(wmod) == HC_STATUS_OK);
+
+        /* A private function gets it by address. */
+        const char *priv_hir =
+            "hir 0.1\nmodule @p\nrequires [simd]\n"
+            "func @p(%x: vec<8, f64>) -> f64 {\nentry:\n    %r = extractlane %x, 0\n    ret %r\n}\n";
+        CHECK(hc_module_parse(ctx, (const uint8_t *)priv_hir, strlen(priv_hir), &wmod, &diag) == HC_STATUS_OK);
+        CHECK(hc_module_verify(wmod, &diag) == HC_STATUS_OK);
+        CHECK(hc_emit_object(wmod, x64, HC_OPT_O0, &obj_buf, &diag) == HC_STATUS_OK);
+        CHECK(diag == NULL && obj_buf != NULL);
+        hc_buffer_destroy(obj_buf);
+        obj_buf = NULL;
         CHECK(hc_module_destroy(wmod) == HC_STATUS_OK);
 
         /* ffloor is one roundsd with SSE4.1 (x86-64-v2) and a longer sequence at baseline. */

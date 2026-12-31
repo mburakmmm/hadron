@@ -1,4 +1,5 @@
-//! M06/R01: struct and array values as scalars, and their place at call boundaries (ARCHITECTURE §9).
+//! M06/R01: struct and array values as scalars, and the place of these and of values wider than a
+//! register at call boundaries (ARCHITECTURE §9).
 //!
 //! HIR only moves aggregate values: load, store, select, block parameters, calls and returns. Each
 //! one becomes the list of its fields, or 8-byte chunks where it has many or misaligned fields.
@@ -7,9 +8,13 @@
 //!   Win64       1, 2, 4 and 8 bytes in one integer register, else the address of a copy;
 //!   AAPCS64     1-4 equal floats each in an FP register, up to 16 bytes in integer registers, else
 //!               the address of a copy.
+//! `i128` is two integer registers (Win64: the address of a copy, results in `xmm0`); 128-bit vectors
+//! are one register (Win64: the address of a copy); 256-bit vectors need AVX2, without which C
+//! compilers disagree. Private signatures pass everything else without a register by address.
 //! Results that do not fit into registers go through a hidden pointer. The pieces carry `AbiExt`
 //! marks, from which `abi.classifySignature` gives a struct either registers for all pieces or none.
-//! Runs before every other pass and at every level; the result is verified HIR.
+//! Runs before every other pass and at every level; the result is verified HIR. `alignSlots` gives
+//! stack objects alignments above the 16 bytes that a frame has.
 const std = @import("std");
 const ids = @import("../core/ids.zig");
 const module_mod = @import("../hir/module.zig");
@@ -17,6 +22,7 @@ const types = @import("../hir/types.zig");
 const opcodes = @import("../hir/opcodes.zig");
 const target_mod = @import("../target/target.zig");
 const layout_mod = @import("../target/layout.zig");
+const features_mod = @import("../target/features.zig");
 const cfg_mod = @import("cfg.zig");
 const Builder = @import("vec_analysis.zig").Builder;
 
@@ -46,6 +52,8 @@ const Layout = struct {
 /// One parameter or result of the original signature.
 const Part = struct {
     kind: enum { same, direct, address },
+    /// `address`: alignment of the copy.
+    al: u32 = frame_align,
     ty: TypeId,
     ext: AbiExt = .none,
     /// `direct`: the values passed instead.
@@ -64,6 +72,12 @@ const Sig = struct {
     param_exts: []const AbiExt,
     result_tys: []const TypeId,
     result_exts: []const AbiExt,
+
+    fn changed(s: *const Sig) bool {
+        for (s.params) |p| if (p.kind != .same) return true;
+        for (s.results) |r| if (r.kind != .same) return true;
+        return false;
+    }
 };
 
 fn isAggregate(pool: *const TP, ty: TypeId) bool {
@@ -73,68 +87,127 @@ fn isAggregate(pool: *const TP, ty: TypeId) bool {
     };
 }
 
-/// Aggregates, and function pointers with one anywhere in their signature.
-fn concerns(pool: *const TP, ty: TypeId) bool {
+/// Whether a parameter or result of this type may not travel as it is on some target.
+fn mayChange(pool: *const TP, ty: TypeId) bool {
     return switch (pool.get(ty) orelse return false) {
-        .struct_type, .array => true,
+        .struct_type, .array, .vec, .i128, .f128, .f16, .bf16 => true,
         .fnptr => |f| for (pool.listSlice(f.params)) |p| {
-            if (concerns(pool, p)) break true;
+            if (mayChange(pool, p)) break true;
         } else for (pool.listSlice(f.results)) |r| {
-            if (concerns(pool, r)) break true;
+            if (mayChange(pool, r)) break true;
         } else false,
         else => false,
     };
 }
 
-fn funcConcerned(pool: *const TP, f: *const module_mod.Function) bool {
-    for (f.values.items) |v| if (concerns(pool, v.ty)) return true;
-    for (f.result_types.items) |r| if (concerns(pool, r)) return true;
+fn hasSuchValues(pool: *const TP, f: *const module_mod.Function) bool {
+    for (f.values.items) |v| switch (pool.get(v.ty) orelse continue) {
+        .struct_type, .array => return true,
+        .fnptr => if (mayChange(pool, v.ty)) return true,
+        else => {},
+    };
     return false;
 }
 
-pub fn isNeeded(mod: *const module_mod.Module) bool {
-    for (mod.functions.items) |*f| if (funcConcerned(&mod.types, f)) return true;
+fn signatureMayChange(pool: *const TP, f: *const module_mod.Function) bool {
+    for (f.params.items) |p| if (mayChange(pool, f.values.items[p.toIndex().?].ty)) return true;
+    for (f.result_types.items) |r| if (mayChange(pool, r)) return true;
     return false;
+}
+
+fn signaturesNeeded(mod: *const module_mod.Module) bool {
+    for (mod.functions.items) |*f| if (signatureMayChange(&mod.types, f) or hasSuchValues(&mod.types, f)) return true;
+    return false;
+}
+
+/// Whether `run` or `alignSlots` may change the module.
+pub fn isNeeded(mod: *const module_mod.Module) bool {
+    if (signaturesNeeded(mod)) return true;
+    for (mod.functions.items) |*f| for (f.insts.items, 0..) |_, i| if (overAligned(f, i) != null) return true;
+    return false;
+}
+
+/// Alignment of a frame: larger ones are made by hand.
+const frame_align = 16;
+
+fn overAligned(f: *const module_mod.Function, i: usize) ?u32 {
+    const inst = f.insts.items[i];
+    if (!inst.alive or inst.opcode != opcodes.info(.stackalloc).id) return null;
+    const extra = f.inst_extras.items[i];
+    const al = if (extra == .mem_attrs) extra.mem_attrs.align_bytes orelse return null else return null;
+    return if (al > frame_align) al else null;
+}
+
+/// Stack objects aligned to more than a frame is: a larger object, and the first aligned address in
+/// it. The module is left unverified when this returns true.
+pub fn alignSlots(mod: *module_mod.Module, target: target_mod.Target) Error!bool {
+    const gpa = mod.ctx.allocator;
+    var changed = false;
+    for (mod.functions.items) |*f| for (0..f.insts.items.len) |i| {
+        const al = overAligned(f, i) orelse continue;
+        const inst = f.insts.items[i];
+        const iid: ids.InstId = @fromBackingInt(@intCast(i));
+        const count = (f.instRichOperands(iid) orelse continue)[0];
+        if (count != .literal) continue; // no backend has these yet
+        const tl = layout_mod.layoutOf(target, &mod.types, inst.ty) catch return error.ResourceLimitExceeded;
+        const n = std.math.cast(u64, count.literal.int) orelse return error.ResourceLimitExceeded;
+        const size = std.math.add(u64, std.math.mul(u64, tl.size, n) catch return error.ResourceLimitExceeded, al - frame_align) catch return error.ResourceLimitExceeded;
+        const list = &f.blocks.items[inst.block.toIndex().?].insts;
+        const at = std.mem.findScalar(ids.InstId, list.items, iid) orelse continue;
+        var b: Builder = .{ .allocator = gpa, .mod = mod, .func = f, .block = inst.block, .cursor = at, .span = f.inst_spans.items[i] };
+        const raw = try b.value(.stackalloc, TP.i8_id, &.{.{ .literal = .{ .int = size } }}, TP.ptr_host_id, .{ .mem_attrs = .{ .align_bytes = frame_align } });
+        const addr = try b.value(.ptrtoint, TP.isize_id, &.{.{ .value = raw }}, TP.isize_id, .none);
+        const neg = try b.value(.neg, TP.void_id, &.{.{ .value = addr }}, TP.isize_id, .none);
+        const pad = try b.binop(.bit_and, .{ .value = neg }, .{ .literal = .{ .int = al - 1 } }, TP.isize_id);
+        // The old instruction becomes the aligned address: its result keeps its name.
+        const start: u32 = @intCast(f.rich_operand_pool.items.len);
+        try f.rich_operand_pool.appendSlice(gpa, &.{ .{ .value = raw }, .{ .value = pad } });
+        f.insts.items[i].opcode = opcodes.info(.ptradd).id;
+        f.insts.items[i].ty = TP.void_id;
+        f.insts.items[i].operands = .{ .start = start, .len = 2 };
+        f.inst_extras.items[i] = .none;
+        changed = true;
+    };
+    if (changed) _ = mod.bumpRevision();
+    return changed;
 }
 
 /// Returns whether anything changed; the module is left unverified in that case.
-pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, target: target_mod.Target) Error!bool {
-    if (!isNeeded(mod)) return false;
+pub fn run(allocator: std.mem.Allocator, mod: *module_mod.Module, target: target_mod.Target, features: features_mod.TargetFeatures) Error!bool {
+    if (!signaturesNeeded(mod)) return false;
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    var c: Context = .{ .arena = arena_state.allocator(), .mod = mod, .target = target };
+    var c: Context = .init(arena_state.allocator(), mod, target, features);
 
     // All signatures before any body: calls name functions in both directions.
     const sigs = try c.arena.alloc(?Sig, mod.functions.items.len);
     for (mod.functions.items, sigs) |*f, *s| {
-        const tys = try c.arena.alloc(TypeId, f.params.items.len);
-        for (f.params.items, tys) |p, *t| t.* = f.values.items[p.toIndex().?].ty;
-        s.* = try c.signature(tys, f.param_exts.items, f.result_types.items, f.result_exts.items, f.cc);
+        s.* = try c.functionSig(f);
         if (s.* == null and !f.is_declaration) return error.UnsupportedAbiSignature;
         try c.by_name.put(c.arena, f.name.raw(), s);
     }
+    var changed = false;
     for (mod.functions.items, sigs) |*f, *s| if (s.*) |*sig| {
-        if (!funcConcerned(&mod.types, f)) continue;
+        if (!sig.changed() and !hasSuchValues(&mod.types, f) and !c.callsChanged(f)) continue;
         var b: Body = try .init(&c, f, sig);
         try b.rewrite(allocator);
+        changed = true;
     };
-    _ = mod.bumpRevision();
-    return true;
+    if (changed) _ = mod.bumpRevision();
+    return changed;
 }
 
-pub const limits_text = "not supported yet: i128, f16, vectors, arrays and empty structs";
+pub const limits_text = "not supported: f16, vectors other than 128 bits (256 bits with AVX2, outside structs, within the vector registers), arrays and empty structs";
 
 /// Name of the first defined or called function `run` has no C mapping for. For diagnostics.
-pub fn unsupported(allocator: std.mem.Allocator, mod: *module_mod.Module, target: target_mod.Target) ?[]const u8 {
+pub fn unsupported(allocator: std.mem.Allocator, mod: *module_mod.Module, target: target_mod.Target, features: features_mod.TargetFeatures) ?[]const u8 {
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
-    var c: Context = .{ .arena = arena_state.allocator(), .mod = mod, .target = target };
+    var c: Context = .init(arena_state.allocator(), mod, target, features);
     // Definitions first: an unused declaration is no error.
     for ([_]bool{ false, true }) |declarations| for (mod.functions.items) |*f| {
         if (f.is_declaration != declarations) continue;
-        const tys = c.arena.alloc(TypeId, f.params.items.len) catch return null;
-        for (f.params.items, tys) |p, *t| t.* = f.values.items[p.toIndex().?].ty;
-        const s = c.signature(tys, f.param_exts.items, f.result_types.items, f.result_exts.items, f.cc) catch null;
+        const s = c.functionSig(f) catch null;
         if (s == null) return mod.symbols.resolve(f.name);
     };
     return null;
@@ -144,9 +217,31 @@ const Context = struct {
     arena: std.mem.Allocator,
     mod: *module_mod.Module,
     target: target_mod.Target,
+    /// x86-64: 256-bit vectors have registers.
+    avx2: bool,
     by_name: std.AutoHashMapUnmanaged(u32, *const ?Sig) = .empty,
     layouts: std.AutoHashMapUnmanaged(TypeId, Layout) = .empty,
     fnptrs: std.AutoHashMapUnmanaged(TypeId, TypeId) = .empty,
+
+    fn init(arena: std.mem.Allocator, mod: *module_mod.Module, target: target_mod.Target, features: features_mod.TargetFeatures) Context {
+        return .{ .arena = arena, .mod = mod, .target = target, .avx2 = features == .x86_64 and features.x86_64.avx2 };
+    }
+
+    fn functionSig(c: *Context, f: *const module_mod.Function) Error!?Sig {
+        const tys = try c.arena.alloc(TypeId, f.params.items.len);
+        for (f.params.items, tys) |p, *t| t.* = f.values.items[p.toIndex().?].ty;
+        return c.signature(tys, f.param_exts.items, f.result_types.items, f.result_exts.items, f.cc);
+    }
+
+    fn callsChanged(c: *const Context, f: *const module_mod.Function) bool {
+        for (f.insts.items, f.inst_extras.items) |inst, extra| {
+            if (!inst.alive or inst.opcode != opcodes.info(.call).id) continue;
+            // An unsupported callee is reported by the rewrite.
+            const s = c.by_name.get(extra.symbol.raw()) orelse continue;
+            if (s.* == null or s.*.?.changed()) return true;
+        }
+        return false;
+    }
 
     fn data(c: *const Context, ty: TypeId) types.TypeData {
         return c.mod.types.get(ty).?;
@@ -154,7 +249,7 @@ const Context = struct {
 
     /// The type a scalar has afterwards: function pointers take their lowered signature.
     fn scalarTy(c: *Context, ty: TypeId) Error!TypeId {
-        if (c.data(ty) != .fnptr or !concerns(&c.mod.types, ty)) return ty;
+        if (c.data(ty) != .fnptr or !mayChange(&c.mod.types, ty)) return ty;
         if (c.fnptrs.get(ty)) |t| return t;
         const s = (try c.fnptrSig(ty)) orelse return ty;
         const new = try c.mod.types.internFnPtrExt(s.param_tys, s.param_exts, s.result_tys, s.result_exts, c.data(ty).fnptr.cc);
@@ -237,8 +332,27 @@ const Context = struct {
         };
     }
 
-    /// Whether every scalar in `ty` has a settled place in the C ABIs here. Larger ones (`i128`,
-    /// vectors) have their own rules and come with the slice that passes them on their own.
+    fn pairTy(c: *Context) Error!TypeId {
+        return c.mod.types.internVec(2, TP.i64_id);
+    }
+
+    /// Bytes of a vector that fills a register of that size; 0 for all others.
+    fn vectorBytes(c: *const Context, ty: TypeId) u32 {
+        const d = c.data(ty);
+        if (d != .vec) return 0;
+        const n: u32 = switch (c.data(d.vec.elem)) {
+            .i8 => 1,
+            .i16 => 2,
+            .i32, .f32 => 4,
+            .i64, .f64 => 8,
+            else => return 0,
+        };
+        const total = std.math.mul(u32, n, d.vec.lanes) catch return 0;
+        return if (total == 16 or total == 32) total else 0;
+    }
+
+    /// Whether every scalar in `ty` has a settled place in the C ABIs here. HIR aligns 256-bit
+    /// vectors to 16 bytes and C to 32: structs with them have another layout.
     fn plainFields(c: *Context, ty: TypeId) bool {
         const pool = &c.mod.types;
         return switch (c.data(ty)) {
@@ -246,7 +360,7 @@ const Context = struct {
                 if (!c.plainFields(f)) break false;
             } else true,
             .array => |a| c.plainFields(a.elem),
-            else => c.registerSized(ty),
+            else => c.registerSized(ty) or c.data(ty) == .i128 or c.vectorBytes(ty) == 16,
         };
     }
 
@@ -256,6 +370,29 @@ const Context = struct {
             if (p.off == off and p.size == 8 and l.fields and (keep_fp or !c.isFp(p.ty))) return .{ .ty = p.ty, .off = off, .size = 8 };
         }
         return .{ .ty = TP.i64_id, .off = off, .size = 8 };
+    }
+
+    fn scalarPart(c: *Context, ty: TypeId, ext: AbiExt, cc: types.CallingConv, is_result: bool) Error!?Part {
+        const same: Part = .{ .kind = .same, .ty = try c.scalarTy(ty), .ext = ext };
+        if (c.registerSized(ty) or cc == .gpu_kernel) return same;
+        const win = c.target.abi == .win64;
+        if (c.data(ty) == .i128) {
+            if (cc == .c and win) {
+                if (!is_result) return .{ .kind = .address, .ty = ty };
+                const one = try c.arena.dupe(Piece, &.{.{ .ty = try c.pairTy(), .off = 0, .size = 16 }});
+                return .{ .kind = .direct, .ty = ty, .pieces = one, .exts = &.{.part} };
+            }
+            return .{ .kind = .direct, .ty = ty, .pieces = &.{ .{ .ty = TP.i64_id, .off = 0, .size = 8 }, .{ .ty = TP.i64_id, .off = 8, .size = 8 } }, .exts = if (cc == .c) &.{ .part16, .part_next } else &.{ .none, .none } };
+        }
+        switch (c.vectorBytes(ty)) {
+            16 => return if (win and !is_result) .{ .kind = .address, .ty = ty } else same,
+            32 => if (cc == .c) {
+                if (c.target.arch != .x86_64 or !c.avx2) return null;
+                return if (win and !is_result) .{ .kind = .address, .ty = ty, .al = 32 } else same;
+            },
+            else => {},
+        }
+        return if (cc == .c) null else .{ .kind = .address, .ty = ty };
     }
 
     fn part(c: *Context, ty: TypeId, cc: types.CallingConv, is_result: bool) Error!?Part {
@@ -277,14 +414,24 @@ const Context = struct {
             .sysv => if (l.size > 16 or !l.fields) {
                 if (is_result) return address;
                 if (n > c.mod.ctx.limits.max_aggregate_fields) return error.ResourceLimitExceeded;
-                mark = .on_stack;
-                for (0..n) |k| try list.append(c.arena, c.eightbyte(l, k * 8, true));
+                mark = if (l.al >= 16) .on_stack16 else .on_stack;
+                var off: u64 = 0;
+                while (off < n * 8) : (off += list.items[list.items.len - 1].size) {
+                    const wide = for (l.pieces) |p| {
+                        if (p.off == off and l.fields and c.vectorBytes(p.ty) == 16) break p;
+                    } else null;
+                    try list.append(c.arena, wide orelse c.eightbyte(l, off, true));
+                }
+            } else if (l.pieces.len == 1 and c.vectorBytes(l.pieces[0].ty) == 16) {
+                if (l.al >= 16) mark = .part16;
+                try list.append(c.arena, l.pieces[0]);
             } else for (0..n) |k| {
+                if (l.al >= 16) mark = .part16;
                 const off = k * 8;
                 var count: u32 = 0;
                 var fp = true;
                 var only: Piece = undefined;
-                for (l.pieces) |p| if (p.off >= off and p.off < off + 8) {
+                for (l.pieces) |p| if (p.off < off + 8 and p.off + p.size > off) {
                     count += 1;
                     fp = fp and c.isFp(p.ty);
                     only = p;
@@ -300,23 +447,47 @@ const Context = struct {
                 try list.append(c.arena, c.eightbyte(l, 0, false));
             },
             .aapcs64, .apple_arm64 => if (c.equalFloats(l)) {
+                if (l.al >= 16) mark = .part16;
                 try list.appendSlice(c.arena, l.pieces);
             } else {
                 if (l.size > 16) return address;
+                if (l.al >= 16) mark = .part16;
                 for (0..n) |k| try list.append(c.arena, c.eightbyte(l, k * 8, false));
             },
         }
         const exts = try c.arena.alloc(AbiExt, list.items.len);
-        @memset(exts, if (mark == .part) .part_next else mark);
+        @memset(exts, if (mark == .part or mark == .part16) .part_next else .on_stack);
         exts[0] = mark;
         return .{ .kind = .direct, .ty = ty, .pieces = list.items, .exts = exts };
     }
 
     /// AAPCS64 homogeneous floating-point aggregate.
     fn equalFloats(c: *const Context, l: Layout) bool {
-        if (!l.fields or l.pieces.len == 0 or l.pieces.len > 4 or !c.isFp(l.pieces[0].ty)) return false;
-        for (l.pieces) |p| if (!TypeId.eql(p.ty, l.pieces[0].ty)) return false;
+        if (!l.fields or l.pieces.len == 0 or l.pieces.len > 4) return false;
+        // Vectors count as equal whatever their lanes are.
+        const vectors = c.vectorBytes(l.pieces[0].ty) == 16;
+        if (!vectors and !c.isFp(l.pieces[0].ty)) return false;
+        for (l.pieces) |p| if (if (vectors) c.vectorBytes(p.ty) != 16 else !TypeId.eql(p.ty, l.pieces[0].ty)) return false;
         return l.size == l.pieces.len * l.pieces[0].size;
+    }
+
+    /// SysV: a 256-bit vector on the stack lies at a multiple of 32, which no frame here promises.
+    fn wideInRegisters(c: *const Context, ps: []const Part) bool {
+        var used: [2]usize = .{ 0, 0 };
+        for (ps) |p| {
+            var need: [2]usize = .{ 0, 0 };
+            switch (p.kind) {
+                .same => need[@intFromBool(c.isFp(p.ty) or c.data(p.ty) == .vec)] = 1,
+                .direct => if (p.exts[0] == .on_stack or p.exts[0] == .on_stack16) continue else for (p.pieces) |x| {
+                    need[@intFromBool(c.isFp(x.ty) or c.data(x.ty) == .vec)] += 1;
+                },
+                .address => need[0] = 1,
+            }
+            if (used[0] + need[0] <= 6 and used[1] + need[1] <= 8) {
+                used = .{ used[0] + need[0], used[1] + need[1] };
+            } else if (c.vectorBytes(p.ty) == 32) return false;
+        }
+        return true;
     }
 
     /// Null when the target's C ABI has no mapping for it here.
@@ -325,13 +496,14 @@ const Context = struct {
         const ps = try c.arena.alloc(Part, params.len);
         const rs = try c.arena.alloc(Part, results.len);
         for (params, ps, 0..) |ty, *p, i| {
-            p.* = if (isAggregate(pool, ty)) (try c.part(ty, cc, false)) orelse return null else .{ .kind = .same, .ty = try c.scalarTy(ty), .ext = types.extAtSlice(pexts, i) };
+            p.* = if (isAggregate(pool, ty)) (try c.part(ty, cc, false)) orelse return null else (try c.scalarPart(ty, types.extAtSlice(pexts, i), cc, false)) orelse return null;
         }
+        if (cc == .c and c.target.abi == .sysv and !c.wideInRegisters(ps)) return null;
         // A private signature with too many results for the registers returns its aggregates in memory.
         var gp: usize = 0;
         var fp: usize = 0;
         for (results, rs, 0..) |ty, *r, i| {
-            r.* = if (isAggregate(pool, ty)) (try c.part(ty, cc, true)) orelse return null else .{ .kind = .same, .ty = try c.scalarTy(ty), .ext = types.extAtSlice(rexts, i) };
+            r.* = if (isAggregate(pool, ty)) (try c.part(ty, cc, true)) orelse return null else (try c.scalarPart(ty, types.extAtSlice(rexts, i), cc, true)) orelse return null;
             if (r.kind == .same) {
                 if (c.isFp(r.ty) or c.data(r.ty) == .vec) fp += 1 else gp += 1;
             } else for (r.pieces) |p| {
@@ -340,7 +512,7 @@ const Context = struct {
         }
         const have: usize = if (c.target.arch == .x86_64) 2 else 8;
         if (cc != .c and (gp > have or fp > have)) for (rs) |*r| {
-            if (r.kind == .direct) r.* = .{ .kind = .address, .ty = r.ty };
+            if (r.kind == .direct or !c.registerSized(r.ty)) r.* = .{ .kind = .address, .ty = r.ty };
         };
 
         var pt: std.ArrayList(TypeId) = .empty;
@@ -401,6 +573,7 @@ const Body = struct {
 
     fn init(c: *Context, func: *module_mod.Function, sig: *const Sig) Error!Body {
         const gpa = c.mod.ctx.allocator;
+        // Values made by the rewrite come after these.
         const now = try c.arena.alloc(?[]const ValueId, func.values.items.len);
         @memset(now, null);
         return .{ .c = c, .func = func, .sig = sig, .gpa = gpa, .now = now, .b = .{ .allocator = gpa, .mod = c.mod, .func = func, .block = .invalid } };
@@ -438,9 +611,9 @@ const Body = struct {
     fn storeAll(s: *Body, l: Layout, p: ValueId, vs: []const ValueId, al: u32) Error!void {
         for (l.pieces, vs) |x, v| _ = try s.b.emit(.store, TP.void_id, &.{ .{ .value = try s.at(p, x.off) }, .{ .value = v } }, null, mem(x, al));
     }
-    fn slot(s: *Body, l: Layout) Error!ValueId {
+    fn slot(s: *Body, l: Layout, al: u32) Error!ValueId {
         const n = std.mem.alignForward(u64, @max(l.size, 1), 8) / 8;
-        const v = try s.b.value(.stackalloc, TP.i64_id, &.{.{ .literal = .{ .int = n } }}, TP.ptr_host_id, .{ .mem_attrs = .{ .align_bytes = 16 } });
+        const v = try s.b.value(.stackalloc, TP.i64_id, &.{.{ .literal = .{ .int = n } }}, TP.ptr_host_id, .{ .mem_attrs = .{ .align_bytes = al } });
         // Out of the block again: it belongs at the start of the function, once per call.
         const list = &s.func.blocks.items[s.b.block.toIndex().?].insts;
         try s.slots.append(s.c.arena, list.pop().?);
@@ -466,8 +639,22 @@ const Body = struct {
                 try out.append(s.c.arena, .{ .value = v });
                 continue :next;
             };
+            if (s.c.vectorBytes(t.ty) == 16) {
+                // An `i128` that C returns in a vector register.
+                const lo = try s.un(.trunc, vs[0], TP.i64_id);
+                const hi = try s.un(.trunc, try s.imm(.lshr, vs[0], 64, TP.i128_id), TP.i64_id);
+                try out.append(s.c.arena, .{ .value = try s.pair(lo, hi) });
+                continue :next;
+            }
             var acc: ?ValueId = null;
-            for (l.pieces, vs) |p, v| if (p.off >= t.off and p.off < t.off + 8) {
+            for (l.pieces, vs) |p, v| if (p.off < t.off + 8 and p.off + p.size > t.off) {
+                if (p.size == 16) {
+                    acc = if (s.c.data(p.ty) == .vec)
+                        try s.imm(.extractlane, try s.un(.bitcast, v, try s.c.pairTy()), (t.off - p.off) / 8, TP.i64_id)
+                    else
+                        try s.un(.trunc, if (p.off == t.off) v else try s.imm(.lshr, v, 64, TP.i128_id), TP.i64_id);
+                    break;
+                }
                 var x = try s.bits(v);
                 if (p.size < 8) x = try s.un(.zext, x, TP.i64_id);
                 if (p.off != t.off) x = try s.imm(.shl, x, (p.off - t.off) * 8, TP.i64_id);
@@ -478,6 +665,11 @@ const Body = struct {
         }
     }
 
+    fn pair(s: *Body, lo: ValueId, hi: ValueId) Error!ValueId {
+        const ty = try s.c.pairTy();
+        return s.b.value(.insertlane, TP.void_id, &.{ .{ .value = try s.b.splat(ty, lo) }, .{ .value = hi }, .{ .literal = .{ .int = 1 } } }, ty, .none);
+    }
+
     fn fromPieces(s: *Body, l: Layout, from: []const Piece, vs: []const ValueId) Error![]const ValueId {
         const out = try s.c.arena.alloc(ValueId, l.pieces.len);
         next: for (l.pieces, out) |p, *o| {
@@ -485,6 +677,19 @@ const Body = struct {
                 if (p.off < f.off or p.off >= f.off + f.size) continue;
                 if (p.off == f.off and TypeId.eql(p.ty, f.ty)) {
                     o.* = v;
+                    continue :next;
+                }
+                if (p.size == 16) {
+                    const lo = if (f.size == 16) try s.imm(.extractlane, v, 0, TP.i64_id) else v;
+                    const hi = if (f.size == 16) try s.imm(.extractlane, v, 1, TP.i64_id) else for (from, vs) |g, w| {
+                        if (g.off == p.off + 8) break w;
+                    } else unreachable;
+                    if (s.c.data(p.ty) == .vec) {
+                        o.* = try s.un(.bitcast, try s.pair(lo, hi), p.ty);
+                        continue :next;
+                    }
+                    const high = try s.imm(.shl, try s.un(.zext, hi, TP.i128_id), 64, TP.i128_id);
+                    o.* = try s.b.binop(.bit_or, .{ .value = high }, .{ .value = try s.un(.zext, lo, TP.i128_id) }, TP.i128_id);
                     continue :next;
                 }
                 var x = try s.bits(v);
@@ -509,6 +714,17 @@ const Body = struct {
 
     fn pieces(s: *Body, v: ValueId) Error![]const ValueId {
         return s.now[v.toIndex().?] orelse error.InvalidValue;
+    }
+
+    /// The pieces of an argument or returned value of type `ty`.
+    fn passed(s: *Body, o: Operand, ty: TypeId) Error![]const ValueId {
+        if (s.aggregate(o)) return s.pieces(o.value);
+        const one = try s.c.arena.alloc(ValueId, 1);
+        one[0] = switch (s.use(o)) {
+            .value => |v| v,
+            .literal => |l| try s.b.constant(ty, l),
+        };
+        return one;
     }
 
     fn use(s: *const Body, o: Operand) Operand {
@@ -555,16 +771,16 @@ const Body = struct {
         if (callee) |x| try ops.append(a, s.use(x));
         const slots = try a.alloc(ValueId, results.len);
         for (sig.results, slots) |r, *p| if (r.kind == .address) {
-            p.* = try s.slot(try s.c.layout(r.ty));
+            p.* = try s.slot(try s.c.layout(r.ty), r.al);
             try ops.append(a, .{ .value = p.* });
         };
         for (sig.params, args) |p, arg| switch (p.kind) {
             .same => try ops.append(a, s.use(arg)),
-            .direct => try s.toPieces(try s.c.layout(p.ty), try s.pieces(arg.value), p.pieces, &ops),
+            .direct => try s.toPieces(try s.c.layout(p.ty), try s.passed(arg, p.ty), p.pieces, &ops),
             .address => {
                 const l = try s.c.layout(p.ty);
-                const copy = try s.slot(l);
-                try s.storeAll(l, copy, try s.pieces(arg.value), 16);
+                const copy = try s.slot(l, p.al);
+                try s.storeAll(l, copy, try s.passed(arg, p.ty), 16);
                 try ops.append(a, .{ .value = copy });
             },
         };
@@ -617,30 +833,30 @@ const Body = struct {
             .call => {
                 const known = s.c.by_name.get(extra.symbol.raw()) orelse return error.InvalidFunction;
                 const sig = if (known.*) |*x| x else return error.UnsupportedAbiSignature;
-                if (!changes(sig)) return s.keep(iid);
+                if (!sig.changed()) return s.keep(iid);
                 try s.call(op, sig, null, ops, results, extra);
                 return s.drop(iid);
             },
             .call_indirect => {
                 // Values keep their old function pointer types until the walk is done.
                 const ty = s.tyOf(ops[0].value);
-                if (!concerns(&s.c.mod.types, ty)) return s.keep(iid);
+                if (!mayChange(&s.c.mod.types, ty)) return s.keep(iid);
                 const sig = (try s.c.fnptrSig(ty)) orelse return error.UnsupportedAbiSignature;
-                if (!changes(&sig)) return s.keep(iid);
+                if (!sig.changed()) return s.keep(iid);
                 try s.call(op, &sig, ops[0], ops[1..], results, extra);
                 return s.drop(iid);
             },
             .ret => {
-                if (!changes(s.sig)) return s.keep(iid);
+                if (!s.sig.changed()) return s.keep(iid);
                 var out: std.ArrayList(Operand) = .empty;
                 var hidden: usize = 0;
                 for (s.sig.results, ops) |r, o| switch (r.kind) {
                     .same => try out.append(s.c.arena, s.use(o)),
-                    .direct => try s.toPieces(try s.c.layout(r.ty), try s.pieces(o.value), r.pieces, &out),
+                    .direct => try s.toPieces(try s.c.layout(r.ty), try s.passed(o, r.ty), r.pieces, &out),
                     .address => {
                         const l = try s.c.layout(r.ty);
                         // Another compiler's caller only promises the alignment of the type.
-                        try s.storeAll(l, s.out[hidden], try s.pieces(o.value), l.al);
+                        try s.storeAll(l, s.out[hidden], try s.passed(o, r.ty), l.al);
                         hidden += 1;
                     },
                 };
@@ -651,12 +867,6 @@ const Body = struct {
             else => {},
         }
         return s.keep(iid);
-    }
-
-    fn changes(sig: *const Sig) bool {
-        for (sig.params) |p| if (p.kind != .same) return true;
-        for (sig.results) |r| if (r.kind != .same) return true;
-        return false;
     }
 
     fn drop(s: *Body, iid: ids.InstId) void {
@@ -767,7 +977,10 @@ const Body = struct {
             for (s.slots.items) |iid| f.insts.items[iid.toIndex().?].block = entry;
             try f.blocks.items[entry.toIndex().?].insts.insertSlice(s.gpa, 0, s.slots.items);
         }
-        // Rewritten aggregates have no definition left: give them a type that every target holds.
+        // Replaced values have no definition left: give them a type that every target holds.
+        for (s.now, f.values.items[0..s.now.len]) |n, *v| if (n != null) {
+            v.ty = TP.i8_id;
+        };
         for (f.values.items) |*v| v.ty = if (isAggregate(&s.c.mod.types, v.ty)) TP.i8_id else try s.c.scalarTy(v.ty);
     }
 };
@@ -806,16 +1019,20 @@ test "M06/R01 struct classes of the four C ABIs" {
         .{ .fields = "i64, i64, i8", .sysv = &@as([3]E, @splat(.on_stack)), .win = &.{.none}, .arm = &.{.none} },
         .{ .fields = "i8, i16, i8", .sysv = &.{.part}, .win = &.{.none}, .arm = &.{.part} },
         .{ .fields = "array<4, i16>", .sysv = &.{.part}, .win = &.{.part}, .arm = &.{.part} },
+        .{ .fields = "i128", .sysv = &.{ .part16, .part_next }, .win = &.{.none}, .arm = &.{ .part16, .part_next } },
+        .{ .fields = "i128, i8", .sysv = &.{ .on_stack16, .on_stack, .on_stack, .on_stack }, .win = &.{.none}, .arm = &.{.none} },
+        .{ .fields = "vec<4, f32>", .sysv = &.{.part16}, .win = &.{.none}, .arm = &.{.part16} },
+        .{ .fields = "vec<4, f32>, vec<2, i64>", .sysv = &.{ .on_stack16, .on_stack }, .win = &.{.none}, .arm = &.{ .part16, .part_next } },
     };
     var fx: Fixture = .init();
     defer fx.deinit();
     for (cases) |c| {
-        const src = try std.fmt.allocPrint(std.testing.allocator, "hir 0.1\nmodule @t\ntype @S = struct<{s}>\nextern func @f(%s: @S) -> void [cc(c)]\n", .{c.fields});
+        const src = try std.fmt.allocPrint(std.testing.allocator, "hir 0.1\nmodule @t requires [simd]\ntype @S = struct<{s}>\nextern func @f(%s: @S) -> void [cc(c)]\n", .{c.fields});
         defer std.testing.allocator.free(src);
         for (all_targets) |t| {
             var m = try fx.parse(src);
             defer m.deinit();
-            try std.testing.expect(try run(std.testing.allocator, &m, t));
+            try std.testing.expect(try run(std.testing.allocator, &m, t, .baselineFor(t)));
             const want = switch (t.abi) {
                 .sysv => c.sysv,
                 .win64 => c.win,
@@ -939,9 +1156,9 @@ test "M06/R01 lowered struct values give what the interpreter gives for the orig
         const args = [_]interp.RuntimeValue{ .{ .i64_val = 0x1234_5678_9abc_def0 }, .{ .bool_val = c } };
         var before = try interp.runFunction(std.testing.allocator, &m, "go", &args, .{ .target = t });
         defer before.deinit();
-        try std.testing.expect(try run(std.testing.allocator, &m, t));
+        try std.testing.expect(try run(std.testing.allocator, &m, t, .baselineFor(t)));
         try @import("../hir/verifier.zig").verify(&m, &fx.diags, .{});
-        try std.testing.expect(!isNeeded(&m));
+        try std.testing.expect(!try run(std.testing.allocator, &m, t, .baselineFor(t)));
         var after = try interp.runFunction(std.testing.allocator, &m, "go", &args, .{ .target = t });
         defer after.deinit();
         try std.testing.expect(before.status == .returned);
@@ -949,17 +1166,127 @@ test "M06/R01 lowered struct values give what the interpreter gives for the orig
     };
 }
 
+test "M06/R01 i128 in registers: a pair on Linux ARM64 starts at an even one" {
+    const a64 = @import("../targets/aarch64/abi.zig");
+    var fx: Fixture = .init();
+    defer fx.deinit();
+    for ([_]target_mod.Target{ .aarch64_macos, .aarch64_linux }) |t| {
+        var m = try fx.parse("hir 0.1\nmodule @t\nextern func @f(%n: i64, %x: i128, %k: i64) -> i128 [cc(c)]\n");
+        defer m.deinit();
+        try std.testing.expect(try run(std.testing.allocator, &m, t, .baselineFor(t)));
+        const f = &m.functions.items[0];
+        try std.testing.expectEqual(@as(usize, 2), f.result_types.items.len);
+        var tys: [4]TypeId = undefined;
+        for (f.params.items, &tys) |p, *ty| ty.* = f.values.items[p.toIndex().?].ty;
+        var sig = try a64.classifySignature(std.testing.allocator, t, &m.types, &tys, f.result_types.items, .c, f.param_exts.items, f.result_exts.items);
+        defer sig.deinit();
+        const want: [4]u8 = if (t.abi == .apple_arm64) .{ 0, 1, 2, 3 } else .{ 0, 2, 3, 4 };
+        for (want, sig.params) |w, loc| try std.testing.expectEqual(a64.PReg.gpr(w), loc.reg);
+    }
+}
+
+test "M06/R01 i128, vectors and over-aligned stack objects give what they gave before" {
+    const interp = @import("../interp/interp.zig");
+    const src =
+        \\hir 0.1
+        \\module @t requires [simd]
+        \\type @P = struct<i128, i32>
+        \\type @V = packed<i8, vec<4, i32>, i128>
+        \\func @c(%x: i128, %v: vec<4, i32>, %p: @P, %q: @V) -> i128 [cc(c)] {
+        \\entry:
+        \\    %s = stackalloc.@P 1 [align(64)]
+        \\    store %s, %p
+        \\    %a = load.i128 %s
+        \\    %t = stackalloc.@V 1
+        \\    store %t, %q
+        \\    %t1 = ptradd %t, 1
+        \\    %b = load.i128 %t1 [align(1)]
+        \\    %i = ptrtoint.i64 %s
+        \\    %low = and %i, 63
+        \\    %w = zext.i128 %low
+        \\    %l = extractlane %v, 2
+        \\    %e = zext.i128 %l
+        \\    %r0 = add %x, %a
+        \\    %r1 = xor %r0, %b
+        \\    %r2 = add %r1, %w
+        \\    %r3 = sub %r2, %e
+        \\    ret %r3
+        \\}
+        \\func @two(%v: vec<8, i32>, %x: i128) -> (i128, vec<8, i32>) {
+        \\entry:
+        \\    ret %x, %v
+        \\}
+        \\func @go(%n: i64) -> i64 {
+        \\entry:
+        \\    %x = zext.i128 %n
+        \\    %y = mul %x, %x
+        \\    %k = trunc.i32 %n
+        \\    %v = splat.vec<8, i32> %k
+        \\    %z, %u = call @two(%v, %y)
+        \\    %m = stackalloc.i128 4
+        \\    store %m, %u [align(16)]
+        \\    %m2 = ptradd %m, 32
+        \\    store %m2, %u [align(16)]
+        \\    %o = load.vec<4, i32> %m
+        \\    %p = load.@P %m
+        \\    %q = load.@V %m
+        \\    %r = call @c(%z, %o, %p, %q)
+        \\    %h = lshr %r, 64
+        \\    %f = xor %h, %r
+        \\    %g = trunc.i64 %f
+        \\    ret %g
+        \\}
+    ;
+    var fx: Fixture = .init();
+    defer fx.deinit();
+    errdefer for (fx.diags.items.items) |d| std.debug.print("{s}\n", .{d.message});
+    for (all_targets) |t| {
+        var m = try fx.parse(src);
+        defer m.deinit();
+        const args = [_]interp.RuntimeValue{.{ .i64_val = 0x1234_5678_9abc_def0 }};
+        var before = try interp.runFunction(std.testing.allocator, &m, "go", &args, .{ .target = t });
+        defer before.deinit();
+        try std.testing.expect(try run(std.testing.allocator, &m, t, .baselineFor(t)));
+        try std.testing.expect(try alignSlots(&m, t));
+        try std.testing.expect(!try alignSlots(&m, t));
+        try @import("../hir/verifier.zig").verify(&m, &fx.diags, .{});
+        try std.testing.expect(!try run(std.testing.allocator, &m, t, .baselineFor(t)));
+        var after = try interp.runFunction(std.testing.allocator, &m, "go", &args, .{ .target = t });
+        defer after.deinit();
+        try std.testing.expect(before.status == .returned and after.status == .returned);
+        try std.testing.expect(before.status.returned[0].eqlBits(after.status.returned[0]));
+    }
+}
+
+test "M06/R01 256-bit vectors cross C calls in registers of AVX2 only" {
+    var fx: Fixture = .init();
+    defer fx.deinit();
+    const v3 = try features_mod.parseCpuAndFeatures(.x86_64_linux, "x86-64-v3", null);
+    for ([_]usize{ 8, 9 }) |n| {
+        var src: std.ArrayList(u8) = .empty;
+        defer src.deinit(std.testing.allocator);
+        try src.appendSlice(std.testing.allocator, "hir 0.1\nmodule @t requires [simd]\nextern func @f(%n: i64");
+        for (0..n) |k| try src.print(std.testing.allocator, ", %v{d}: vec<8, f32>", .{k});
+        try src.appendSlice(std.testing.allocator, ") -> vec<8, f32> [cc(c)]\n");
+        var m = try fx.parse(src.items);
+        defer m.deinit();
+        try std.testing.expectEqual(n == 9, unsupported(std.testing.allocator, &m, .x86_64_linux, v3) != null);
+        try std.testing.expectEqual(null, unsupported(std.testing.allocator, &m, .x86_64_windows, v3));
+        try std.testing.expect(unsupported(std.testing.allocator, &m, .x86_64_linux, .baselineFor(.x86_64_linux)) != null);
+    }
+}
+
 test "M06/R01 struct signatures without a C mapping are refused by name" {
     var fx: Fixture = .init();
     defer fx.deinit();
-    for ([_][]const u8{ "struct<i128>", "struct<vec<4, f32>, i32>", "struct<i32, f16>", "struct<>", "array<2, i32>" }) |ty| {
+    for ([_][]const u8{ "struct<vec<8, f32>, i32>", "struct<vec<2, f32>>", "vec<8, f32>", "f16", "struct<i32, f16>", "struct<>", "array<2, i32>" }) |ty| {
         const src = try std.fmt.allocPrint(std.testing.allocator, "hir 0.1\nmodule @t requires [simd]\ntype @S = {s}\nextern func @f(%s: @S) -> void [cc(c)]\nfunc @g(%p: ptr) -> void {{\nentry:\n    %v = load.@S %p\n    call @f(%v)\n    ret\n}}\n", .{ty});
         defer std.testing.allocator.free(src);
         for (all_targets) |t| {
             var m = try fx.parse(src);
             defer m.deinit();
-            try std.testing.expectError(error.UnsupportedAbiSignature, run(std.testing.allocator, &m, t));
-            try std.testing.expectEqualStrings("f", unsupported(std.testing.allocator, &m, t).?);
+            try std.testing.expectError(error.UnsupportedAbiSignature, run(std.testing.allocator, &m, t, .baselineFor(t)));
+            try std.testing.expectEqualStrings("f", unsupported(std.testing.allocator, &m, t, .baselineFor(t)).?);
         }
     }
 }

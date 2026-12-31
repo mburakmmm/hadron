@@ -73,6 +73,7 @@ fn driverFor(fixture: []const u8) []const u8 {
     if (std.mem.eql(u8, fixture, "loop_costs")) return "loop_costs_driver.c";
     if (std.mem.eql(u8, fixture, "lane_consts")) return "lane_consts_driver.c";
     if (std.mem.eql(u8, fixture, "struct_abi")) return "struct_abi_driver.c";
+    if (std.mem.eql(u8, fixture, "struct_abi_wide")) return "struct_abi_wide_driver.c";
     if (std.mem.eql(u8, fixture, "mixed_int")) return "mixed_int_driver.c";
     if (std.mem.eql(u8, fixture, "wide_carry")) return "wide_carry_driver.c";
     if (std.mem.eql(u8, fixture, "loop_forms")) return "loop_forms_driver.c";
@@ -287,6 +288,11 @@ pub fn main(init: std.process.Init) !void {
     const sab_driver = try cwd.readFileAlloc(io, "tests/fixtures/struct_abi_driver.c", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(sab_driver);
     try out.writeFile(io, .{ .sub_path = "struct_abi_driver.c", .data = sab_driver });
+    const saw_src = try cwd.readFileAlloc(io, "tests/fixtures/struct_abi_wide.hir", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(saw_src);
+    const saw_driver = try cwd.readFileAlloc(io, "tests/fixtures/struct_abi_wide_driver.c", allocator, .limited(limits.max_input_bytes));
+    defer allocator.free(saw_driver);
+    try out.writeFile(io, .{ .sub_path = "struct_abi_wide_driver.c", .data = saw_driver });
     const mi_src = try cwd.readFileAlloc(io, "tests/fixtures/mixed_int.hir", allocator, .limited(limits.max_input_bytes));
     defer allocator.free(mi_src);
     const mi_driver = try cwd.readFileAlloc(io, "tests/fixtures/mixed_int_driver.c", allocator, .limited(limits.max_input_bytes));
@@ -637,6 +643,8 @@ pub fn main(init: std.process.Init) !void {
                     .{ .name = "field", .src = field_src },
                     .{ .name = "fieldcheck", .src = fcheck_src },
                     .{ .name = "blind", .src = blind_src },
+                    // AVX2 only: the last two.
+                    .{ .name = "struct_abi_wide", .src = saw_src },
                     .{ .name = "avx2_vec", .src = avx2_src },
                 };
                 // 256-bit HIR vectors are emitted only where the CPU profile enables AVX2.
@@ -650,7 +658,7 @@ pub fn main(init: std.process.Init) !void {
                     }
                     bundles.deinit(allocator);
                 }
-                const fixtures: []const Fixture = if (with_avx2) &all else all[0 .. all.len - 1];
+                const fixtures: []const Fixture = if (with_avx2) &all else all[0 .. all.len - 2];
                 for (fixtures) |fx| {
                     if (fx.arch) |a| if (a != tgt.arch) continue;
                     var ctx = hadron.context.Context.init(allocator, limits);
